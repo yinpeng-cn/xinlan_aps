@@ -229,6 +229,21 @@ class OrderCRUD(CRUDBase[ScheduleOrder, Any, Any]):
         )
         return list(result.scalars().all())
 
+    async def get_urgent_orders(self, db: AsyncSession, days: int = 3) -> list[ScheduleOrder]:
+        """获取即将超期的紧急订单（A级客户且交期在指定天数内）"""
+        from datetime import datetime, timedelta
+        deadline = datetime.now() + timedelta(days=days)
+        result = await db.execute(
+            select(self.model)
+            .where(
+                self.model.customer_level == "A",
+                self.model.delivery_date <= deadline,
+                self.model.status.in_(["pending", "scheduled"]),
+            )
+            .order_by(self.model.delivery_date)
+        )
+        return list(result.scalars().all())
+
 
 class TaskCRUD(CRUDBase[ScheduleTask, Any, Any]):
     """任务CRUD"""
@@ -277,6 +292,43 @@ class TaskCRUD(CRUDBase[ScheduleTask, Any, Any]):
         )
         return list(result.scalars().all())
 
+    async def get_by_order(self, db: AsyncSession, order_id: int) -> list[ScheduleTask]:
+        """根据订单ID获取任务"""
+        result = await db.execute(
+            select(self.model).where(
+                self.model.order_id == order_id,
+                self.model.status == "0",
+            )
+        )
+        return list(result.scalars().all())
+
+    async def get_by_order_and_status(
+        self, db: AsyncSession, order_id: int, task_status: str, scenario_id: int | None = None
+    ) -> list[ScheduleTask]:
+        """根据订单ID和任务状态获取任务"""
+        query = select(self.model).where(
+            self.model.order_id == order_id,
+            self.model.status == task_status,
+        )
+        if scenario_id:
+            query = query.where(self.model.scenario_id == scenario_id)
+        result = await db.execute(query)
+        return list(result.scalars().all())
+
+    async def get_by_equipment_after(
+        self, db: AsyncSession, scenario_id: int, equipment_code: str, after_time: datetime
+    ) -> list[ScheduleTask]:
+        """获取设备在指定时间之后的任务"""
+        result = await db.execute(
+            select(self.model).where(
+                self.model.scenario_id == scenario_id,
+                self.model.equipment_code == equipment_code,
+                self.model.planned_start > after_time,
+                self.model.status == "0",
+            )
+        )
+        return list(result.scalars().all())
+
 
 class ScenarioCRUD(CRUDBase[ScheduleScenario, Any, Any]):
     """方案CRUD"""
@@ -309,6 +361,13 @@ class ScenarioCRUD(CRUDBase[ScheduleScenario, Any, Any]):
             select(self.model)
             .where(self.model.id == scenario_id)
             .update({"is_current": True})
+        )
+        await db.commit()
+
+    async def clear_current(self, db: AsyncSession) -> None:
+        """清除当前方案标记"""
+        await db.execute(
+            sa_update(self.model).where(self.model.is_current == True).values({"is_current": False})
         )
         await db.commit()
 
@@ -355,6 +414,10 @@ class EquipmentFaultCRUD(CRUDBase[ScheduleEquipmentFault, Any, Any]):
             select(self.model).where(self.model.is_resolved == False, self.model.status == "0")
         )
         return list(result.scalars().all())
+
+    async def get_active_faults(self, db: AsyncSession) -> list[ScheduleEquipmentFault]:
+        """获取未解决的故障（别名）"""
+        return await self.get_active(db)
 
 
 class MaterialAlertCRUD(CRUDBase[ScheduleMaterialAlert, Any, Any]):

@@ -1,4 +1,4 @@
-<!-- 方案对比 -->
+<!-- 方案对比（优化滚动） -->
 <template>
   <div class="app-container">
     <!-- 顶部：方案卡片列表 -->
@@ -20,6 +20,25 @@
         </el-button>
       </div>
     </div>
+
+    <!-- 当前方案提示 -->
+    <el-alert
+      v-if="currentScenario"
+      :title="`当前使用方案：${currentScenario.name}`"
+      type="success"
+      :description="currentScenario.description || '无描述'"
+      show-icon
+      :closable="false"
+      style="margin-bottom: 16px"
+    />
+    <el-alert
+      v-else
+      title="当前没有激活的方案，请选择一个方案进行采纳"
+      type="warning"
+      show-icon
+      :closable="false"
+      style="margin-bottom: 16px"
+    />
 
     <!-- 方案卡片网格 -->
     <div v-loading="loadingScenarios" class="scenario-grid">
@@ -76,10 +95,11 @@
         </div>
 
         <div class="sc-footer">
+          <el-button size="small" link :icon="Edit" @click.stop="editScenario(item)">编辑</el-button>
           <el-button size="small" link @click.stop="adoptScenario(item)" :disabled="item.is_current">
-            {{ item.is_current ? '已采纳' : '采纳此方案' }}
+            {{ item.is_current ? '已采纳' : '采纳' }}
           </el-button>
-          <el-button size="small" link type="danger" @click.stop="deleteScenario(item)" :disabled="item.is_current">删除</el-button>
+          <el-button size="small" link type="danger" @click.stop="handleDeleteScenario(item)" :disabled="item.is_current">删除</el-button>
         </div>
       </div>
     </div>
@@ -137,11 +157,11 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted } from "vue";
-import { useRouter } from "vue-router";
+import { ref, computed, onMounted, watch, onActivated } from "vue";
+import { useRouter, useRoute } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
-import { Refresh, Plus, DataAnalysis, Check } from "@element-plus/icons-vue";
-import { getScenarios, compareScenarios } from "@/api/module_schedule";
+import { Refresh, Plus, DataAnalysis, Check, Edit } from "@element-plus/icons-vue";
+import { getScenarios, compareScenarios, updateScenario, deleteScenario, executeAutoSchedule } from "@/api/module_schedule";
 
 defineOptions({
   name: "ScheduleCompare",
@@ -149,6 +169,7 @@ defineOptions({
 });
 
 const router = useRouter();
+const route = useRoute();
 
 const scenarios = ref<any[]>([]);
 const loadingScenarios = ref(false);
@@ -161,6 +182,9 @@ const bestId = computed(() => {
   return best?.scenario_id ?? null;
 });
 const bestScenario = computed(() => comparisonResult.value.find((r) => r.is_best) ?? null);
+
+// 当前方案
+const currentScenario = computed(() => scenarios.value.find((s) => s.is_current) ?? null);
 
 const fetchScenarios = async () => {
   loadingScenarios.value = true;
@@ -186,7 +210,24 @@ const compare = async () => {
   try {
     const res = await compareScenarios(selectedIds.value);
     if (res.data?.data) {
-      comparisonResult.value = res.data.data;
+      // 添加当前方案标记和推荐标记
+      const currentScenario = scenarios.value.find(s => s.is_current);
+      comparisonResult.value = res.data.data.map((item: any) => ({
+        ...item,
+        scenario_id: item.id,
+        scenario_name: item.name,
+        is_current: currentScenario?.id === item.id,
+      }));
+      
+      // 计算推荐方案（综合得分最高）
+      if (comparisonResult.value.length > 0) {
+        const best = comparisonResult.value.reduce((best, current) => {
+          const bestScore = (best.on_time_rate || 0) + (best.utilization || 0) - (best.avg_delay_days || 0) * 5;
+          const currentScore = (current.on_time_rate || 0) + (current.utilization || 0) - (current.avg_delay_days || 0) * 5;
+          return currentScore > bestScore ? current : best;
+        });
+        best.is_best = true;
+      }
     }
   } catch (error) {
     console.error("对比失败:", error);
@@ -229,14 +270,24 @@ const barColor = (val: number) => {
 };
 
 const goToExecute = () => {
-  router.push({ name: "ScheduleExecute" });
+  // 跳转到创建方案页面
+  router.push({ path: "/schedule/scenario" });
+};
+
+const editScenario = (item: any) => {
+  router.push({ path: "/schedule/scenario", query: { id: item.id } });
 };
 
 const adoptScenario = async (item: any) => {
   try {
-    await ElMessageBox.confirm(`确认采纳方案「${item.name}」？`, "提示", { type: "warning" });
-    ElMessage.success(`已采纳方案「${item.name}」`);
-    await fetchScenarios();
+    await ElMessageBox.confirm(`确认采纳方案「${item.name}」为当前方案？`, "提示", { type: "warning" });
+    const res = await updateScenario(item.id, { is_current: true });
+    if (res.data?.data?.success) {
+      ElMessage.success(`已采纳方案「${item.name}」为当前方案`);
+      await fetchScenarios();
+    } else {
+      ElMessage.error(res.data?.data?.message || "采纳失败");
+    }
   } catch { /* cancel */ }
 };
 
@@ -245,30 +296,53 @@ const adoptScenarioById = async (sc: any) => {
   if (item) await adoptScenario(item);
 };
 
-const deleteScenario = async (item: any) => {
+const handleDeleteScenario = async (item: any) => {
   try {
     await ElMessageBox.confirm(`确认删除方案「${item.name}」？`, "提示", { type: "warning" });
-    scenarios.value = scenarios.value.filter((s) => s.id !== item.id);
-    selectedIds.value = selectedIds.value.filter((id) => id !== item.id);
-    ElMessage.success("删除成功");
+    const res = await deleteScenario(item.id);
+    if (res.data?.data?.success) {
+      scenarios.value = scenarios.value.filter((s) => s.id !== item.id);
+      selectedIds.value = selectedIds.value.filter((id) => id !== item.id);
+      ElMessage.success("删除成功");
+    } else {
+      ElMessage.error(res.data?.data?.message || "删除失败");
+    }
   } catch { /* cancel */ }
 };
 
 onMounted(() => { fetchScenarios(); });
+
+// 页面激活时刷新（处理 keep-alive 缓存）
+onActivated(() => { fetchScenarios(); });
+
+// 监听路由变化，有刷新参数时重新加载
+watch(() => route.query._t, (newVal) => {
+  if (newVal) {
+    fetchScenarios();
+    // 清除刷新参数
+    router.replace({ path: route.path, query: {} });
+  }
+});
 </script>
 
 <style scoped lang="scss">
+/* 修改：让整个页面占满视口高度，内容过多时滚动，避免遮挡 */
 .app-container {
+  height: 100vh;               /* 占满整个视口高度 */
+  overflow-y: auto;            /* 垂直滚动 */
   padding: 16px;
   display: flex;
   flex-direction: column;
   gap: 16px;
+  box-sizing: border-box;
 }
 
 .section-header {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  flex-wrap: wrap;             /* 窄屏时换行 */
+  gap: 12px;
   .section-title-wrap {
     display: flex;
     align-items: baseline;
@@ -276,7 +350,11 @@ onMounted(() => { fetchScenarios(); });
     .section-title { font-size: 18px; font-weight: 600; color: #1d2129; }
     .section-sub { font-size: 12px; color: #909399; }
   }
-  .section-actions { display: flex; gap: 8px; }
+  .section-actions {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;           /* 按钮换行 */
+  }
 }
 
 .scenario-grid {

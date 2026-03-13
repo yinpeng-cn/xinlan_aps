@@ -80,6 +80,30 @@ export const constantRoutes: RouteRecordRaw[] = [
       },
     ],
   },
+  // 排程模块路由 - 创建/编辑方案（隐藏菜单，通过按钮跳转）
+  // 注意：作为独立顶级路由，避免被动态路由覆盖
+  // 由于后端菜单已包含此路由，这里不再需要重复定义
+  // {
+  //   path: "/schedule/scenario",
+  //   name: "ScheduleScenario",
+  //   component: Layout,
+  //   meta: { title: "创建/编辑方案", hidden: true, keepAlive: true },
+  //   children: [
+  //     {
+  //       path: "",
+  //       name: "ScheduleScenarioPage",
+  //       component: () => import("@/views/module_schedule/scenario/index.vue"),
+  //       meta: { title: "创建/编辑方案", hidden: true, keepAlive: true },
+  //     },
+  //   ],
+  // },
+  // 备用路由：直接访问页面组件（如果上面的嵌套路由有问题）
+  // {
+  //   path: "/schedule/scenario-direct",
+  //   name: "ScheduleScenarioDirect",
+  //   component: () => import("@/views/module_schedule/scenario/index.vue"),
+  //   meta: { title: "创建/编辑方案", hidden: true, keepAlive: true },
+  // },
 ];
 
 /**

@@ -292,6 +292,8 @@ onMounted(() => { fetchData(); });
   display: flex;
   flex-direction: column;
   gap: 16px;
+  height: 100vh;
+  overflow: hidden;
 }
 
 .search-card {
@@ -299,6 +301,9 @@ onMounted(() => { fetchData(); });
     display: flex;
     justify-content: space-between;
     align-items: flex-start;
+    flex-wrap: wrap;               /* 标题和按钮区域可换行 */
+    gap: 12px;
+
     .title-area {
       display: flex;
       flex-direction: column;
@@ -306,11 +311,24 @@ onMounted(() => { fetchData(); });
       .page-title { font-size: 18px; font-weight: 600; color: #1d2129; }
       .page-subtitle { font-size: 12px; color: #909399; }
     }
-    .action-area { display: flex; gap: 8px; }
+    .action-area {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+  }
+
+  .el-form {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
   }
 }
 
 .result-area {
+  flex: 1;
+  overflow-y: auto;
   min-height: 200px;
 }
 
@@ -341,6 +359,8 @@ onMounted(() => { fetchData(); });
   padding: 14px 18px;
   background: #f8f9fb;
   border-bottom: 1px solid #e4e7ed;
+  flex-wrap: wrap;                /* 头部内容换行 */
+  gap: 10px;
 
   .case-meta {
     display: flex;
@@ -390,6 +410,7 @@ onMounted(() => { fetchData(); });
       color: #303133;
       padding: 8px 12px;
       border-radius: 6px;
+      word-break: break-word;    /* 防止长文本溢出 */
     }
     .scenario-text { background: #f0f4ff; border-left: 3px solid #409eff; }
     .solution-text { background: #f0fff4; border-left: 3px solid #67c23a; }
@@ -410,6 +431,8 @@ onMounted(() => { fetchData(); });
   padding: 12px 18px;
   border-top: 1px solid #f0f0f0;
   background: #fafafa;
+  flex-wrap: wrap;               /* 底部内容换行 */
+  gap: 12px;
 
   .result-indicator {
     display: flex;
@@ -420,7 +443,11 @@ onMounted(() => { fetchData(); });
     .icon-success { color: #67c23a; }
     .icon-fail { color: #f56c6c; }
   }
-  .case-actions { display: flex; gap: 8px; }
+  .case-actions {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
 }
 
 .extract-options {

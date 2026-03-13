@@ -30,12 +30,12 @@
             <el-form-item label="物料">
               <el-input v-model="searchForm.material" placeholder="请输入物料" clearable style="width:120px" />
             </el-form-item>
-            <el-form-item label="缺口">
-              <el-select v-model="searchForm.gapType" placeholder="全部" clearable style="width:100px">
-                <el-option label="大于10" value="large" />
-                <el-option label="小于等于10" value="small" />
-              </el-select>
-            </el-form-item>
+              <el-form-item label="缺口">
+                <el-select v-model="searchForm.gapType" placeholder="全部" clearable style="width:100px">
+                  <el-option label="大于10" value="large" />
+                  <el-option label="小于等于10" value="small" />
+                </el-select>
+              </el-form-item>
             <el-form-item>
               <el-button type="primary" @click="searchAlerts">搜索</el-button>
               <el-button @click="resetAlerts">重置</el-button>
@@ -52,11 +52,13 @@
                 <span :class="{ 'text-danger': row.gap > 0 }">{{ row.available }}</span>
               </template>
             </el-table-column>
-            <el-table-column label="缺口" align="right" width="80">
-              <template #default="{ row }">
-                <span class="text-danger font-bold">{{ row.gap }}</span>
-              </template>
-            </el-table-column>
+              <el-table-column label="缺口" align="right" width="80">
+                <template #default="{ row }">
+                  <span class="text-danger font-bold">
+                    {{ row.gap ? row.gap.toFixed(2) : '0.00' }}
+                  </span>
+                </template>
+              </el-table-column>
             <el-table-column prop="etaDate" label="预计齐套日" width="115">
               <template #default="{ row }">{{ row.etaDate || '待定' }}</template>
             </el-table-column>

@@ -180,8 +180,17 @@ const transformRoutes = (routes: RouteVO[], isTopLevel: boolean = true): RouteRe
       normalizedRoute.children = transformRoutes(route.children, false);
     } else {
       // 叶子路由，使用实际组件
-      normalizedRoute.component = normalizedRoute.component
-        ? modules[`../../views/${normalizedRoute.component}.vue`] ||
+      // 特殊处理：如果 component 是目录路径（如 module_schedule/scenario），自动添加 /index
+      let componentPath = normalizedRoute.component as string;
+      if (componentPath && !componentPath.endsWith("/index")) {
+        // 检查是否需要添加 /index
+        const indexPath = `../../views/${componentPath}/index.vue`;
+        if (modules[indexPath]) {
+          componentPath = `${componentPath}/index`;
+        }
+      }
+      normalizedRoute.component = componentPath
+        ? modules[`../../views/${componentPath}.vue`] ||
           modules["../../views/error/404.vue"]
         : modules["../../views/error/404.vue"];
     }

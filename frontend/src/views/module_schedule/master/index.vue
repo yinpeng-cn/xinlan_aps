@@ -46,12 +46,7 @@
                 <span :class="getOrderStatusClass(row.status)">{{ row.status }}</span>
               </template>
             </el-table-column>
-            <el-table-column label="操作" width="120" fixed="right">
-              <template #default="{ row }">
-                <el-button type="primary" link size="small" @click="editOrder(row)">编辑</el-button>
-                <el-button type="danger" link size="small" @click="deleteOrder(row)">删除</el-button>
-              </template>
-            </el-table-column>
+       
           </el-table>
 
           <!-- 分页 -->
@@ -111,12 +106,7 @@
                 <span :class="getEquipStatusClass(row.status)">{{ row.status }}</span>
               </template>
             </el-table-column>
-            <el-table-column label="操作" width="120" fixed="right">
-              <template #default="{ row }">
-                <el-button type="primary" link size="small" @click="editEquip(row)">编辑</el-button>
-                <el-button type="danger" link size="small" @click="deleteEquip(row)">删除</el-button>
-              </template>
-            </el-table-column>
+       
           </el-table>
 
           <!-- 分页 -->
@@ -172,12 +162,7 @@
               </template>
             </el-table-column>
             <el-table-column prop="etaDate" label="预计到货" min-width="100" />
-            <el-table-column label="操作" width="120" fixed="right">
-              <template #default="{ row }">
-                <el-button type="primary" link size="small" @click="editMaterial(row)">编辑</el-button>
-                <el-button type="danger" link size="small" @click="deleteMaterial(row)">删除</el-button>
-              </template>
-            </el-table-column>
+  
           </el-table>
 
           <!-- 分页 -->

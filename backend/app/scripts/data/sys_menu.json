@@ -2822,6 +2822,25 @@
         "description": "方案对比"
       },
       {
+        "name": "创建方案",
+        "type": 2,
+        "icon": "Plus",
+        "order": 9,
+        "permission": "plugin:schedule:edit",
+        "route_name": "ScheduleScenario",
+        "route_path": "/schedule/scenario",
+        "component_path": "module_schedule/scenario/index",
+        "status": "0",
+        "keep_alive": true,
+        "hidden": true,
+        "always_show": false,
+        "title": "创建/编辑方案",
+        "params": null,
+        "affix": false,
+        "redirect": null,
+        "description": "创建或编辑排程方案"
+      },
+      {
         "name": "审计日志",
         "type": 2,
         "icon": "Document",

@@ -99,6 +99,41 @@ export function getScenarios() {
   });
 }
 
+export function createScenario(data: {
+  name: string;
+  description?: string;
+  params?: any;
+}) {
+  return request({
+    url: `${API_PATH}/scenarios`,
+    method: "post",
+    data,
+  });
+}
+
+export function updateScenario(
+  scenarioId: number,
+  data: {
+    name?: string;
+    description?: string;
+    is_current?: boolean;
+    params?: any;
+  }
+) {
+  return request({
+    url: `${API_PATH}/scenarios/${scenarioId}`,
+    method: "put",
+    data,
+  });
+}
+
+export function deleteScenario(scenarioId: number) {
+  return request({
+    url: `${API_PATH}/scenarios/${scenarioId}`,
+    method: "delete",
+  });
+}
+
 export function compareScenarios(scenarioIds: number[]) {
   return request({
     url: `${API_PATH}/scenarios/compare`,
@@ -126,7 +161,7 @@ export function analyzeRushOrderImpact(rushOrder: any) {
   return request({
     url: `${API_PATH}/rush/analyze`,
     method: "post",
-    data: { rush_order: rushOrder },
+    data: rushOrder,
   });
 }
 
@@ -134,7 +169,7 @@ export function confirmRushOrder(rushOrder: any) {
   return request({
     url: `${API_PATH}/rush/confirm`,
     method: "post",
-    data: { rush_order: rushOrder },
+    data: rushOrder,
   });
 }
 

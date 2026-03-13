@@ -137,6 +137,7 @@ class ScheduleOrder(ModelMixin):
     material_ready: Mapped[bool] = mapped_column(Boolean, default=False, comment="物料是否齐套")
     status: Mapped[str] = mapped_column(String(16), default="pending", comment="状态: pending/scheduled/completed")
     process_type: Mapped[str] = mapped_column(String(16), default="dyeing", comment="工序类型: dyeing/weaving")
+    scheduled_date: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, comment="排程日期")
 
 
 class ScheduleTask(ModelMixin):

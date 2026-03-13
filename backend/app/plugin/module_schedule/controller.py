@@ -2,11 +2,36 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Body, Depends, Path, Query
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel
 
 from app.api.v1.module_system.auth.schema import AuthSchema
 from app.common.response import SuccessResponse
 from app.core.dependencies import AuthPermission
 from app.core.router_class import OperationLogRoute
+
+
+# 排程参数模型
+class ScheduleParams(BaseModel):
+    schedule_days: int = 60
+    date_weight: int = 30
+    customer_weight: int = 25
+    amount_weight: int = 20
+    material_weight: int = 10
+
+
+# 创建方案请求模型
+class CreateScenarioRequest(BaseModel):
+    name: str
+    description: str | None = None
+    params: ScheduleParams | None = None
+
+
+# 更新方案请求模型
+class UpdateScenarioRequest(BaseModel):
+    name: str | None = None
+    description: str | None = None
+    is_current: bool | None = None
+    params: ScheduleParams | None = None
 
 from app.plugin.module_schedule.service import (
     AuditService,
@@ -235,6 +260,62 @@ async def get_scenarios(
     async with async_db_session() as db:
         scenarios = await ScenarioService.get_all_scenarios(db)
         return SuccessResponse(data=scenarios)
+
+
+@ScheduleRouter.post(
+    "/scenarios",
+    summary="创建方案",
+    description="创建新的排程方案",
+)
+async def create_scenario(
+    auth: Annotated[AuthSchema, Depends(AuthPermission(["plugin:schedule:edit"]))],
+    request: CreateScenarioRequest,
+) -> JSONResponse:
+    """创建方案"""
+    from app.core.database import async_db_session
+    
+    async with async_db_session() as db:
+        params_dict = request.params.model_dump() if request.params else None
+        result = await ScenarioService.create_scenario(db, request.name, request.description, params_dict)
+        return SuccessResponse(data=result)
+
+
+@ScheduleRouter.put(
+    "/scenarios/{scenario_id}",
+    summary="修改方案",
+    description="修改排程方案信息",
+)
+async def update_scenario(
+    auth: Annotated[AuthSchema, Depends(AuthPermission(["plugin:schedule:edit"]))],
+    request: UpdateScenarioRequest,
+    scenario_id: int = Path(..., description="方案ID"),
+) -> JSONResponse:
+    """修改方案"""
+    from app.core.database import async_db_session
+    
+    async with async_db_session() as db:
+        params_dict = request.params.model_dump() if request.params else None
+        result = await ScenarioService.update_scenario(
+            db, scenario_id, request.name, request.description, request.is_current, params_dict
+        )
+        return SuccessResponse(data=result)
+
+
+@ScheduleRouter.delete(
+    "/scenarios/{scenario_id}",
+    summary="删除方案",
+    description="删除排程方案",
+)
+async def delete_scenario(
+    auth: Annotated[AuthSchema, Depends(AuthPermission(["plugin:schedule:edit"]))],
+    scenario_id: int = Path(..., description="方案ID"),
+) -> JSONResponse:
+    """删除方案"""
+    from app.core.database import async_db_session
+    
+    async with async_db_session() as db:
+        result = await ScenarioService.delete_scenario(db, scenario_id)
+        return SuccessResponse(data=result)
 
 
 @ScheduleRouter.post(
