@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Any, TypeVar
 
-from sqlalchemy import and_, desc, func, select, update as sa_update
+from sqlalchemy import desc, select, update as sa_update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.base_crud import CRUDBase
