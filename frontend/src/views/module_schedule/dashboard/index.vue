@@ -100,7 +100,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted } from "vue";
+import { ref, onMounted, onActivated } from "vue";
 import { useRouter } from "vue-router";
 import { Document, TrendCharts, Warning, Box, MagicStick, Grid } from "@element-plus/icons-vue";
 import * as echarts from "echarts";
@@ -174,6 +174,7 @@ const initEquipmentChart = (data: any) => {
 };
 
 onMounted(() => { fetchData(); });
+onActivated(() => { fetchData(); });
 </script>
 
 <style scoped lang="scss">

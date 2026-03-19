@@ -184,7 +184,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, computed, onMounted } from "vue";
+import { ref, reactive, computed, onMounted, onActivated } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { Lock } from "@element-plus/icons-vue";
 import { getMasterOrders, getMasterEquipments, getMasterMaterials } from "@/api/module_schedule";
@@ -414,6 +414,11 @@ const deleteMaterial = async (row: any) => {
 
 onMounted(() => {
   fetchOrders();
+});
+onActivated(() => {
+  fetchOrders();
+  if (activeTab.value === "equipments") fetchEquipments();
+  if (activeTab.value === "materials") fetchMaterials();
 });
 </script>
 

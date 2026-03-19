@@ -240,7 +240,7 @@ class GanttService:
         return result
 
     @staticmethod
-    async def check_conflicts(db: AsyncSession, scenario_id: int) -> list[dict[str, Any]]:
+    async def check_conflicts(db: AsyncSession, scenario_id: int | None) -> list[dict[str, Any]]:
         """检查冲突"""
         tasks = await task_crud.get_by_scenario(db, scenario_id)
         conflicts = []
@@ -329,26 +329,30 @@ class TaskService:
             
         old_value = f"{task.planned_start} ~ {task.planned_end}"
         
-        # 更新任务
-        await db_update(db, ScheduleTask, task_id, {
-            "planned_start": new_start,
-            "planned_end": new_end,
-        })
-        
-        # 记录审计日志
-        await db_create(db, ScheduleAuditLog, {
-            "task_id": task_id,
-            "order_no": task.order_no,
-            "operation_type": "adjust_time",
-            "operation_desc": f"调整任务时间: {reason}",
-            "old_value": old_value,
-            "new_value": f"{new_start} ~ {new_end}",
-            "user_id": user_id,
-            "user_name": user_name,
-            "is_violation": False,
-        })
-        
-        return {"success": True}
+        try:
+            # 更新任务
+            await db_update(db, ScheduleTask, task_id, {
+                "planned_start": new_start,
+                "planned_end": new_end,
+            })
+            
+            # 记录审计日志
+            await db_create(db, ScheduleAuditLog, {
+                "task_id": task_id,
+                "order_no": task.order_no,
+                "operation_type": "adjust_time",
+                "operation_desc": f"调整任务时间: {reason}",
+                "old_value": old_value,
+                "new_value": f"{new_start} ~ {new_end}",
+                "user_id": user_id,
+                "user_name": user_name,
+                "is_violation": False,
+            })
+            
+            return {"success": True}
+        except Exception as e:
+            await db.rollback()
+            raise ValueError(f"调整任务时间失败: {e!s}")
 
     @staticmethod
     async def move_task(
@@ -366,35 +370,42 @@ class TaskService:
         equipment = await equipment_crud.get_by_code(db, new_equipment_code)
         is_violation = False
         violation_reason = None
+        equipment_name = new_equipment_code  # 默认使用设备编码
         
-        if equipment and equipment.fixed_product:
-            order = await db_get_by_id(db, ScheduleOrder, task.order_id)
-            if order and order.product_code != equipment.fixed_product:
-                is_violation = True
-                violation_reason = f"设备 {new_equipment_code} 固定产品为 {equipment.fixed_product}"
+        if equipment:
+            equipment_name = equipment.name
+            if equipment.fixed_product:
+                order = await db_get_by_id(db, ScheduleOrder, task.order_id)
+                if order and order.product_code != equipment.fixed_product:
+                    is_violation = True
+                    violation_reason = f"设备 {new_equipment_code} 固定产品为 {equipment.fixed_product}"
         
-        # 更新任务
-        await db_update(db, ScheduleTask, task_id, {
-            "equipment_code": new_equipment_code,
-            "equipment_name": equipment.name if equipment else new_equipment_code,
-            "violation": is_violation,
-            "violation_reason": violation_reason,
-        })
-        
-        # 记录审计日志
-        await db_create(db, ScheduleAuditLog, {
-            "task_id": task_id,
-            "order_no": task.order_no,
-            "operation_type": "move_equipment",
-            "operation_desc": f"更换设备: {reason}",
-            "old_value": old_equipment,
-            "new_value": new_equipment_code,
-            "user_id": user_id,
-            "user_name": user_name,
-            "is_violation": is_violation,
-        })
-        
-        return {"success": True, "is_violation": is_violation}
+        try:
+            # 更新任务
+            await db_update(db, ScheduleTask, task_id, {
+                "equipment_code": new_equipment_code,
+                "equipment_name": equipment_name,
+                "violation": is_violation,
+                "violation_reason": violation_reason,
+            })
+            
+            # 记录审计日志
+            await db_create(db, ScheduleAuditLog, {
+                "task_id": task_id,
+                "order_no": task.order_no,
+                "operation_type": "move_equipment",
+                "operation_desc": f"更换设备: {reason}",
+                "old_value": old_equipment,
+                "new_value": new_equipment_code,
+                "user_id": user_id,
+                "user_name": user_name,
+                "is_violation": is_violation,
+            })
+            
+            return {"success": True, "is_violation": is_violation}
+        except Exception as e:
+            await db.rollback()
+            raise ValueError(f"移动任务失败: {e!s}")
 
 
 class ScenarioService:

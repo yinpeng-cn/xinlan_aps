@@ -156,7 +156,7 @@ async def get_gantt_tasks(
 )
 async def check_conflicts(
     auth: Annotated[AuthSchema, Depends(AuthPermission(["plugin:schedule:query"]))],
-    scenario_id: int = Body(..., description="方案ID"),
+    scenario_id: int | None = Body(None, description="方案ID，不传则检查所有"),
 ) -> JSONResponse:
     """检查任务冲突"""
     from app.core.database import async_db_session
@@ -216,8 +216,8 @@ async def adjust_task(
             parse_dt(new_start),
             parse_dt(new_end),
             reason,
-            auth.user_id,
-            auth.user_name,
+            auth.user.id,
+            auth.user.name,
         )
         return SuccessResponse(data=result)
 
@@ -239,7 +239,7 @@ async def move_task(
     async with async_db_session() as db:
         result = await TaskService.move_task(
             db, task_id, new_equipment_code, reason,
-            auth.user_id, auth.user_name,
+            auth.user.id, auth.user.name,
         )
         return SuccessResponse(data=result)
 
@@ -387,7 +387,7 @@ async def confirm_rush_order(
     from app.core.database import async_db_session
     
     async with async_db_session() as db:
-        result = await RushOrderService.confirm_rush(db, rush_order, auth.user_id)
+        result = await RushOrderService.confirm_rush(db, rush_order, auth.user.id)
         return SuccessResponse(data=result)
 
 

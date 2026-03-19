@@ -3,6 +3,7 @@ from datetime import datetime, timedelta
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.plugin.module_schedule.crud import (
+    db_create,
     config_crud,
     customer_crud,
     equipment_crud,
@@ -16,6 +17,7 @@ from app.plugin.module_schedule.crud import (
     workshop_crud,
 )
 from app.plugin.module_schedule.model import (
+    ScheduleAuditLog,
     ScheduleConfig,
     ScheduleCustomer,
     ScheduleEquipment,
@@ -245,7 +247,104 @@ async def init_schedule_data(db: AsyncSession) -> None:
     for fault in faults:
         await equipment_fault_crud.create(db, fault)
     
-    # 11. 创建配置
+    # 11. 创建审计日志模拟数据
+    from sqlalchemy import select as sa_select
+    audit_count_result = await db.execute(sa_select(ScheduleAuditLog).limit(1))
+    if audit_count_result.scalar_one_or_none() is None:
+        audit_logs = [
+            {
+                "task_id": 1,
+                "order_no": "ORD-2024003",
+                "operation_type": "adjust_time",
+                "operation_desc": "客户要求提前交货，将任务开始时间提前2天",
+                "old_value": f"{(datetime.now() + timedelta(days=3)).strftime('%Y-%m-%d %H:%M')} ~ {(datetime.now() + timedelta(days=5)).strftime('%Y-%m-%d %H:%M')}",
+                "new_value": f"{(datetime.now() + timedelta(days=1)).strftime('%Y-%m-%d %H:%M')} ~ {(datetime.now() + timedelta(days=3)).strftime('%Y-%m-%d %H:%M')}",
+                "user_id": 1,
+                "user_name": "admin",
+                "is_violation": False,
+            },
+            {
+                "task_id": 2,
+                "order_no": "ORD-2024001",
+                "operation_type": "move_equipment",
+                "operation_desc": "染色机-02发生临时故障，将任务迁移至染色机-03",
+                "old_value": "DY-002",
+                "new_value": "DY-003",
+                "user_id": 1,
+                "user_name": "admin",
+                "is_violation": False,
+            },
+            {
+                "task_id": 1,
+                "order_no": "ORD-2024003",
+                "operation_type": "move_equipment",
+                "operation_desc": "违规将固定产品设备分配给非指定产品订单，需授权审批",
+                "old_value": "DY-001",
+                "new_value": "DY-002",
+                "user_id": 2,
+                "user_name": "操作员张三",
+                "is_violation": True,
+            },
+            {
+                "task_id": 2,
+                "order_no": "ORD-2024001",
+                "operation_type": "adjust_time",
+                "operation_desc": "因物料到货延迟，将任务计划结束时间顺延1天",
+                "old_value": f"{(datetime.now() + timedelta(days=4)).strftime('%Y-%m-%d %H:%M')} ~ {(datetime.now() + timedelta(days=6)).strftime('%Y-%m-%d %H:%M')}",
+                "new_value": f"{(datetime.now() + timedelta(days=4)).strftime('%Y-%m-%d %H:%M')} ~ {(datetime.now() + timedelta(days=7)).strftime('%Y-%m-%d %H:%M')}",
+                "user_id": 1,
+                "user_name": "admin",
+                "is_violation": False,
+            },
+            {
+                "task_id": 1,
+                "order_no": "ORD-2024003",
+                "operation_type": "reschedule",
+                "operation_desc": "局部重排：因ORD-2024004紧急插单，释放DY-001原任务时段并重新分配",
+                "old_value": f"{(datetime.now() + timedelta(days=1)).strftime('%Y-%m-%d %H:%M')} ~ {(datetime.now() + timedelta(days=3)).strftime('%Y-%m-%d %H:%M')}",
+                "new_value": "待重新分配",
+                "user_id": 1,
+                "user_name": "admin",
+                "is_violation": False,
+            },
+            {
+                "task_id": 2,
+                "order_no": "ORD-2024002",
+                "operation_type": "adjust_time",
+                "operation_desc": "优化排程方案，将织造任务起始时间调整以减少设备等待",
+                "old_value": f"{(datetime.now() + timedelta(days=5)).strftime('%Y-%m-%d %H:%M')} ~ {(datetime.now() + timedelta(days=8)).strftime('%Y-%m-%d %H:%M')}",
+                "new_value": f"{(datetime.now() + timedelta(days=4)).strftime('%Y-%m-%d %H:%M')} ~ {(datetime.now() + timedelta(days=7)).strftime('%Y-%m-%d %H:%M')}",
+                "user_id": 1,
+                "user_name": "admin",
+                "is_violation": False,
+            },
+            {
+                "task_id": 1,
+                "order_no": "ORD-2024004",
+                "operation_type": "move_equipment",
+                "operation_desc": "紧急插单处理：将ORD-2024004分配至DY-003设备，优先处理紧急客户需求",
+                "old_value": "",
+                "new_value": "DY-003",
+                "user_id": 1,
+                "user_name": "admin",
+                "is_violation": False,
+            },
+            {
+                "task_id": 2,
+                "order_no": "ORD-2024001",
+                "operation_type": "adjust_time",
+                "operation_desc": "设备维保计划变更，任务整体后移半天",
+                "old_value": f"{(datetime.now() + timedelta(days=2)).strftime('%Y-%m-%d %H:%M')} ~ {(datetime.now() + timedelta(days=5)).strftime('%Y-%m-%d %H:%M')}",
+                "new_value": f"{(datetime.now() + timedelta(days=2, hours=12)).strftime('%Y-%m-%d %H:%M')} ~ {(datetime.now() + timedelta(days=5, hours=12)).strftime('%Y-%m-%d %H:%M')}",
+                "user_id": 2,
+                "user_name": "操作员李四",
+                "is_violation": False,
+            },
+        ]
+        for log_data in audit_logs:
+            await db_create(db, ScheduleAuditLog, log_data)
+
+    # 12. 创建配置
     configs = [
         {"config_key": "date_weight", "config_value": "30", "config_type": "number", "description": "交期权重"},
         {"config_key": "customer_weight", "config_value": "25", "config_type": "number", "description": "客户等级权重"},

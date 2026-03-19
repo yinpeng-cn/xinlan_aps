@@ -258,13 +258,12 @@ class TaskCRUD(CRUDBase[ScheduleTask, Any, Any]):
         )
         return list(result.scalars().all())
 
-    async def get_by_scenario(self, db: AsyncSession, scenario_id: int) -> list[ScheduleTask]:
-        """根据方案获取任务"""
-        result = await db.execute(
-            select(self.model)
-            .where(self.model.scenario_id == scenario_id)
-            .order_by(self.model.planned_start)
-        )
+    async def get_by_scenario(self, db: AsyncSession, scenario_id: int | None) -> list[ScheduleTask]:
+        """根据方案获取任务，scenario_id 为 None 时查所有任务"""
+        stmt = select(self.model).order_by(self.model.planned_start)
+        if scenario_id is not None:
+            stmt = stmt.where(self.model.scenario_id == scenario_id)
+        result = await db.execute(stmt)
         return list(result.scalars().all())
 
     async def get_by_equipment(

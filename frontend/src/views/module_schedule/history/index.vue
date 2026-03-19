@@ -179,7 +179,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted } from "vue";
+import { ref, onMounted, onActivated } from "vue";
 import { ElMessage } from "element-plus";
 import { Search, Upload, MagicStick, Document, Promotion, UploadFilled, CircleCheckFilled, CircleCloseFilled } from "@element-plus/icons-vue";
 import { searchHistoryRecords } from "@/api/module_schedule";
@@ -284,6 +284,7 @@ const confirmExtract = async () => {
 };
 
 onMounted(() => { fetchData(); });
+onActivated(() => { fetchData(); });
 </script>
 
 <style scoped lang="scss">

@@ -37,7 +37,7 @@
       </div>
     </div>
 
-    <!-- 时间线日志列表 -->
+    <!-- 时间线日志列表（flex:1 占满剩余高度） -->
     <div v-loading="loading" class="timeline-container">
       <el-empty v-if="!loading && logs.length === 0" description="暂无审计日志" />
 
@@ -118,7 +118,7 @@
       </div>
     </div>
 
-    <!-- 分页 -->
+    <!-- 分页（固定在底部） -->
     <div class="pagination-wrap">
       <pagination
         v-model:page="searchForm.page"
@@ -131,7 +131,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted } from "vue";
+import { ref, computed, onMounted, onActivated } from "vue";
 import { ElMessage } from "element-plus";
 import { Search, Download, User, ChatDotRound, Stamp, Document, Cpu } from "@element-plus/icons-vue";
 import { getAuditLogs } from "@/api/module_schedule";
@@ -154,7 +154,7 @@ const logs = ref<any[]>([]);
 const total = ref(0);
 const loading = ref(false);
 
-// 统计
+// 统计（如需基于全部数据，建议由后端返回）
 const statsItems = computed(() => [
   { label: "全部日志", value: total.value, color: "#409eff" },
   { label: "违规操作", value: logs.value.filter((l) => l.is_violation).length, color: "#f56c6c" },
@@ -181,14 +181,46 @@ const fetchData = async () => {
       params.start_date = searchForm.value.dateRange[0];
       params.end_date = searchForm.value.dateRange[1];
     }
+
     const res = await getAuditLogs(params);
-    if (res.data?.data) {
-      const data = res.data.data;
-      logs.value = Array.isArray(data) ? data : (data.list || []);
-      total.value = Array.isArray(data) ? data.length : (data.total || logs.value.length);
+    console.log('API response:', res); // 调试用
+
+    // 兼容多种后端返回格式
+    let list: any[] = [];
+    let totalCount = 0;
+
+    // 常见分页结构：{ code:0, data: { list: [], total: 100 } }
+    if (res.data?.data?.list) {
+      list = res.data.data.list;
+      totalCount = res.data.data.total ?? list.length;
+    }
+    // 直接返回数组：[]
+    else if (Array.isArray(res.data)) {
+      list = res.data;
+      totalCount = list.length;
+    }
+    // 返回 { data: [...] }
+    else if (Array.isArray(res.data?.data)) {
+      list = res.data.data;
+      totalCount = list.length;
+    }
+    // 其他情况，尝试取 res.data?.list
+    else {
+      list = res.data?.list || [];
+      totalCount = res.data?.total || list.length;
+    }
+
+    logs.value = list;
+    total.value = totalCount;
+
+    // 如果当前页无数据且不是第一页，自动跳回第一页
+    if (list.length === 0 && searchForm.value.page > 1) {
+      searchForm.value.page = 1;
+      await fetchData();
     }
   } catch (error) {
     console.error("获取审计日志失败:", error);
+    ElMessage.error("获取数据失败");
   } finally {
     loading.value = false;
   }
@@ -205,6 +237,7 @@ const reset = () => {
 };
 
 const exportLogs = () => {
+  // 导出当前页数据
   const headers = ["时间", "类型", "标题", "详情", "操作人", "原因", "授权人", "订单号", "是否违规"];
   const rows = logs.value.map((l) => [
     l.time || l.created_time || "",
@@ -229,6 +262,7 @@ const exportLogs = () => {
 };
 
 onMounted(() => { fetchData(); });
+onActivated(() => { fetchData(); });
 </script>
 
 <style scoped lang="scss">
@@ -237,9 +271,12 @@ onMounted(() => { fetchData(); });
   display: flex;
   flex-direction: column;
   gap: 16px;
+  height: 100%;        /* 确保父容器占满高度 */
+  box-sizing: border-box;
 }
 
 .filter-card {
+  flex-shrink: 0;       /* 防止被压缩 */
   .filter-header {
     display: flex;
     justify-content: space-between;
@@ -252,6 +289,7 @@ onMounted(() => { fetchData(); });
 }
 
 .stats-row {
+  flex-shrink: 0;
   display: flex;
   gap: 16px;
   .stat-item {
@@ -267,11 +305,13 @@ onMounted(() => { fetchData(); });
 }
 
 .timeline-container {
+  flex: 1;               /* 占据剩余所有高度 */
+  min-height: 0;         /* 防止内容溢出 */
+  overflow-y: auto;      /* 内容过多时滚动 */
   background: #fff;
   border: 1px solid #e4e7ed;
   border-radius: 8px;
   padding: 20px 24px;
-  min-height: 200px;
 }
 
 .timeline-item {
@@ -397,7 +437,9 @@ onMounted(() => { fetchData(); });
 }
 
 .pagination-wrap {
+  flex-shrink: 0;
   display: flex;
   justify-content: flex-end;
+  margin-top: 16px;     /* 与上方内容间隔 */
 }
 </style>

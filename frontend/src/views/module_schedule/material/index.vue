@@ -120,7 +120,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, computed, onMounted } from "vue";
+import { ref, reactive, computed, onMounted, onActivated } from "vue";
 import { Refresh } from "@element-plus/icons-vue";
 import { ElMessage } from "element-plus";
 import { getMaterialAlerts, getMaterialForecast } from "@/api/module_schedule";
@@ -212,6 +212,7 @@ const onPageChange = (page: number) => {
 };
 
 onMounted(() => { fetchData(); });
+onActivated(() => { fetchData(); });
 </script>
 
 <style scoped lang="scss">

@@ -404,9 +404,17 @@ function setupChartOptions() {
         radius: ["70%", "80%"],
         center: ["50%", "50%"],
         data: outerData,
+        // ★ 优化标签：放在外部、自动避让、添加引导线
         label: {
           show: true,
-          formatter: "{b}: {d}%",
+          position: 'outside',          // 标签放在扇区外部
+          formatter: "{b}",              // 只显示地区名称（去掉百分比）
+          avoidLabelOverlap: true,       // 自动避免重叠
+        },
+        labelLine: {
+          length: 10,                    // 引导线第一段长度
+          length2: 10,                   // 引导线第二段长度
+          smooth: true,                   // 平滑曲线
         },
         itemStyle: {
           borderColor: "#fff",
