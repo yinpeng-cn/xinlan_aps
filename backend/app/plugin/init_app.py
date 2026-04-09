@@ -39,6 +39,13 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[Any, Any]:
     try:
         await InitializeData().init_db()
         log.info(f"✅ {settings.DATABASE_TYPE}数据库初始化完成")
+
+        # 初始化任务调度器
+        from app.utils.scheduler_util import SchedulerUtil
+
+        await SchedulerUtil.init_system_scheduler()
+        log.info("✅ 定时任务调度器初始化完成")
+
         await import_modules_async(
             modules=settings.EVENT_LIST, desc="全局事件", app=app, status=True
         )

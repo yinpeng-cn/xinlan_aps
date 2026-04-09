@@ -20,6 +20,7 @@ class InitializeData:
         初始化数据库和基础数据
         """
         # 先导入所有模型以确保 SQLAlchemy 元数据包含所有表
+        from app.api.v1.module_monitor.scheduler.model import SysScheduler
         from app.api.v1.module_system.dept.model import DeptModel
         from app.api.v1.module_system.dict.model import DictDataModel, DictTypeModel
         from app.api.v1.module_system.menu.model import MenuModel
@@ -41,6 +42,7 @@ class InitializeData:
             UserModel,
             UserRolesModel,
             FileRecordModel,
+            SysScheduler,
         ]
 
     async def __init_create_table(self) -> None:

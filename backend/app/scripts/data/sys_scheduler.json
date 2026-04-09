@@ -1,0 +1,15 @@
+[
+  {
+    "job_id": "example_heartbeat_task",
+    "job_name": "示例心跳任务",
+    "job_group": "system",
+    "job_type": "cron",
+    "cron_expression": "0 */1 * * * *",
+    "func_path": "app.utils.scheduler_util.example_task",
+    "func_args": "[\"心跳检测\"]",
+    "func_kwargs": "{}",
+    "job_status": "1",
+    "status": "0",
+    "description": "每分钟执行一次的示例任务，默认暂停状态"
+  }
+]
