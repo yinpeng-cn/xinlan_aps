@@ -159,8 +159,7 @@ export interface UserPageQuery extends PageQuery {
   dept_id?: number;
   status?: string;
   created_time?: string[];
-  created_id?: number;
-  updated_id?: number;
+  tenant_id?: string;
 }
 
 export interface searchSelectDataType {
@@ -190,6 +189,8 @@ export interface UserInfo extends BaseType {
   last_login?: string;
   created_by?: CommonType;
   updated_by?: CommonType;
+  tenant_id?: string;
+  tenant_name?: string;
 }
 
 export interface deptTreeType {
@@ -256,6 +257,7 @@ export interface UserForm extends BaseFormType {
   email?: string;
   mobile?: string;
   is_superuser?: boolean;
+  tenant_id?: string;
 }
 
 export interface CurrentUserFormState {

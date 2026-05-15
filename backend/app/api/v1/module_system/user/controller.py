@@ -212,7 +212,7 @@ async def forget_password_controller(
 async def get_obj_list_controller(
     page: Annotated[PaginationQueryParam, Depends()],
     search: Annotated[UserQueryParam, Depends()],
-    auth: Annotated[AuthSchema, Depends(AuthPermission(["module_system:user:query"]))],
+    auth: Annotated[AuthSchema, Depends(AuthPermission(["module_system:user:query"], check_data_scope=False))],
 ) -> JSONResponse:
     """
     查询用户
@@ -245,7 +245,7 @@ async def get_obj_list_controller(
 )
 async def get_obj_detail_controller(
     id: Annotated[int, Path(description="用户ID")],
-    auth: Annotated[AuthSchema, Depends(AuthPermission(["module_system:user:detail"]))],
+    auth: Annotated[AuthSchema, Depends(AuthPermission(["module_system:user:detail"], check_data_scope=False))],
 ) -> JSONResponse:
     """
     查询用户详情
@@ -270,7 +270,7 @@ async def get_obj_detail_controller(
 )
 async def create_obj_controller(
     data: UserCreateSchema,
-    auth: Annotated[AuthSchema, Depends(AuthPermission(["module_system:user:create"]))],
+    auth: Annotated[AuthSchema, Depends(AuthPermission(["module_system:user:create"], check_data_scope=False))],
 ) -> JSONResponse:
     """
     创建用户
@@ -300,7 +300,7 @@ async def create_obj_controller(
 async def update_obj_controller(
     data: UserUpdateSchema,
     id: Annotated[int, Path(description="用户ID")],
-    auth: Annotated[AuthSchema, Depends(AuthPermission(["module_system:user:update"]))],
+    auth: Annotated[AuthSchema, Depends(AuthPermission(["module_system:user:update"], check_data_scope=False))],
 ) -> JSONResponse:
     """
     修改用户
@@ -325,7 +325,7 @@ async def update_obj_controller(
 )
 async def delete_obj_controller(
     ids: Annotated[list[int], Body(description="ID列表")],
-    auth: Annotated[AuthSchema, Depends(AuthPermission(["module_system:user:delete"]))],
+    auth: Annotated[AuthSchema, Depends(AuthPermission(["module_system:user:delete"], check_data_scope=False))],
 ) -> JSONResponse:
     """
     删除用户
@@ -349,7 +349,7 @@ async def delete_obj_controller(
 )
 async def batch_set_available_obj_controller(
     data: BatchSetAvailable,
-    auth: Annotated[AuthSchema, Depends(AuthPermission(["module_system:user:patch"]))],
+    auth: Annotated[AuthSchema, Depends(AuthPermission(["module_system:user:patch"], check_data_scope=False))],
 ) -> JSONResponse:
     """
     批量修改用户状态
@@ -396,7 +396,7 @@ async def export_obj_template_controller() -> StreamingResponse:
 async def export_obj_list_controller(
     page: Annotated[PaginationQueryParam, Depends()],
     search: Annotated[UserQueryParam, Depends()],
-    auth: Annotated[AuthSchema, Depends(AuthPermission(["module_system:user:export"]))],
+    auth: Annotated[AuthSchema, Depends(AuthPermission(["module_system:user:export"], check_data_scope=False))],
 ) -> StreamingResponse:
     """
     导出用户

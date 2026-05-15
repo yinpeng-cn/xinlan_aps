@@ -52,7 +52,7 @@ class CustomOAuth2PasswordBearer(OAuth2PasswordBearer):
 
 class CustomOAuth2PasswordRequestForm(OAuth2PasswordRequestForm):
     """
-    自定义登录表单,扩展验证码等字段
+    自定义登录表单,扩展验证码、租户ID等字段
 
     参数:
     - grant_type (str | None): 授权类型,默认值为None,正则表达式为'password'。

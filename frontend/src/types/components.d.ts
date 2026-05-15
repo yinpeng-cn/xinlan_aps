@@ -102,7 +102,6 @@ declare module 'vue' {
     InputTag: typeof import('./../components/InputTag/index.vue')['default']
     InternalApp: typeof import('./../views/module_application/myapp/components/InternalApp.vue')['default']
     IntervalTab: typeof import('./../components/IntervalTab/index.vue')['default']
-    JobLogDrawer: typeof import('./../views/module_application/job/components/JobLogDrawer.vue')['default']
     JsonPretty: typeof import('./../components/JsonPretty/index.vue')['default']
     LangSelect: typeof import('./../components/LangSelect/index.vue')['default']
     LockDialog: typeof import('./../layouts/components/NavBar/components/LockDialog.vue')['default']

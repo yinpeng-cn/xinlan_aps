@@ -12,6 +12,7 @@ from app.api.v1.module_system.menu.schema import MenuOutSchema
 from app.api.v1.module_system.position.crud import PositionCRUD
 from app.api.v1.module_system.role.crud import RoleCRUD
 from app.api.v1.module_system.role.model import RoleMenusModel
+from app.api.v1.module_system.tenant.model import TenantModel
 from app.api.v1.module_system.user.model import UserRolesModel
 from app.core.base_schema import BatchSetAvailable, UploadResponseSchema
 from app.core.exceptions import CustomException
@@ -61,7 +62,16 @@ class UserService:
         else:
             UserOutSchema.dept_name = None
 
-        return UserOutSchema.model_validate(user).model_dump()
+        user_dict = UserOutSchema.model_validate(user).model_dump()
+
+        # 获取租户名称（直接注入，绕过类属性设值不可靠的问题）
+        if user.tenant_id:
+            stmt = select(TenantModel).where(TenantModel.tenant_id == user.tenant_id)
+            result = await auth.db.execute(stmt)
+            tenant = result.scalars().first()
+            user_dict["tenant_name"] = tenant.name if tenant else None
+
+        return user_dict
 
     @classmethod
     async def get_user_list_service(
@@ -85,6 +95,12 @@ class UserService:
         user_dict_list = []
         for user in user_list:
             user_dict = UserOutSchema.model_validate(user).model_dump()
+            # 获取租户名称（直接注入，绕过类属性设值不可靠的问题）
+            if user.tenant_id:
+                stmt = select(TenantModel).where(TenantModel.tenant_id == user.tenant_id)
+                result = await auth.db.execute(stmt)
+                tenant = result.scalars().first()
+                user_dict["tenant_name"] = tenant.name if tenant else None
             user_dict_list.append(user_dict)
 
         return user_dict_list
@@ -120,8 +136,14 @@ class UserService:
         if data.password:
             data.password = PwdUtil.set_password_hash(password=data.password)
         user_dict = data.model_dump(exclude_unset=True, exclude={"role_ids", "position_ids"})
-        # 创建用户
-        new_user = await UserCRUD(auth).create(data=user_dict)
+        # 创建用户（支持指定租户）
+        if data.tenant_id:
+            original_tenant_id = auth.tenant_id
+            auth.tenant_id = data.tenant_id
+            new_user = await UserCRUD(auth).create(data=user_dict)
+            auth.tenant_id = original_tenant_id
+        else:
+            new_user = await UserCRUD(auth).create(data=user_dict)
         # 设置角色
         if data.role_ids and len(data.role_ids) > 0:
             await UserCRUD(auth).set_user_roles_crud(user_ids=[new_user.id], role_ids=data.role_ids)
@@ -173,8 +195,8 @@ class UserService:
             exist_email_user = await UserCRUD(auth).get(email=data.email)
             if exist_email_user and exist_email_user.id != id:
                 raise CustomException(msg="更新失败，邮箱已存在")
-        # 检查部门是否存在且可用
-        if data.dept_id:
+        # 检查部门是否存在且可用（仅当部门变更时校验）
+        if data.dept_id and data.dept_id != user.dept_id:
             dept = await DeptCRUD(auth).get_by_id_crud(id=data.dept_id)
             if not dept:
                 raise CustomException(msg="部门不存在")

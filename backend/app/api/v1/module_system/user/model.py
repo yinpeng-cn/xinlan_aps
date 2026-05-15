@@ -3,10 +3,10 @@ from datetime import datetime
 from sqlalchemy import Boolean, DateTime, Integer, String
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.core.base_model import MappedBase, ModelMixin, UserMixin
+from app.core.base_model import MappedBase, ModelMixin, TenantMixin, UserMixin
 
 
-class UserRolesModel(MappedBase):
+class UserRolesModel(TenantMixin):
     """
     用户角色关联表
 
@@ -28,7 +28,7 @@ class UserRolesModel(MappedBase):
     )
 
 
-class UserPositionsModel(MappedBase):
+class UserPositionsModel(TenantMixin):
     """
     用户岗位关联表
 

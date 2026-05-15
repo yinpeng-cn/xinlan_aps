@@ -40,12 +40,6 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[Any, Any]:
         await InitializeData().init_db()
         log.info(f"✅ {settings.DATABASE_TYPE}数据库初始化完成")
 
-        # 初始化任务调度器
-        from app.utils.scheduler_util import SchedulerUtil
-
-        await SchedulerUtil.init_system_scheduler()
-        log.info("✅ 定时任务调度器初始化完成")
-
         await import_modules_async(
             modules=settings.EVENT_LIST, desc="全局事件", app=app, status=True
         )
@@ -71,6 +65,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[Any, Any]:
         else:
             log.info("⚠️ Redis 未启用，请求限流器跳过初始化")
 
+        # 初始化定时任务调度器
+        from app.utils.scheduler_util import SchedulerUtil
+
+        await SchedulerUtil.init_system_scheduler()
+
         # 导入并显示最终的启动信息面板
         from app.common.enums import EnvironmentEnum
 
@@ -92,8 +91,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[Any, Any]:
             modules=settings.EVENT_LIST, desc="全局事件", app=app, status=False
         )
         log.info("✅ 全局事件模块卸载完成")
+
+        # 关闭定时任务调度器
+        from app.utils.scheduler_util import SchedulerUtil
+
         await SchedulerUtil.close_system_scheduler()
-        log.info("✅ 定时任务调度器已关闭")
 
         # 只有在启用 Redis 时才关闭限流器
         if settings.REDIS_ENABLE:

@@ -78,9 +78,11 @@ class LoginService:
                 captcha=login_form.captcha,
             )
 
-        # 用户认证
-        auth = AuthSchema(db=db)
-        user = await UserCRUD(auth).get_by_username_crud(username=login_form.username)
+        # 先不按租户过滤查询用户（因为此时还不知道用户所属租户）
+        temp_auth = AuthSchema(db=db, check_data_scope=False)
+        user = await UserCRUD(temp_auth).get_by_username_crud(
+            username=login_form.username
+        )
 
         if not user:
             raise CustomException(msg="用户不存在")
@@ -92,6 +94,9 @@ class LoginService:
 
         if user.status == "1":
             raise CustomException(msg="用户已被停用")
+
+        # 认证通过后，使用用户所属的租户ID创建认证上下文
+        auth = AuthSchema(db=db, tenant_id=user.tenant_id)
 
         # 更新最后登录时间
         user = await UserCRUD(auth).update_last_login_crud(id=user.id)

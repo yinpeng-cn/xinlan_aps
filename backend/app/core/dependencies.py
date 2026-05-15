@@ -132,6 +132,7 @@ async def get_current_user(
     request.scope["user_username"] = user.username
 
     auth.user = user
+    auth.tenant_id = user.tenant_id
     return auth
 
 

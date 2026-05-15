@@ -23,7 +23,26 @@ class MappedBase(AsyncAttrs, DeclarativeBase):
     __abstract__: bool = True
 
 
-class ModelMixin(MappedBase):
+class TenantMixin(MappedBase):
+    """
+    租户隔离 Mixin - 提供租户 ID 字段
+
+    用于实现多租户数据隔离，所有租户相关的表都应继承此 Mixin。
+    通过 tenant_id 将不同租户的数据完全隔离。
+    """
+
+    __abstract__: bool = True
+
+    tenant_id: Mapped[str] = mapped_column(
+        String(32),
+        default="1",
+        nullable=False,
+        index=True,
+        comment="租户ID",
+    )
+
+
+class ModelMixin(TenantMixin):
     """
     模型混入类 - 提供通用字段和功能
 
@@ -119,4 +138,49 @@ class UserMixin(MappedBase):
         nullable=True,
         index=True,
         comment="更新人ID",
+    )
+
+
+class NoUuidModelMixin(TenantMixin):
+    """
+    不含 uuid 的模型混入类
+
+    与 ModelMixin 功能一致，但去掉了 uuid 字段。
+    适用于使用其他唯一标识符（如 tenant_id）的模型，避免冗余。
+    """
+
+    __abstract__: bool = True
+
+    # 基础字段（不含 uuid）
+    id: Mapped[int] = mapped_column(
+        Integer,
+        primary_key=True,
+        autoincrement=True,
+        comment="主键ID",
+        index=True,
+    )
+    status: Mapped[str] = mapped_column(
+        String(10),
+        default="0",
+        nullable=False,
+        comment="是否启用(0:启用 1:禁用)",
+        index=True,
+    )
+    description: Mapped[str | None] = mapped_column(
+        Text, default=None, nullable=True, comment="备注/描述"
+    )
+    created_time: Mapped[datetime] = mapped_column(
+        DateTime,
+        default=datetime.now,
+        nullable=False,
+        comment="创建时间",
+        index=True,
+    )
+    updated_time: Mapped[datetime] = mapped_column(
+        DateTime,
+        default=datetime.now,
+        onupdate=datetime.now,
+        nullable=False,
+        comment="更新时间",
+        index=True,
     )

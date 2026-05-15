@@ -136,6 +136,7 @@ class UserCreateSchema(CurrentUserUpdateSchema):
     dept_id: int | None = Field(default=None, description="部门ID")
     role_ids: list[int] | None = Field(default=[], description="角色ID")
     position_ids: list[int] | None = Field(default=[], description="岗位ID")
+    tenant_id: str | None = Field(default=None, description="租户ID")
 
 
 class UserUpdateSchema(UserCreateSchema):
@@ -159,6 +160,7 @@ class UserOutSchema(UserUpdateSchema, BaseSchema, UserBySchema):
     positions: list[CommonSchema] | None = Field(default=[], description="岗位")
     roles: list[RoleOutSchema] | None = Field(default=[], description="角色")
     menus: list[MenuOutSchema] | None = Field(default=[], description="菜单")
+    tenant_name: str | None = Field(default=None, description="租户名称")
 
 
 class UserQueryParam:
@@ -181,13 +183,7 @@ class UserQueryParam:
             description="创建时间范围",
             examples=["2025-01-01 00:00:00", "2025-12-31 23:59:59"],
         ),
-        updated_time: list[DateTimeStr] | None = Query(
-            None,
-            description="更新时间范围",
-            examples=["2025-01-01 00:00:00", "2025-12-31 23:59:59"],
-        ),
-        created_id: int | None = Query(None, description="创建人"),
-        updated_id: int | None = Query(None, description="更新人"),
+        tenant_id: str | None = Query(None, description="租户ID"),
     ) -> None:
 
         # 模糊查询字段
@@ -198,12 +194,9 @@ class UserQueryParam:
 
         # 精确查询字段
         self.dept_id = dept_id
-        self.created_id = created_id
-        self.updated_id = updated_id
+        self.tenant_id = tenant_id
         self.status = status
 
         # 时间范围查询
         if created_time and len(created_time) == 2:
             self.created_time = ("between", (created_time[0], created_time[1]))
-        if updated_time and len(updated_time) == 2:
-            self.updated_time = ("between", (updated_time[0], updated_time[1]))

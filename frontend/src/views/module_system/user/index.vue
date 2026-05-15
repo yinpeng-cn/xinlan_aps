@@ -39,12 +39,21 @@
             <el-form-item v-if="isExpand" prop="start_time" label="创建时间">
               <DatePicker v-model="dateRange" @update:model-value="handleDateRangeChange" />
             </el-form-item>
-            <el-form-item v-if="isExpand" prop="created_id" label="创建人">
-              <UserTableSelect
-                v-model="queryFormData.created_id"
-                @confirm-click="handleConfirm"
-                @clear-click="handleQuery"
-              />
+            <el-form-item v-if="isExpand" prop="tenant_id" label="租户">
+              <el-select
+                v-model="queryFormData.tenant_id"
+                placeholder="请选择租户"
+                style="width: 167.5px"
+                clearable
+                @change="handleQuery"
+              >
+                <el-option
+                  v-for="item in tenantOptions"
+                  :key="item.value"
+                  :label="item.label"
+                  :value="item.value"
+                />
+              </el-select>
             </el-form-item>
             <!-- 查询、重置、展开/收起按钮 -->
             <el-form-item class="search-buttons">
@@ -216,6 +225,11 @@
             </el-table-column>
             <el-table-column label="账号" prop="username" min-width="100" />
             <el-table-column label="用户名" prop="name" min-width="100" />
+            <el-table-column label="租户" prop="tenant_name" min-width="120">
+              <template #default="scope">
+                {{ scope.row.tenant_name }}
+              </template>
+            </el-table-column>
             <el-table-column label="状态" prop="status" min-width="100">
               <template #default="scope">
                 <el-tag :type="scope.row.status === '0' ? 'success' : 'danger'">
@@ -250,11 +264,6 @@
             <el-table-column label="创建人" prop="created_id" min-width="120">
               <template #default="scope">
                 {{ scope.row.created_by?.name }}
-              </template>
-            </el-table-column>
-            <el-table-column label="更新人" prop="updated_id" min-width="120">
-              <template #default="scope">
-                {{ scope.row.updated_by?.name }}
               </template>
             </el-table-column>
             <el-table-column fixed="right" label="操作" align="center" min-width="280">
@@ -425,6 +434,17 @@
             <el-input v-model="formData.name" placeholder="请输入用户名" />
           </el-form-item>
 
+          <el-form-item v-if="dialogVisible.type !== 'detail'" label="租户" prop="tenant_id">
+            <el-select v-model="formData.tenant_id" placeholder="请选择租户" clearable>
+              <el-option
+                v-for="item in tenantOptions"
+                :key="item.value"
+                :label="item.label"
+                :value="item.value"
+              />
+            </el-select>
+          </el-form-item>
+
           <el-form-item label="性别" prop="gender">
             <el-select v-model="formData.gender" placeholder="请选择性别">
               <el-option label="男" value="0" />
@@ -509,6 +529,7 @@
               placeholder="请输入描述"
             />
           </el-form-item>
+
         </el-form>
       </template>
 
@@ -564,10 +585,11 @@ import { formatTree } from "@/utils/common";
 import PositionAPI from "@/api/module_system/position";
 import DeptAPI from "@/api/module_system/dept";
 import RoleAPI from "@/api/module_system/role";
+import TenantAPI from "@/api/module_system/tenant";
+import type { TenantTable } from "@/api/module_system/tenant";
 import { formatToDateTime } from "@/utils/dateUtil";
 
 import DeptTree from "./components/DeptTree.vue";
-import UserTableSelect from "./components/UserTableSelect.vue";
 import { useUserStore } from "@/store";
 import ImportModal from "@/components/CURD/ImportModal.vue";
 import ExportModal from "@/components/CURD/ExportModal.vue";
@@ -592,6 +614,8 @@ const deptOptions = ref<OptionType[]>();
 const roleOptions = ref<Array<{ value: number; label: string; disabled?: boolean }>>();
 // 岗位下拉数据源
 const positionOptions = ref<Array<{ value: number; label: string; disabled?: boolean }>>();
+// 租户下拉数据源
+const tenantOptions = ref<Array<{ value: string; label: string }>>();
 // 导入弹窗显示状态
 const importDialogVisible = ref(false);
 // 导出弹窗显示状态
@@ -610,8 +634,7 @@ const queryFormData = reactive<UserPageQuery>({
   status: undefined,
   dept_id: undefined,
   created_time: undefined,
-  created_id: undefined,
-  updated_id: undefined,
+  tenant_id: undefined,
 });
 
 // 表单
@@ -632,6 +655,7 @@ const formData = reactive<UserForm>({
   is_superuser: false, //默认不是超管
   status: "0",
   description: undefined,
+  tenant_id: undefined,
 });
 
 // 弹窗状态
@@ -707,9 +731,18 @@ const curdContentConfig = {
   },
 } as unknown as IContentConfig;
 
-// 选择创建人后触发查询
-function handleConfirm() {
-  handleQuery();
+// 加载租户下拉选项
+async function loadTenantOptions() {
+  try {
+    const res = await TenantAPI.listTenantAvailable();
+    const data = res.data?.data || [];
+    tenantOptions.value = data.map((item: TenantTable) => ({
+      value: item.tenant_id,
+      label: item.name,
+    }));
+  } catch (error) {
+    console.error("加载租户选项失败", error);
+  }
 }
 
 // 处理日期范围变化
@@ -756,8 +789,8 @@ async function handleResetQuery() {
   queryFormData.created_time = undefined;
   // 清空部门并重置页码
   queryFormData.dept_id = undefined;
-  // 清空创建人
-  queryFormData.created_id = undefined;
+  // 清空租户
+  queryFormData.tenant_id = undefined;
   queryFormData.page_no = 1;
   // 重新加载数据
   loadingData();
@@ -781,6 +814,7 @@ const initialFormData: UserForm = {
   is_superuser: false, //默认不是超管
   status: "0",
   description: undefined,
+  tenant_id: undefined,
 };
 
 // 重置表单
@@ -876,6 +910,15 @@ async function handleOpenDialog(type: "create" | "update" | "detail", id?: numbe
       disabled: item.status === "1",
     }))
     .filter((opt) => !opt.disabled);
+
+  // 获取可用租户列表
+  const tenantResponse = await TenantAPI.listTenantAvailable();
+  tenantOptions.value = (tenantResponse.data.data || [])
+    .filter((item) => item.tenant_id !== undefined && item.name !== undefined)
+    .map((item) => ({
+      value: item.tenant_id as string,
+      label: item.name as string,
+    }));
 }
 
 // 提交表单（防抖）
@@ -988,6 +1031,7 @@ const handleUpload = async (formData: FormData) => {
 };
 
 onMounted(() => {
+  loadTenantOptions();
   handleQuery();
 });
 </script>

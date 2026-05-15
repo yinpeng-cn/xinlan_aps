@@ -46,6 +46,7 @@
         </el-form-item>
       </el-tooltip>
 
+      <!-- 验证码 -->
       <el-form-item v-if="captchaState.enable && currentMethod === 'password'" prop="captcha">
         <div class="captcha-box">
           <el-input

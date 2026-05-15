@@ -236,6 +236,10 @@ class CRUDBase(Generic[ModelType, CreateSchemaType, UpdateSchemaType]):
                 if hasattr(obj, "updated_id"):
                     setattr(obj, "updated_id", self.auth.user.id)
 
+            # 自动设置租户ID
+            if hasattr(obj, "tenant_id"):
+                setattr(obj, "tenant_id", self.auth.tenant_id)
+
             self.auth.db.add(obj)
             await self.auth.db.flush()
             await self.auth.db.refresh(obj)
@@ -310,8 +314,9 @@ class CRUDBase(Generic[ModelType, CreateSchemaType, UpdateSchemaType]):
             if len(pk_cols) > 1:
                 raise CustomException(msg="暂不支持复合主键的批量删除")
 
-            # 只删除有权限的数据
+            # 只删除有权限的数据（含租户隔离）
             sql = delete(self.model).where(pk_cols[0].in_(ids))
+            sql = self.__filter_tenant_sql(sql)
             await self.auth.db.execute(sql)
             await self.auth.db.flush()
         except Exception as e:
@@ -350,8 +355,9 @@ class CRUDBase(Generic[ModelType, CreateSchemaType, UpdateSchemaType]):
             if len(pk_cols) > 1:
                 raise CustomException(msg="暂不支持复合主键的批量更新")
 
-            # 只更新有权限的数据
+            # 只更新有权限的数据（含租户隔离）
             sql = update(self.model).where(pk_cols[0].in_(ids)).values(**kwargs)
+            sql = self.__filter_tenant_sql(sql)
             await self.auth.db.execute(sql)
             await self.auth.db.flush()
         except CustomException:
@@ -361,10 +367,29 @@ class CRUDBase(Generic[ModelType, CreateSchemaType, UpdateSchemaType]):
 
     async def __filter_permissions(self, sql: Select) -> Select:
         """
-        过滤数据权限（仅用于Select）。
+        过滤数据权限 + 租户隔离（仅用于Select）。
         """
+        # 租户隔离：根据 check_data_scope 决定是否过滤
+        sql = self.__filter_tenant_sql(sql)
+
         filter = Permission(model=self.model, auth=self.auth)
         return await filter.filter_query(sql)
+
+    def __filter_tenant_sql(self, sql: Select) -> Select:
+        """
+        为 SQL 追加租户过滤条件
+
+        如果 check_data_scope=True、模型有 tenant_id 字段且当前认证信息中 tenant_id 不为空，
+        则自动追加 tenant_id 过滤条件。
+        当 check_data_scope=False（如系统初始化场景）时，跳过租户过滤。
+        """
+        if (
+            self.auth.check_data_scope
+            and hasattr(self.model, "tenant_id")
+            and self.auth.tenant_id is not None
+        ):
+            sql = sql.where(self.model.tenant_id == self.auth.tenant_id)
+        return sql
 
     async def __build_conditions(self, **kwargs) -> builtins.list[ColumnElement]:
         """

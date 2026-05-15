@@ -1,10 +1,10 @@
 from sqlalchemy import Integer, String
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.core.base_model import MappedBase, ModelMixin
+from app.core.base_model import MappedBase, ModelMixin, TenantMixin
 
 
-class RoleMenusModel(MappedBase):
+class RoleMenusModel(TenantMixin):
     """
     角色菜单关联表
 
@@ -26,7 +26,7 @@ class RoleMenusModel(MappedBase):
     )
 
 
-class RoleDeptsModel(MappedBase):
+class RoleDeptsModel(TenantMixin):
     """
     角色部门关联表
 

@@ -14,6 +14,7 @@ class AuthSchema(BaseModel):
     user: UserModel | None = Field(default=None, description="用户信息")
     check_data_scope: bool = Field(default=True, description="是否检查数据权限")
     db: AsyncSession = Field(description="数据库会话")
+    tenant_id: str = Field(default="1", description="当前租户ID")
 
 
 class JWTPayloadSchema(BaseModel):
