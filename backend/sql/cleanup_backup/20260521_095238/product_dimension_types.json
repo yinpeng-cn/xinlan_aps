@@ -1,0 +1,102 @@
+[
+  {
+    "id": 3,
+    "name": "弹性",
+    "code": "elasticity",
+    "description": null,
+    "sort_order": null,
+    "multiple": false,
+    "tenant_id": "756fd1bdbd9e414bb069dd67c8e296a1",
+    "tenant_name": "默认租户"
+  },
+  {
+    "id": 4,
+    "name": "克重",
+    "code": "weight",
+    "description": null,
+    "sort_order": null,
+    "multiple": false,
+    "tenant_id": "756fd1bdbd9e414bb069dd67c8e296a1",
+    "tenant_name": "默认租户"
+  },
+  {
+    "id": 5,
+    "name": "竹节",
+    "code": "slub",
+    "description": null,
+    "sort_order": null,
+    "multiple": false,
+    "tenant_id": "756fd1bdbd9e414bb069dd67c8e296a1",
+    "tenant_name": "默认租户"
+  },
+  {
+    "id": 6,
+    "name": "后处理",
+    "code": "finishing",
+    "description": null,
+    "sort_order": null,
+    "multiple": false,
+    "tenant_id": "756fd1bdbd9e414bb069dd67c8e296a1",
+    "tenant_name": "默认租户"
+  },
+  {
+    "id": 9,
+    "name": "手感",
+    "code": "handfeel",
+    "description": null,
+    "sort_order": null,
+    "multiple": false,
+    "tenant_id": "756fd1bdbd9e414bb069dd67c8e296a1",
+    "tenant_name": "默认租户"
+  },
+  {
+    "id": 10,
+    "name": "适用性",
+    "code": "applicability",
+    "description": null,
+    "sort_order": null,
+    "multiple": false,
+    "tenant_id": "756fd1bdbd9e414bb069dd67c8e296a1",
+    "tenant_name": "默认租户"
+  },
+  {
+    "id": 7,
+    "name": "功能性",
+    "code": "functionality",
+    "description": null,
+    "sort_order": null,
+    "multiple": true,
+    "tenant_id": "756fd1bdbd9e414bb069dd67c8e296a1",
+    "tenant_name": "默认租户"
+  },
+  {
+    "id": 8,
+    "name": "成份",
+    "code": "composition",
+    "description": null,
+    "sort_order": null,
+    "multiple": true,
+    "tenant_id": "756fd1bdbd9e414bb069dd67c8e296a1",
+    "tenant_name": "默认租户"
+  },
+  {
+    "id": 2,
+    "name": "风格",
+    "code": "style",
+    "description": null,
+    "sort_order": null,
+    "multiple": false,
+    "tenant_id": "756fd1bdbd9e414bb069dd67c8e296a1",
+    "tenant_name": "默认租户"
+  },
+  {
+    "id": 1,
+    "name": "颜色",
+    "code": "color",
+    "description": null,
+    "sort_order": null,
+    "multiple": true,
+    "tenant_id": "756fd1bdbd9e414bb069dd67c8e296a1",
+    "tenant_name": "默认租户"
+  }
+]

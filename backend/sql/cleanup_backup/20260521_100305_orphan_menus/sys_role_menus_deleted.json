@@ -1,0 +1,38 @@
+[
+  {
+    "role_id": 1,
+    "menu_id": 142,
+    "tenant_id": "756fd1bdbd9e414bb069dd67c8e296a1",
+    "tenant_name": "默认租户"
+  },
+  {
+    "role_id": 1,
+    "menu_id": 143,
+    "tenant_id": "756fd1bdbd9e414bb069dd67c8e296a1",
+    "tenant_name": "默认租户"
+  },
+  {
+    "role_id": 1,
+    "menu_id": 144,
+    "tenant_id": "756fd1bdbd9e414bb069dd67c8e296a1",
+    "tenant_name": "默认租户"
+  },
+  {
+    "role_id": 1,
+    "menu_id": 145,
+    "tenant_id": "756fd1bdbd9e414bb069dd67c8e296a1",
+    "tenant_name": "默认租户"
+  },
+  {
+    "role_id": 1,
+    "menu_id": 146,
+    "tenant_id": "756fd1bdbd9e414bb069dd67c8e296a1",
+    "tenant_name": "默认租户"
+  },
+  {
+    "role_id": 1,
+    "menu_id": 147,
+    "tenant_id": "756fd1bdbd9e414bb069dd67c8e296a1",
+    "tenant_name": "默认租户"
+  }
+]

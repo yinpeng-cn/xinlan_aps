@@ -3,6 +3,7 @@ declare global {
    * 响应数据
    */
   interface ApiResponse<T = any> {
+    message: string;
     code: number;
     data: T;
     msg: string;

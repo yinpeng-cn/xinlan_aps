@@ -10,9 +10,7 @@ from pydantic import field_validator
 from app.common.enums import EnvironmentEnum
 from app.config.path_conf import BASE_DIR, ENV_DIR
 
-# 硬编码加密密钥（用于打包部署，避免依赖外部密钥文件）
-# 注意：此密钥需要与生成加密数据时使用的密钥一致
-HARDCODED_CRYPTO_KEY: str = "nxzVl4-wqmVUDVjGW8Y3wiD9PJwYySgF9QjTYGQzC8w="
+# 加密密钥从 backend/env/.env.{ENVIRONMENT} 的 CRYPTO_KEY 或 backend/env/.crypto_key 读取
 
 
 class Settings(BaseSettings):
@@ -65,8 +63,7 @@ class Settings(BaseSettings):
 		try:
 			# 延迟导入，避免循环依赖
 			from app.utils.crypto_util import CryptoUtil
-			# 优先使用硬编码密钥（用于打包部署）
-			return CryptoUtil.decrypt_if_encrypted(value, hardcoded_key=HARDCODED_CRYPTO_KEY)
+			return CryptoUtil.decrypt_if_encrypted(value)
 		except Exception as e:
 			# 如果解密失败或密钥文件不存在，返回原值并打印警告
 			print(f"⚠️  配置解密警告: {str(e)}")
@@ -115,7 +112,7 @@ class Settings(BaseSettings):
 	# ================================================= #
 	# ******************* 登录认证配置 ****************** #
 	# ================================================= #
-	SECRET_KEY: str = "vgb0tnl9d58+6n-6h-ea&u^1#s0ccp!794=krylxcjq75vzps$"  # JWT密钥
+	SECRET_KEY: str  # JWT密钥
 	ALGORITHM: str = "HS256"  # JWT算法
 	ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 1440  # access_token过期时间(秒)30 分钟
 	REFRESH_TOKEN_EXPIRE_MINUTES: int = 60 * 1440  # refresh_token过期时间(秒)30 分钟
@@ -150,7 +147,7 @@ class Settings(BaseSettings):
 	DATABASE_HOST: str = "localhost"
 	DATABASE_PORT: int = 3306
 	DATABASE_USER: str = "root"
-	DATABASE_PASSWORD: str = "ServBay.dev"
+	DATABASE_PASSWORD: str = ""
 	DATABASE_NAME: str = "fastapiadmin"
 
 	@field_validator('DATABASE_PASSWORD', mode='before')

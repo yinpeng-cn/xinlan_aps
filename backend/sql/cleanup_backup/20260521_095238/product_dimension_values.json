@@ -1,0 +1,158 @@
+[
+  {
+    "product_id": "KXY0031",
+    "dimension_t": 1,
+    "option_id": [
+      11,
+      12
+    ],
+    "at_update": "2026-05-15 14:23:23",
+    "tenant_id": "756fd1bdbd9e414bb069dd67c8e296a1",
+    "tenant_name": "默认租户"
+  },
+  {
+    "product_id": "XF5494AB",
+    "dimension_t": 2,
+    "option_id": [
+      14,
+      15
+    ],
+    "at_update": "2026-05-15 14:23:23",
+    "tenant_id": "756fd1bdbd9e414bb069dd67c8e296a1",
+    "tenant_name": "默认租户"
+  },
+  {
+    "product_id": "XF5494AB",
+    "dimension_t": 1,
+    "option_id": [
+      11,
+      12
+    ],
+    "at_update": "2026-05-15 14:23:23",
+    "tenant_id": "756fd1bdbd9e414bb069dd67c8e296a1",
+    "tenant_name": "默认租户"
+  },
+  {
+    "product_id": "XFS22456BB",
+    "dimension_t": 1,
+    "option_id": [
+      11,
+      12
+    ],
+    "at_update": "2026-05-15 14:23:23",
+    "tenant_id": "756fd1bdbd9e414bb069dd67c8e296a1",
+    "tenant_name": "默认租户"
+  },
+  {
+    "product_id": "XFTD1868FB",
+    "dimension_t": 1,
+    "option_id": [
+      2
+    ],
+    "at_update": "2026-05-15 14:23:23",
+    "tenant_id": "756fd1bdbd9e414bb069dd67c8e296a1",
+    "tenant_name": "默认租户"
+  },
+  {
+    "product_id": "XFTD1868FB",
+    "dimension_t": 10,
+    "option_id": [
+      57
+    ],
+    "at_update": "2026-05-15 14:23:23",
+    "tenant_id": "756fd1bdbd9e414bb069dd67c8e296a1",
+    "tenant_name": "默认租户"
+  },
+  {
+    "product_id": "XFTD1868FB",
+    "dimension_t": 3,
+    "option_id": [
+      21
+    ],
+    "at_update": "2026-05-15 14:23:23",
+    "tenant_id": "756fd1bdbd9e414bb069dd67c8e296a1",
+    "tenant_name": "默认租户"
+  },
+  {
+    "product_id": "XFTD1868FB",
+    "dimension_t": 4,
+    "option_id": [
+      25
+    ],
+    "at_update": "2026-05-15 14:23:23",
+    "tenant_id": "756fd1bdbd9e414bb069dd67c8e296a1",
+    "tenant_name": "默认租户"
+  },
+  {
+    "product_id": "XF1263A",
+    "dimension_t": 1,
+    "option_id": [
+      3,
+      6
+    ],
+    "at_update": "2026-05-13 10:04:56",
+    "tenant_id": null,
+    "tenant_name": null
+  },
+  {
+    "product_id": "XF1263A",
+    "dimension_t": 10,
+    "option_id": [
+      56
+    ],
+    "at_update": "2026-05-13 10:04:56",
+    "tenant_id": null,
+    "tenant_name": null
+  },
+  {
+    "product_id": "XF1263A",
+    "dimension_t": 3,
+    "option_id": [
+      19
+    ],
+    "at_update": "2026-05-13 10:04:56",
+    "tenant_id": null,
+    "tenant_name": null
+  },
+  {
+    "product_id": "XF1263A",
+    "dimension_t": 4,
+    "option_id": [
+      24
+    ],
+    "at_update": "2026-05-13 10:04:56",
+    "tenant_id": null,
+    "tenant_name": null
+  },
+  {
+    "product_id": "XF1263A",
+    "dimension_t": 5,
+    "option_id": [
+      27
+    ],
+    "at_update": "2026-05-13 10:04:56",
+    "tenant_id": null,
+    "tenant_name": null
+  },
+  {
+    "product_id": "XF1263A",
+    "dimension_t": 7,
+    "option_id": [
+      41
+    ],
+    "at_update": "2026-05-13 10:04:56",
+    "tenant_id": null,
+    "tenant_name": null
+  },
+  {
+    "product_id": "XF1263A",
+    "dimension_t": 8,
+    "option_id": [
+      49,
+      50
+    ],
+    "at_update": "2026-05-13 10:04:56",
+    "tenant_id": null,
+    "tenant_name": null
+  }
+]

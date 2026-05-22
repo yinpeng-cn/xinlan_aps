@@ -1,0 +1,101 @@
+[
+  {
+    "id": 3,
+    "parent_id": null,
+    "name": "系统管理",
+    "title": "系统管理",
+    "route_name": "System",
+    "route_path": "/system",
+    "component_path": null
+  },
+  {
+    "id": 4,
+    "parent_id": 3,
+    "name": "菜单管理",
+    "title": "菜单管理",
+    "route_name": "Menu",
+    "route_path": "/system/menu",
+    "component_path": "module_system/menu/index"
+  },
+  {
+    "id": 11,
+    "parent_id": 3,
+    "name": "部门管理",
+    "title": "部门管理",
+    "route_name": "Dept",
+    "route_path": "/system/dept",
+    "component_path": "module_system/dept/index"
+  },
+  {
+    "id": 18,
+    "parent_id": 3,
+    "name": "岗位管理",
+    "title": "岗位管理",
+    "route_name": "Position",
+    "route_path": "/system/position",
+    "component_path": "module_system/position/index"
+  },
+  {
+    "id": 26,
+    "parent_id": 3,
+    "name": "角色管理",
+    "title": "角色管理",
+    "route_name": "Role",
+    "route_path": "/system/role",
+    "component_path": "module_system/role/index"
+  },
+  {
+    "id": 34,
+    "parent_id": 3,
+    "name": "用户管理",
+    "title": "用户管理",
+    "route_name": "User",
+    "route_path": "/system/user",
+    "component_path": "module_system/user/index"
+  },
+  {
+    "id": 44,
+    "parent_id": 3,
+    "name": "日志管理",
+    "title": "日志管理",
+    "route_name": "Log",
+    "route_path": "/system/log",
+    "component_path": "module_system/log/index"
+  },
+  {
+    "id": 49,
+    "parent_id": 3,
+    "name": "公告管理",
+    "title": "公告管理",
+    "route_name": "Notice",
+    "route_path": "/system/notice",
+    "component_path": "module_system/notice/index"
+  },
+  {
+    "id": 57,
+    "parent_id": 3,
+    "name": "租户管理",
+    "title": "租户管理",
+    "route_name": "Tenant",
+    "route_path": "/system/tenant",
+    "component_path": "module_system/tenant/index"
+  },
+  {
+    "id": 65,
+    "parent_id": 3,
+    "name": "参数管理",
+    "title": "参数管理",
+    "route_name": "Params",
+    "route_path": "/system/param",
+    "component_path": "module_system/param/index"
+  },
+  {
+    "id": 73,
+    "parent_id": 3,
+    "name": "字典管理",
+    "title": "字典管理",
+    "route_name": "Dict",
+    "route_path": "/system/dict",
+    "component_path": "module_system/dict/index"
+  }
+]

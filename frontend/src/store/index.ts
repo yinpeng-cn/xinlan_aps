@@ -20,6 +20,9 @@ export * from "./modules/user.store";
 export * from "./modules/dict.store";
 export * from "./modules/config.store";
 export * from "./modules/notice.store";
+export * from "./modules/product-module.store";
+export * from "./modules/package-registry.store";
+export * from "./modules/task-center.store";
 export { store };
 
 // ------------------------------

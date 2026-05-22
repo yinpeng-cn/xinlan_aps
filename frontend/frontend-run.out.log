@@ -1,0 +1,19 @@
+
+> fastapiadmin@2.2.0 dev D:\PythonProject\basic_framework\frontend
+> vite "--host" "0.0.0.0"
+
+
+  [32m[1mVITE[22m v6.4.2[39m  [2mready in [0m[1m7061[22m[2m[0m ms[22m
+
+  [32m➜[39m  [1mLocal[22m:   [36mhttp://localhost:[1m5180[22m/[39m
+  [32m➜[39m  [1mNetwork[22m: [36mhttp://192.168.0.181:[1m5180[22m/[39m
+  [32m➜[39m  [1mNetwork[22m: [36mhttp://192.168.0.105:[1m5180[22m/[39m
+  [32m➜[39m  [1mUnoCSS Inspector[22m: [36mhttp://localhost:[1m5180[22m/__unocss/[39m
+[2m10:31:55[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mpage reload [39m[2msrc/store/index.ts[22m
+[2m10:31:55[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mpage reload [39m[2msrc/directives/permission/index.ts[22m
+[2m10:31:55[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mpage reload [39m[2msrc/directives/index.ts[22m
+[2m10:32:09[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mpage reload [39m[2msrc/utils/request.ts[22m
+[2m10:33:27[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mpage reload [39m[2msrc/views/productization/index.vue[22m
+[2m10:33:53[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mpage reload [39m[2msrc/utils/menuFilter.ts[22m
+[2m10:51:01[22m [36m[1m[vite][22m[39m [32m.env.development changed, restarting server...[39m
+[2m10:51:05[22m [36m[1m[vite][22m[39m server restarted.

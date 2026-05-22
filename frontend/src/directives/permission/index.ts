@@ -2,6 +2,7 @@ import type { Directive, DirectiveBinding } from "vue";
 
 import { useUserStore } from "@/store";
 import { ROLE_ROOT } from "@/constants";
+import { useProductModuleStore } from "@/store/modules/product-module.store";
 
 /**
  * 按钮权限
@@ -67,6 +68,24 @@ export const hasRole: Directive = {
 
     // 如果没有权限，移除元素
     if (!hasAuth && el.parentNode) {
+      el.parentNode.removeChild(el);
+    }
+  },
+};
+
+export const hasModule: Directive = {
+  async mounted(el: HTMLElement, binding: DirectiveBinding) {
+    const moduleCode = binding.value;
+    if (!moduleCode || typeof moduleCode !== "string") {
+      throw new Error("需要提供产品模块编码！例如：v-module=\"'scheduling'\"");
+    }
+
+    const productModuleStore = useProductModuleStore();
+    if (!productModuleStore.loaded) {
+      await productModuleStore.loadModules().catch(() => undefined);
+    }
+
+    if (!productModuleStore.hasModule(moduleCode) && el.parentNode) {
       el.parentNode.removeChild(el);
     }
   },

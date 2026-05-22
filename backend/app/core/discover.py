@@ -40,7 +40,12 @@ def get_dynamic_router() -> APIRouter:
 
         # 查找所有符合条件的controller.py文件
         # 只扫描module_*目录下的文件
-        controller_files = list(base_dir.glob("module_*/**/controller.py"))
+        # 排除已静态注册的模块，避免路由重复
+        exclude_modules: set[str] = set()
+        controller_files = [
+            f for f in base_dir.glob("module_*/**/controller.py")
+            if f.relative_to(base_dir).parts[0] not in exclude_modules
+        ]
 
         # 按路径排序，确保注册顺序一致
         controller_files.sort()

@@ -5,6 +5,7 @@ import UserAPI, { type UserInfo } from "@/api/module_system/user";
 import type { MenuTable } from "@/api/module_system/menu";
 import { Auth } from "@/utils/auth";
 import { ResultEnum } from "@/enums";
+import { filterRemovedMenus } from "@/utils/menuFilter";
 
 export const useUserStore = defineStore("user", {
   state: () => ({
@@ -44,10 +45,10 @@ export const useUserStore = defineStore("user", {
 
     // 设置路由
     setRoute(routers: MenuTable[]) {
-      this.routeList = routers;
+      this.routeList = filterRemovedMenus(routers);
       this.hasGetRoute = true;
       // 设置路由后自动更新权限
-      this.setPermissions(routers);
+      this.setPermissions(this.routeList);
     },
 
     setPermissions(menus: MenuTable[]) {
@@ -65,7 +66,7 @@ export const useUserStore = defineStore("user", {
         .filter((menu): menu is MenuTable => menu !== undefined);
 
       // 合并传入的菜单和角色菜单
-      const allMenus = [...menus, ...roleMenus];
+      const allMenus = filterRemovedMenus([...menus, ...roleMenus]);
 
       const permissionSet = new Set<string>();
       const collect = (items: MenuTable[]) => {

@@ -1,0 +1,122 @@
+[
+  {
+    "product_id": 1,
+    "product_code": "PRD001",
+    "product_name": "金工零件-A",
+    "product_spec": "SPC-194",
+    "unit": "件",
+    "product_type": "定制件",
+    "tenant_id": "756fd1bdbd9e414bb069dd67c8e296a1",
+    "create_time": "2026-05-19 08:37:42.437395",
+    "update_time": "2026-05-19 08:37:42.437395",
+    "tenant_name": "默认租户"
+  },
+  {
+    "product_id": 2,
+    "product_code": "PRD002",
+    "product_name": "金工零件-B",
+    "product_spec": "SPC-625",
+    "unit": "件",
+    "product_type": "外协件",
+    "tenant_id": "756fd1bdbd9e414bb069dd67c8e296a1",
+    "create_time": "2026-05-19 08:37:42.437395",
+    "update_time": "2026-05-19 08:37:42.437395",
+    "tenant_name": "默认租户"
+  },
+  {
+    "product_id": 3,
+    "product_code": "PRD003",
+    "product_name": "金工零件-C",
+    "product_spec": "SPC-430",
+    "unit": "件",
+    "product_type": "定制件",
+    "tenant_id": "756fd1bdbd9e414bb069dd67c8e296a1",
+    "create_time": "2026-05-19 08:37:42.437395",
+    "update_time": "2026-05-19 08:37:42.437395",
+    "tenant_name": "默认租户"
+  },
+  {
+    "product_id": 4,
+    "product_code": "PRD004",
+    "product_name": "金工零件-D",
+    "product_spec": "SPC-412",
+    "unit": "件",
+    "product_type": "标准件",
+    "tenant_id": "756fd1bdbd9e414bb069dd67c8e296a1",
+    "create_time": "2026-05-19 08:37:42.437395",
+    "update_time": "2026-05-19 08:37:42.437395",
+    "tenant_name": "默认租户"
+  },
+  {
+    "product_id": 5,
+    "product_code": "PRD005",
+    "product_name": "金工零件-E",
+    "product_spec": "SPC-473",
+    "unit": "件",
+    "product_type": "定制件",
+    "tenant_id": "756fd1bdbd9e414bb069dd67c8e296a1",
+    "create_time": "2026-05-19 08:37:42.437395",
+    "update_time": "2026-05-19 08:37:42.437395",
+    "tenant_name": "默认租户"
+  },
+  {
+    "product_id": 6,
+    "product_code": "PRD006",
+    "product_name": "金工零件-F",
+    "product_spec": "SPC-107",
+    "unit": "件",
+    "product_type": "标准件",
+    "tenant_id": "756fd1bdbd9e414bb069dd67c8e296a1",
+    "create_time": "2026-05-19 08:37:42.437395",
+    "update_time": "2026-05-19 08:37:42.437395",
+    "tenant_name": "默认租户"
+  },
+  {
+    "product_id": 7,
+    "product_code": "PRD007",
+    "product_name": "金工零件-G",
+    "product_spec": "SPC-727",
+    "unit": "件",
+    "product_type": "定制件",
+    "tenant_id": "756fd1bdbd9e414bb069dd67c8e296a1",
+    "create_time": "2026-05-19 08:37:42.437395",
+    "update_time": "2026-05-19 08:37:42.437395",
+    "tenant_name": "默认租户"
+  },
+  {
+    "product_id": 8,
+    "product_code": "PRD008",
+    "product_name": "金工零件-H",
+    "product_spec": "SPC-856",
+    "unit": "件",
+    "product_type": "定制件",
+    "tenant_id": "756fd1bdbd9e414bb069dd67c8e296a1",
+    "create_time": "2026-05-19 08:37:42.437395",
+    "update_time": "2026-05-19 08:37:42.437395",
+    "tenant_name": "默认租户"
+  },
+  {
+    "product_id": 9,
+    "product_code": "PRD009",
+    "product_name": "金工零件-I",
+    "product_spec": "SPC-177",
+    "unit": "件",
+    "product_type": "标准件",
+    "tenant_id": "756fd1bdbd9e414bb069dd67c8e296a1",
+    "create_time": "2026-05-19 08:37:42.437395",
+    "update_time": "2026-05-19 08:37:42.437395",
+    "tenant_name": "默认租户"
+  },
+  {
+    "product_id": 10,
+    "product_code": "PRD010",
+    "product_name": "金工零件-J",
+    "product_spec": "SPC-782",
+    "unit": "件",
+    "product_type": "定制件",
+    "tenant_id": "756fd1bdbd9e414bb069dd67c8e296a1",
+    "create_time": "2026-05-19 08:37:42.437395",
+    "update_time": "2026-05-19 08:37:42.437395",
+    "tenant_name": "默认租户"
+  }
+]

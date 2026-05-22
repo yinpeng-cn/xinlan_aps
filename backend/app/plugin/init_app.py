@@ -172,6 +172,10 @@ def register_routers(app: FastAPI) -> None:
     else:
         app.include_router(router=WS_AI)
 
+    from app.api.v1.cloud_ai import cloud_ai_router
+
+    app.include_router(cloud_ai_router)
+
     # 先将动态路由注册到应用，只有在启用 Redis 时才使用速率限制器
     from app.core.discover import get_dynamic_router
 

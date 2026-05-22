@@ -21,20 +21,19 @@
 import base64
 import os
 import re
-from pathlib import Path
 from typing import Optional
 
 from cryptography.fernet import Fernet, InvalidToken
+from app.config.path_conf import ENV_DIR
 
-# 硬编码加密密钥（与 setting.py 中保持一致，用于打包部署）
-HARDCODED_CRYPTO_KEY: str = "nxzVl4-wqmVUDVjGW8Y3wiD9PJwYySgF9QjTYGQzC8w="
+# 加密密钥从 backend/env/.env.{ENVIRONMENT} 的 CRYPTO_KEY 或 backend/env/.crypto_key 读取
 
 
 class CryptoUtil:
 	"""加密解密工具类"""
 
 	# 加密密钥文件路径（存储在 env 目录下，兼容旧版本）
-	KEY_FILE = Path(__file__).parent / ".crypto_key"
+	KEY_FILE = ENV_DIR / ".crypto_key"
 	# 加密字符串的前缀标识
 	ENCRYPTED_PREFIX = "ENC("
 	ENCRYPTED_SUFFIX = ")"
@@ -47,7 +46,25 @@ class CryptoUtil:
 		Returns:
 			默认密钥字符串
 		"""
-		return HARDCODED_CRYPTO_KEY
+		env_key = os.getenv("CRYPTO_KEY")
+		if env_key:
+			return env_key
+
+		env = os.getenv("ENVIRONMENT", "dev")
+		env_file = ENV_DIR / f".env.{env}"
+		if env_file.exists():
+			for line in env_file.read_text(encoding="utf-8").splitlines():
+				line = line.strip()
+				if not line or line.startswith("#") or "=" not in line:
+					continue
+				key, value = line.split("=", 1)
+				if key.strip() == "CRYPTO_KEY":
+					return value.split("#", 1)[0].strip().strip('"').strip("'")
+
+		if cls.KEY_FILE.exists():
+			return cls.KEY_FILE.read_text(encoding="utf-8").strip()
+
+		raise FileNotFoundError(f"未找到加密密钥，请在 {env_file} 中配置 CRYPTO_KEY 或创建 {cls.KEY_FILE}")
 
 	@classmethod
 	def generate_key(cls) -> bytes:
@@ -98,7 +115,6 @@ class CryptoUtil:
 		if hardcoded_key:
 			return hardcoded_key.encode()
 
-		# 使用全局硬编码密钥（默认）
 		return cls.get_default_key().encode()
 
 	@classmethod
@@ -275,8 +291,9 @@ def main():
 	command = sys.argv[1]
 
 	if command == "genkey":
-		print("⚠️  注意: 密钥已硬编码在代码中，无需生成密钥文件")
-		print(f"当前使用的密钥: {HARDCODED_CRYPTO_KEY}")
+		key = CryptoUtil.generate_key_file()
+		print(f"当前使用的密钥文件: {CryptoUtil.KEY_FILE}")
+		print(f"CRYPTO_KEY = \"{key}\"")
 
 	elif command == "encrypt":
 		if len(sys.argv) < 3:

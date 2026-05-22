@@ -2,6 +2,7 @@ import type { RouteRecordRaw } from "vue-router";
 import router, { constantRoutes } from "@/router";
 import { store, useUserStore } from "@/store";
 import { MenuTable } from "@/api/module_system/menu";
+import { filterRemovedMenus } from "@/utils/menuFilter";
 
 const modules = import.meta.glob("../../views/**/**.vue");
 const Layout = () => import("@/layouts/index.vue");
@@ -84,11 +85,9 @@ export const usePermissionStore = defineStore("permission", () => {
     try {
       const userStore = useUserStore();
       // 确保获取用户信息和路由列表
-      if (!userStore.hasGetRoute) {
-        await userStore.getUserInfo();
-      }
+      await userStore.getUserInfo();
 
-      const data = generator(userStore.routeList);
+      const data = generator(filterRemovedMenus(userStore.routeList));
 
       // 解析动态路由
       const dynamicRoutes = transformRoutes(data);

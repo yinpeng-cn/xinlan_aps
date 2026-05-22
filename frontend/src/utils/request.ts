@@ -27,11 +27,22 @@ httpRequest.interceptors.request.use(
   (config: InternalAxiosRequestConfig) => {
     const accessToken = Auth.getAccessToken();
 
-    // 如果 Authorization 设置为 no-auth，则不携带 Token
+    // 如果未手动设置 Authorization 且用户已登录，则自动携带 Token
     if (!config.headers.Authorization && accessToken) {
       config.headers.Authorization = `Bearer ${accessToken}`;
-    } else {
-      delete config.headers.Authorization;
+    }
+
+    const userStore = useUserStoreHook();
+    const tenantId = userStore.basicInfo?.tenant_id;
+    if (tenantId) {
+      config.headers["X-Tenant-Id"] = tenantId;
+    }
+
+    const url = config.url || "";
+    if (url.includes("/product/scheduling")) {
+      config.headers["X-Module-Code"] = "scheduling";
+    } else if (url.includes("/product/image-design")) {
+      config.headers["X-Module-Code"] = "image_design";
     }
 
     return config;
@@ -127,8 +138,9 @@ httpRequest.interceptors.response.use(
       ElMessage.error(data.msg || "服务异常");
       return Promise.reject(new Error(data.msg || "服务异常"));
     } else {
-      ElMessage.error("请求处理失败，请稍后重试");
-      return Promise.reject(new Error("请求处理失败"));
+      const errMsg = data?.msg || data?.message || "请求处理失败";
+      ElMessage.error(errMsg);
+      return Promise.reject(error);
     }
   }
 );

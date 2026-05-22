@@ -1,0 +1,28 @@
+[
+  {
+    "name": "ProjectDetail",
+    "type": 2,
+    "order": 5,
+    "permission": "product:product-manage:query",
+    "icon": "grid",
+    "route_name": "ProjectDetail",
+    "route_path": "/product-manage/:id",
+    "component_path": "product/manage/detail",
+    "redirect": null,
+    "hidden": true,
+    "keep_alive": true,
+    "always_show": false,
+    "title": "项目详情",
+    "params": null,
+    "affix": false,
+    "plugin_code": null,
+    "parent_id": null,
+    "id": 115,
+    "uuid": "c137bc0b-9d46-4802-b985-6c40df9d0cfc",
+    "status": "0",
+    "description": "项目详情与插件管理",
+    "created_time": "2026-05-19 11:45:03.818820",
+    "updated_time": "2026-05-19 11:45:03.818820",
+    "tenant_id": "1"
+  }
+]

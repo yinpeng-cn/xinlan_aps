@@ -1,13 +1,25 @@
+import os
+import sys
 from datetime import datetime
 
 from rich import get_console
-from rich.console import Group
+from rich.console import Console, Group
 from rich.panel import Panel
 from rich.text import Text
 
 from app.config.setting import settings
 
-console = get_console()
+# Force UTF-8 output on Windows to avoid emoji encoding errors
+if sys.platform == "win32":
+    console = Console(
+        force_terminal=True,
+        color_system="auto",
+        soft_wrap=True,
+    )
+    # Ensure stdout uses UTF-8 encoding
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # pyright: ignore
+else:
+    console = get_console()
 
 
 def console_run(
@@ -36,27 +48,27 @@ def console_run(
         style="bold red",
     )
     service_info.append(
-        f"\n重载配置: {'✅ 开启' if reload else '❌ 关闭'}",
+        f"\n重载配置: {'[开启]' if reload else '[关闭]'}",
         style="bold italic",
     )
     service_info.append(
-        f"\n调试模式: {'✅ 开启' if settings.DEBUG else '❌ 关闭'}",
+        f"\n调试模式: {'[开启]' if settings.DEBUG else '[关闭]'}",
         style="bold italic",
     )
     service_info.append(f"\n数据库类型: {settings.DATABASE_TYPE} 数据库", style="bold italic")
     service_info.append(
-        f"\nRedis: {'✅ 已连接' if redis_ready else '❌ 未连接'}",
+        f"\nRedis: {'[已连接]' if redis_ready else '[未连接]'}",
         style="bold italic",
     )
     service_info.append(
-        f"\n定时任务 {'✅ 运行中' if scheduler_status == 'running' else '⏸️ 暂停'} {scheduler_jobs}",
+        f"\n定时任务 {'[运行中]' if scheduler_status == 'running' else '[暂停]'} {scheduler_jobs}",
         style="bold italic",
     )
 
     docs_info = Text()
-    docs_info.append("📖 文档", style="bold magenta")
-    docs_info.append(f"\n🔗 Swagger: {docs_url}", style="blue link")
-    docs_info.append(f"\n🔗 ReDoc: {redoc_url}", style="blue link")
+    docs_info.append("文档", style="bold magenta")
+    docs_info.append(f"\nSwagger: {docs_url}", style="blue link")
+    docs_info.append(f"\nReDoc: {redoc_url}", style="blue link")
 
     final_content = Group(
         service_info,
@@ -66,7 +78,7 @@ def console_run(
 
     result = Panel(
         renderable=final_content,
-        title="[bold purple]🚀 服务启动完成[/]",
+        title="[bold purple]服务启动完成[/]",
         border_style="green",
         padding=(1, 2),
     )
@@ -77,10 +89,10 @@ def console_run(
 def console_close() -> None:
     """显示关闭信息"""
     shutdown_content = Text()
-    shutdown_content.append("🛑 ", style="bold red")
+    shutdown_content.append("", style="bold red")
     shutdown_content.append("FastapiAdmin 服务关闭")
-    shutdown_content.append(f"\n⏰ {datetime.now().strftime('%H:%M:%S')}")
-    shutdown_content.append("\n👋 感谢使用！", style="dim")
+    shutdown_content.append(f"\n{datetime.now().strftime('%H:%M:%S')}")
+    shutdown_content.append("\n感谢使用！", style="dim")
 
     result = Panel(
         shutdown_content,

@@ -1,0 +1,40 @@
+[
+  {
+    "id": 1,
+    "module_code": "scheduling",
+    "module_name": "智能排产",
+    "product_line": "manufacturing",
+    "api_prefix": "/api/v1/product/scheduling",
+    "menu_key": "scheduling",
+    "frontend_module": "product/scheduling",
+    "current_version": "1.4.0",
+    "status": "enabled",
+    "tenant_enable_mode": "global",
+    "dependencies": null,
+    "description": "工单池、排产计划、设备负荷、派工报工和产能分析。",
+    "sort_order": 10,
+    "created_id": null,
+    "created_time": "2026-05-20 14:09:22.462960",
+    "updated_id": null,
+    "updated_time": "2026-05-20 14:09:22.462960"
+  },
+  {
+    "id": 2,
+    "module_code": "image_design",
+    "module_name": "印花自动生成",
+    "product_line": "design",
+    "api_prefix": "/api/v1/product/image-design",
+    "menu_key": "image_design",
+    "frontend_module": "product/imageDesign",
+    "current_version": "1.0.0",
+    "status": "enabled",
+    "tenant_enable_mode": "global",
+    "dependencies": null,
+    "description": "元素库、AI 生成、设计方案、评审、工艺输出和 PLM 同步。",
+    "sort_order": 20,
+    "created_id": null,
+    "created_time": "2026-05-20 14:09:22.462960",
+    "updated_id": null,
+    "updated_time": "2026-05-20 14:09:22.462960"
+  }
+]
