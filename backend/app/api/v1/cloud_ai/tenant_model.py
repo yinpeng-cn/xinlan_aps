@@ -68,7 +68,7 @@ async def update_tenant_config(
     row_id: Annotated[int, Path(ge=1)],
     body: TenantModelConfigUpdate,
 ) -> JSONResponse:
-    data = body.model_dump(exclude_none=True)
+    data = body.model_dump(exclude_unset=True)
     for field in ("start_time", "expire_time"):
         if isinstance(data.get(field), datetime) and data[field].tzinfo is not None:
             data[field] = data[field].replace(tzinfo=None)

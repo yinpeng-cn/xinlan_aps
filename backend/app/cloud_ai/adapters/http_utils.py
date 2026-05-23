@@ -45,8 +45,13 @@ def build_request_body(endpoint: Any, payload: dict) -> dict:
         body = json.loads(json.dumps(template))
         # 步骤1: 替换 {{placeholder}} 占位符
         body = _apply_placeholders(body, payload.get("input", {}))
-        # 步骤2: 剩余字段深度合并
-        _deep_merge(body, payload.get("input", {}))
+        # 步骤2: 已被占位符消费的 key 不再合并到顶层（防止多余字段被 API 拒绝）
+        consumed_keys = _find_placeholder_keys(template)
+        remaining_input = {
+            k: v for k, v in payload.get("input", {}).items()
+            if k not in consumed_keys
+        }
+        _deep_merge(body, remaining_input)
         _deep_merge(body, payload.get("options", {}))
     else:
         body = {
@@ -54,6 +59,22 @@ def build_request_body(endpoint: Any, payload: dict) -> dict:
             **payload.get("options", {}),
         }
     return body
+
+
+def _find_placeholder_keys(obj: Any) -> set:
+    """递归扫描模板，找出所有 {{key}} 占位符中的 key 名称"""
+    import re
+    keys = set()
+    if isinstance(obj, dict):
+        for v in obj.values():
+            keys.update(_find_placeholder_keys(v))
+    elif isinstance(obj, list):
+        for item in obj:
+            keys.update(_find_placeholder_keys(item))
+    elif isinstance(obj, str):
+        for match in re.finditer(r'\{\{(\w+)\}\}', obj):
+            keys.add(match.group(1))
+    return keys
 
 
 def _apply_placeholders(obj: Any, data: dict) -> Any:

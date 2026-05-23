@@ -119,10 +119,9 @@ def seed_cloud_ai_menus(conn: Any, tenant_id: str) -> list[int]:
         (root, "模型供应商管理",   "CloudAiProviders",       "模型供应商管理",     "/cloud-ai/providers",           "cloud_ai:provider:query",      1, "cloudAi/ProviderList"),
         (root, "模型端点管理",     "CloudAiEndpoints",       "模型端点管理",       "/cloud-ai/endpoints",           "cloud_ai:endpoint:query",      2, "cloudAi/EndpointList"),
         (root, "租户模型配置",     "CloudAiTenantModelConfig","租户模型配置",       "/cloud-ai/tenant-model-configs","cloud_ai:tenant-model-config:query", 3, "cloudAi/TenantModelConfig"),
-        (root, "调用方应用管理",   "CloudAiCallerApps",      "调用方应用管理",     "/cloud-ai/caller-apps",         "cloud_ai:caller-app:query",    4, "cloudAi/CallerAppList"),
-        (root, "调用日志",         "CloudAiCallLogs",        "调用日志",           "/cloud-ai/call-logs",           "cloud_ai:call-log:query",      5, "cloudAi/CallLogList"),
-        (root, "调用日统计",       "CloudAiCallStat",        "调用日统计",         "/cloud-ai/stat",                "cloud_ai:call-stat:query",     6, "cloudAi/CallStatDashboard"),
-        (root, "接口测试",         "CloudAiInvokeTest",      "接口测试",           "/cloud-ai/invoke",              "cloud_ai:invoke:test",         7, "cloudAi/InvokeTest"),
+        (root, "调用日志",         "CloudAiCallLogs",        "调用日志",           "/cloud-ai/call-logs",           "cloud_ai:call-log:query",      4, "cloudAi/CallLogList"),
+        (root, "调用日统计",       "CloudAiCallStat",        "调用日统计",         "/cloud-ai/stat",                "cloud_ai:call-stat:query",     5, "cloudAi/CallStatDashboard"),
+        (root, "接口测试",         "CloudAiInvokeTest",      "接口测试",           "/cloud-ai/invoke",              "cloud_ai:invoke:test",         6, "cloudAi/InvokeTest"),
     ]
     for parent_id, name_zh, route_name, title, route_path, permission, order, component_path in children_defs:
         created.append(
@@ -154,12 +153,6 @@ def seed_cloud_ai_menus(conn: Any, tenant_id: str) -> list[int]:
             "cloud_ai:tenant-model-config:create",
             "cloud_ai:tenant-model-config:update",
             "cloud_ai:tenant-model-config:delete",
-        ],
-        created[4]: [  # 调用方应用管理
-            "cloud_ai:caller-app:create",
-            "cloud_ai:caller-app:update",
-            "cloud_ai:caller-app:delete",
-            "cloud_ai:caller-app:reset-token",
         ],
     }
     for parent_id, perms in button_defs.items():

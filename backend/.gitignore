@@ -21,10 +21,10 @@ wheels/
 *.egg
 
 # Virtual Environment
-venv/
+#venv/
 ENV/
-env/
-.venv
+#env/
+#.venv
 
 # IDE
 .vscode/
@@ -34,9 +34,9 @@ env/
 *~
 
 # Environment Variables
-.env
-.env.*
-!.env.*.example
+#.env
+#.env.*
+#!.env.*.example
 
 # Encryption Key - NEVER commit this file!
 env/.crypto_key

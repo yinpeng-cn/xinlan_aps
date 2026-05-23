@@ -2,141 +2,134 @@
 统一AI调用接口 - 规范第7、8节
 
 接口：
-  POST /invoke - 统一AI调用
+  POST /invoke        - 统一AI调用（非流式）
+  POST /invoke/stream - 统一AI调用（SSE流式）
 
-请求头支持两种认证方式：
-  - Authorization: Bearer <jwt>   （后台登录用户）
-  - X-AI-Token: <token>           （外部应用调用）
+认证方式：Authorization: Bearer <jwt>
 """
 
-from typing import Annotated
-
-from fastapi import APIRouter, Depends, Request
-from fastapi.responses import JSONResponse
+from fastapi import APIRouter, BackgroundTasks, Depends, Request
+from fastapi.responses import JSONResponse, StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.module_system.auth.schema import AuthSchema
 from app.cloud_ai.schemas import InvokeRequest
-from app.cloud_ai.invoke_service import invoke_model
+from app.cloud_ai.invoke_service import invoke_model, invoke_model_stream
 from app.common.response import SuccessResponse
 from app.core.dependencies import db_getter
 
 InvokeRouter = APIRouter(prefix="/invoke", tags=["AI统一调用"])
 
 
-async def optional_current_user(
+async def require_current_user(
     request: Request,
     db: AsyncSession = Depends(db_getter),
-) -> AuthSchema | None:
+) -> AuthSchema:
     """
-    可选的当前用户依赖：有Authorization头则解析JWT用户，没有则返回None（走X-AI-Token）。
+    轻量级JWT认证：仅校验Token有效性 + 获取用户租户信息，
+    跳过角色/岗位/菜单权限查询（AI调用接口不需要这些）。
     """
+    from app.core.exceptions import CustomException
+    from app.common.response import ResponseSchema
+    from app.core.security import decode_access_token, OAuth2Schema
+    from app.common.enums import RedisInitKeyConfig
+    from app.core.redis_crud import RedisCURD
+    from app.api.v1.module_system.user.crud import UserCRUD
+    import json
+
     auth_header = request.headers.get("Authorization", "")
     if not auth_header:
-        return None
-    try:
-        from app.core.security import decode_access_token, OAuth2Schema
-        from app.core.logger import log
-        token = await OAuth2Schema(request)
-        if not token:
-            log.warning("[optional_current_user] OAuth2Schema returned None")
-            return None
-        # 复用 get_current_user 的大部分逻辑，但返回可选值
-        from app.api.v1.module_system.user.crud import UserCRUD
-        from app.common.enums import RedisInitKeyConfig
-        from app.core.redis_crud import RedisCURD
-        from app.core.logger import log
-        from app.api.v1.module_system.role.crud import RoleCRUD
-        from app.api.v1.module_system.role.model import RoleMenusModel
-        from app.api.v1.module_system.user.model import UserRolesModel, UserPositionsModel
-        from app.api.v1.module_system.position.crud import PositionCRUD
-        from sqlalchemy import select
-        import json
+        raise CustomException(msg="缺少 Authorization", data=ResponseSchema(code="AI_AUTH_REQUIRED", msg="缺少 Authorization", data=None))
 
-        if token.startswith("Bearer"):
-            token = token.split(" ")[1]
+    token = await OAuth2Schema(request)
+    if not token:
+        raise CustomException(msg="认证已失效", data=ResponseSchema(code="AI_AUTH_REQUIRED", msg="无法解析Token", data=None))
 
-        payload = decode_access_token(token)
-        if not payload or not hasattr(payload, "is_refresh") or payload.is_refresh:
-            log.warning("[optional_current_user] payload invalid or is_refresh=True")
-            return None
+    if token.startswith("Bearer"):
+        token = token.split(" ")[1]
 
-        redis = getattr(request.app.state, "redis", None)
-        user_info = json.loads(payload.sub)
-        session_id = user_info.get("session_id")
-        if not session_id:
-            log.warning("[optional_current_user] no session_id in sub")
-            return None
+    payload = decode_access_token(token)
+    if not payload or not hasattr(payload, "is_refresh") or payload.is_refresh:
+        raise CustomException(msg="非法凭证", data=ResponseSchema(code="AI_AUTH_REQUIRED", msg="Token无效", data=None))
 
-        online_ok = await RedisCURD(redis).exists(
-            key=f"{RedisInitKeyConfig.ACCESS_TOKEN.key}:{session_id}"
-        )
-        if not online_ok:
-            log.warning(f"[optional_current_user] session not found in cache: {RedisInitKeyConfig.ACCESS_TOKEN.key}:{session_id}")
-            return None
+    redis = getattr(request.app.state, "redis", None)
+    user_info = json.loads(payload.sub)
+    session_id = user_info.get("session_id")
+    if not session_id:
+        raise CustomException(msg="认证已失效", data=ResponseSchema(code="AI_AUTH_REQUIRED", msg="无效的会话", data=None))
 
-        temp_auth = AuthSchema(db=db, check_data_scope=False)
-        username = user_info.get("user_name")
-        if not username:
-            log.warning("[optional_current_user] no user_name in sub")
-            return None
+    online_ok = await RedisCURD(redis).exists(
+        key=f"{RedisInitKeyConfig.ACCESS_TOKEN.key}:{session_id}"
+    )
+    if not online_ok:
+        raise CustomException(msg="认证已失效", data=ResponseSchema(code="AI_AUTH_REQUIRED", msg="会话已过期", data=None))
 
-        user = await UserCRUD(temp_auth).get_by_username_crud(username=username)
-        if not user or user.status == "1":
-            log.warning(f"[optional_current_user] user not found or disabled: {username}")
-            return None
+    username = user_info.get("user_name")
+    if not username:
+        raise CustomException(msg="认证已失效", data=ResponseSchema(code="AI_AUTH_REQUIRED", msg="无法识别用户", data=None))
 
-        # 查询角色
-        user_roles_result = await db.execute(
-            select(UserRolesModel.role_id).where(UserRolesModel.user_id == user.id)
-        )
-        role_ids = [row[0] for row in user_roles_result.fetchall()]
-        if role_ids:
-            roles = await RoleCRUD(temp_auth).get_list_crud(search={"id": ("in", role_ids)})
-            user.roles = [role for role in roles if role and role.status == "0"]
-        else:
-            user.roles = []
+    temp_auth = AuthSchema(db=db, check_data_scope=False)
+    user = await UserCRUD(temp_auth).get_by_username_crud(username=username)
+    if not user or user.status == "1":
+        raise CustomException(msg="用户不存在或已停用", data=ResponseSchema(code="AI_AUTH_REQUIRED", msg="用户不可用", data=None))
 
-        # 查询岗位
-        user_positions_result = await db.execute(
-            select(UserPositionsModel.position_id).where(UserPositionsModel.user_id == user.id)
-        )
-        position_ids = [row[0] for row in user_positions_result.fetchall()]
-        if position_ids:
-            positions = await PositionCRUD(temp_auth).get_list_crud(search={"id": ("in", position_ids)})
-            user.positions = [pos for pos in positions if pos and pos.status == "0"]
-        else:
-            user.positions = []
+    request.scope["user_id"] = user.id
+    request.scope["user_username"] = user.username
 
-        request.scope["user_id"] = user.id
-        request.scope["user_username"] = user.username
-
-        auth = AuthSchema(db=db, user=user, tenant_id=user.tenant_id)
-        return auth
-    except Exception as e:
-        log.warning(f"[optional_current_user] exception: {e!s}")
-        return None
+    # 轻量返回：仅携带用户ID和租户ID，跳过角色/岗位查询
+    auth = AuthSchema(db=db, user=user, tenant_id=user.tenant_id)
+    return auth
 
 
 @InvokeRouter.post("", summary="统一AI调用接口")
 async def invoke(
     request: Request,
     body: InvokeRequest,
+    background_tasks: BackgroundTasks,
     db: AsyncSession = Depends(db_getter),
-    current_user: AuthSchema | None = Depends(optional_current_user),
+    current_user: AuthSchema = Depends(require_current_user),
 ) -> JSONResponse:
     """
-    统一AI调用接口
-
-    - 请求头 X-AI-Token: 外部应用Token调用（规则B）
-    - 请求头 Authorization: Bearer + JWT（规则A，登录用户调用）
+    统一AI调用接口（仅支持JWT认证）
     """
     result = await invoke_model(
         db=db,
         request=request,
         body=body,
         current_user=current_user,
+        background_tasks=background_tasks,
     )
     if result.code != 0:
         return JSONResponse(status_code=400, content=result.model_dump())
     return SuccessResponse(data=result.model_dump(), msg="调用成功")
+
+
+@InvokeRouter.post("/stream", summary="统一AI调用接口(SSE流式)")
+async def invoke_stream(
+    request: Request,
+    body: InvokeRequest,
+    db: AsyncSession = Depends(db_getter),
+    current_user: AuthSchema = Depends(require_current_user),
+) -> StreamingResponse:
+    """
+    SSE 流式统一AI调用接口
+    请求体带上 {"stream": true} 即可使用 SSE 流式响应
+    """
+    async def sse_generator():
+        async for data_line in invoke_model_stream(
+            db=db,
+            request=request,
+            body=body,
+            current_user=current_user,
+        ):
+            yield f"data: {data_line}\n\n"
+
+    return StreamingResponse(
+        sse_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )

@@ -29,7 +29,6 @@ TRUNCATE_TABLES = [
     "ai_tenant_model_config",
     "ai_model_endpoint",
     "ai_model_provider",
-    "ai_caller_app",
 ]
 
 
@@ -51,7 +50,6 @@ def truncate_all(conn) -> None:
             "ai_tenant_model_config": "config_id",
             "ai_model_endpoint": "endpoint_id",
             "ai_model_provider": "provider_id",
-            "ai_caller_app": "app_id",
         }
         pk = pk_cols.get(table)
         if pk:

@@ -1,5 +1,5 @@
 """
-cloud_ai 数据模型 - 6 张表，严格按 DDL 映射
+cloud_ai 数据模型 - 5 张表，严格按 DDL 映射
 
 所有表使用 CloudAiMixin 提供审计字段和逻辑删除，每个表定义自己的 BigInt 主键。
 """
@@ -7,7 +7,6 @@ cloud_ai 数据模型 - 6 张表，严格按 DDL 映射
 from datetime import datetime
 
 from sqlalchemy import (
-    ARRAY,
     BigInteger,
     Boolean,
     Date,
@@ -103,26 +102,6 @@ class AiTenantModelConfig(CloudAiMixin):
     qps_limit: Mapped[int | None] = mapped_column(Integer, default=None, comment="每秒请求数限制；为空表示不限")
     concurrent_limit: Mapped[int | None] = mapped_column(Integer, default=None, comment="并发调用数限制；为空表示不限")
     param_override: Mapped[dict | None] = mapped_column(JSON, default=None, comment="租户级模型参数覆盖，JSON格式")
-    remark: Mapped[str | None] = mapped_column(String(512), default=None, comment="备注说明")
-
-
-class AiCallerApp(CloudAiMixin):
-    """调用方应用表"""
-    __tablename__ = "ai_caller_app"
-    __table_args__ = (
-        {"comment": "AI调用方应用表：管理调用统一AI接口的应用和Token。"}
-    )
-
-    app_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True, comment="调用方应用主键ID")
-    tenant_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True, comment="调用方所属租户ID，对应sys_tenant.tenant_id")
-    app_code: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, comment="调用方应用编码，全局唯一")
-    app_name: Mapped[str] = mapped_column(String(128), nullable=False, comment="调用方应用名称")
-    token_hash: Mapped[str] = mapped_column(String(256), nullable=False, comment="调用Token的哈希值，不保存明文Token")
-    token_prefix: Mapped[str | None] = mapped_column(String(32), default=None, comment="Token前缀，仅用于前端展示和日志排查")
-    enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False, comment="调用方是否启用")
-    expire_time: Mapped[datetime | None] = mapped_column(DateTime, default=None, comment="调用方Token到期时间；为空表示不过期")
-    allowed_functions: Mapped[list | None] = mapped_column(ARRAY(String), default=None, comment="允许调用的功能编码数组")
-    allowed_ips: Mapped[list | None] = mapped_column(ARRAY(String), default=None, comment="IP白名单数组")
     remark: Mapped[str | None] = mapped_column(String(512), default=None, comment="备注说明")
 
 

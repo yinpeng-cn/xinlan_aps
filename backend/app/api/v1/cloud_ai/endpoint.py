@@ -76,7 +76,7 @@ async def update_endpoint(
     obj = await repository.get_by_id(auth.db, AiModelEndpoint, row_id)
     if not obj:
         return SuccessResponse(data=None, msg="端点不存在")
-    obj = await repository.update(auth.db, obj, body.model_dump(exclude_none=True))
+    obj = await repository.update(auth.db, obj, body.model_dump())
     return SuccessResponse(data=repository._row_to_dict(obj), msg="更新成功")
 
 

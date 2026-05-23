@@ -181,6 +181,21 @@ class DictCRUD:
             log.error(f"续约分布式锁失败: {e!s}")
             return False
 
+    async def incr(self, key: str, amount: int = 1) -> int:
+        """原子自增（内存版）"""
+        self._cleanup_expired()
+        try:
+            if key not in self._data:
+                self._data[key] = str(amount)
+                return amount
+            val = int(self._data[key])
+            val += amount
+            self._data[key] = str(val)
+            return val
+        except Exception as e:
+            log.error(f"原子自增失败: {e!s}")
+            return 0
+
     async def expire(self, key: str, expire: int) -> bool:
         """设置缓存过期时间"""
         try:
@@ -498,6 +513,22 @@ class RedisCURD:
         except Exception as e:
             log.error(f"续约分布式锁失败: {e!s}")
             return False
+
+    async def incr(self, key: str, amount: int = 1) -> int:
+        """原子自增
+
+        参数:
+        - key (str): 缓存键名
+        - amount (int, optional): 自增量,默认值为1。
+
+        返回:
+        - int: 自增后的值,如果自增失败则返回0
+        """
+        try:
+            return await self.redis.incr(name=key, amount=amount)
+        except Exception as e:
+            log.error(f"原子自增失败: {e!s}")
+            return 0
 
     async def expire(self, key: str, expire: int) -> bool:
         """设置缓存过期时间

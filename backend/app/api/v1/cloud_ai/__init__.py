@@ -8,7 +8,6 @@ from fastapi import APIRouter
 from .provider import ProviderRouter
 from .endpoint import EndpointRouter
 from .tenant_model import TenantModelRouter
-from .caller_app import CallerAppRouter
 from .call_log import CallLogRouter, StatRouter
 from .invoke import InvokeRouter
 from .auth import CloudAiAuthRouter
@@ -18,7 +17,6 @@ cloud_ai_router = APIRouter(prefix="/cloud-ai")
 cloud_ai_router.include_router(ProviderRouter)
 cloud_ai_router.include_router(EndpointRouter)
 cloud_ai_router.include_router(TenantModelRouter)
-cloud_ai_router.include_router(CallerAppRouter)
 cloud_ai_router.include_router(CallLogRouter)
 cloud_ai_router.include_router(StatRouter)
 cloud_ai_router.include_router(InvokeRouter)

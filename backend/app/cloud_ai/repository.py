@@ -77,8 +77,7 @@ async def create(db: AsyncSession, model_instance: Any) -> Any:
 async def update(db: AsyncSession, model_instance: Any, update_data: dict) -> Any:
     """更新记录（只更新非 None 字段）"""
     for key, value in update_data.items():
-        if value is not None:
-            setattr(model_instance, key, value)
+        setattr(model_instance, key, value)
     model_instance.update_time = datetime.now()
     await db.flush()
     return model_instance

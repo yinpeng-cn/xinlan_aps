@@ -191,78 +191,6 @@ class TenantModelConfigOut(BaseModel):
 
 
 # =============================================================================
-# 调用方应用 AiCallerApp
-# =============================================================================
-
-class CallerAppCreate(BaseModel):
-    tenant_id: str = Field(..., max_length=64, description="调用方所属租户ID，对应sys_tenant.tenant_id")
-    app_code: str = Field(..., max_length=64, description="应用编码")
-    app_name: str = Field(..., max_length=128, description="应用名称")
-    enabled: bool = True
-    expire_time: datetime | None = None
-    allowed_functions: list[str] | None = None
-    allowed_ips: list[str] | None = None
-    remark: str | None = Field(None, max_length=512)
-
-    @field_validator("expire_time", mode="before")
-    @classmethod
-    def strip_tz(cls, v: Any) -> Any:
-        if isinstance(v, datetime) and v.tzinfo is not None:
-            return v.replace(tzinfo=None)
-        if isinstance(v, str):
-            try:
-                dt = datetime.fromisoformat(v.replace("Z", "+00:00"))
-                if dt.tzinfo is not None:
-                    return dt.replace(tzinfo=None)
-            except (ValueError, TypeError):
-                pass
-        return v
-
-
-class CallerAppUpdate(BaseModel):
-    app_name: str | None = Field(None, max_length=128)
-    enabled: bool | None = None
-    expire_time: datetime | None = None
-    allowed_functions: list[str] | None = None
-    allowed_ips: list[str] | None = None
-    remark: str | None = None
-
-    @field_validator("expire_time", mode="before")
-    @classmethod
-    def strip_tz(cls, v: Any) -> Any:
-        if isinstance(v, datetime) and v.tzinfo is not None:
-            return v.replace(tzinfo=None)
-        if isinstance(v, str):
-            try:
-                dt = datetime.fromisoformat(v.replace("Z", "+00:00"))
-                if dt.tzinfo is not None:
-                    return dt.replace(tzinfo=None)
-            except (ValueError, TypeError):
-                pass
-        return v
-
-
-class CallerAppOut(BaseModel):
-    app_id: int
-    tenant_id: str
-    app_code: str
-    app_name: str
-    token_prefix: str | None = None
-    enabled: bool
-    expire_time: datetime | None = None
-    allowed_functions: list | None = None
-    allowed_ips: list | None = None
-    remark: str | None = None
-    create_time: datetime | None = None
-
-
-class CallerAppCreateResult(BaseModel):
-    """创建成功时返回明文Token（仅一次）"""
-    app: dict
-    raw_token: str
-
-
-# =============================================================================
 # 调用日志 AiCallLog
 # =============================================================================
 
@@ -328,6 +256,7 @@ class InvokeRequest(BaseModel):
     tenant_id: str | None = Field(None, max_length=64, description="租户ID，对应sys_tenant.tenant_id")
     input: dict = Field(default_factory=dict, description="调用输入参数，如 prompt、image_url")
     options: dict | None = Field(None, description="调用选项，如 size、steps、temperature")
+    stream: bool = Field(False, description="是否启用SSE流式响应")
 
 
 class InvokeResult(BaseModel):

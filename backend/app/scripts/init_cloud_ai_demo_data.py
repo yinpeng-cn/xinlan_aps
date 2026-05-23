@@ -7,7 +7,6 @@ Usage:
 
 from __future__ import annotations
 
-import hashlib
 import os
 from datetime import datetime, timedelta
 from typing import Any
@@ -18,16 +17,6 @@ from sqlalchemy import create_engine, text
 from app.config.setting import get_settings
 
 
-RAW_TOKENS = {
-    "demo_portal": "ai_demo_portal_token_20260522",
-    "demo_ops": "ai_demo_ops_token_20260522",
-}
-
-
-def _hash_token(raw_token: str) -> str:
-    return hashlib.sha256(raw_token.encode()).hexdigest()
-
-
 def _scalar(conn: Any, sql: str, params: dict | None = None) -> Any:
     return conn.execute(text(sql), params or {}).scalar()
 
@@ -36,7 +25,6 @@ def _ensure_cloud_ai_tenant_columns(conn: Any) -> None:
     """Keep cloud_ai tenant references aligned with sys_tenant.tenant_id UUID strings."""
     for table_name in (
         "ai_tenant_model_config",
-        "ai_caller_app",
         "ai_call_log",
         "ai_call_stat_daily",
     ):
@@ -206,36 +194,6 @@ def _insert_config_if_missing(conn: Any, data: dict) -> int:
              :total_limit, 0, :daily_limit, :monthly_limit, :qps_limit,
              :concurrent_limit, null, :remark, now(), now(), false)
             returning config_id
-            """,
-            data,
-        )
-    )
-
-
-def _upsert_caller_app(conn: Any, data: dict) -> int:
-    return int(
-        _scalar(
-            conn,
-            """
-            insert into ai_caller_app
-            (tenant_id, app_code, app_name, token_hash, token_prefix, enabled,
-             expire_time, allowed_functions, allowed_ips, remark, create_time,
-             update_time, deleted)
-            values
-            (:tenant_id, :app_code, :app_name, :token_hash, :token_prefix, true,
-             :expire_time, :allowed_functions, null, :remark, now(), now(), false)
-            on conflict (app_code) do update
-            set tenant_id=excluded.tenant_id,
-                app_name=excluded.app_name,
-                token_hash=excluded.token_hash,
-                token_prefix=excluded.token_prefix,
-                enabled=true,
-                expire_time=excluded.expire_time,
-                allowed_functions=excluded.allowed_functions,
-                remark=excluded.remark,
-                update_time=now(),
-                deleted=false
-            returning app_id
             """,
             data,
         )
@@ -451,50 +409,23 @@ def main() -> None:
                 },
             )
 
-        app1 = _upsert_caller_app(
-            conn,
-            {
-                "tenant_id": primary_tenant,
-                "app_code": "demo_portal",
-                "app_name": "演示门户调用方",
-                "token_hash": _hash_token(RAW_TOKENS["demo_portal"]),
-                "token_prefix": "ai_demo_por...",
-                "expire_time": expire_time,
-                "allowed_functions": ["chat", "image_generate", "embedding"],
-                "remark": "演示调用方 Token",
-            },
-        )
-        app2 = _upsert_caller_app(
-            conn,
-            {
-                "tenant_id": secondary_tenant,
-                "app_code": "demo_ops",
-                "app_name": "演示运维调用方",
-                "token_hash": _hash_token(RAW_TOKENS["demo_ops"]),
-                "token_prefix": "ai_demo_ops...",
-                "expire_time": expire_time,
-                "allowed_functions": ["chat", "ocr"],
-                "remark": "演示调用方 Token",
-            },
-        )
-
         now = datetime.now()
         log_rows = [
-            (primary_tenant, app1, "chat", endpoints[0], local_provider, "success", None, None, 321),
-            (primary_tenant, app1, "image_generate", endpoints[1], local_provider, "success", None, None, 1850),
-            (primary_tenant, app1, "embedding", endpoints[4], cloud_provider, "failed", "AI_MODEL_INVOKE_FAILED", "demo failed call", 640),
-            (secondary_tenant, app2, "chat", endpoints[2], cloud_provider, "success", None, None, 512),
-            (secondary_tenant, app2, "ocr", endpoints[3], cloud_provider, "timeout", "AI_MODEL_TIMEOUT", "demo timeout", 3000),
-            (secondary_tenant, app2, "image_generate", endpoints[1], local_provider, "blocked", "AI_FUNCTION_FORBIDDEN", "demo forbidden", 12),
+            (primary_tenant, "chat", endpoints[0], local_provider, "success", None, None, 321),
+            (primary_tenant, "image_generate", endpoints[1], local_provider, "success", None, None, 1850),
+            (primary_tenant, "embedding", endpoints[4], cloud_provider, "failed", "AI_MODEL_INVOKE_FAILED", "demo failed call", 640),
+            (secondary_tenant, "chat", endpoints[2], cloud_provider, "success", None, None, 512),
+            (secondary_tenant, "ocr", endpoints[3], cloud_provider, "timeout", "AI_MODEL_TIMEOUT", "demo timeout", 3000),
+            (secondary_tenant, "image_generate", endpoints[1], local_provider, "blocked", "AI_FUNCTION_FORBIDDEN", "demo forbidden", 12),
         ]
         for index, row in enumerate(log_rows, start=1):
-            tenant_id, app_id, function_code, endpoint_id, provider_id, status, error_code, error_message, duration_ms = row
+            tenant_id, function_code, endpoint_id, provider_id, status, error_code, error_message, duration_ms = row
             _insert_log_if_missing(
                 conn,
                 {
                     "request_id": f"ai_demo_{now.strftime('%Y%m%d')}_{index:02d}",
                     "tenant_id": tenant_id,
-                    "app_id": app_id,
+                    "app_id": None,
                     "function_code": function_code,
                     "endpoint_id": endpoint_id,
                     "provider_id": provider_id,
@@ -512,8 +443,6 @@ def main() -> None:
         _refresh_stats(conn)
 
     print("cloud_ai demo data initialized.")
-    print(f"demo_portal raw token: {RAW_TOKENS['demo_portal']}")
-    print(f"demo_ops raw token: {RAW_TOKENS['demo_ops']}")
 
 
 if __name__ == "__main__":
