@@ -21,6 +21,7 @@ class Permission:
     DATA_SCOPE_DEPT_AND_CHILD = 3  # 本部门及以下数据
     DATA_SCOPE_ALL = 4  # 全部数据
     DATA_SCOPE_CUSTOM = 5  # 自定义数据
+    DATA_SCOPE_TENANT = 6  # 本租户数据
 
     def __init__(self, model: Any, auth: AuthSchema) -> None:
         """
@@ -59,6 +60,7 @@ class Permission:
         3. 本部门及以下数据权限 - 可以查看本部门及所有子部门的数据
         4. 全部数据权限 - 可以查看所有数据
         5. 自定义数据权限 - 通过role_dept_relation表定义可访问的部门列表
+        6. 本租户数据权限 - 只能查看本租户的数据
 
         权限处理原则：
         - 多个角色的权限取并集（最宽松原则）
@@ -105,6 +107,12 @@ class Permission:
 
         # 权限优先级处理：全部数据权限最高优先级
         if self.DATA_SCOPE_ALL in data_scopes:
+            return None
+
+        # 检查是否有租户级别权限（6），有则直接按租户过滤
+        if self.DATA_SCOPE_TENANT in data_scopes:
+            if hasattr(self.model, "tenant_id") and self.auth.tenant_id is not None:
+                return self.model.tenant_id == self.auth.tenant_id
             return None
 
         # 收集所有可访问的部门ID（2、3、5权限的并集）

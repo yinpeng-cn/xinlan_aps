@@ -377,19 +377,24 @@ class CRUDBase(Generic[ModelType, CreateSchemaType, UpdateSchemaType]):
 
     def __filter_tenant_sql(self, sql: Select) -> Select:
         """
-        为 SQL 追加租户过滤条件
+        为 SQL 追加租户过滤条件（独立于 check_data_scope）
 
-        如果 check_data_scope=True、模型有 tenant_id 字段且当前认证信息中 tenant_id 不为空，
-        则自动追加 tenant_id 过滤条件。
-        当 check_data_scope=False（如系统初始化场景）时，跳过租户过滤。
+        多租户数据隔离：所有用户（含超管）只能看到自己租户的数据。
+        该过滤独立于 check_data_scope，确保即使在 check_data_scope=False
+        的场景下（如用户列表），租户隔离仍然生效。
+
+        例外：
+        - 无用户对象（如登录/注册）→ 不过滤
+        - 模型无 tenant_id → 不过滤
+        - tenant_id 为空 → 不过滤
         """
-        if (
-            self.auth.check_data_scope
-            and hasattr(self.model, "tenant_id")
-            and self.auth.tenant_id is not None
-        ):
-            sql = sql.where(self.model.tenant_id == self.auth.tenant_id)
-        return sql
+        if not self.auth.user:
+            return sql
+        if not hasattr(self.model, "tenant_id"):
+            return sql
+        if self.auth.tenant_id is None:
+            return sql
+        return sql.where(self.model.tenant_id == self.auth.tenant_id)
 
     async def __build_conditions(self, **kwargs) -> builtins.list[ColumnElement]:
         """

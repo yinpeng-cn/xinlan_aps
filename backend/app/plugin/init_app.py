@@ -154,9 +154,9 @@ def register_routers(app: FastAPI) -> None:
 
     # 只有在启用 Redis 时才使用限流器
     if settings.REDIS_ENABLE:
-        app.include_router(common_router, dependencies=[Depends(RateLimiter(times=5, seconds=10))])
-        app.include_router(system_router, dependencies=[Depends(RateLimiter(times=5, seconds=10))])
-        app.include_router(monitor_router, dependencies=[Depends(RateLimiter(times=5, seconds=10))])
+        app.include_router(common_router, dependencies=[Depends(RateLimiter(times=50, seconds=10))])
+        app.include_router(system_router, dependencies=[Depends(RateLimiter(times=50, seconds=10))])
+        app.include_router(monitor_router, dependencies=[Depends(RateLimiter(times=50, seconds=10))])
     else:
         app.include_router(common_router)
         app.include_router(system_router)
@@ -183,7 +183,7 @@ def register_routers(app: FastAPI) -> None:
     if settings.REDIS_ENABLE:
         app.include_router(
             router=get_dynamic_router(),
-            dependencies=[Depends(RateLimiter(times=5, seconds=10))],
+            dependencies=[Depends(RateLimiter(times=50, seconds=10))],
         )
     else:
         app.include_router(router=get_dynamic_router())

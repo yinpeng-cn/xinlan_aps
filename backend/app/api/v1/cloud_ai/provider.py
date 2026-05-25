@@ -30,7 +30,7 @@ ProviderRouter = APIRouter(route_class=OperationLogRoute, prefix="/providers", t
 
 @ProviderRouter.get("", summary="查询供应商列表")
 async def list_providers(
-    auth: Annotated[AuthSchema, Depends(AuthPermission(["cloud_ai:provider:view"]))],
+    auth: Annotated[AuthSchema, Depends(AuthPermission(["cloud_ai:provider:query"]))],
     page_no: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=200),
     name: str = Query(default="", description="供应商名称(模糊)"),
@@ -41,16 +41,16 @@ async def list_providers(
         filters.append(AiModelProvider.provider_name.ilike(f"%{name}%"))
     if provider_type:
         filters.append(AiModelProvider.provider_type == provider_type)
-    data = await repository.page_list(auth.db, AiModelProvider, page_no, page_size, filters=filters)
+    data = await repository.page_list(auth.db, AiModelProvider, page_no, page_size, filters=filters, auth=auth)
     return SuccessResponse(data=data, msg="查询成功")
 
 
 @ProviderRouter.get("/{row_id}", summary="查询供应商详情")
 async def get_provider(
-    auth: Annotated[AuthSchema, Depends(AuthPermission(["cloud_ai:provider:view"]))],
+    auth: Annotated[AuthSchema, Depends(AuthPermission(["cloud_ai:provider:query"]))],
     row_id: Annotated[int, Path(ge=1)],
 ) -> JSONResponse:
-    obj = await repository.get_by_id(auth.db, AiModelProvider, row_id)
+    obj = await repository.get_by_id(auth.db, AiModelProvider, row_id, auth=auth)
     return SuccessResponse(data=repository._row_to_dict(obj) if obj else None, msg="查询成功")
 
 
@@ -72,7 +72,7 @@ async def update_provider(
     row_id: Annotated[int, Path(ge=1)],
     body: ProviderUpdate,
 ) -> JSONResponse:
-    obj = await repository.get_by_id(auth.db, AiModelProvider, row_id)
+    obj = await repository.get_by_id(auth.db, AiModelProvider, row_id, auth=auth)
     if not obj:
         return SuccessResponse(data=None, msg="供应商不存在")
     obj = await repository.update(auth.db, obj, body.model_dump(exclude_none=True))

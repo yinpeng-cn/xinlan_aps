@@ -294,9 +294,13 @@ class UserService:
 
         # 获取菜单权限
         if auth.user and auth.user.is_superuser:
+            # 超管也需按租户过滤，避免返回所有租户的重复菜单
+            search = {"type": ("in", [1, 2, 4]), "status": "0"}
+            if auth.tenant_id:
+                search["tenant_id"] = auth.tenant_id
             # 使用树形结构查询，预加载children关系
             menu_all = await MenuCRUD(auth).get_tree_list_crud(
-                search={"type": ("in", [1, 2, 4]), "status": "0"},
+                search=search,
                 order_by=[{"order": "asc"}],
             )
             menus = [MenuOutSchema.model_validate(menu).model_dump() for menu in menu_all]

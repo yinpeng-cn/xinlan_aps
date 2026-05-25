@@ -39,7 +39,7 @@
             <el-form-item v-if="isExpand" prop="start_time" label="创建时间">
               <DatePicker v-model="dateRange" @update:model-value="handleDateRangeChange" />
             </el-form-item>
-            <el-form-item v-if="isExpand" prop="tenant_id" label="租户">
+            <el-form-item v-if="isExpand && hasTenantPerm" prop="tenant_id" label="租户">
               <el-select
                 v-model="queryFormData.tenant_id"
                 placeholder="请选择租户"
@@ -434,7 +434,7 @@
             <el-input v-model="formData.name" placeholder="请输入用户名" />
           </el-form-item>
 
-          <el-form-item v-if="dialogVisible.type !== 'detail'" label="租户" prop="tenant_id">
+          <el-form-item v-if="dialogVisible.type !== 'detail' && hasTenantPerm" label="租户" prop="tenant_id">
             <el-select v-model="formData.tenant_id" placeholder="请选择租户" clearable>
               <el-option
                 v-for="item in tenantOptions"
@@ -597,6 +597,10 @@ import type { IContentConfig } from "@/components/CURD/types";
 import { QuestionFilled, ArrowUp, ArrowDown } from "@element-plus/icons-vue";
 
 const appStore = useAppStore();
+const userStore = useUserStore();
+
+// 当前用户是否有租户查询权限
+const hasTenantPerm = computed(() => userStore.getPerms.includes('module_system:tenant:query'));
 
 const queryFormRef = ref();
 const dataFormRef = ref();
@@ -611,9 +615,9 @@ const selectIds = ref<number[]>([]);
 // 部门下拉数据源
 const deptOptions = ref<OptionType[]>();
 // 角色下拉数据源
-const roleOptions = ref<Array<{ value: number; label: string; disabled?: boolean }>>();
+const roleOptions = ref<Array<{ value: number; label: string; disabled?: boolean }>>([]);
 // 岗位下拉数据源
-const positionOptions = ref<Array<{ value: number; label: string; disabled?: boolean }>>();
+const positionOptions = ref<Array<{ value: number; label: string; disabled?: boolean }>>([]);
 // 租户下拉数据源
 const tenantOptions = ref<Array<{ value: string; label: string }>>();
 // 导入弹窗显示状态
@@ -733,6 +737,10 @@ const curdContentConfig = {
 
 // 加载租户下拉选项
 async function loadTenantOptions() {
+  if (!hasTenantPerm.value) {
+    tenantOptions.value = [];
+    return;
+  }
   try {
     const res = await TenantAPI.listTenantAvailable();
     const data = res.data?.data || [];
@@ -862,63 +870,75 @@ async function handleCloseDialog() {
 // 打开弹窗
 async function handleOpenDialog(type: "create" | "update" | "detail", id?: number) {
   dialogVisible.type = type;
-  if (id) {
-    const response = await UserAPI.detailUser(id);
-    if (type === "detail") {
-      dialogVisible.title = "用户详情";
-      Object.assign(detailFormData.value, response.data.data);
-    } else if (type === "update") {
-      dialogVisible.title = "修改用户";
-      Object.assign(formData, response.data.data);
-      // 确保角色和岗位ID正确设置
-      formData.role_ids = (response.data.data.roles || []).map((item) => item.id as number);
-      formData.position_ids = (response.data.data.positions || []).map((item) => item.id as number);
+  try {
+    if (id) {
+      const response = await UserAPI.detailUser(id);
+      if (type === "detail") {
+        dialogVisible.title = "用户详情";
+        Object.assign(detailFormData.value, response.data.data);
+      } else if (type === "update") {
+        dialogVisible.title = "修改用户";
+        Object.assign(formData, response.data.data);
+        // 确保角色和岗位ID正确设置
+        formData.role_ids = (response.data.data.roles || []).map((item) => item.id as number);
+        formData.position_ids = (response.data.data.positions || []).map((item) => item.id as number);
+      }
+    } else {
+      dialogVisible.title = "新增用户";
+      formData.id = undefined;
     }
-  } else {
-    dialogVisible.title = "新增用户";
-    formData.id = undefined;
+    dialogVisible.visible = true;
+    await nextTick();
+    if (dataFormRef.value) {
+      dataFormRef.value.clearValidate();
+    }
+
+    // 获取部门树
+    const deptResponse = await DeptAPI.listDept(queryFormData);
+    const treeData = deptResponse.data.data;
+    deptOptions.value = formatTree(treeData);
+
+    // 获取角色列表
+    const roleResponse = await RoleAPI.listRole({ page_no: 1, page_size: 100 });
+    roleOptions.value = roleResponse.data.data.items
+      .filter((item) => item.id !== undefined && item.name !== undefined)
+      .map((item) => ({
+        value: item.id as number,
+        label: item.name as string,
+        disabled: item.status === "1",
+      }))
+      .filter((opt) => !opt.disabled);
+
+    // 获取岗位列表
+    const positionResponse = await PositionAPI.listPosition({ page_no: 1, page_size: 100 });
+    positionOptions.value = positionResponse.data.data.items
+      .filter((item) => item.id !== undefined && item.name !== undefined)
+      .map((item) => ({
+        value: item.id as number,
+        label: item.name as string,
+        disabled: item.status === "1",
+      }))
+      .filter((opt) => !opt.disabled);
+
+    // 获取可用租户列表（只在有权限时加载）
+    if (hasTenantPerm.value) {
+      try {
+        const tenantResponse = await TenantAPI.listTenantAvailable();
+        tenantOptions.value = (tenantResponse.data.data || [])
+          .filter((item) => item.tenant_id !== undefined && item.name !== undefined)
+          .map((item) => ({
+            value: item.tenant_id as string,
+            label: item.name as string,
+          }));
+      } catch {
+        tenantOptions.value = [];
+      }
+    } else {
+      tenantOptions.value = [];
+    }
+  } catch (error: any) {
+    console.error("打开弹窗时加载数据失败", error);
   }
-  dialogVisible.visible = true;
-  await nextTick();
-  if (dataFormRef.value) {
-    dataFormRef.value.clearValidate();
-  }
-
-  // 获取部门树
-  const deptResponse = await DeptAPI.listDept(queryFormData);
-  const treeData = deptResponse.data.data;
-  deptOptions.value = formatTree(treeData);
-
-  // 获取角色列表
-  const roleResponse = await RoleAPI.listRole();
-  roleOptions.value = roleResponse.data.data.items
-    .filter((item) => item.id !== undefined && item.name !== undefined)
-    .map((item) => ({
-      value: item.id as number,
-      label: item.name as string,
-      disabled: item.status === "1",
-    }))
-    .filter((opt) => !opt.disabled);
-
-  // 获取岗位列表
-  const positionResponse = await PositionAPI.listPosition();
-  positionOptions.value = positionResponse.data.data.items
-    .filter((item) => item.id !== undefined && item.name !== undefined)
-    .map((item) => ({
-      value: item.id as number,
-      label: item.name as string,
-      disabled: item.status === "1",
-    }))
-    .filter((opt) => !opt.disabled);
-
-  // 获取可用租户列表
-  const tenantResponse = await TenantAPI.listTenantAvailable();
-  tenantOptions.value = (tenantResponse.data.data || [])
-    .filter((item) => item.tenant_id !== undefined && item.name !== undefined)
-    .map((item) => ({
-      value: item.tenant_id as string,
-      label: item.name as string,
-    }));
 }
 
 // 提交表单（防抖）

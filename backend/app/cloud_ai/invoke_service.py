@@ -283,9 +283,9 @@ async def invoke_model(
         error_msg = str(e)[:500]
 
     # 步骤16: 更新统计数据
+    # 注意：used_total 由后台任务 _update_stat_bg 统一递增，此处只更新 Redis 计数器
     # ================================================================
     if call_status == "success":
-        config.used_total = (config.used_total or 0) + 1
         if redis:
             try:
                 today_str = date.today().isoformat()
@@ -420,8 +420,8 @@ async def invoke_model_stream(
         error_msg = str(e)[:500]
 
     # 步骤16: 更新统计
+    # 注意：used_total 由下方的 inline DB 写入统一递增，此处只更新 Redis 计数器
     if call_status == "success":
-        config.used_total = (config.used_total or 0) + 1
         if redis:
             try:
                 today_str = date.today().isoformat()
@@ -482,6 +482,18 @@ async def invoke_model_stream(
                         stat_row.total_count += 1
                         stat_row.success_count += 1
                         stat_row.update_time = datetime.now()
+
+                # 同步更新 AiTenantModelConfig.used_total（流式调用在此统一递增）
+                if config.config_id:
+                    up_stmt = select(AiTenantModelConfig).where(
+                        AiTenantModelConfig.config_id == config.config_id,
+                        AiTenantModelConfig.deleted == False,
+                    )
+                    up_r = await session.execute(up_stmt)
+                    up_obj = up_r.scalars().first()
+                    if up_obj:
+                        up_obj.used_total = (up_obj.used_total or 0) + 1
+                        up_obj.update_time = datetime.now()
 
                 log_entry = AiCallLog(
                     request_id=request_id,

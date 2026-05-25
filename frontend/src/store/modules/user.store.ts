@@ -54,19 +54,8 @@ export const useUserStore = defineStore("user", {
     setPermissions(menus: MenuTable[]) {
       this.prems = []; // 先清空现有权限
 
-      // 确保 basicInfo.roles 存在，避免空值错误
-      if (!this.basicInfo.roles) {
-        return;
-      }
-
-      // 合并所有角色的菜单列表，使用数组扁平化方法简化代码并过滤undefined
-      const roleMenus = this.basicInfo.roles
-        .filter((role) => role.menus && role.menus.length > 0)
-        .flatMap((role) => role.menus)
-        .filter((menu): menu is MenuTable => menu !== undefined);
-
-      // 合并传入的菜单和角色菜单
-      const allMenus = filterRemovedMenus([...menus, ...roleMenus]);
+      // 使用API返回的已过滤菜单树（不含角色菜单，避免关系加载导致权限膨胀）
+      const allMenus = filterRemovedMenus([...menus]);
 
       const permissionSet = new Set<string>();
       const collect = (items: MenuTable[]) => {

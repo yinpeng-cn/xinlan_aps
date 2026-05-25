@@ -34,6 +34,7 @@
                   <el-option :key="2" label="本部门数据权限" :value="2" />
                   <el-option :key="3" label="本部门及以下数据权限" :value="3" />
                   <el-option :key="4" label="全部数据权限" :value="4" />
+                  <el-option :key="6" label="本租户数据权限" :value="6" />
                   <el-option :key="5" label="自定义数据权限" :value="5" />
                 </el-select>
               </el-form-item>

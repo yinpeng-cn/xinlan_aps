@@ -57,10 +57,10 @@ async def get_tenant_list_controller(
     response_model=list[TenantOutSchema],
 )
 async def get_tenant_available_controller(
-    auth: Annotated[AuthSchema, Depends(AuthPermission(["module_system:tenant:query"], check_data_scope=False))],
+    auth: Annotated[AuthSchema, Depends(AuthPermission([], check_data_scope=False))],
 ) -> JSONResponse:
     """
-    查询所有可用的租户列表
+    查询所有可用的租户列表（下拉选择器使用，无需特定权限）
 
     参数:
     - auth (AuthSchema): 认证信息

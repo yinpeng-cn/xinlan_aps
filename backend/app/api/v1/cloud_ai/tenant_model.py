@@ -29,7 +29,7 @@ TenantModelRouter = APIRouter(route_class=OperationLogRoute, prefix="/tenant-mod
 
 @TenantModelRouter.get("", summary="查询租户模型配置列表")
 async def list_tenant_configs(
-    auth: Annotated[AuthSchema, Depends(AuthPermission(["cloud_ai:tenant_model:view"]))],
+    auth: Annotated[AuthSchema, Depends(AuthPermission(["cloud_ai:tenant-model-config:query"]))],
     page_no: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=200),
     tenant_id: str = Query(default="", description="租户ID，对应sys_tenant.tenant_id"),
@@ -40,7 +40,7 @@ async def list_tenant_configs(
         filters.append(AiTenantModelConfig.tenant_id == tenant_id)
     if function_code:
         filters.append(AiTenantModelConfig.function_code == function_code)
-    data = await repository.page_list(auth.db, AiTenantModelConfig, page_no, page_size, filters=filters)
+    data = await repository.page_list(auth.db, AiTenantModelConfig, page_no, page_size, filters=filters, auth=auth)
     return SuccessResponse(data=data, msg="查询成功")
 
 
@@ -55,7 +55,7 @@ async def create_tenant_config(
         if isinstance(data.get(field), datetime) and data[field].tzinfo is not None:
             data[field] = data[field].replace(tzinfo=None)
     if not data.get("function_code"):
-        endpoint = await repository.get_by_id(auth.db, AiModelEndpoint, data["endpoint_id"])
+        endpoint = await repository.get_by_id(auth.db, AiModelEndpoint, data["endpoint_id"], auth=auth)
         data["function_code"] = endpoint.capability if endpoint else f"function_{data['endpoint_id']}"
     obj = AiTenantModelConfig(**data)
     obj = await repository.create(auth.db, obj)
@@ -72,7 +72,7 @@ async def update_tenant_config(
     for field in ("start_time", "expire_time"):
         if isinstance(data.get(field), datetime) and data[field].tzinfo is not None:
             data[field] = data[field].replace(tzinfo=None)
-    obj = await repository.get_by_id(auth.db, AiTenantModelConfig, row_id)
+    obj = await repository.get_by_id(auth.db, AiTenantModelConfig, row_id, auth=auth)
     if not obj:
         return SuccessResponse(data=None, msg="配置不存在")
     obj = await repository.update(auth.db, obj, data)
@@ -84,7 +84,7 @@ async def enable_tenant_config(
     auth: Annotated[AuthSchema, Depends(AuthPermission(["cloud_ai:tenant_model:update"]))],
     row_id: Annotated[int, Path(ge=1)],
 ) -> JSONResponse:
-    obj = await repository.get_by_id(auth.db, AiTenantModelConfig, row_id)
+    obj = await repository.get_by_id(auth.db, AiTenantModelConfig, row_id, auth=auth)
     if obj:
         await repository.update(auth.db, obj, {"enabled": True})
     return SuccessResponse(msg="操作成功")
@@ -95,7 +95,7 @@ async def disable_tenant_config(
     auth: Annotated[AuthSchema, Depends(AuthPermission(["cloud_ai:tenant_model:update"]))],
     row_id: Annotated[int, Path(ge=1)],
 ) -> JSONResponse:
-    obj = await repository.get_by_id(auth.db, AiTenantModelConfig, row_id)
+    obj = await repository.get_by_id(auth.db, AiTenantModelConfig, row_id, auth=auth)
     if obj:
         await repository.update(auth.db, obj, {"enabled": False})
     return SuccessResponse(msg="操作成功")
@@ -106,7 +106,7 @@ async def delete_tenant_config(
     auth: Annotated[AuthSchema, Depends(AuthPermission(["cloud_ai:tenant_model:update"]))],
     row_id: Annotated[int, Path(ge=1)],
 ) -> JSONResponse:
-    obj = await repository.get_by_id(auth.db, AiTenantModelConfig, row_id)
+    obj = await repository.get_by_id(auth.db, AiTenantModelConfig, row_id, auth=auth)
     if obj:
         await repository.soft_delete(auth.db, obj)
     return SuccessResponse(msg="删除成功")

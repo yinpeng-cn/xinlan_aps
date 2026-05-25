@@ -205,6 +205,7 @@ def role_permission_request_validator(data: Any) -> Any:
         3: "本部门及以下数据权限",
         4: "全部数据权限",
         5: "自定义数据权限",
+        6: "本租户数据权限",
     }
 
     if data.data_scope not in data_scopes:

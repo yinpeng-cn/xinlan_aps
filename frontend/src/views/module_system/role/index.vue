@@ -220,6 +220,7 @@
               本部门及以下数据权限
             </el-tag>
             <el-tag v-else-if="scope.row.data_scope === 4" type="success">全部数据权限</el-tag>
+            <el-tag v-else-if="scope.row.data_scope === 6" type="warning">本租户数据权限</el-tag>
             <el-tag v-else type="danger">自定义数据权限</el-tag>
           </template>
         </el-table-column>
@@ -370,6 +371,7 @@
               本部门及以下数据权限
             </el-tag>
             <el-tag v-else-if="detailFormData.data_scope === 4" type="success">全部数据权限</el-tag>
+            <el-tag v-else-if="detailFormData.data_scope === 6" type="warning">本租户数据权限</el-tag>
             <el-tag v-else type="danger">自定义数据权限</el-tag>
           </el-descriptions-item>
           <el-descriptions-item label="状态" :span="2">

@@ -1,6 +1,6 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Body, Depends, Path
+from fastapi import APIRouter, Body, Depends, Path, Request
 from fastapi.responses import JSONResponse
 
 from app.api.v1.module_system.auth.schema import AuthSchema
@@ -16,6 +16,11 @@ from .service import MenuService
 MenuRouter = APIRouter(route_class=OperationLogRoute, prefix="/menu", tags=["菜单管理"])
 
 
+def _get_redis(request: Request):
+    """从 request.app.state 获取 Redis 连接"""
+    return getattr(request.app.state, "redis", None)
+
+
 @MenuRouter.get(
     "/tree",
     summary="查询菜单树",
@@ -23,8 +28,9 @@ MenuRouter = APIRouter(route_class=OperationLogRoute, prefix="/menu", tags=["菜
     response_model=list[MenuOutSchema],
 )
 async def get_menu_tree_controller(
+    request: Request,
     search: Annotated[MenuQueryParam, Depends()],
-    auth: Annotated[AuthSchema, Depends(AuthPermission(["module_system:menu:query"]))],
+    auth: Annotated[AuthSchema, Depends(AuthPermission(["module_system:menu:query"]))]
 ) -> JSONResponse:
     """
     查询菜单树。
@@ -35,9 +41,10 @@ async def get_menu_tree_controller(
     返回:
     - JSONResponse: 包含菜单树的 JSON 响应。
     """
+    redis = _get_redis(request)
     order_by = [{"order": "asc"}]
     result_dict_list = await MenuService.get_menu_tree_service(
-        search=search, auth=auth, order_by=order_by
+        search=search, auth=auth, redis=redis, order_by=order_by
     )
     log.info("查询菜单树成功")
     return SuccessResponse(data=result_dict_list, msg="查询菜单树成功")
@@ -51,7 +58,7 @@ async def get_menu_tree_controller(
 )
 async def get_obj_detail_controller(
     id: Annotated[int, Path(description="菜单ID")],
-    auth: Annotated[AuthSchema, Depends(AuthPermission(["module_system:menu:detail"]))],
+    auth: Annotated[AuthSchema, Depends(AuthPermission(["module_system:menu:detail"]))]
 ) -> JSONResponse:
     """
     查询菜单详情。
@@ -74,8 +81,9 @@ async def get_obj_detail_controller(
     response_model=MenuOutSchema,
 )
 async def create_obj_controller(
+    request: Request,
     data: MenuCreateSchema,
-    auth: Annotated[AuthSchema, Depends(AuthPermission(["module_system:menu:create"]))],
+    auth: Annotated[AuthSchema, Depends(AuthPermission(["module_system:menu:create"]))]
 ) -> JSONResponse:
     """
     创建菜单。
@@ -86,7 +94,8 @@ async def create_obj_controller(
     返回:
     - JSONResponse: 包含创建菜单的 JSON 响应。
     """
-    result_dict = await MenuService.create_menu_service(data=data, auth=auth)
+    redis = _get_redis(request)
+    result_dict = await MenuService.create_menu_service(data=data, auth=auth, redis=redis)
     log.info(f"创建菜单成功: {result_dict}")
     return SuccessResponse(data=result_dict, msg="创建菜单成功")
 
@@ -98,9 +107,10 @@ async def create_obj_controller(
     response_model=MenuOutSchema,
 )
 async def update_obj_controller(
+    request: Request,
     data: MenuUpdateSchema,
     id: Annotated[int, Path(description="菜单ID")],
-    auth: Annotated[AuthSchema, Depends(AuthPermission(["module_system:menu:update"]))],
+    auth: Annotated[AuthSchema, Depends(AuthPermission(["module_system:menu:update"]))]
 ) -> JSONResponse:
     """
     修改菜单。
@@ -112,7 +122,8 @@ async def update_obj_controller(
     返回:
     - JSONResponse: 包含修改菜单的 JSON 响应。
     """
-    result_dict = await MenuService.update_menu_service(id=id, data=data, auth=auth)
+    redis = _get_redis(request)
+    result_dict = await MenuService.update_menu_service(id=id, data=data, auth=auth, redis=redis)
     log.info(f"修改菜单成功: {result_dict}")
     return SuccessResponse(data=result_dict, msg="修改菜单成功")
 
@@ -123,8 +134,9 @@ async def update_obj_controller(
     description="删除菜单",
 )
 async def delete_obj_controller(
+    request: Request,
     ids: Annotated[list[int], Body(description="ID列表")],
-    auth: Annotated[AuthSchema, Depends(AuthPermission(["module_system:menu:delete"]))],
+    auth: Annotated[AuthSchema, Depends(AuthPermission(["module_system:menu:delete"]))]
 ) -> JSONResponse:
     """
     删除菜单。
@@ -135,7 +147,8 @@ async def delete_obj_controller(
     返回:
     - JSONResponse: 包含删除菜单的 JSON 响应。
     """
-    await MenuService.delete_menu_service(ids=ids, auth=auth)
+    redis = _get_redis(request)
+    await MenuService.delete_menu_service(ids=ids, auth=auth, redis=redis)
     log.info(f"删除菜单成功: {ids}")
     return SuccessResponse(msg="删除菜单成功")
 
@@ -146,8 +159,9 @@ async def delete_obj_controller(
     description="批量修改菜单状态",
 )
 async def batch_set_available_obj_controller(
+    request: Request,
     data: BatchSetAvailable,
-    auth: Annotated[AuthSchema, Depends(AuthPermission(["module_system:menu:patch"]))],
+    auth: Annotated[AuthSchema, Depends(AuthPermission(["module_system:menu:patch"]))]
 ) -> JSONResponse:
     """
     批量修改菜单状态。
@@ -158,6 +172,7 @@ async def batch_set_available_obj_controller(
     返回:
     - JSONResponse: 批量修改菜单状态的 JSON 响应。
     """
-    await MenuService.set_menu_available_service(data=data, auth=auth)
+    redis = _get_redis(request)
+    await MenuService.set_menu_available_service(data=data, auth=auth, redis=redis)
     log.info(f"批量修改菜单状态成功: {data.ids}")
     return SuccessResponse(msg="批量修改菜单状态成功")

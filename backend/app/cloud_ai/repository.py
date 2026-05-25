@@ -1,16 +1,47 @@
 """
-cloud_ai 数据仓库 - 通用 CRUD 操作
+cloud_ai 数据仓库 - 通用 CRUD 操作（含多租户数据隔离）
 
 提供分页查询、单条查询、创建、更新、软删除等通用方法。
 所有方法自动过滤 deleted=False 的记录。
+
+租户隔离规则：
+- 超管（is_superuser=True）：可查看所有租户数据
+- 非超管：自动按 auth.tenant_id 过滤，独立于 check_data_scope
+- 模型无 tenant_id（如 provider/endpoint 等全局资源）：不做租户过滤
 """
 
 from datetime import datetime, date
 from decimal import Decimal
-from typing import Any
+from typing import Any, TYPE_CHECKING
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+
+if TYPE_CHECKING:
+    from app.api.v1.module_system.auth.schema import AuthSchema
+
+
+def _tenant_where(model: Any, auth: "AuthSchema | None") -> list:
+    """
+    根据认证信息构建租户过滤条件（独立于 check_data_scope）。
+
+    多租户数据隔离：所有用户（含超管）只能看到自己租户的数据。
+    该过滤独立于 check_data_scope，确保即使在 check_data_scope=False
+    的场景下，租户隔离仍然生效。
+
+    例外：
+    - 无用户对象（如登录/注册）→ 不过滤
+    - 模型无 tenant_id → 不过滤
+    - tenant_id 为空 → 不过滤
+    """
+    if auth is None:
+        return []
+    if not hasattr(model, "tenant_id"):
+        return []
+    tid = getattr(auth, "tenant_id", None)
+    if tid is None:
+        return []
+    return [model.tenant_id == tid]
 
 
 async def page_list(
@@ -21,11 +52,13 @@ async def page_list(
     filters: list | None = None,
     order_field: Any | None = None,
     deleted: bool = False,
+    auth: "AuthSchema | None" = None,
 ) -> dict:
-    """通用分页查询（自动过滤 deleted=False）"""
+    """通用分页查询（自动过滤 deleted=False、自动租户隔离）"""
     where = [model.deleted == deleted]
     if filters:
         where.extend(filters)
+    where.extend(_tenant_where(model, auth))
 
     count_stmt = select(func.count(model.create_time)).select_from(model).where(*where)
     total = (await db.execute(count_stmt)).scalar() or 0
@@ -49,19 +82,33 @@ async def page_list(
     }
 
 
-async def get_by_id(db: AsyncSession, model: Any, row_id: int, deleted: bool = False) -> Any | None:
-    """按主键查询（支持任意表的不同主键名）"""
+async def get_by_id(
+    db: AsyncSession,
+    model: Any,
+    row_id: int,
+    deleted: bool = False,
+    auth: "AuthSchema | None" = None,
+) -> Any | None:
+    """按主键查询（支持任意表的不同主键名，自动租户隔离）"""
     pk_col = _get_pk(model)
-    stmt = select(model).where(pk_col == row_id, model.deleted == deleted)
+    where = [pk_col == row_id, model.deleted == deleted]
+    where.extend(_tenant_where(model, auth))
+    stmt = select(model).where(*where)
     result = await db.execute(stmt)
     return result.scalars().first()
 
 
-async def get_one(db: AsyncSession, model: Any, filters: list | None = None) -> Any | None:
-    """按条件查询单条记录"""
+async def get_one(
+    db: AsyncSession,
+    model: Any,
+    filters: list | None = None,
+    auth: "AuthSchema | None" = None,
+) -> Any | None:
+    """按条件查询单条记录（自动租户隔离）"""
     where = [model.deleted == False]
     if filters:
         where.extend(filters)
+    where.extend(_tenant_where(model, auth))
     stmt = select(model).where(*where)
     result = await db.execute(stmt)
     return result.scalars().first()

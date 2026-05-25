@@ -29,7 +29,7 @@ EndpointRouter = APIRouter(route_class=OperationLogRoute, prefix="/endpoints", t
 
 @EndpointRouter.get("", summary="查询端点列表")
 async def list_endpoints(
-    auth: Annotated[AuthSchema, Depends(AuthPermission(["cloud_ai:endpoint:view"]))],
+    auth: Annotated[AuthSchema, Depends(AuthPermission(["cloud_ai:endpoint:query"]))],
     page_no: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=200),
     name: str = Query(default="", description="端点名称(模糊)"),
@@ -40,16 +40,16 @@ async def list_endpoints(
         filters.append(AiModelEndpoint.endpoint_name.ilike(f"%{name}%"))
     if capability:
         filters.append(AiModelEndpoint.capability == capability)
-    data = await repository.page_list(auth.db, AiModelEndpoint, page_no, page_size, filters=filters)
+    data = await repository.page_list(auth.db, AiModelEndpoint, page_no, page_size, filters=filters, auth=auth)
     return SuccessResponse(data=data, msg="查询成功")
 
 
 @EndpointRouter.get("/{row_id}", summary="查询端点详情")
 async def get_endpoint(
-    auth: Annotated[AuthSchema, Depends(AuthPermission(["cloud_ai:endpoint:view"]))],
+    auth: Annotated[AuthSchema, Depends(AuthPermission(["cloud_ai:endpoint:query"]))],
     row_id: Annotated[int, Path(ge=1)],
 ) -> JSONResponse:
-    obj = await repository.get_by_id(auth.db, AiModelEndpoint, row_id)
+    obj = await repository.get_by_id(auth.db, AiModelEndpoint, row_id, auth=auth)
     return SuccessResponse(data=repository._row_to_dict(obj) if obj else None, msg="查询成功")
 
 
@@ -73,7 +73,7 @@ async def update_endpoint(
     row_id: Annotated[int, Path(ge=1)],
     body: EndpointUpdate,
 ) -> JSONResponse:
-    obj = await repository.get_by_id(auth.db, AiModelEndpoint, row_id)
+    obj = await repository.get_by_id(auth.db, AiModelEndpoint, row_id, auth=auth)
     if not obj:
         return SuccessResponse(data=None, msg="端点不存在")
     obj = await repository.update(auth.db, obj, body.model_dump())
@@ -85,7 +85,7 @@ async def delete_endpoint(
     auth: Annotated[AuthSchema, Depends(AuthPermission(["cloud_ai:endpoint:delete"]))],
     row_id: Annotated[int, Path(ge=1)],
 ) -> JSONResponse:
-    obj = await repository.get_by_id(auth.db, AiModelEndpoint, row_id)
+    obj = await repository.get_by_id(auth.db, AiModelEndpoint, row_id, auth=auth)
     if obj:
         await repository.soft_delete(auth.db, obj)
     return SuccessResponse(msg="删除成功")
@@ -96,7 +96,7 @@ async def test_endpoint(
     auth: Annotated[AuthSchema, Depends(AuthPermission(["cloud_ai:endpoint:test"]))],
     row_id: Annotated[int, Path(ge=1)],
 ) -> JSONResponse:
-    obj = await repository.get_by_id(auth.db, AiModelEndpoint, row_id)
+    obj = await repository.get_by_id(auth.db, AiModelEndpoint, row_id, auth=auth)
     if not obj:
         return SuccessResponse(data=None, msg="端点不存在")
     return SuccessResponse(data={"endpoint_code": obj.endpoint_code, "message": "端点信息已获取，连通性测试需在部署环境中执行"}, msg="查询成功")

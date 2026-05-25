@@ -25,7 +25,7 @@ class RoleCreateSchema(BaseModel):
     order: int | None = Field(default=1, ge=1, description="显示排序")
     data_scope: int | None = Field(
         default=1,
-        description="数据权限范围(1:仅本人 2:本部门 3:本部门及以下 4:全部 5:自定义)",
+        description="数据权限范围(1:仅本人 2:本部门 3:本部门及以下 4:全部 5:自定义 6:本租户)",
     )
     status: str = Field(default="0", description="是否启用")
     description: str | None = Field(default=None, max_length=255, description="描述")
@@ -41,7 +41,7 @@ class RolePermissionSettingSchema(BaseModel):
 
     data_scope: int = Field(
         default=1,
-        description="数据权限范围(1:仅本人 2:本部门 3:本部门及以下 4:全部 5:自定义)",
+        description="数据权限范围(1:仅本人 2:本部门 3:本部门及以下 4:全部 5:自定义 6:本租户)",
     )
     role_ids: list[int] = Field(default_factory=list, description="角色ID列表")
     menu_ids: list[int] = Field(default_factory=list, description="菜单ID列表")

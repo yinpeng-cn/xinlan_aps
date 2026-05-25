@@ -1,7 +1,7 @@
 from datetime import datetime
 
 from sqlalchemy import Boolean, DateTime, Integer, String
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.base_model import MappedBase, ModelMixin, TenantMixin, UserMixin
 
@@ -57,7 +57,25 @@ class UserModel(ModelMixin, UserMixin):
 
     __tablename__: str = "sys_user"
     __table_args__: dict[str, str] = {"comment": "用户表"}
-    __loader_options__: list[str] = []
+    __loader_options__: list[str] = ["roles", "positions"]
+
+    # 多对多关联：用户 <-> 角色（通过 sys_user_roles 关联表）
+    roles: Mapped[list["RoleModel"]] = relationship(
+        secondary="sys_user_roles",
+        primaryjoin="UserModel.id == UserRolesModel.user_id",
+        secondaryjoin="UserRolesModel.role_id == RoleModel.id",
+        viewonly=True,
+        lazy="selectin",
+    )
+
+    # 多对多关联：用户 <-> 岗位（通过 sys_user_positions 关联表）
+    positions: Mapped[list["PositionModel"]] = relationship(
+        secondary="sys_user_positions",
+        primaryjoin="UserModel.id == UserPositionsModel.user_id",
+        secondaryjoin="UserPositionsModel.position_id == PositionModel.id",
+        viewonly=True,
+        lazy="selectin",
+    )
 
     username: Mapped[str] = mapped_column(
         String(64), nullable=False, unique=True, comment="用户名/登录账号"
