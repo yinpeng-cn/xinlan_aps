@@ -142,32 +142,32 @@ def seed_cloud_ai_menus(conn: Any, tenant_id: str) -> list[int]:
 
     # ========== 按钮级权限（type=3, hidden） ==========
     # 每个子菜单的按钮权限映射（权限码必须与前端 v-hasPerm 指令严格一致）
-    button_defs: dict[int, list[str]] = {
+    button_defs: dict[int, list[tuple[str, str]]] = {
         created[1]: [  # 模型供应商管理
-            "cloud_ai:provider:create",
-            "cloud_ai:provider:update",
-            "cloud_ai:provider:delete",
-            "cloud_ai:provider:export",
+            ("cloud_ai:provider:create", "新增供应商"),
+            ("cloud_ai:provider:update", "修改供应商"),
+            ("cloud_ai:provider:delete", "删除供应商"),
+            ("cloud_ai:provider:export", "导出供应商"),
         ],
         created[2]: [  # 模型端点管理
-            "cloud_ai:endpoint:create",
-            "cloud_ai:endpoint:update",
-            "cloud_ai:endpoint:test",
-            "cloud_ai:endpoint:delete",
+            ("cloud_ai:endpoint:create", "新增端点"),
+            ("cloud_ai:endpoint:update", "修改端点"),
+            ("cloud_ai:endpoint:test", "测试端点"),
+            ("cloud_ai:endpoint:delete", "删除端点"),
         ],
-        created[3]: [  # 租户模型配置（注意：前端用 tenant_model 而非 tenant-model-config）
-            "cloud_ai:tenant_model:create",
-            "cloud_ai:tenant_model:update",
-            "cloud_ai:tenant_model:delete",
+        created[3]: [  # 租户模型配置
+            ("cloud_ai:tenant_model:create", "新增租户模型配置"),
+            ("cloud_ai:tenant_model:update", "修改租户模型配置"),
+            ("cloud_ai:tenant_model:delete", "删除租户模型配置"),
         ],
     }
     for parent_id, perms in button_defs.items():
-        for perm in perms:
+        for idx, (perm, cn_name) in enumerate(perms, 1):
             created.append(
                 _upsert_menu(conn, tenant_id, {
-                    "name": perm,
-                    "title": perm,
-                    "type": 3, "order": 99,
+                    "name": cn_name,
+                    "title": cn_name,
+                    "type": 3, "order": idx,
                     "permission": perm,
                     "icon": None,
                     "route_name": None, "route_path": f"/__permission/{perm}",

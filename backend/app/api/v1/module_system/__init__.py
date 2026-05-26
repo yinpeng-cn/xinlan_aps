@@ -8,6 +8,7 @@ from .dict.controller import DictRouter
 from .log.controller import LogRouter
 from .menu.controller import MenuRouter
 from .notice.controller import NoticeRouter
+from .notice_template.controller import NoticeTemplateRouter
 from .params.controller import ParamsRouter
 from .position.controller import PositionRouter
 from .role.controller import RoleRouter
@@ -22,6 +23,7 @@ system_router.include_router(DictRouter)
 system_router.include_router(LogRouter)
 system_router.include_router(MenuRouter)
 system_router.include_router(NoticeRouter)
+system_router.include_router(NoticeTemplateRouter)
 system_router.include_router(ParamsRouter)
 system_router.include_router(PositionRouter)
 system_router.include_router(TenantRouter)
