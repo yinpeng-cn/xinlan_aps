@@ -1,8 +1,13 @@
+import json
+import uuid
 from collections.abc import Sequence
 
-from sqlalchemy import delete, insert
+from sqlalchemy import delete, select, text
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.api.v1.module_system.auth.schema import AuthSchema
+from app.api.v1.module_system.menu.model import MenuModel
+from app.api.v1.module_system.user.model import UserRolesModel
 from app.core.base_crud import CRUDBase
 
 from .model import RoleDeptsModel, RoleMenusModel, RoleModel
@@ -54,6 +59,91 @@ class RoleCRUD(CRUDBase[RoleModel, RoleCreateSchema, RoleUpdateSchema]):
         """
         return await self.list(search=search, order_by=order_by, preload=preload)
 
+    async def _ensure_menus_for_tenant(
+        self,
+        unique_menu_ids: list[int],
+        target_tenant_id: str,
+    ) -> tuple[list[int], dict[int, int]]:
+        """
+        将菜单ID解析到指定租户，确保菜单行存在于该租户中。
+
+        返回:
+        - resolved_menu_ids: 目标租户中可用的菜单ID列表
+        - id_mapping: 原始菜单ID -> 目标租户菜单ID 的映射
+        """
+        resolved_menu_ids: list[int] = []
+        id_mapping: dict[int, int] = {}
+        for mid in unique_menu_ids:
+            existing = await self.auth.db.execute(
+                select(MenuModel.id).where(
+                    MenuModel.id == mid,
+                    MenuModel.tenant_id == target_tenant_id,
+                )
+            )
+            if existing.scalar_one_or_none():
+                resolved_menu_ids.append(mid)
+                id_mapping[mid] = mid
+                continue
+
+            orig = await self.auth.db.get(MenuModel, mid)
+            if not orig:
+                continue
+
+            target_id: int | None = None
+            if orig.route_path:
+                target = await self.auth.db.execute(
+                    select(MenuModel.id).where(
+                        MenuModel.route_path == orig.route_path,
+                        MenuModel.tenant_id == target_tenant_id,
+                    )
+                )
+                target_id = target.scalar_one_or_none()
+
+            if target_id is None:
+                new_id_result = await self.auth.db.execute(
+                    text("""
+                        INSERT INTO sys_menu
+                        (tenant_id, uuid, status, description, created_time, updated_time,
+                         name, type, "order", permission, icon, route_name, route_path,
+                         component_path, redirect, hidden, keep_alive, always_show,
+                         title, params, affix, parent_id)
+                        VALUES
+                        (:tenant_id, :uuid, :status, :description, now(), now(),
+                         :name, :type, :order, :permission, :icon, :route_name, :route_path,
+                         :component_path, :redirect, :hidden, :keep_alive, :always_show,
+                         :title, :params, :affix, :parent_id)
+                        RETURNING id
+                    """),
+                    {
+                        "tenant_id": target_tenant_id,
+                        "uuid": uuid.uuid4().hex,
+                        "status": orig.status,
+                        "description": orig.description,
+                        "name": orig.name,
+                        "type": orig.type,
+                        "order": orig.order,
+                        "permission": orig.permission,
+                        "icon": orig.icon,
+                        "route_name": orig.route_name,
+                        "route_path": orig.route_path,
+                        "component_path": orig.component_path,
+                        "redirect": orig.redirect,
+                        "hidden": orig.hidden,
+                        "keep_alive": orig.keep_alive,
+                        "always_show": orig.always_show,
+                        "title": orig.title,
+                        "params": json.dumps(orig.params) if orig.params else "[]",
+                        "affix": orig.affix,
+                        "parent_id": orig.parent_id,
+                    },
+                )
+                target_id = new_id_result.scalar()
+
+            resolved_menu_ids.append(target_id)
+            id_mapping[mid] = target_id
+
+        return resolved_menu_ids, id_mapping
+
     async def set_role_menus_crud(self, role_ids: list[int], menu_ids: list[int]) -> None:
         """
         设置角色的菜单权限
@@ -64,15 +154,65 @@ class RoleCRUD(CRUDBase[RoleModel, RoleCreateSchema, RoleUpdateSchema]):
 
         返回:
         - None
+
+        注意：当超管编辑跨租户角色的菜单权限时，菜单树加载的是超管租户的菜单ID，
+        这些ID在角色所属租户中可能不存在，此处会自动将菜单复制到所有持有该角色的租户。
         """
-        # 先删除现有关联
-        await self.auth.db.execute(
-            delete(RoleMenusModel).where(RoleMenusModel.role_id.in_(role_ids))
+        # 获取目标角色所属的 tenant_id（非操作者的租户），保证租户一致性
+        role = await self.auth.db.get(self.model, role_ids[0])
+        role_tenant_id = role.tenant_id if role else (self.auth.tenant_id or "1")
+        unique_menu_ids = list(dict.fromkeys(menu_ids))
+
+        # 收集所有需要同步的租户：角色自身租户 + 分配了该角色的其他租户
+        target_tenants: set[str] = {role_tenant_id}
+        other_result = await self.auth.db.execute(
+            select(UserRolesModel.tenant_id).where(
+                UserRolesModel.role_id.in_(role_ids),
+                UserRolesModel.tenant_id != role_tenant_id,
+            ).distinct()
         )
-        # 批量插入新关联
-        if menu_ids:
-            values = [{"role_id": role_id, "menu_id": menu_id} for role_id in role_ids for menu_id in menu_ids]
-            await self.auth.db.execute(insert(RoleMenusModel).values(values))
+        for row in other_result.fetchall():
+            target_tenants.add(row[0])
+
+        for target_tenant_id in target_tenants:
+            # Step 1: 将菜单ID映射到目标租户（不存在则自动复制）
+            resolved_menu_ids, id_mapping = await self._ensure_menus_for_tenant(
+                unique_menu_ids, target_tenant_id
+            )
+
+            # Step 2: 修复新复制菜单的 parent_id 引用
+            for mid in unique_menu_ids:
+                new_id = id_mapping.get(mid)
+                if new_id and new_id != mid:
+                    orig = await self.auth.db.get(MenuModel, mid)
+                    if orig and orig.parent_id:
+                        new_parent = id_mapping.get(orig.parent_id)
+                        if new_parent:
+                            await self.auth.db.execute(
+                                text("UPDATE sys_menu SET parent_id = :pid WHERE id = :id"),
+                                {"pid": new_parent, "id": new_id},
+                            )
+
+            # Step 3: 先删除目标租户下该角色的现有关联
+            await self.auth.db.execute(
+                delete(RoleMenusModel).where(
+                    RoleMenusModel.role_id.in_(role_ids),
+                    RoleMenusModel.tenant_id == target_tenant_id,
+                )
+            )
+            # Step 4: 批量插入新关联
+            if resolved_menu_ids:
+                values = [
+                    {"tenant_id": target_tenant_id, "role_id": role_id, "menu_id": menu_id}
+                    for role_id in role_ids
+                    for menu_id in resolved_menu_ids
+                ]
+                stmt = pg_insert(RoleMenusModel).values(values)
+                stmt = stmt.on_conflict_do_nothing(
+                    index_elements=["role_id", "menu_id", "tenant_id"],
+                )
+                await self.auth.db.execute(stmt)
+
         await self.auth.db.flush()
 
     async def set_role_data_scope_crud(self, role_ids: list[int], data_scope: int) -> None:
@@ -99,14 +239,30 @@ class RoleCRUD(CRUDBase[RoleModel, RoleCreateSchema, RoleUpdateSchema]):
         返回:
         - None
         """
-        # 先删除现有关联
+        # 获取目标角色所属的 tenant_id（非操作者的租户），保证租户一致性
+        role = await self.auth.db.get(self.model, role_ids[0])
+        tenant_id = role.tenant_id if role else (self.auth.tenant_id or "1")
+        # 去重 dept_ids
+        unique_dept_ids = list(dict.fromkeys(dept_ids))
+        # 先删除本租户下该角色的现有关联
         await self.auth.db.execute(
-            delete(RoleDeptsModel).where(RoleDeptsModel.role_id.in_(role_ids))
+            delete(RoleDeptsModel).where(
+                RoleDeptsModel.role_id.in_(role_ids),
+                RoleDeptsModel.tenant_id == tenant_id,
+            )
         )
         # 批量插入新关联
-        if dept_ids:
-            values = [{"role_id": role_id, "dept_id": dept_id} for role_id in role_ids for dept_id in dept_ids]
-            await self.auth.db.execute(insert(RoleDeptsModel).values(values))
+        if unique_dept_ids:
+            values = [
+                {"tenant_id": tenant_id, "role_id": role_id, "dept_id": dept_id}
+                for role_id in role_ids
+                for dept_id in unique_dept_ids
+            ]
+            stmt = pg_insert(RoleDeptsModel).values(values)
+            stmt = stmt.on_conflict_do_nothing(
+                index_elements=["role_id", "dept_id", "tenant_id"],
+            )
+            await self.auth.db.execute(stmt)
         await self.auth.db.flush()
 
     async def set_available_crud(self, ids: list[int], status: str) -> None:

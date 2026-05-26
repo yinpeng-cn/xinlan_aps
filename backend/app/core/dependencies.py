@@ -7,7 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.module_system.auth.schema import AuthSchema
-from app.api.v1.module_system.menu.crud import MenuCRUD
+from app.api.v1.module_system.menu.model import MenuModel
 from app.api.v1.module_system.position.crud import PositionCRUD
 from app.api.v1.module_system.role.crud import RoleCRUD
 from app.api.v1.module_system.role.model import RoleMenusModel
@@ -103,9 +103,12 @@ async def get_current_user(
     if user.status == "1":
         raise CustomException(msg="用户已被停用", code=10401, status_code=401)
 
-    # 查询用户的角色
+    # 查询用户的角色（限定当前用户所属租户，避免跨租户脏数据）
     user_roles_result = await db.execute(
-        select(UserRolesModel.role_id).where(UserRolesModel.user_id == user.id)
+        select(UserRolesModel.role_id).where(
+            UserRolesModel.user_id == user.id,
+            UserRolesModel.tenant_id == user.tenant_id,
+        )
     )
     role_ids = [row[0] for row in user_roles_result.fetchall()]
     if role_ids:
@@ -115,9 +118,12 @@ async def get_current_user(
     else:
         user.roles = []
 
-    # 查询用户的岗位
+    # 查询用户的岗位（限定当前用户所属租户）
     user_positions_result = await db.execute(
-        select(UserPositionsModel.position_id).where(UserPositionsModel.user_id == user.id)
+        select(UserPositionsModel.position_id).where(
+            UserPositionsModel.user_id == user.id,
+            UserPositionsModel.tenant_id == user.tenant_id,
+        )
     )
     position_ids = [row[0] for row in user_positions_result.fetchall()]
     if position_ids:
@@ -194,11 +200,20 @@ class AuthPermission:
         menu_ids = list(set(row[0] for row in role_menus_result.fetchall()))
 
         # 查询菜单并获取权限标识
+        # 权限校验直接查菜单表，不经过 CRUD 租户过滤
+        # 菜单权限是结构性的（角色关联的菜单即表示拥有该权限），
+        # 与租户数据隔离无关，不应被 tenant_id 过滤
         user_permissions = set()
         if menu_ids:
-            menus = await MenuCRUD(auth).get_list_crud(search={"id": ("in", menu_ids)})
+            menus_result = await auth.db.execute(
+                select(MenuModel).where(
+                    MenuModel.id.in_(menu_ids),
+                    MenuModel.status == "0",
+                )
+            )
+            menus = menus_result.scalars().all()
             user_permissions = {
-                menu.permission for menu in menus if menu.permission and menu.status == "0"
+                menu.permission for menu in menus if menu.permission
             }
 
         # 权限验证 - 满足任一权限即可

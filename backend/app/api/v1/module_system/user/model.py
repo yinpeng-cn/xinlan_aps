@@ -11,11 +11,20 @@ class UserRolesModel(TenantMixin):
     用户角色关联表
 
     定义用户与角色的多对多关系
+    主键包含 tenant_id，支持同一用户/角色被多租户独立配置
     """
 
     __tablename__: str = "sys_user_roles"
     __table_args__: dict[str, str] = {"comment": "用户角色关联表"}
 
+    tenant_id: Mapped[str] = mapped_column(
+        String(32),
+        primary_key=True,
+        default="1",
+        nullable=False,
+        index=True,
+        comment="租户ID",
+    )
     user_id: Mapped[int] = mapped_column(
         Integer,
         primary_key=True,
@@ -33,11 +42,20 @@ class UserPositionsModel(TenantMixin):
     用户岗位关联表
 
     定义用户与岗位的多对多关系
+    主键包含 tenant_id，支持同一用户/岗位被多租户独立配置
     """
 
     __tablename__: str = "sys_user_positions"
     __table_args__: dict[str, str] = {"comment": "用户岗位关联表"}
 
+    tenant_id: Mapped[str] = mapped_column(
+        String(32),
+        primary_key=True,
+        default="1",
+        nullable=False,
+        index=True,
+        comment="租户ID",
+    )
     user_id: Mapped[int] = mapped_column(
         Integer,
         primary_key=True,
@@ -87,6 +105,9 @@ class UserModel(ModelMixin, UserMixin):
     )
     email: Mapped[str | None] = mapped_column(
         String(64), nullable=True, unique=True, comment="邮箱"
+    )
+    sales_email: Mapped[str | None] = mapped_column(
+        String(64), nullable=True, comment="业务员邮箱"
     )
     gender: Mapped[str | None] = mapped_column(
         String(1), default="2", nullable=True, comment="性别(0:男 1:女 2:未知)"

@@ -283,5 +283,5 @@ async def get_init_obj_controller(
     - JSONResponse: 获取初始化缓存参数的 JSON 响应
     """
     result_dict = await ParamsService.get_init_config_service(redis=redis)
-    log.info(f"获取初始化缓存参数成功 {result_dict}")
+    log.debug(f"获取初始化缓存参数成功，共 {len(result_dict)} 条")
     return SuccessResponse(data=result_dict, msg="获取初始化缓存参数成功")

@@ -1,11 +1,16 @@
-from typing import Any
+from typing import Any, TYPE_CHECKING
+
+from sqlalchemy import select
 
 from app.api.v1.module_system.auth.schema import AuthSchema
+from app.api.v1.module_system.menu.service import _invalidate_menu_cache
+from app.api.v1.module_system.user.model import UserRolesModel
 from app.core.base_schema import BatchSetAvailable
 from app.core.exceptions import CustomException
 from app.utils.excel_util import ExcelUtil
 
 from .crud import RoleCRUD
+from .model import RoleModel
 from .schema import (
     RoleCreateSchema,
     RoleOutSchema,
@@ -13,6 +18,9 @@ from .schema import (
     RoleQueryParam,
     RoleUpdateSchema,
 )
+
+if TYPE_CHECKING:
+    from redis.asyncio.client import Redis
 
 
 class RoleService:
@@ -119,7 +127,7 @@ class RoleService:
 
     @classmethod
     async def set_role_permission_service(
-        cls, auth: AuthSchema, data: RolePermissionSettingSchema
+        cls, auth: AuthSchema, data: RolePermissionSettingSchema, redis: "Redis | None" = None
     ) -> None:
         """
         设置角色权限
@@ -127,6 +135,7 @@ class RoleService:
         参数:
         - auth (AuthSchema): 认证信息模型
         - data (RolePermissionSettingSchema): 角色权限设置模型
+        - redis (Redis | None): Redis 连接，用于清除菜单树缓存
 
         返回:
         - None
@@ -144,6 +153,25 @@ class RoleService:
             await RoleCRUD(auth).set_role_depts_crud(role_ids=data.role_ids, dept_ids=data.dept_ids)
         else:
             await RoleCRUD(auth).set_role_depts_crud(role_ids=data.role_ids, dept_ids=[])
+
+        # 清除菜单树缓存，确保权限变更后前端立即看到最新菜单
+        await _invalidate_menu_cache(redis, auth.tenant_id)
+
+        # 清除所有持有该角色的租户的菜单树缓存
+        if data.role_ids:
+            role = await auth.db.get(RoleModel, data.role_ids[0])
+            if role and role.tenant_id and role.tenant_id != auth.tenant_id:
+                await _invalidate_menu_cache(redis, role.tenant_id)
+            # 查找分配了该角色的其他租户并清除缓存
+            other_tenants_result = await auth.db.execute(
+                select(UserRolesModel.tenant_id).where(
+                    UserRolesModel.role_id.in_(data.role_ids),
+                ).distinct()
+            )
+            for row in other_tenants_result.fetchall():
+                tid = row[0]
+                if tid != auth.tenant_id:
+                    await _invalidate_menu_cache(redis, tid)
 
     @classmethod
     async def set_role_available_service(cls, auth: AuthSchema, data: BatchSetAvailable) -> None:

@@ -121,8 +121,8 @@ def _assign_menus(conn: Any, tenant_id: str, menu_ids: list[int]) -> None:
         for menu_id in menu_ids:
             exists = _scalar(
                 conn,
-                "select 1 from sys_role_menus where role_id=:role_id and menu_id=:menu_id",
-                {"role_id": role_id, "menu_id": menu_id},
+                "select 1 from sys_role_menus where tenant_id=:tenant_id and role_id=:role_id and menu_id=:menu_id",
+                {"tenant_id": tenant_id, "role_id": role_id, "menu_id": menu_id},
             )
             if not exists:
                 conn.execute(

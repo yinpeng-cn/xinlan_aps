@@ -1,6 +1,6 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Body, Depends, Path
+from fastapi import APIRouter, Body, Depends, Path, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from app.api.v1.module_system.auth.schema import AuthSchema
@@ -193,6 +193,7 @@ async def batch_set_available_obj_controller(
     description="角色授权",
 )
 async def set_role_permission_controller(
+    request: Request,
     data: RolePermissionSettingSchema,
     auth: Annotated[AuthSchema, Depends(AuthPermission(["module_system:role:permission"]))],
 ) -> JSONResponse:
@@ -206,7 +207,8 @@ async def set_role_permission_controller(
     返回:
     - JSONResponse: 角色授权JSON响应
     """
-    await RoleService.set_role_permission_service(data=data, auth=auth)
+    redis = getattr(request.app.state, "redis", None)
+    await RoleService.set_role_permission_service(data=data, auth=auth, redis=redis)
     log.info(f"设置角色权限成功: {data}")
     return SuccessResponse(msg="授权角色成功")
 

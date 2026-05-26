@@ -30,10 +30,16 @@ export const useUserStore = defineStore("user", {
     async getUserInfo() {
       const response = await UserAPI.getCurrentUserInfo();
       const routers: MenuTable[] = response.data.data.menus || [];
+      const apiPermissions: string[] = response.data.data.permissions || [];
       delete response.data.data.menus;
+      delete response.data.data.permissions;
       this.basicInfo = { ...this.basicInfo, ...response.data.data };
       // 然后设置路由信息
       this.setRoute(routers);
+      // 合并后端返回的全量权限（含 type=3 按钮权限），确保前端 v-hasPerm 指令能匹配操作按钮
+      if (apiPermissions.length > 0) {
+        this.prems = [...new Set([...this.prems, ...apiPermissions])];
+      }
     },
 
     // 设置用户信息

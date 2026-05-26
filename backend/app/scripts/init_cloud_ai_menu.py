@@ -70,26 +70,31 @@ def _upsert_menu(conn: Any, tenant_id: str, item: dict) -> int:
 
 
 def _assign_menus(conn: Any, tenant_id: str, menu_ids: list[int]) -> None:
-    """将菜单分配给该租户下的所有角色"""
+    """将菜单分配给该租户下的所有角色（含全局角色）"""
     role_ids = [
         row[0]
         for row in conn.execute(
-            text("select id from sys_role where tenant_id=:tenant_id or tenant_id is null"),
+            text("select id from sys_role where (tenant_id=:tenant_id or tenant_id is null) and status='0'"),
             {"tenant_id": tenant_id},
         ).all()
     ]
+    cnt = 0
     for role_id in role_ids:
         for menu_id in menu_ids:
-            exists = _scalar(
-                conn,
-                "select 1 from sys_role_menus where role_id=:role_id and menu_id=:menu_id",
-                {"role_id": role_id, "menu_id": menu_id},
+            r = conn.execute(
+                text(
+                    "INSERT INTO sys_role_menus(tenant_id, role_id, menu_id) "
+                    "SELECT :tenant_id, :role_id, :menu_id WHERE NOT EXISTS ("
+                    "  SELECT 1 FROM sys_role_menus WHERE tenant_id=:tenant_id AND role_id=:role_id AND menu_id=:menu_id"
+                    ")"
+                ),
+                {"tenant_id": tenant_id, "role_id": role_id, "menu_id": menu_id},
             )
-            if not exists:
-                conn.execute(
-                    text("insert into sys_role_menus (tenant_id, role_id, menu_id) values (:tenant_id, :role_id, :menu_id)"),
-                    {"tenant_id": tenant_id, "role_id": role_id, "menu_id": menu_id},
-                )
+            cnt += r.rowcount
+    if cnt:
+        print(f"    新分配 {cnt} 条角色-菜单关联")
+    else:
+        print(f"    角色-菜单已是最新")
 
 
 def seed_cloud_ai_menus(conn: Any, tenant_id: str) -> list[int]:
@@ -136,7 +141,7 @@ def seed_cloud_ai_menus(conn: Any, tenant_id: str) -> list[int]:
         )
 
     # ========== 按钮级权限（type=3, hidden） ==========
-    # 每个子菜单的按钮权限映射
+    # 每个子菜单的按钮权限映射（权限码必须与前端 v-hasPerm 指令严格一致）
     button_defs: dict[int, list[str]] = {
         created[1]: [  # 模型供应商管理
             "cloud_ai:provider:create",
@@ -147,12 +152,13 @@ def seed_cloud_ai_menus(conn: Any, tenant_id: str) -> list[int]:
         created[2]: [  # 模型端点管理
             "cloud_ai:endpoint:create",
             "cloud_ai:endpoint:update",
+            "cloud_ai:endpoint:test",
             "cloud_ai:endpoint:delete",
         ],
-        created[3]: [  # 租户模型配置
-            "cloud_ai:tenant-model-config:create",
-            "cloud_ai:tenant-model-config:update",
-            "cloud_ai:tenant-model-config:delete",
+        created[3]: [  # 租户模型配置（注意：前端用 tenant_model 而非 tenant-model-config）
+            "cloud_ai:tenant_model:create",
+            "cloud_ai:tenant_model:update",
+            "cloud_ai:tenant_model:delete",
         ],
     }
     for parent_id, perms in button_defs.items():
@@ -180,21 +186,20 @@ def main() -> None:
     settings = get_settings()
     engine = create_engine(settings.DB_URI)
     with engine.begin() as conn:
-        # 获取第一个启用的租户作为默认租户
-        tenant_id = conn.execute(
-            text("select tenant_id from sys_tenant where status='0' order by id limit 1")
-        ).scalar()
-        if not tenant_id:
-            print("WARNING: sys_tenant 中没有可用租户，使用默认租户 '1'")
-            tenant_id = "1"
+        # 获取所有启用的租户
+        tenant_rows = conn.execute(
+            text("select tenant_id from sys_tenant where status='0' order by id")
+        ).all()
+        tenant_ids = [row[0] for row in tenant_rows] if tenant_rows else ["1"]
 
-        print(f">>> 初始化租户 {tenant_id} 的 AI 调用治理菜单...")
-        menu_ids = seed_cloud_ai_menus(conn, tenant_id)
-        print(f"    创建/更新了 {len(menu_ids)} 个菜单项")
-        _assign_menus(conn, tenant_id, menu_ids)
-        print(f"    菜单已分配给角色")
+        for tenant_id in tenant_ids:
+            print(f">>> 初始化租户 {tenant_id} 的 AI 调用治理菜单...")
+            menu_ids = seed_cloud_ai_menus(conn, tenant_id)
+            print(f"    创建/更新了 {len(menu_ids)} 个菜单项")
+            _assign_menus(conn, tenant_id, menu_ids)
+            print(f"    菜单已分配给角色")
 
-    print("=== AI 调用治理菜单初始化完成 ===")
+    print("=== AI 调用治理菜单初始化完成（所有租户）===")
 
 
 if __name__ == "__main__":

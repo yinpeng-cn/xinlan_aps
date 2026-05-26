@@ -376,8 +376,11 @@
                 : ""
             }}
           </el-descriptions-item>
-          <el-descriptions-item label="邮箱" :span="2">
+          <el-descriptions-item label="本人邮箱" :span="2">
             {{ detailFormData.email }}
+          </el-descriptions-item>
+          <el-descriptions-item label="业务员邮箱" :span="2">
+            {{ detailFormData.sales_email }}
           </el-descriptions-item>
           <el-descriptions-item label="手机号" :span="2">
             {{ detailFormData.mobile }}
@@ -434,6 +437,25 @@
             <el-input v-model="formData.name" placeholder="请输入用户名" />
           </el-form-item>
 
+          <el-form-item label="密码" prop="password">
+            <el-input
+              v-model="formData.password"
+              :readonly="!!formData.id"
+              placeholder="请输入密码"
+              type="password"
+              show-password
+              clearable
+            />
+          </el-form-item>
+
+          <el-form-item label="本人邮箱" prop="email">
+            <el-input v-model="formData.email" placeholder="请输入本人邮箱" maxlength="50" />
+          </el-form-item>
+
+          <el-form-item label="业务员邮箱" prop="sales_email">
+            <el-input v-model="formData.sales_email" placeholder="请输入业务员邮箱（选填）" maxlength="50" />
+          </el-form-item>
+
           <el-form-item v-if="dialogVisible.type !== 'detail' && hasTenantPerm" label="租户" prop="tenant_id">
             <el-select v-model="formData.tenant_id" placeholder="请选择租户" clearable>
               <el-option
@@ -441,6 +463,18 @@
                 :key="item.value"
                 :label="item.label"
                 :value="item.value"
+              />
+            </el-select>
+          </el-form-item>
+
+          <el-form-item label="角色" prop="role_ids">
+            <el-select v-model="formData.role_ids" multiple placeholder="请选择角色">
+              <el-option
+                v-for="item in roleOptions"
+                :key="item.value"
+                :label="item.label"
+                :value="item.value"
+                :disabled="item.disabled"
               />
             </el-select>
           </el-form-item>
@@ -457,10 +491,6 @@
             <el-input v-model="formData.mobile" placeholder="请输入手机号码" maxlength="11" />
           </el-form-item>
 
-          <el-form-item label="邮箱" prop="email">
-            <el-input v-model="formData.email" placeholder="请输入邮箱" maxlength="50" />
-          </el-form-item>
-
           <el-form-item label="部门" prop="dept_id">
             <el-tree-select
               v-model="formData.dept_id"
@@ -473,18 +503,6 @@
             />
           </el-form-item>
 
-          <el-form-item label="角色" prop="role_ids">
-            <el-select v-model="formData.role_ids" multiple placeholder="请选择角色">
-              <el-option
-                v-for="item in roleOptions"
-                :key="item.value"
-                :label="item.label"
-                :value="item.value"
-                :disabled="item.disabled"
-              />
-            </el-select>
-          </el-form-item>
-
           <el-form-item label="岗位" prop="position_ids">
             <el-select v-model="formData.position_ids" multiple placeholder="请选择岗位">
               <el-option
@@ -495,17 +513,6 @@
                 :disabled="item.disabled"
               />
             </el-select>
-          </el-form-item>
-
-          <el-form-item label="密码" prop="password">
-            <el-input
-              v-model="formData.password"
-              :readonly="!!formData.id"
-              placeholder="请输入密码"
-              type="password"
-              show-password
-              clearable
-            />
           </el-form-item>
 
           <el-form-item label="是否超管" prop="is_superuser">
@@ -655,6 +662,7 @@ const formData = reactive<UserForm>({
   password: undefined,
   gender: undefined,
   email: undefined,
+  sales_email: undefined,
   mobile: undefined,
   is_superuser: false, //默认不是超管
   status: "0",
@@ -673,9 +681,12 @@ const dialogVisible = reactive({
 const rules = reactive({
   username: [{ required: true, message: "请输入账号", trigger: "blur" }],
   name: [{ required: true, message: "请输入用户名", trigger: "blur" }],
+  tenant_id: [{ required: true, message: "请选择租户", trigger: "change" }],
+  role_ids: [{ required: true, message: "请选择角色", trigger: "change" }],
   password: [{ required: true, message: "请输入密码", trigger: "blur" }],
   gender: [{ required: false, message: "请选择性别", trigger: "blur" }],
   email: [
+    { required: true, message: "请输入邮箱", trigger: "blur" },
     {
       pattern: /\w[-\w.+]*@([A-Za-z0-9][-A-Za-z0-9]+\.)+[A-Za-z]{2,14}/,
       message: "请输入正确的邮箱地址",
@@ -702,7 +713,8 @@ const exportColumns = [
   { prop: "name", label: "名称" },
   { prop: "status", label: "状态" },
   { prop: "gender", label: "性别" },
-  { prop: "email", label: "邮箱" },
+  { prop: "email", label: "本人邮箱" },
+  { prop: "sales_email", label: "业务员邮箱" },
   { prop: "mobile", label: "手机号" },
   { prop: "is_superuser", label: "是否超管" },
   { prop: "description", label: "描述" },
@@ -818,6 +830,7 @@ const initialFormData: UserForm = {
   password: undefined,
   gender: undefined,
   email: undefined,
+  sales_email: undefined,
   mobile: undefined,
   is_superuser: false, //默认不是超管
   status: "0",

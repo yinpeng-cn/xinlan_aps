@@ -25,16 +25,21 @@ def _tenant_where(model: Any, auth: "AuthSchema | None") -> list:
     """
     根据认证信息构建租户过滤条件（独立于 check_data_scope）。
 
-    多租户数据隔离：所有用户（含超管）只能看到自己租户的数据。
+    多租户数据隔离：普通用户只能看到自己租户的数据。
+    超管不受此限制，可查看所有租户的数据。
     该过滤独立于 check_data_scope，确保即使在 check_data_scope=False
     的场景下，租户隔离仍然生效。
 
     例外：
     - 无用户对象（如登录/注册）→ 不过滤
+    - 超管 → 不过滤（需要管理所有租户）
     - 模型无 tenant_id → 不过滤
     - tenant_id 为空 → 不过滤
     """
     if auth is None:
+        return []
+    # 超管不受租户限制
+    if getattr(auth, "user", None) and getattr(auth.user, "is_superuser", False):
         return []
     if not hasattr(model, "tenant_id"):
         return []

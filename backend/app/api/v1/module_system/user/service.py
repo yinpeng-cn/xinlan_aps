@@ -8,7 +8,9 @@ from sqlalchemy import select
 from app.api.v1.module_system.auth.schema import AuthSchema
 from app.api.v1.module_system.dept.crud import DeptCRUD
 from app.api.v1.module_system.menu.crud import MenuCRUD
+from app.api.v1.module_system.menu.model import MenuModel
 from app.api.v1.module_system.menu.schema import MenuOutSchema
+from app.api.v1.module_system.menu.service import _dedup_menus_for_superadmin
 from app.api.v1.module_system.position.crud import PositionCRUD
 from app.api.v1.module_system.role.crud import RoleCRUD
 from app.api.v1.module_system.role.model import RoleMenusModel
@@ -293,49 +295,98 @@ class UserService:
         user_dict = UserOutSchema.model_validate(user).model_dump()
 
         # 获取菜单权限
+        all_permissions = []  # 全部权限（含 type=3 按钮权限），供前端 v-hasPerm 指令使用
         if auth.user and auth.user.is_superuser:
-            # 超管也需按租户过滤，避免返回所有租户的重复菜单
+            # 超管查看所有租户的菜单，不过滤 tenant_id
             search = {"type": ("in", [1, 2, 4]), "status": "0"}
-            if auth.tenant_id:
-                search["tenant_id"] = auth.tenant_id
             # 使用树形结构查询，预加载children关系
             menu_all = await MenuCRUD(auth).get_tree_list_crud(
                 search=search,
                 order_by=[{"order": "asc"}],
             )
             menus = [MenuOutSchema.model_validate(menu).model_dump() for menu in menu_all]
+            # 超管去重：按 route_path 去重避免跨租户重复菜单
+            menus = _dedup_menus_for_superadmin(menus, auth.tenant_id or "1")
+            # 超管收集全部菜单权限（去重前收集，确保权限完整）
+            all_permissions = list({m.permission for m in menu_all if m.permission})
 
         else:
             # 收集用户所有角色的菜单ID
             role_ids = [role.id for role in auth.user.roles or [] if role.status == "0"]
             menu_ids = set()
             if role_ids:
-                # 通过关联表查询角色对应的菜单ID
+                # 通过关联表查询角色对应的菜单ID（增加 tenant_id 过滤，避免跨租户脏数据干扰）
                 role_menus_result = await auth.db.execute(
-                    select(RoleMenusModel.menu_id).where(RoleMenusModel.role_id.in_(role_ids))
+                    select(RoleMenusModel.menu_id).where(
+                        RoleMenusModel.role_id.in_(role_ids),
+                        RoleMenusModel.tenant_id == auth.tenant_id,
+                    )
                 )
                 menu_ids = set(row[0] for row in role_menus_result.fetchall())
 
-            # 获取菜单详情并过滤状态
-            if menu_ids:
-                menus_all = await MenuCRUD(auth).get_list_crud(
-                    search={"id": ("in", list(menu_ids)), "status": "0"}
+            # 直接查询菜单，不经过 CRUD 租户过滤
+            # 但必须按用户所在租户过滤，避免角色跨租户关联导致重复菜单
+            if menu_ids and auth.tenant_id:
+                menus_all_result = await auth.db.execute(
+                    select(MenuModel).where(
+                        MenuModel.id.in_(list(menu_ids)),
+                        MenuModel.status == "0",
+                        MenuModel.tenant_id == auth.tenant_id,
+                    )
                 )
+                menus_all = menus_all_result.scalars().all()
+                # 收集 all 权限（包括 type=3 按钮），供前端 v-hasPerm 指令使用
+                all_permissions = list({m.permission for m in menus_all if m.permission})
+                # 只保留目录/菜单/链接类型用于侧边栏树
                 menu_ids = {menu.id for menu in menus_all if menu.type in [1, 2, 4]}
+
+                # 兜底：如果角色有菜单关联但同租户匹配为 0，说明 cloud_ai 菜单未分配给该租户角色
+                if not menus_all:
+                    try:
+                        sync_conn = auth.db.sync_session.connection()
+                        from app.scripts.init_cloud_ai_menu import seed_cloud_ai_menus, _assign_menus
+                        seed_result = seed_cloud_ai_menus(sync_conn, auth.tenant_id)
+                        _assign_menus(sync_conn, auth.tenant_id, seed_result)
+                        await auth.db.flush()
+                        # 重新拉取菜单（增加 tenant_id 过滤）
+                        role_menus_result2 = await auth.db.execute(
+                            select(RoleMenusModel.menu_id).where(
+                                RoleMenusModel.role_id.in_(role_ids),
+                                RoleMenusModel.tenant_id == auth.tenant_id,
+                            )
+                        )
+                        menu_ids = set(row[0] for row in role_menus_result2.fetchall())
+                        if menu_ids:
+                            menus_all_result2 = await auth.db.execute(
+                                select(MenuModel).where(
+                                    MenuModel.id.in_(list(menu_ids)),
+                                    MenuModel.status == "0",
+                                    MenuModel.tenant_id == auth.tenant_id,
+                                )
+                            )
+                            menus_all2 = menus_all_result2.scalars().all()
+                            all_permissions = list({m.permission for m in menus_all2 if m.permission})
+                            menu_ids = {menu.id for menu in menus_all2 if menu.type in [1, 2, 4]}
+                    except Exception:
+                        pass  # 兜底失败不影响登录
 
             # 使用树形结构查询
             menus = (
                 [
                     MenuOutSchema.model_validate(menu).model_dump()
-                    for menu in await MenuCRUD(auth).get_tree_list_crud(
-                        search={"id": ("in", list(menu_ids))},
-                        order_by=[{"order": "asc"}],
-                    )
+                    for menu in (
+                        await auth.db.execute(
+                            select(MenuModel)
+                            .where(MenuModel.id.in_(list(menu_ids)))
+                            .order_by(MenuModel.order.asc())
+                        )
+                    ).scalars().all()
                 ]
                 if menu_ids
                 else []
             )
         user_dict["menus"] = traversal_to_tree(menus)
+        user_dict["permissions"] = all_permissions
         return user_dict
 
     @classmethod

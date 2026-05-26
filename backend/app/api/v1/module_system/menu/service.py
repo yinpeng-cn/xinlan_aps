@@ -2,7 +2,7 @@ import json
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import inspect as sa_inspect
+from sqlalchemy import inspect as sa_inspect, select
 
 from app.api.v1.module_system.auth.schema import AuthSchema
 from app.core.base_schema import BatchSetAvailable
@@ -60,6 +60,54 @@ def _menu_to_dict(menu) -> dict:
             val = val.strftime("%Y-%m-%d %H:%M:%S")
         result[key] = val
     result["parent_name"] = None
+    return result
+
+
+def _dedup_menus_for_superadmin(menu_dicts: list[dict], preferred_tenant_id: str) -> list[dict]:
+    """
+    超管菜单去重：按 route_path（或 name）去重，优先保留 preferred_tenant_id 的菜单，
+    并重新映射 parent_id 确保树形结构正确。
+    
+    去重逻辑与 update_menu_service/delete_menu_service 中的级联逻辑一致，
+    均以 route_path 作为跨租户菜单的唯一标识。
+    """
+    if not menu_dicts:
+        return menu_dicts
+
+    # 第一遍：按 route_path（或 name）去重，优先保留 preferred_tenant
+    best: dict[str, dict] = {}
+    for m in menu_dicts:
+        key = m.get("route_path") or m.get("name", "")
+        if not key:
+            continue
+        if key not in best or m.get("tenant_id") == preferred_tenant_id:
+            best[key] = m
+
+    if not best:
+        return menu_dicts
+
+    # 构建 route_path -> 最佳菜单 id 的映射
+    route_to_best_id: dict[str, int] = {key: m["id"] for key, m in best.items()}
+
+    # 构建 所有原始 menu id -> 最佳 menu id 的映射（用于 parent_id 重映射）
+    old_id_to_new_id: dict[int, int] = {}
+    for m in menu_dicts:
+        key = m.get("route_path") or m.get("name", "")
+        if key and key in route_to_best_id:
+            old_id_to_new_id[m["id"]] = route_to_best_id[key]
+
+    # 第二遍：重映射 parent_id
+    result = list(best.values())
+    for m in result:
+        pid = m.get("parent_id")
+        if pid and pid in old_id_to_new_id:
+            m["parent_id"] = old_id_to_new_id[pid]
+        elif pid and pid not in old_id_to_new_id:
+            # 父菜单可能已被过滤（如 type=3），保留原 parent_id
+            # 但确保该 parent_id 仍然存在于结果集中，否则置为 None
+            if not any(r.get("id") == pid for r in result):
+                m["parent_id"] = None
+
     return result
 
 
@@ -143,11 +191,18 @@ class MenuService:
                     log.warning(f"读取菜单树缓存失败: {e}")
 
         # 缓存未命中，从数据库查询
+        # 非超管按租户过滤菜单树
+        _search = dict(search.__dict__) if search else {}
+        if tid and not (auth.user and auth.user.is_superuser):
+            _search["tenant_id"] = ("eq", tid)
         menu_list = await MenuCRUD(auth).get_tree_list_crud(
-            search=search.__dict__ if search else None, order_by=order_by
+            search=_search, order_by=order_by
         )
         # 轻量转换：跳过 Pydantic，直接 model → dict
         menu_dict_list = [_menu_to_dict(menu) for menu in menu_list]
+        # 超管查询所有租户菜单后去重，避免重复显示
+        if auth.user and auth.user.is_superuser:
+            menu_dict_list = _dedup_menus_for_superadmin(menu_dict_list, tid or "1")
         # 使用traversal_to_tree构建树形结构
         tree = traversal_to_tree(menu_dict_list)
 
@@ -174,9 +229,16 @@ class MenuService:
         返回:
         - dict: 创建的菜单对象。
         """
-        menu = await MenuCRUD(auth).get(name=data.name)
-        if menu:
-            raise CustomException(msg="创建失败，该菜单已存在")
+        # 同名检查限定同租户，避免超管跨租户误判重复
+        if auth.tenant_id:
+            existing = await auth.db.execute(
+                select(MenuModel).where(
+                    MenuModel.name == data.name,
+                    MenuModel.tenant_id == auth.tenant_id,
+                )
+            )
+            if existing.scalars().first():
+                raise CustomException(msg="创建失败，该菜单已存在")
 
         new_menu = await MenuCRUD(auth).create(data=data)
         await _invalidate_menu_cache(redis, auth.tenant_id)
@@ -200,7 +262,14 @@ class MenuService:
         menu = await MenuCRUD(auth).get_by_id_crud(id=id)
         if not menu:
             raise CustomException(msg="更新失败，该菜单不存在")
-        exist_menu = await MenuCRUD(auth).get(name=data.name)
+        # 同名检查限定同租户，避免超管跨租户误判重复
+        existing = await auth.db.execute(
+            select(MenuModel).where(
+                MenuModel.name == data.name,
+                MenuModel.tenant_id == menu.tenant_id,
+            )
+        )
+        exist_menu = existing.scalars().first()
         if exist_menu and exist_menu.id != id:
             raise CustomException(msg="更新失败，菜单名称重复")
 
@@ -209,13 +278,50 @@ class MenuService:
             if not parent_menu:
                 raise CustomException(msg="更新失败，父级菜单不存在")
             data.parent_name = parent_menu.name
+
+        # 当前菜单先更新
         new_menu = await MenuCRUD(auth).update(id=id, data=data)
+
+        # 超管更新菜单时，通过 route_path 同步更新所有租户的同名菜单（含 order/status/perm 等全部字段）
+        cascaded_tenant_ids: set[str] = set()
+        if auth.user and auth.user.is_superuser and menu.route_path:
+            cascade_field_names = [
+                "name", "title", "icon", "order", "route_path", "permission",
+                "component_path", "redirect", "hidden", "keep_alive", "always_show",
+                "status",
+            ]
+            cascade_fields: dict[str, object] = {}
+            for fn in cascade_field_names:
+                val = getattr(data, fn, None)
+                if val is not None:
+                    cascade_fields[fn] = val
+            if cascade_fields:
+                siblings = await auth.db.execute(
+                    select(MenuModel.id, MenuModel.tenant_id).where(
+                        MenuModel.route_path == menu.route_path,
+                        MenuModel.id != id,
+                    )
+                )
+                sibling_rows = siblings.all()
+                if sibling_rows:
+                    sibling_ids = [row[0] for row in sibling_rows]
+                    await auth.db.execute(
+                        menu.__class__.__table__.update()
+                        .where(menu.__class__.id.in_(sibling_ids))
+                        .values(**cascade_fields)
+                    )
+                    cascaded_tenant_ids = {row[1] for row in sibling_rows if row[1]}
+
+        # 清除当前租户的缓存
+        await _invalidate_menu_cache(redis, auth.tenant_id)
+        # 清除被级联更新租户的缓存
+        for tid in cascaded_tenant_ids:
+            await _invalidate_menu_cache(redis, tid)
 
         await cls.set_menu_available_service(
             auth=auth, data=BatchSetAvailable(ids=[id], status=data.status), redis=redis
         )
 
-        await _invalidate_menu_cache(redis, auth.tenant_id)
         new_menu_dict = MenuOutSchema.model_validate(new_menu).model_dump()
         return new_menu_dict
 
@@ -254,7 +360,33 @@ class MenuService:
 
         # 执行批量删除操作
         await MenuCRUD(auth).delete(ids=delete_ids)
+        # 清除当前租户缓存
         await _invalidate_menu_cache(redis, auth.tenant_id)
+
+        # 超管删除菜单时，同步删除所有租户的同路径菜单
+        if auth.user and auth.user.is_superuser:
+            routes_result = await auth.db.execute(
+                select(MenuModel.id, MenuModel.tenant_id, MenuModel.route_path).where(
+                    MenuModel.id.in_(ids)
+                )
+            )
+            route_rows = routes_result.all()
+            all_routes = {r[2] for r in route_rows if r[2]}
+            if all_routes:
+                route_list = list(all_routes)
+                sibling_menus = await auth.db.execute(
+                    select(MenuModel.id, MenuModel.tenant_id).where(
+                        MenuModel.route_path.in_(route_list),
+                        MenuModel.id.notin_(ids),
+                    )
+                )
+                sibling_rows = sibling_menus.all()
+                if sibling_rows:
+                    sibling_ids = [r[0] for r in sibling_rows]
+                    cascaded_tenants = {r[1] for r in sibling_rows if r[1]}
+                    await MenuCRUD(auth).delete(ids=sibling_ids)
+                    for tid in cascaded_tenants:
+                        await _invalidate_menu_cache(redis, tid)
 
     @classmethod
     async def set_menu_available_service(cls, auth: AuthSchema, data: BatchSetAvailable, redis: "Redis | None" = None) -> None:
@@ -286,4 +418,31 @@ class MenuService:
                 total_ids.extend(disable_ids)
 
         await MenuCRUD(auth).set_available_crud(ids=total_ids, status=data.status)
+        # 清除当前租户缓存
         await _invalidate_menu_cache(redis, auth.tenant_id)
+
+        # 超管启用/停用菜单时，同步更新所有租户的同名菜单状态
+        if auth.user and auth.user.is_superuser:
+            menu_routes_result = await auth.db.execute(
+                select(MenuModel.route_path).where(MenuModel.id.in_(data.ids))
+            )
+            routes = {r[0] for r in menu_routes_result.all() if r[0]}
+            if routes:
+                route_list = list(routes)
+                siblings = await auth.db.execute(
+                    select(MenuModel.id, MenuModel.tenant_id).where(
+                        MenuModel.route_path.in_(route_list),
+                        MenuModel.id.notin_(data.ids),
+                    )
+                )
+                sibling_rows = siblings.all()
+                if sibling_rows:
+                    sibling_ids = [r[0] for r in sibling_rows]
+                    await auth.db.execute(
+                        MenuModel.__table__.update()
+                        .where(MenuModel.id.in_(sibling_ids))
+                        .values(status=data.status)
+                    )
+                    for r in sibling_rows:
+                        if r[1]:
+                            await _invalidate_menu_cache(redis, r[1])

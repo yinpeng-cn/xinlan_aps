@@ -1,6 +1,6 @@
 from typing import TYPE_CHECKING
 
-from sqlalchemy import Integer, String
+from sqlalchemy import Integer, String, and_
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.base_model import MappedBase, ModelMixin, TenantMixin
@@ -15,11 +15,20 @@ class RoleMenusModel(TenantMixin):
     角色菜单关联表
 
     定义角色与菜单的多对多关系，用于权限控制
+    主键包含 tenant_id，支持同一角色被多租户独立配置
     """
 
     __tablename__: str = "sys_role_menus"
     __table_args__: dict[str, str] = {"comment": "角色菜单关联表"}
 
+    tenant_id: Mapped[str] = mapped_column(
+        String(32),
+        primary_key=True,
+        default="1",
+        nullable=False,
+        index=True,
+        comment="租户ID",
+    )
     role_id: Mapped[int] = mapped_column(
         Integer,
         primary_key=True,
@@ -38,11 +47,20 @@ class RoleDeptsModel(TenantMixin):
 
     定义角色与部门的多对多关系，用于数据权限控制
     仅当角色的data_scope=5(自定义数据权限)时使用此表
+    主键包含 tenant_id，支持同一角色被多租户独立配置
     """
 
     __tablename__: str = "sys_role_depts"
     __table_args__: dict[str, str] = {"comment": "角色部门关联表"}
 
+    tenant_id: Mapped[str] = mapped_column(
+        String(32),
+        primary_key=True,
+        default="1",
+        nullable=False,
+        index=True,
+        comment="租户ID",
+    )
     role_id: Mapped[int] = mapped_column(
         Integer,
         primary_key=True,
@@ -78,9 +96,11 @@ class RoleModel(ModelMixin):
     )
 
     # 多对多关联：角色 <-> 菜单（通过 sys_role_menus 关联表）
+    # 注意：primaryjoin 必须加上 tenant_id 过滤，确保只加载角色自身租户的菜单关联
+    # 否则 set_user_roles_crud 创建的其他租户菜单记录会被错误加载
     menus: Mapped[list["MenuModel"]] = relationship(
         secondary="sys_role_menus",
-        primaryjoin="RoleModel.id == RoleMenusModel.role_id",
+        primaryjoin="and_(RoleModel.id == RoleMenusModel.role_id, RoleMenusModel.tenant_id == RoleModel.tenant_id)",
         secondaryjoin="RoleMenusModel.menu_id == MenuModel.id",
         viewonly=True,
         lazy="selectin",
@@ -89,7 +109,7 @@ class RoleModel(ModelMixin):
     # 多对多关联：角色 <-> 部门（通过 sys_role_depts 关联表，用于自定义数据权限）
     depts: Mapped[list["DeptModel"]] = relationship(
         secondary="sys_role_depts",
-        primaryjoin="RoleModel.id == RoleDeptsModel.role_id",
+        primaryjoin="and_(RoleModel.id == RoleDeptsModel.role_id, RoleDeptsModel.tenant_id == RoleModel.tenant_id)",
         secondaryjoin="RoleDeptsModel.dept_id == DeptModel.id",
         viewonly=True,
         lazy="selectin",

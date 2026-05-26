@@ -30,7 +30,7 @@ def _get_redis(request: Request):
 async def get_menu_tree_controller(
     request: Request,
     search: Annotated[MenuQueryParam, Depends()],
-    auth: Annotated[AuthSchema, Depends(AuthPermission(["module_system:menu:query"]))]
+    auth: Annotated[AuthSchema, Depends(AuthPermission([]))]
 ) -> JSONResponse:
     """
     查询菜单树。

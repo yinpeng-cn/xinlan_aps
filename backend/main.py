@@ -96,6 +96,7 @@ def run(
             reload=env.value == EnvironmentEnum.DEV.value,
             factory=True,
             log_config=None,
+            reload_excludes=["logs/*", "__pycache__/*", ".pytest_cache/*", "*.log", "*.log.gz"],
         )
     except Exception:
         raise

@@ -172,6 +172,7 @@ export interface UserInfo extends BaseType {
   name?: string;
   avatar?: string;
   email?: string;
+  sales_email?: string;
   mobile?: string;
   gender?: string;
   password?: string;
@@ -255,6 +256,7 @@ export interface UserForm extends BaseFormType {
   password?: string;
   gender?: number;
   email?: string;
+  sales_email?: string;
   mobile?: string;
   is_superuser?: boolean;
   tenant_id?: string;

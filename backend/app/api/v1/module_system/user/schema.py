@@ -22,6 +22,7 @@ class CurrentUserUpdateSchema(BaseModel):
     name: str | None = Field(default=None, description="名称")
     mobile: str | None = Field(default=None, description="手机号")
     email: EmailStr | None = Field(default=None, description="邮箱")
+    sales_email: str | None = Field(default=None, max_length=64, description="业务员邮箱")
     gender: str | None = Field(default=None, description="性别")
     avatar: str | None = Field(default=None, description="头像")
 
@@ -155,6 +156,7 @@ class UserOutSchema(UserUpdateSchema, BaseSchema, UserBySchema):
     github_login: str | None = Field(default=None, max_length=32, description="Github登录")
     wx_login: str | None = Field(default=None, max_length=32, description="微信登录")
     qq_login: str | None = Field(default=None, max_length=32, description="QQ登录")
+    sales_email: str | None = Field(default=None, max_length=64, description="业务员邮箱")
     dept_name: str | None = Field(default=None, description="部门名称")
     dept: CommonSchema | None = Field(default=None, description="部门")
     positions: list[CommonSchema] | None = Field(default=[], description="岗位")
