@@ -70,3 +70,18 @@ class SSOLoginSchema(BaseModel):
     username: str = Field(..., min_length=1, description="用户名")
     password: str = Field(..., min_length=1, description="密码")
     login_type: str = Field(default="password", description="登录类型，默认password")
+
+
+class UserPermissionsOutSchema(BaseModel):
+    """用户权限列表响应模型"""
+
+    username: str = Field(..., description="用户名")
+    name: str = Field(..., description="用户昵称")
+    permissions: list[str] = Field(default_factory=list, description="权限标识列表")
+    roles: list[str] = Field(default_factory=list, description="角色名称列表")
+
+
+class CheckPermissionOutSchema(BaseModel):
+    """权限校验响应模型"""
+
+    has_permission: bool = Field(..., description="是否有权限")

@@ -114,10 +114,28 @@ class Settings(BaseSettings):
 	# ================================================= #
 	SECRET_KEY: str  # JWT密钥
 	ALGORITHM: str = "HS256"  # JWT算法
-	ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 1440  # access_token过期时间(秒)30 分钟
-	REFRESH_TOKEN_EXPIRE_MINUTES: int = 60 * 1440  # refresh_token过期时间(秒)30 分钟
+	ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 1440  # access_token过期时间(秒)24小时
+	REFRESH_TOKEN_EXPIRE_MINUTES: int = 60 * 1440  # refresh_token过期时间(秒)24小时
+	OAUTH_ACCESS_TOKEN_EXPIRE_MINUTES: int = 7200  # OAuth2颁发token过期时间(秒)2小时
+	OAUTH_REFRESH_TOKEN_EXPIRE_DAYS: int = 30  # OAuth2 refresh_token过期时间(天)
+	OAUTH_AUTH_CODE_EXPIRE_MINUTES: int = 10  # OAuth2授权码过期时间(分钟)
 	TOKEN_TYPE: str = "bearer"  # token类型
-	TOKEN_REQUEST_PATH_EXCLUDE: list[str] = ["api/v1/auth/login"]  # JWT / RBAC 路由白名单
+	TOKEN_REQUEST_PATH_EXCLUDE: list[str] = [
+		"api/v1/auth/login",
+		"api/v1/auth/sso-login",
+		"api/v1/auth/captcha/get",
+		"api/v1/oauth/token",
+		"api/v1/oauth/authorize",
+	]  # JWT / RBAC 路由白名单
+
+	# ================================================= #
+	# ******************* SSO安全配置 ****************** #
+	# ================================================= #
+	SSO_RATE_LIMIT_ENABLE: bool = True  # 是否启用SSO登录频率限制
+	SSO_RATE_LIMIT_MAX_ATTEMPTS: int = 5  # 单IP每分钟最大尝试次数
+	SSO_RATE_LIMIT_WINDOW_SECONDS: int = 60  # 频率限制窗口(秒)
+	SSO_ALLOWED_ORIGINS: list[str] = []  # SSO postMessage允许的来源域名白名单（空=允许同源）
+	OAUTH_PKCE_REQUIRED: bool = False  # 是否强制要求PKCE（生产环境建议True）
 
 	@field_validator('SECRET_KEY', mode='before')
 	@classmethod

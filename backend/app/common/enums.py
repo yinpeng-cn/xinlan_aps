@@ -45,6 +45,10 @@ class RedisInitKeyConfig(Enum):
     CAPTCHA_CODES = {"key": "captcha_codes", "remark": "图片验证码"}
     SYSTEM_CONFIG = {"key": "system_config", "remark": "系统配置"}
     SYSTEM_DICT = {"key": "system_dict", "remark": "数据字典"}
+    OAUTH_AUTH_CODE = {"key": "oauth_auth_code", "remark": "OAuth2授权码"}
+    OAUTH_REFRESH_TOKEN = {"key": "oauth_refresh_token", "remark": "OAuth2刷新令牌"}
+    OAUTH_PKCE_CODE = {"key": "oauth_pkce_code", "remark": "OAuth2 PKCE code_challenge"}
+    SSO_RATE_LIMIT = {"key": "sso_rate_limit", "remark": "SSO登录频率限制"}
     APSCHEDULER_LOCK_KEY = {
         "key": "scheduler_job_lock",
         "remark": "定时任务初始化锁",

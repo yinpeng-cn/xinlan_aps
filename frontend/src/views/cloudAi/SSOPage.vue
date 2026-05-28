@@ -66,6 +66,19 @@ const target = (route.query.target as string) || "/cloud-ai/recharge";
 onMounted(() => {
   // 监听 postMessage（来自 SSOCallback 的回调通知）
   window.addEventListener("message", (event: MessageEvent) => {
+    // 安全校验：未配置白名单时仅允许同源消息
+    const allowedOrigins = (import.meta as any).env?.VITE_SSO_ALLOWED_ORIGINS;
+    if (allowedOrigins) {
+      const origins = allowedOrigins.split(",").map((s: string) => s.trim());
+      if (
+        !origins.some((origin: string) => event.origin === origin || event.origin.endsWith(origin))
+      ) {
+        return;
+      }
+    } else if (event.origin !== window.location.origin) {
+      return;
+    }
+
     if (event.data?.type === "SSO_AUTH_SUCCESS") {
       authSuccess.value = true;
       setTimeout(() => {
@@ -102,8 +115,12 @@ async function handleSsoLogin(username: string, password: string) {
       data: { username, password, login_type: "password" },
     });
 
-    if (res.data?.access_token) {
-      Auth.setTokens(res.data.access_token, res.data.refresh_token || res.data.access_token, true);
+    if (res.data?.data?.access_token) {
+      Auth.setTokens(
+        res.data.data.access_token,
+        res.data.data.refresh_token || res.data.data.access_token,
+        true
+      );
       authSuccess.value = true;
       setTimeout(() => {
         router.push(target).catch(() => {});

@@ -29,6 +29,13 @@ export const constantRoutes: RouteRecordRaw[] = [
     component: () => import("@/views/cloudAi/SSOPage.vue"),
   },
   {
+    path: "/oauth/authorize",
+    name: "OAuthAuthorize",
+    meta: { hidden: true },
+    component: () => import("@/views/module_system/oauth/authorize.vue"),
+  },
+
+  {
     path: "/sso-callback",
     name: "SSOCallback",
     meta: { hidden: true },

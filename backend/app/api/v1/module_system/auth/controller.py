@@ -1,25 +1,47 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse
 from redis.asyncio.client import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common.response import ErrorResponse, SuccessResponse
 from app.config.setting import settings
+from app.common.enums import RedisInitKeyConfig
 from app.core.dependencies import db_getter, get_current_user, redis_getter
+from app.core.exceptions import CustomException
 from app.core.logger import log
+from app.core.redis_crud import RedisCURD
 from app.core.router_class import OperationLogRoute
 from app.core.security import CustomOAuth2PasswordRequestForm
 
 from .schema import (
+    AuthSchema,
     CaptchaOutSchema,
+    CheckPermissionOutSchema,
     JWTOutSchema,
     LogoutPayloadSchema,
     RefreshTokenPayloadSchema,
     SSOLoginSchema,
+    UserPermissionsOutSchema,
 )
 from .service import CaptchaService, LoginService
+
+
+def _get_user_permissions(auth: AuthSchema) -> set[str]:
+    """从当前认证信息中提取用户所有权限标识"""
+    permissions: set[str] = set()
+    if auth.user and auth.user.is_superuser:
+        return permissions
+    if not auth.user or not auth.user.roles:
+        return permissions
+    for role in auth.user.roles:
+        if role.status != "0":
+            continue
+        for menu in role.menus or []:
+            if menu.permission:
+                permissions.add(menu.permission)
+    return permissions
 
 AuthRouter = APIRouter(route_class=OperationLogRoute, prefix="/auth", tags=["认证授权"])
 
@@ -151,3 +173,131 @@ async def logout_controller(
         log.info("退出成功")
         return SuccessResponse(msg="退出成功")
     return ErrorResponse(msg="退出失败")
+
+
+@AuthRouter.post(
+    "/sso-login",
+    summary="SSO免验证码登录",
+    description="供嵌入场景使用的免验证码登录",
+    response_model=JWTOutSchema,
+)
+async def sso_login_controller(
+    request: Request,
+    redis: Annotated[Redis | None, Depends(redis_getter)],
+    body: SSOLoginSchema,
+    db: Annotated[AsyncSession, Depends(db_getter)],
+) -> JSONResponse:
+    """
+    SSO免验证码登录
+    供外部系统嵌入场景使用，跳过验证码校验
+
+    参数:
+    - request (Request): FastAPI请求对象
+    - redis (Redis): Redis客户端对象
+    - body (SSOLoginSchema): 登录数据（用户名、密码）
+    - db (AsyncSession): 数据库会话对象
+
+    返回:
+    - JSONResponse: 包含访问令牌的响应
+
+    异常:
+    - CustomException: 认证失败时抛出异常。
+    """
+    # 频率限制检查
+    if settings.SSO_RATE_LIMIT_ENABLE:
+        client_ip = request.client.host if request.client else "unknown"
+        rate_key = f"{RedisInitKeyConfig.SSO_RATE_LIMIT.key}:{client_ip}"
+        redis_curd = RedisCURD(redis)
+        count = await redis_curd.incr(rate_key)
+        if count == 1:
+            await redis_curd.expire(rate_key, settings.SSO_RATE_LIMIT_WINDOW_SECONDS)
+        if count > settings.SSO_RATE_LIMIT_MAX_ATTEMPTS:
+            log.warning(f"SSO登录频率限制触发: IP={client_ip}, count={count}")
+            raise CustomException(
+                msg=f"登录尝试过于频繁，请{settings.SSO_RATE_LIMIT_WINDOW_SECONDS}秒后重试",
+                code=10429, status_code=429,
+            )
+
+    # Referer/Origin 校验（可选但推荐）
+    if settings.SSO_ALLOWED_ORIGINS:
+        origin = request.headers.get("origin") or request.headers.get("referer", "")
+        if origin and not any(origin.startswith(allowed) for allowed in settings.SSO_ALLOWED_ORIGINS):
+            log.warning(f"SSO登录来源校验失败: origin={origin}")
+            raise CustomException(msg="不被允许的请求来源", code=10403, status_code=403)
+
+    login_token = await LoginService.sso_login_service(
+        request=request, redis=redis, db=db,
+        username=body.username, password=body.password,
+        login_type=body.login_type,
+    )
+
+    log.info(f"SSO用户{body.username}登录成功")
+    return SuccessResponse(data=login_token.model_dump(), msg="登录成功")
+
+
+@AuthRouter.get(
+    "/permissions/list",
+    summary="获取当前用户权限列表",
+    description="返回当前用户的所有权限标识和角色名称，供外部系统用于本地权限校验",
+    response_model=UserPermissionsOutSchema,
+)
+async def get_user_permissions_controller(
+    auth: Annotated[AuthSchema, Depends(get_current_user)],
+) -> JSONResponse:
+    """
+    获取当前用户的完整权限列表
+
+    参数:
+    - auth (AuthSchema): 认证信息对象（由JWT Token解析得到）
+
+    返回:
+    - UserPermissionsOutSchema: 包含用户名、昵称、权限标识列表、角色名称列表
+
+    供外部系统在登录后调用，获取用户权限并缓存到本地做权限控制
+    """
+    permissions = _get_user_permissions(auth)
+    roles = [
+        role.name for role in (auth.user.roles or [])
+        if role.status == "0"
+    ]
+    return SuccessResponse(data=UserPermissionsOutSchema(
+        username=auth.user.username if auth.user else "",
+        name=auth.user.name if auth.user else "",
+        permissions=sorted(permissions),
+        roles=roles,
+    ).model_dump(), msg="获取权限列表成功")
+
+
+@AuthRouter.get(
+    "/permissions/check",
+    summary="校验当前用户权限",
+    description="校验当前用户是否拥有指定权限标识",
+    response_model=CheckPermissionOutSchema,
+)
+async def check_permission_controller(
+    auth: Annotated[AuthSchema, Depends(get_current_user)],
+    permission: str = Query(..., min_length=1, description="要校验的权限标识，如 module_system:oauth:query"),
+) -> JSONResponse:
+    """
+    校验当前用户是否拥有指定权限
+
+    参数:
+    - auth (AuthSchema): 认证信息对象（由JWT Token解析得到）
+    - permission (str): 要校验的权限标识
+
+    返回:
+    - CheckPermissionOutSchema: 包含 has_permission 布尔值
+
+    供外部系统在用户操作前校验是否有权限执行
+    """
+    # 超级管理员拥有所有权限
+    if auth.user and auth.user.is_superuser:
+        return SuccessResponse(data=CheckPermissionOutSchema(
+            has_permission=True
+        ).model_dump(), msg="权限校验成功")
+
+    permissions = _get_user_permissions(auth)
+    has_permission = permission in permissions
+    return SuccessResponse(data=CheckPermissionOutSchema(
+        has_permission=has_permission
+    ).model_dump(), msg="权限校验成功")

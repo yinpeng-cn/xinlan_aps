@@ -79,8 +79,22 @@ export class Auth {
    */
   static initPostMessageListener(): void {
     window.addEventListener("message", (event: MessageEvent) => {
-      // 验证来源（生产环境改为具体域名）
-      // if (event.origin !== "https://外部系统域名") return;
+      // 验证来源：生产环境配置SSO_ALLOWED_ORIGINS后启用校验
+      const allowedOrigins = (import.meta as any).env?.VITE_SSO_ALLOWED_ORIGINS;
+      if (allowedOrigins) {
+        const origins = allowedOrigins.split(",").map((s: string) => s.trim());
+        const isAllowed = origins.some(
+          (origin: string) => event.origin === origin || event.origin.endsWith(origin)
+        );
+        if (!isAllowed) {
+          console.warn(`[Auth] postMessage来源校验失败: ${event.origin}, 允许: ${allowedOrigins}`);
+          return;
+        }
+      } else if (event.origin !== window.location.origin) {
+        // 未配置白名单时，仅允许同源消息
+        console.warn(`[Auth] postMessage跨域消息被拒绝: ${event.origin} (仅允许同源)`);
+        return;
+      }
       if (event.data?.type === "SET_TOKEN") {
         Auth.setTokens(event.data.token, event.data.refreshToken || event.data.token, true);
       }
