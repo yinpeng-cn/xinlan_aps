@@ -17,6 +17,7 @@ from .schema import (
     JWTOutSchema,
     LogoutPayloadSchema,
     RefreshTokenPayloadSchema,
+    SSOLoginSchema,
 )
 from .service import CaptchaService, LoginService
 

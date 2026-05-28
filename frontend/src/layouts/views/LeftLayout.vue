@@ -1,7 +1,11 @@
 <template>
   <BaseLayout>
     <!-- 左侧菜单栏 -->
-    <div class="layout__sidebar" :class="{ 'layout__sidebar--collapsed': !isSidebarOpen }">
+    <div
+      v-if="!isEmbedded"
+      class="layout__sidebar"
+      :class="{ 'layout__sidebar--collapsed': !isSidebarOpen }"
+    >
       <div :class="{ 'has-logo': isShowLogo }" class="layout-sidebar">
         <!-- Logo -->
         <AppLogo v-if="isShowLogo" :collapse="!isSidebarOpen" />
@@ -15,13 +19,16 @@
     <!-- 主内容区 -->
     <div
       :class="{
-        hasTagsView: isShowTagsView,
-        'layout__main--collapsed': !isSidebarOpen,
+        hasTagsView: isShowTagsView && !isEmbedded,
+        'layout__main--collapsed': !isSidebarOpen && !isEmbedded,
+        'layout__main--embedded': isEmbedded,
       }"
       class="layout__main"
     >
-      <NavBar />
-      <TagsView v-if="isShowTagsView" />
+      <template v-if="!isEmbedded">
+        <NavBar />
+        <TagsView v-if="isShowTagsView" />
+      </template>
       <AppMain />
     </div>
   </BaseLayout>
@@ -38,7 +45,7 @@ import AppMain from "../components/AppMain/index.vue";
 import BasicMenu from "../components/Menu/BasicMenu.vue";
 
 // 布局相关参数
-const { isShowTagsView, isShowLogo, isSidebarOpen } = useLayout();
+const { isShowTagsView, isShowLogo, isSidebarOpen, isEmbedded } = useLayout();
 
 // 菜单相关
 const { routes } = useLayoutMenu();
@@ -87,6 +94,10 @@ const { routes } = useLayoutMenu();
 
     &--collapsed {
       margin-left: $sidebar-width-collapsed;
+    }
+
+    &--embedded {
+      margin-left: 0;
     }
 
     .fixed-header {

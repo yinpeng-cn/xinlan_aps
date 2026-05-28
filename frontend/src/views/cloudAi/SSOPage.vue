@@ -18,10 +18,21 @@
       </div>
 
       <div v-else class="sso-actions">
-        <el-button type="primary" size="large" :icon="UserFilled" @click="handleLogin">
+        <el-button
+          v-if="!loading"
+          type="primary"
+          size="large"
+          :icon="UserFilled"
+          @click="handleLogin"
+        >
           点击授权登录
         </el-button>
         <p class="sso-hint">点击后将打开新窗口进行登录，登录完成后请返回此页面</p>
+
+        <div v-if="loginError" class="sso-error">
+          <el-icon :size="16" color="#f56c6c"><WarningFilled /></el-icon>
+          <span>{{ loginError }}</span>
+        </div>
       </div>
     </div>
   </div>
@@ -30,8 +41,15 @@
 <script setup lang="ts">
 import { ref, onMounted } from "vue";
 import { useRoute, useRouter } from "vue-router";
-import { Link, Loading, CircleCheckFilled, UserFilled } from "@element-plus/icons-vue";
+import {
+  Link,
+  Loading,
+  CircleCheckFilled,
+  UserFilled,
+  WarningFilled,
+} from "@element-plus/icons-vue";
 import { Auth } from "@/utils/auth";
+import request from "@/utils/request";
 
 defineOptions({ name: "SSOPage" });
 
@@ -40,6 +58,7 @@ const router = useRouter();
 
 const loading = ref(true);
 const authSuccess = ref(false);
+const loginError = ref("");
 
 // 目标页面地址
 const target = (route.query.target as string) || "/cloud-ai/recharge";
@@ -49,17 +68,20 @@ onMounted(() => {
   window.addEventListener("message", (event: MessageEvent) => {
     if (event.data?.type === "SSO_AUTH_SUCCESS") {
       authSuccess.value = true;
-      // Token 已存好，跳转到目标页面
       setTimeout(() => {
         router.push(target).catch(() => {});
       }, 500);
+    }
+
+    // 外部系统直接传账号密码，免去弹登录窗口
+    if (event.data?.type === "LOGIN") {
+      handleSsoLogin(event.data.username, event.data.password);
     }
   });
 
   // 检查是否已有 token
   const token = Auth.getAccessToken();
   if (token) {
-    // 已有 token，直接跳转
     loading.value = false;
     authSuccess.value = true;
     setTimeout(() => {
@@ -69,6 +91,32 @@ onMounted(() => {
     loading.value = false;
   }
 });
+
+async function handleSsoLogin(username: string, password: string) {
+  loginError.value = "";
+  loading.value = true;
+  try {
+    const res = await request<any>({
+      url: "/system/auth/sso-login",
+      method: "post",
+      data: { username, password, login_type: "password" },
+    });
+
+    if (res.data?.access_token) {
+      Auth.setTokens(res.data.access_token, res.data.refresh_token || res.data.access_token, true);
+      authSuccess.value = true;
+      setTimeout(() => {
+        router.push(target).catch(() => {});
+      }, 500);
+    } else {
+      loginError.value = "登录返回数据异常";
+      loading.value = false;
+    }
+  } catch (err: any) {
+    loginError.value = err?.msg || err?.message || "登录失败，请检查账号密码";
+    loading.value = false;
+  }
+}
 
 function handleLogin() {
   const loginUrl = `${window.location.origin}/#/login?redirect=/sso-callback%3Ftarget%3D${encodeURIComponent(target)}`;
@@ -133,5 +181,17 @@ function handleLogin() {
   margin-top: 16px;
   font-size: 12px;
   color: #c0c4cc;
+}
+.sso-error {
+  margin-top: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-size: 13px;
+  color: #f56c6c;
+  padding: 8px 12px;
+  background: #fef0f0;
+  border-radius: 6px;
 }
 </style>

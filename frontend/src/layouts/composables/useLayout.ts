@@ -1,6 +1,7 @@
 import { useAppStore, useSettingsStore } from "@/store";
 import { defaultSettings } from "@/settings";
 import { DeviceEnum } from "@/enums";
+import { useRoute } from "vue-router";
 
 /**
  * 布局相关的通用逻辑
@@ -8,6 +9,7 @@ import { DeviceEnum } from "@/enums";
 export function useLayout() {
   const appStore = useAppStore();
   const settingsStore = useSettingsStore();
+  const route = useRoute();
 
   // 计算当前布局模式
   const currentLayout = computed(() => settingsStore.layout);
@@ -27,12 +29,16 @@ export function useLayout() {
   // 是否移动设备
   const isMobile = computed(() => appStore.device === DeviceEnum.MOBILE);
 
+  /** 是否嵌入模式（外部系统 iframe 嵌入，隐藏侧边栏和顶栏） */
+  const isEmbedded = computed(() => route.query.embedded === "1");
+
   // 布局CSS类
   const layoutClass = computed(() => ({
     hideSidebar: !appStore.sidebar.opened,
     openSidebar: appStore.sidebar.opened,
     mobile: appStore.device === DeviceEnum.MOBILE,
     [`layout-${settingsStore.layout}`]: true,
+    "embedded-mode": isEmbedded.value,
   }));
 
   /**
@@ -56,6 +62,7 @@ export function useLayout() {
     isShowSettings,
     isShowLogo,
     isMobile,
+    isEmbedded,
     layoutClass,
     toggleSidebar,
     closeSidebar,

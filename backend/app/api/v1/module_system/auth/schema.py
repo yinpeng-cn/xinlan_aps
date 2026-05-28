@@ -62,3 +62,11 @@ class CaptchaOutSchema(BaseModel):
     enable: bool = Field(default=True, description="是否启用验证码")
     key: str = Field(..., min_length=1, description="验证码唯一标识")
     img_base: str = Field(..., min_length=1, description="Base64编码的验证码图片")
+
+
+class SSOLoginSchema(BaseModel):
+    """SSO免验证码登录请求模型"""
+
+    username: str = Field(..., min_length=1, description="用户名")
+    password: str = Field(..., min_length=1, description="密码")
+    login_type: str = Field(default="password", description="登录类型，默认password")

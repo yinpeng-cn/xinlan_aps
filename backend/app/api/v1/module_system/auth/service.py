@@ -116,6 +116,69 @@ class LoginService:
         return token
 
     @classmethod
+    async def sso_login_service(
+        cls,
+        request: Request,
+        redis: Redis | None,
+        db: AsyncSession,
+        username: str,
+        password: str,
+        login_type: str = "password",
+    ) -> JWTOutSchema:
+        """
+        SSO免验证码登录
+        供外部系统嵌入场景使用，跳过验证码校验
+
+        参数:
+        - request (Request): FastAPI请求对象
+        - redis (Redis): Redis客户端对象
+        - db (AsyncSession): 数据库会话对象
+        - username (str): 用户名
+        - password (str): 密码
+        - login_type (str): 登录类型
+
+        返回:
+        - JWTOutSchema: 包含访问令牌和刷新令牌的响应模型
+
+        异常:
+        - CustomException: 认证失败时抛出异常。
+        """
+        # 先不按租户过滤查询用户（因为此时还不知道用户所属租户）
+        temp_auth = AuthSchema(db=db, check_data_scope=False)
+        user = await UserCRUD(temp_auth).get_by_username_crud(
+            username=username
+        )
+
+        if not user:
+            raise CustomException(msg="用户不存在")
+
+        if not PwdUtil.verify_password(
+            plain_password=password, password_hash=user.password
+        ):
+            raise CustomException(msg="账号或密码错误")
+
+        if user.status == "1":
+            raise CustomException(msg="用户已被停用")
+
+        # 认证通过后，使用用户所属的租户ID创建认证上下文
+        auth = AuthSchema(db=db, tenant_id=user.tenant_id)
+
+        # 更新最后登录时间
+        user = await UserCRUD(auth).update_last_login_crud(id=user.id)
+        if not user:
+            raise CustomException(msg="用户不存在")
+
+        # 创建token
+        token = await cls.create_token_service(
+            request=request,
+            redis=redis,
+            user=user,
+            login_type=login_type,
+        )
+
+        return token
+
+    @classmethod
     async def create_token_service(
         cls, request: Request, redis: Redis | None, user: UserModel, login_type: str
     ) -> JWTOutSchema:
