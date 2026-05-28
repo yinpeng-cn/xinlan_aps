@@ -33,3 +33,6 @@ class NoticeTemplateCRUD(CRUDBase[NoticeTemplateModel, NoticeTemplateCreateSchem
 
     async def delete_obj_crud(self, ids: list[int]) -> None:
         return await self.delete(ids=ids)
+
+    async def set_available_crud(self, ids: list[int], status: str) -> None:
+        return await self.set(ids=ids, status=status)

@@ -14,6 +14,7 @@ class TenantCreateSchema(BaseModel):
     contact_name: str | None = Field(default=None, max_length=32, description="联系人")
     contact_phone: str | None = Field(default=None, max_length=20, description="联系电话")
     email: str | None = Field(default=None, max_length=64, description="邮箱")
+    sales_email: str | None = Field(default=None, max_length=64, description="业务员邮箱")
     address: str | None = Field(default=None, max_length=255, description="地址")
     status: str = Field(default="0", description="是否启用(0:启用 1:禁用)")
     description: str | None = Field(default=None, max_length=255, description="备注说明")

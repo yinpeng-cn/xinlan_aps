@@ -86,6 +86,7 @@ export interface TenantTable extends BaseType {
   contact_name?: string;
   contact_phone?: string;
   email?: string;
+  sales_email?: string;
   address?: string;
   tenant_id?: string;
   created_by?: CommonType;
@@ -99,5 +100,6 @@ export interface TenantForm extends BaseFormType {
   contact_name?: string;
   contact_phone?: string;
   email?: string;
+  sales_email?: string;
   address?: string;
 }

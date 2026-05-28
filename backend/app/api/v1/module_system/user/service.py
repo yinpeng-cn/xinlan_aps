@@ -24,6 +24,8 @@ from app.utils.excel_util import ExcelUtil
 from app.utils.hash_bcrpy_util import PwdUtil
 from app.utils.upload_util import UploadUtil
 
+from app.api.v1.module_system.user.model import UserRolesModel
+
 from .crud import UserCRUD
 from .schema import (
     CurrentUserUpdateSchema,
@@ -93,7 +95,18 @@ class UserService:
         返回:
         - list[dict]: 用户详情字典列表
         """
-        user_list = await UserCRUD(auth).get_list_crud(search=search.__dict__, order_by=order_by)
+        search_dict = search.__dict__ if search else {}
+        role_id = search_dict.pop("role_id", None)
+
+        user_list = await UserCRUD(auth).get_list_crud(search=search_dict, order_by=order_by)
+
+        # 按角色ID过滤：只保留拥有该角色的用户
+        if role_id is not None:
+            stmt = select(UserRolesModel.user_id).where(UserRolesModel.role_id == role_id)
+            result = await auth.db.execute(stmt)
+            user_ids_with_role = set(row[0] for row in result.fetchall())
+            user_list = [user for user in user_list if user.id in user_ids_with_role]
+
         user_dict_list = []
         for user in user_list:
             user_dict = UserOutSchema.model_validate(user).model_dump()

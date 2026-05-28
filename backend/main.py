@@ -1,4 +1,6 @@
+import logging
 import os
+from copy import deepcopy
 from pathlib import Path
 from typing import Annotated
 
@@ -7,6 +9,10 @@ import uvicorn
 from alembic import command
 from alembic.config import Config
 from fastapi import FastAPI
+
+# 从根源抑制 watchfiles 热重载检测日志（在 uvicorn import 后立即生效）
+from uvicorn.config import LOGGING_CONFIG as _UVICORN_LOG_CONFIG
+_UVICORN_LOG_CONFIG["loggers"]["watchfiles"] = {"level": "WARNING", "propagate": True}
 
 from app.common.enums import EnvironmentEnum
 from app.config.path_conf import BASE_DIR

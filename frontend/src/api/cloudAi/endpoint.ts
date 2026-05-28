@@ -3,6 +3,12 @@ import request from "@/utils/request";
 const API_PATH = "/cloud-ai/endpoints";
 
 const EndpointAPI = {
+  simpleList() {
+    return request<ApiResponse>({
+      url: `${API_PATH}/simple`,
+      method: "get",
+    });
+  },
   list(params: {
     page_no: number;
     page_size: number;
@@ -39,12 +45,6 @@ const EndpointAPI = {
     return request<ApiResponse>({
       url: `${API_PATH}/${id}`,
       method: "delete",
-    });
-  },
-  test(id: number) {
-    return request<ApiResponse>({
-      url: `${API_PATH}/${id}/test`,
-      method: "post",
     });
   },
 };

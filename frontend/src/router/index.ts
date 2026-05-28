@@ -23,6 +23,18 @@ export const constantRoutes: RouteRecordRaw[] = [
     component: () => import("@/views/module_system/auth/index.vue"),
   },
   {
+    path: "/sso",
+    name: "SSO",
+    meta: { hidden: true },
+    component: () => import("@/views/cloudAi/SSOPage.vue"),
+  },
+  {
+    path: "/sso-callback",
+    name: "SSOCallback",
+    meta: { hidden: true },
+    component: () => import("@/views/cloudAi/SSOCallback.vue"),
+  },
+  {
     path: "/401",
     name: "401",
     meta: { hidden: true, title: "401" },
@@ -54,12 +66,12 @@ export const constantRoutes: RouteRecordRaw[] = [
     children: [
       {
         path: "home",
-        component: () => import("@/views/productization/center/index.vue"),
+        component: () => import("@/views/cloudAi/AIDashboard.vue"),
         // 用于 keep-alive 功能，需要与 SFC 中自动推导或显式声明的组件名称一致
         // 参考文档: https://cn.vuejs.org/guide/built-ins/keep-alive.html#include-exclude
         name: "Home",
         meta: {
-          title: "首页",
+          title: "数字看板",
           icon: "homepage",
           affix: true,
           keepAlive: true,
@@ -71,7 +83,6 @@ export const constantRoutes: RouteRecordRaw[] = [
         meta: { title: "个人中心", icon: "user", hidden: true },
         component: () => import("@/views/current/profile.vue"),
       },
-
     ],
   },
 ];

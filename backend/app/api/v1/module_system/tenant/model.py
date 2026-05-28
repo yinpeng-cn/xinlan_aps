@@ -25,4 +25,7 @@ class TenantModel(NoUuidModelMixin):
         String(20), default=None, comment="联系电话"
     )
     email: Mapped[str | None] = mapped_column(String(64), default=None, comment="邮箱")
+    sales_email: Mapped[str | None] = mapped_column(
+        String(64), default=None, comment="业务员邮箱"
+    )
     address: Mapped[str | None] = mapped_column(String(255), default=None, comment="地址")

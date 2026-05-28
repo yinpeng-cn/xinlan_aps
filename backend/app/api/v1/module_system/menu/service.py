@@ -348,45 +348,48 @@ class MenuService:
         child_id_map = get_child_id_map(model_list=all_menus)
 
         # 收集所有需要删除的菜单ID，包括直接指定的ID和它们的所有子菜单ID
-        delete_ids_set = set()
+        delete_ids_set = set(ids)
 
         for id in ids:
             # 递归获取该ID的所有子菜单ID
             all_descendants = get_child_recursion(id=id, id_map=child_id_map)
             delete_ids_set.update(all_descendants)
 
-        # 将集合转换为列表
+        # 先将集合转换为列表
         delete_ids = list(delete_ids_set)
+
+        # 超管删除菜单前先查出 route_path，用于后续级联删除其他租户的同路径菜单
+        # 必须在 delete 之前查，否则 flush 后行已消失查不到了
+        cascade_routes: set[str] = set()
+        cascaded_tenants: set[str] = set()
+        if auth.user and auth.user.is_superuser:
+            routes_result = await auth.db.execute(
+                select(MenuModel.route_path).where(
+                    MenuModel.id.in_(ids),
+                    MenuModel.route_path.isnot(None),
+                )
+            )
+            cascade_routes = {r[0] for r in routes_result.all()}
 
         # 执行批量删除操作
         await MenuCRUD(auth).delete(ids=delete_ids)
         # 清除当前租户缓存
         await _invalidate_menu_cache(redis, auth.tenant_id)
 
-        # 超管删除菜单时，同步删除所有租户的同路径菜单
-        if auth.user and auth.user.is_superuser:
-            routes_result = await auth.db.execute(
-                select(MenuModel.id, MenuModel.tenant_id, MenuModel.route_path).where(
-                    MenuModel.id.in_(ids)
+        # 超管：同步删除所有租户的同路径菜单
+        if cascade_routes:
+            sibling_menus = await auth.db.execute(
+                select(MenuModel.id, MenuModel.tenant_id).where(
+                    MenuModel.route_path.in_(list(cascade_routes)),
                 )
             )
-            route_rows = routes_result.all()
-            all_routes = {r[2] for r in route_rows if r[2]}
-            if all_routes:
-                route_list = list(all_routes)
-                sibling_menus = await auth.db.execute(
-                    select(MenuModel.id, MenuModel.tenant_id).where(
-                        MenuModel.route_path.in_(route_list),
-                        MenuModel.id.notin_(ids),
-                    )
-                )
-                sibling_rows = sibling_menus.all()
-                if sibling_rows:
-                    sibling_ids = [r[0] for r in sibling_rows]
-                    cascaded_tenants = {r[1] for r in sibling_rows if r[1]}
-                    await MenuCRUD(auth).delete(ids=sibling_ids)
-                    for tid in cascaded_tenants:
-                        await _invalidate_menu_cache(redis, tid)
+            sibling_rows = sibling_menus.all()
+            if sibling_rows:
+                sibling_ids = [r[0] for r in sibling_rows]
+                cascaded_tenants = {r[1] for r in sibling_rows if r[1]}
+                await MenuCRUD(auth).delete(ids=sibling_ids)
+                for tid in cascaded_tenants:
+                    await _invalidate_menu_cache(redis, tid)
 
     @classmethod
     async def set_menu_available_service(cls, auth: AuthSchema, data: BatchSetAvailable, redis: "Redis | None" = None) -> None:

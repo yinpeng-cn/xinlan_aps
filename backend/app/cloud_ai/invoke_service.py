@@ -210,6 +210,113 @@ async def _get_cached_obj(db: AsyncSession, redis: Any, model_cls: Any, model_id
     return obj
 
 
+async def _send_quota_alert_bg(
+    tenant_id: str,
+    function_code: str,
+    endpoint_id: int,
+    error_code: str,
+) -> None:
+    """后台发送配额预警邮件（独立DB会话，不阻塞响应）"""
+    if error_code not in ("AI_QUOTA_EXCEEDED", "AI_ACCESS_EXPIRED", "AI_QUOTA_WARNING"):
+        return
+
+    try:
+        from app.api.v1.module_system.notice_template.model import NoticeTemplateModel
+        from app.api.v1.module_system.tenant.model import TenantModel
+        from app.api.v1.module_system.params.model import ParamsModel
+        from app.utils.email_util import render_template, send_email_by_config
+
+        async with async_db_session() as session:
+            # 查询通知模板
+            stmt = select(NoticeTemplateModel).where(
+                NoticeTemplateModel.name == "ai_quota_alert",
+                NoticeTemplateModel.status == "0",
+                NoticeTemplateModel.type == "email",
+            )
+            result = await session.execute(stmt)
+            template = result.scalars().first()
+
+            if not template:
+                log.warning("未找到通知模板 'ai_quota_alert'，跳过配额预警邮件")
+                return
+            if not template.smtp_host or not template.smtp_sender or not template.smtp_passcode:
+                log.warning("通知模板 'ai_quota_alert' SMTP配置不完整，跳过邮件发送")
+                return
+
+            # 查询租户信息
+            tenant_stmt = select(TenantModel).where(
+                TenantModel.tenant_id == tenant_id,
+                TenantModel.status == "0",
+            )
+            tenant_result = await session.execute(tenant_stmt)
+            tenant = tenant_result.scalars().first()
+            if not tenant or not tenant.email:
+                log.warning(f"租户 {tenant_id} 不存在或未设置邮箱，跳过配额预警邮件")
+                return
+
+            # 查询端点名称
+            endpoint_stmt = select(AiModelEndpoint).where(
+                AiModelEndpoint.endpoint_id == endpoint_id,
+                AiModelEndpoint.deleted == False,
+            )
+            endpoint_result = await session.execute(endpoint_stmt)
+            endpoint = endpoint_result.scalars().first()
+            endpoint_name = endpoint.endpoint_name if endpoint else f"端点#{endpoint_id}"
+
+            # 查询配额信息
+            config_stmt = select(AiTenantModelConfig).where(
+                AiTenantModelConfig.tenant_id == tenant_id,
+                AiTenantModelConfig.function_code == function_code,
+                AiTenantModelConfig.endpoint_id == endpoint_id,
+                AiTenantModelConfig.deleted == False,
+            )
+            config_result = await session.execute(config_stmt)
+            config = config_result.scalars().first()
+
+            total_limit = int(config.total_limit) if config and config.total_limit else 0
+            used_total = int(config.used_total) if config and config.used_total else 0
+            remaining = max(0, total_limit - used_total)
+
+            # 主动预警特殊处理：读取 sys_param 阈值，剩余未低于阈值时不发送
+            if error_code == "AI_QUOTA_WARNING":
+                param_stmt = select(ParamsModel).where(
+                    ParamsModel.config_key == "ai_quota_alert_threshold",
+                    ParamsModel.status == "0",
+                )
+                param_result = await session.execute(param_stmt)
+                param = param_result.scalars().first()
+                threshold = int(param.config_value) if param and param.config_value else 5
+                if remaining > threshold or remaining <= 0:
+                    log.debug(f"配额预警跳过: tenant={tenant_id}, remaining={remaining}, threshold={threshold}")
+                    return
+
+            # 渲染模板
+            variables = {
+                "tenant_name": tenant.name or tenant_id,
+                "endpoint_name": endpoint_name,
+                "remaining": str(remaining),
+                "total_limit": str(total_limit),
+                "alert_time": datetime.now().strftime("%Y-%m-%d %H:%M"),
+            }
+
+            subject = render_template(template.title, variables)
+            content = render_template(template.content or "", variables)
+
+            send_email_by_config(
+                smtp_host=template.smtp_host,
+                smtp_port=template.smtp_port or 465,
+                smtp_sender=template.smtp_sender,
+                smtp_passcode=template.smtp_passcode,
+                to_emails=[tenant.email],
+                subject=subject,
+                content=content,
+                smtp_ssl=template.smtp_ssl if template.smtp_ssl is not None else True,
+            )
+            log.info(f"配额预警邮件已发送: tenant={tenant.name}, remaining={remaining}")
+    except Exception as e:
+        log.error(f"配额预警邮件发送失败: {e}")
+
+
 async def invoke_model(
     db: AsyncSession,
     request: Request,
@@ -237,6 +344,10 @@ async def invoke_model(
                 e.tenant_id, e.function_code, e.endpoint_id or 0, None,
                 "blocked", None,
             )
+            background_tasks.add_task(
+                _send_quota_alert_bg,
+                e.tenant_id, e.function_code, e.endpoint_id or 0, e.code,
+            )
         return _error_resp(e.request_id, e.code, e.msg)
 
     redis = ctx["redis"]
@@ -250,6 +361,15 @@ async def invoke_model(
     provider = ctx["provider"]
     merged_params = ctx["merged_params"]
 
+    # 主动配额预警：剩余次数低于阈值时提前发送预警邮件
+    if background_tasks and config.total_limit and config.total_limit > 0:
+        _remaining = int(config.total_limit - (config.used_total or 0))
+        if _remaining > 0:
+            background_tasks.add_task(
+                _send_quota_alert_bg,
+                config.tenant_id, function_code, config.endpoint_id or 0, "AI_QUOTA_WARNING",
+            )
+
     # ================================================================
     # 步骤13-14: 选择适配器并发起调用
     # ================================================================
@@ -259,20 +379,37 @@ async def invoke_model(
     error_msg = None
     duration_ms = None
 
+    # 并发限制：INCR + 校验（超过限制则跳过模型调用）
+    _concurrent_key = None
+    if config.concurrent_limit is not None and config.concurrent_limit > 0 and redis:
+        _eid = config.endpoint_id or 0
+        _concurrent_key = f"ai:concurrent:{tenant_id}:{function_code}:{_eid}"
+        try:
+            _val = await RedisCURD(redis).incr(_concurrent_key)
+            await RedisCURD(redis).expire(_concurrent_key, 60)
+            if _val > config.concurrent_limit:
+                await RedisCURD(redis).incr(_concurrent_key, -1)
+                _concurrent_key = None
+                call_status = "blocked"
+                error_code = "AI_CONCURRENT_EXCEEDED"
+                error_msg = "并发调用数超过限制"
+        except Exception:
+            _concurrent_key = None
+
     try:
-        request_start = datetime.now()
+        if call_status == "success":
+            request_start = datetime.now()
 
-        adapter = _local_adapter if provider.provider_type == "local" else _cloud_adapter
+            adapter = _local_adapter if provider.provider_type == "local" else _cloud_adapter
 
-        invoke_result = await adapter.invoke(
-            endpoint=endpoint,
-            provider=provider,
-            payload={"input": body.input, "options": merged_params},
-            timeout_seconds=endpoint.timeout_seconds,
-        )
+            invoke_result = await adapter.invoke(
+                endpoint=endpoint,
+                provider=provider,
+                payload={"input": body.input, "options": merged_params},
+                timeout_seconds=endpoint.timeout_seconds,
+            )
 
-        duration_ms = int((datetime.now() - request_start).total_seconds() * 1000)
-        call_status = "success"
+            duration_ms = int((datetime.now() - request_start).total_seconds() * 1000)
     except TimeoutError:
         call_status = "timeout"
         error_code = "AI_MODEL_TIMEOUT"
@@ -281,6 +418,12 @@ async def invoke_model(
         call_status = "failed"
         error_code = "AI_MODEL_INVOKE_FAILED"
         error_msg = str(e)[:500]
+    finally:
+        if _concurrent_key:
+            try:
+                await RedisCURD(redis).incr(_concurrent_key, -1)
+            except Exception:
+                pass
 
     # 步骤16: 更新统计数据
     # 注意：used_total 由后台任务 _update_stat_bg 统一递增，此处只更新 Redis 计数器
@@ -389,6 +532,17 @@ async def invoke_model_stream(
     provider = ctx["provider"]
     merged_params = ctx["merged_params"]
 
+    # 主动配额预警（流式入口也发送）
+    if config.total_limit and config.total_limit > 0:
+        _remaining = int(config.total_limit - (config.used_total or 0))
+        if _remaining > 0:
+            import asyncio
+            asyncio.create_task(
+                _send_quota_alert_bg(
+                    config.tenant_id, function_code, config.endpoint_id or 0, "AI_QUOTA_WARNING",
+                )
+            )
+
     # 步骤13-14: 流式调用
     call_status = "success"
     error_code = None
@@ -397,19 +551,37 @@ async def invoke_model_stream(
     chunk_count = 0
     request_start = datetime.now()
 
+    # 并发限制：INCR + 校验
+    _concurrent_key = None
+    if config.concurrent_limit is not None and config.concurrent_limit > 0 and redis:
+        _eid = config.endpoint_id or 0
+        _concurrent_key = f"ai:concurrent:{tenant_id}:{function_code}:{_eid}"
+        try:
+            _val = await RedisCURD(redis).incr(_concurrent_key)
+            await RedisCURD(redis).expire(_concurrent_key, 60)
+            if _val > config.concurrent_limit:
+                await RedisCURD(redis).incr(_concurrent_key, -1)
+                _concurrent_key = None
+                call_status = "blocked"
+                error_code = "AI_CONCURRENT_EXCEEDED"
+                error_msg = "并发调用数超过限制"
+        except Exception:
+            _concurrent_key = None
+
     try:
-        adapter = _local_adapter if provider.provider_type == "local" else _cloud_adapter
+        if call_status == "success":
+            adapter = _local_adapter if provider.provider_type == "local" else _cloud_adapter
 
-        async for data_line in adapter.invoke_stream(
-            endpoint=endpoint,
-            provider=provider,
-            payload={"input": body.input, "options": merged_params},
-            timeout_seconds=endpoint.timeout_seconds,
-        ):
-            chunk_count += 1
-            yield data_line
+            async for data_line in adapter.invoke_stream(
+                endpoint=endpoint,
+                provider=provider,
+                payload={"input": body.input, "options": merged_params},
+                timeout_seconds=endpoint.timeout_seconds,
+            ):
+                chunk_count += 1
+                yield data_line
 
-        duration_ms = int((datetime.now() - request_start).total_seconds() * 1000)
+            duration_ms = int((datetime.now() - request_start).total_seconds() * 1000)
     except TimeoutError:
         call_status = "timeout"
         error_code = "AI_MODEL_TIMEOUT"
@@ -418,6 +590,12 @@ async def invoke_model_stream(
         call_status = "failed"
         error_code = "AI_MODEL_INVOKE_FAILED"
         error_msg = str(e)[:500]
+    finally:
+        if _concurrent_key:
+            try:
+                await RedisCURD(redis).incr(_concurrent_key, -1)
+            except Exception:
+                pass
 
     # 步骤16: 更新统计
     # 注意：used_total 由下方的 inline DB 写入统一递增，此处只更新 Redis 计数器

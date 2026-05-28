@@ -160,9 +160,9 @@ def _row_to_dict(row: Any) -> dict:
         elif isinstance(value, Decimal):
             data[column.name] = float(value)
         elif isinstance(value, datetime):
-            data[column.name] = value.isoformat(sep=" ")
+            data[column.name] = value.strftime("%Y-%m-%d %H:%M:%S")
         elif isinstance(value, date):
-            data[column.name] = value.isoformat()
+            data[column.name] = value.strftime("%Y-%m-%d")
         else:
             data[column.name] = value
     return data

@@ -1,4 +1,5 @@
 from collections.abc import Mapping
+from datetime import date, datetime
 from typing import Any
 
 from fastapi import status
@@ -7,6 +8,20 @@ from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 
 from app.common.constant import RET
+
+
+class _BaseResponse(JSONResponse):
+    """
+    基础响应类，重写 _default 方法以使所有 datetime 输出统一为 %Y-%m-%d %H:%M:%S 格式
+    """
+
+    @staticmethod
+    def _default(o: Any) -> str:
+        if isinstance(o, datetime):
+            return o.strftime("%Y-%m-%d %H:%M:%S")
+        if isinstance(o, date):
+            return o.strftime("%Y-%m-%d")
+        raise TypeError(f"Object of type '{type(o).__name__}' is not JSON serializable")
 
 
 class ResponseSchema(BaseModel):
@@ -19,7 +34,7 @@ class ResponseSchema(BaseModel):
     success: bool = Field(default=True, description="操作是否成功")
 
 
-class SuccessResponse(JSONResponse):
+class SuccessResponse(_BaseResponse):
     """成功响应类"""
 
     def __init__(
@@ -53,7 +68,7 @@ class SuccessResponse(JSONResponse):
         super().__init__(content=content, status_code=status_code)
 
 
-class ErrorResponse(JSONResponse):
+class ErrorResponse(_BaseResponse):
     """错误响应类"""
 
     def __init__(

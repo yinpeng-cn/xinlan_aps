@@ -4,6 +4,15 @@ import { Auth } from "@/utils/auth";
 import router from "@/router";
 import { usePermissionStore, useUserStore } from "@/store";
 
+/** 判断是否在 iframe 中 */
+function isInIframe(): boolean {
+  try {
+    return window.self !== window.top;
+  } catch {
+    return true;
+  }
+}
+
 export function setupPermission() {
   // 白名单路由
   const whiteList = ["/login"];
@@ -26,6 +35,10 @@ export function setupPermission() {
       } else {
         // 未登录用户的处理
         if (whiteList.includes(to.path)) {
+          next();
+        } else if (isInIframe()) {
+          // iframe 嵌入场景：不跳转登录页，通知父页面去认证
+          window.parent.postMessage({ type: "NEED_AUTH" }, "*");
           next();
         } else {
           next(`/login?redirect=${encodeURIComponent(to.fullPath)}`);

@@ -179,6 +179,7 @@ class UserQueryParam:
             pattern=r"^[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+$",
         ),
         dept_id: int | None = Query(None, description="部门ID"),
+        role_id: int | None = Query(None, description="角色ID"),
         status: str | None = Query(None, description="是否可用"),
         created_time: list[DateTimeStr] | None = Query(
             None,
@@ -196,6 +197,7 @@ class UserQueryParam:
 
         # 精确查询字段
         self.dept_id = dept_id
+        self.role_id = role_id
         self.tenant_id = tenant_id
         self.status = status
 

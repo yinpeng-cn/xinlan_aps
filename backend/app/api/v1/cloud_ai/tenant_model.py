@@ -50,10 +50,6 @@ async def create_tenant_config(
     body: TenantModelConfigCreate,
 ) -> JSONResponse:
     data = body.model_dump()
-    # PostgreSQL TIMESTAMP WITHOUT TIME ZONE 不支持带时区的 datetime
-    for field in ("start_time", "expire_time"):
-        if isinstance(data.get(field), datetime) and data[field].tzinfo is not None:
-            data[field] = data[field].replace(tzinfo=None)
     if not data.get("function_code"):
         endpoint = await repository.get_by_id(auth.db, AiModelEndpoint, data["endpoint_id"], auth=auth)
         data["function_code"] = endpoint.capability if endpoint else f"function_{data['endpoint_id']}"

@@ -1,3 +1,4 @@
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 
@@ -43,8 +44,10 @@ def to_dict(row: Any) -> dict:
     data = {}
     for column in row.__table__.columns:
         value = getattr(row, column.name)
-        if hasattr(value, "isoformat"):
-            value = value.isoformat(sep=" ")
+        if isinstance(value, datetime):
+            value = value.strftime("%Y-%m-%d %H:%M:%S")
+        elif isinstance(value, date):
+            value = value.strftime("%Y-%m-%d")
         if isinstance(value, Decimal):
             value = float(value)
         data[column.name] = value

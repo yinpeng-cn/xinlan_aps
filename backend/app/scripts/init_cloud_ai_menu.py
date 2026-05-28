@@ -81,16 +81,17 @@ def _assign_menus(conn: Any, tenant_id: str, menu_ids: list[int]) -> None:
     cnt = 0
     for role_id in role_ids:
         for menu_id in menu_ids:
-            r = conn.execute(
-                text(
-                    "INSERT INTO sys_role_menus(tenant_id, role_id, menu_id) "
-                    "SELECT :tenant_id, :role_id, :menu_id WHERE NOT EXISTS ("
-                    "  SELECT 1 FROM sys_role_menus WHERE tenant_id=:tenant_id AND role_id=:role_id AND menu_id=:menu_id"
-                    ")"
-                ),
-                {"tenant_id": tenant_id, "role_id": role_id, "menu_id": menu_id},
-            )
-            cnt += r.rowcount
+            # 先检查是否已存在
+            exists = conn.execute(
+                text("SELECT 1 FROM sys_role_menus WHERE tenant_id=:t AND role_id=:r AND menu_id=:m"),
+                {"t": tenant_id, "r": role_id, "m": menu_id},
+            ).scalar()
+            if not exists:
+                conn.execute(
+                    text("INSERT INTO sys_role_menus(tenant_id, role_id, menu_id) VALUES(:t, :r, :m)"),
+                    {"t": tenant_id, "r": role_id, "m": menu_id},
+                )
+                cnt += 1
     if cnt:
         print(f"    新分配 {cnt} 条角色-菜单关联")
     else:
@@ -127,6 +128,7 @@ def seed_cloud_ai_menus(conn: Any, tenant_id: str) -> list[int]:
         (root, "调用日志",         "CloudAiCallLogs",        "调用日志",           "/cloud-ai/call-logs",           "cloud_ai:call-log:query",      4, "cloudAi/CallLogList"),
         (root, "调用日统计",       "CloudAiCallStat",        "调用日统计",         "/cloud-ai/stat",                "cloud_ai:call-stat:query",     5, "cloudAi/CallStatDashboard"),
         (root, "接口测试",         "CloudAiInvokeTest",      "接口测试",           "/cloud-ai/invoke",              "cloud_ai:invoke:test",         6, "cloudAi/InvokeTest"),
+        (root, "AI使用充值",       "CloudAiRecharge",        "AI使用充值",         "/cloud-ai/recharge",            "cloud_ai:recharge:query",      7, "cloudAi/AiRechargePage"),
     ]
     for parent_id, name_zh, route_name, title, route_path, permission, order, component_path in children_defs:
         created.append(
@@ -160,6 +162,10 @@ def seed_cloud_ai_menus(conn: Any, tenant_id: str) -> list[int]:
             ("cloud_ai:tenant_model:update", "修改租户模型配置"),
             ("cloud_ai:tenant_model:delete", "删除租户模型配置"),
         ],
+        created[7]: [  # AI使用充值
+            ("cloud_ai:recharge:create", "创建充值订单"),
+            ("cloud_ai:recharge:approve", "审核充值订单"),
+        ],
     }
     for parent_id, perms in button_defs.items():
         for idx, (perm, cn_name) in enumerate(perms, 1):
@@ -181,6 +187,117 @@ def seed_cloud_ai_menus(conn: Any, tenant_id: str) -> list[int]:
     return created
 
 
+def seed_quota_alert_template(conn: Any) -> None:
+    """创建AI配额不足预警通知模板（含假的SMTP配置）"""
+    existing = _scalar(
+        conn,
+        "select id from sys_notice_template where name=:name",
+        {"name": "ai_quota_alert"},
+    )
+    if existing:
+        print(f"    通知模板 'ai_quota_alert' 已存在 (id={existing})，跳过创建")
+        return
+
+    conn.execute(
+        text("""
+            insert into sys_notice_template
+            (tenant_id, uuid, status, description, created_time, updated_time,
+             name, type, title, content,
+             smtp_host, smtp_port, smtp_sender, smtp_passcode, smtp_ssl)
+            values
+            ('1', :uuid, '0', 'AI配额不足预警邮件模板', now(), now(),
+             'ai_quota_alert', 'email',
+             'AI用量预警 - {{tenant_name}}',
+             '<p>尊敬的 {{tenant_name}}，您好！您的AI模型端点 [{{endpoint_name}}] 剩余 {{remaining}} 次（共 {{total_limit}} 次），已低于预警阈值，请及时前往平台充值续费。预警时间：{{alert_time}}</p>',
+             'smtp.example.com', 465, 'noreply@example.com', 'fake_passcode_replace_me', true)
+        """),
+        {"uuid": uuid4().hex},
+    )
+    print("    通知模板 'ai_quota_alert' 创建成功（SMTP配置为假，请按需修改）")
+
+
+def seed_recharge_notice_template(conn: Any) -> None:
+    existing = _scalar(
+        conn,
+        "select id from sys_notice_template where name=:name",
+        {"name": "ai_recharge_notify"},
+    )
+    if existing:
+        print(f"    通知模板 'ai_recharge_notify' 已存在 (id={existing})，跳过创建")
+        return
+
+    conn.execute(
+        text("""
+            insert into sys_notice_template
+            (tenant_id, uuid, status, description, created_time, updated_time,
+             name, type, title, content,
+             smtp_host, smtp_port, smtp_sender, smtp_passcode, smtp_ssl)
+            values
+            ('1', :uuid, '0', 'AI使用充值邮件通知模板', now(), now(),
+             'ai_recharge_notify', 'email',
+             'AI使用充值通知 - {{tenant_name}}',
+             '{{tenant_name}}于{{purchase_time}}购买了{{purchase_count}}次{{endpoint_name}}模型端点的使用次数，请尽快去给该租户进行激活。',
+             'smtp.example.com', 465, 'noreply@example.com', 'fake_passcode_replace_me', true)
+        """),
+        {"uuid": uuid4().hex},
+    )
+    print("    通知模板 'ai_recharge_notify' 创建成功（SMTP配置为假，请按需修改）")
+
+
+def seed_recharge_success_template(conn: Any) -> None:
+    """创建充值成功通知给租户的模板"""
+    existing = _scalar(
+        conn,
+        "select id from sys_notice_template where name=:name",
+        {"name": "ai_recharge_success"},
+    )
+    if existing:
+        print(f"    通知模板 'ai_recharge_success' 已存在 (id={existing})，跳过创建")
+        return
+
+    conn.execute(
+        text("""
+            insert into sys_notice_template
+            (tenant_id, uuid, status, description, created_time, updated_time,
+             name, type, title, content,
+             smtp_host, smtp_port, smtp_sender, smtp_passcode, smtp_ssl)
+            values
+            ('1', :uuid, '0', 'AI使用充值成功通知模板（发送给租户）', now(), now(),
+             'ai_recharge_success', 'email',
+             '充值成功通知 - {{endpoint_name}}',
+             '您购买的{{endpoint_name}}已充值{{purchase_count}}次成功，请登录平台查看。',
+             'smtp.example.com', 465, 'noreply@example.com', 'fake_passcode_replace_me', true)
+        """),
+        {"uuid": uuid4().hex},
+    )
+    print("    通知模板 'ai_recharge_success' 创建成功（SMTP配置为假，请按需修改）")
+
+
+def seed_quota_alert_param(conn: Any) -> None:
+    """创建AI配额预警阈值系统参数"""
+    existing = _scalar(
+        conn,
+        "select id from sys_param where config_key=:key",
+        {"key": "ai_quota_alert_threshold"},
+    )
+    if existing:
+        print(f"    系统参数 'ai_quota_alert_threshold' 已存在 (id={existing})，跳过创建")
+        return
+
+    conn.execute(
+        text("""
+            insert into sys_param
+            (uuid, status, description, created_time, updated_time,
+             config_name, config_key, config_value, config_type)
+            values
+            (:uuid, '0', 'AI配额预警阈值：当剩余调用次数小于等于该值时发送预警邮件', now(), now(),
+             'AI配额预警阈值', 'ai_quota_alert_threshold', '5', true)
+        """),
+        {"uuid": uuid4().hex},
+    )
+    print("    系统参数 'ai_quota_alert_threshold' 创建成功（默认值：5）")
+
+
 def main() -> None:
     os.environ.setdefault("ENVIRONMENT", "dev")
     settings = get_settings()
@@ -198,6 +315,22 @@ def main() -> None:
             print(f"    创建/更新了 {len(menu_ids)} 个菜单项")
             _assign_menus(conn, tenant_id, menu_ids)
             print(f"    菜单已分配给角色")
+
+        # 创建充值通知模板
+        print(">>> 初始化充值通知模板...")
+        seed_recharge_notice_template(conn)
+
+        # 创建配额预警通知模板
+        print(">>> 初始化配额预警通知模板...")
+        seed_quota_alert_template(conn)
+
+        # 创建充值成功通知模板
+        print(">>> 初始化充值成功通知模板...")
+        seed_recharge_success_template(conn)
+
+        # 创建配额预警阈值参数
+        print(">>> 初始化配额预警阈值参数...")
+        seed_quota_alert_param(conn)
 
     print("=== AI 调用治理菜单初始化完成（所有租户）===")
 

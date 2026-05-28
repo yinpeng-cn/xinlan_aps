@@ -2,11 +2,12 @@
 cloud_ai 配额限制服务 - 到期、次数、QPS、并发校验
 
 校验顺序严格按规范第6节：
-1. enabled → 2. start_time → 3. expire_time → 4. total_limit → 5. daily_limit → 6. monthly_limit
+1. enabled → 2. total_limit → 3. daily_limit → 4. monthly_limit → 5. QPS → 6. 并发
 
-注意：QPS 和并发限制依赖 Redis，此处预留接口，基础实现仅做数据库层面校验。
+注意：start_time 和 expire_time 已弃用（新增配置不再提供），QPS/并发依赖 Redis。
 """
 
+import time
 from datetime import date, datetime
 from typing import Any
 
@@ -37,8 +38,9 @@ class QuotaCheckResult:
 async def check_quota(db: AsyncSession, config: AiTenantModelConfig, redis: Any = None) -> QuotaCheckResult:
     """
     校验租户模型配置的访问限制
-    校验顺序: enabled -> start_time -> expire_time -> total -> daily -> monthly
+    校验顺序: enabled -> total -> daily -> monthly -> QPS -> 并发
     日/月统计使用 Redis INCR 原子计数器（零 DB 查询）
+    start_time / expire_time 已弃用，新增配置不再提供这两个字段
     """
     now = datetime.now()
 
@@ -46,15 +48,15 @@ async def check_quota(db: AsyncSession, config: AiTenantModelConfig, redis: Any 
     if not config.enabled:
         return QuotaCheckResult.fail("AI_MODEL_DISABLED", "租户模型配置已停用")
 
-    # 2. 开始时间校验
-    if config.start_time and now < config.start_time:
-        return QuotaCheckResult.fail("AI_ACCESS_NOT_STARTED", "租户访问时间未开始")
-
+    # [已弃用] 2. 开始时间校验
+    # if config.start_time and now < config.start_time:
+    #     return QuotaCheckResult.fail("AI_ACCESS_NOT_STARTED", "租户访问时间未开始")
+    #
     # 3. 到期时间校验
-    if config.expire_time and now > config.expire_time:
-        return QuotaCheckResult.fail("AI_ACCESS_EXPIRED", "租户访问已到期")
+    # if config.expire_time and now > config.expire_time:
+    #     return QuotaCheckResult.fail("AI_ACCESS_EXPIRED", "租户访问已到期")
 
-    # 4. 总次数校验（Redis INCR 原子计数器）
+    # 2. 总次数校验（Redis INCR 原子计数器）
     if config.total_limit is not None:
         total_count = await _get_total_count(db, redis, config)
         log.info(f"配额校验: tenant={config.tenant_id} func={config.function_code} "
@@ -80,9 +82,26 @@ async def check_quota(db: AsyncSession, config: AiTenantModelConfig, redis: Any 
         if monthly_count >= config.monthly_limit:
             return QuotaCheckResult.fail("AI_QUOTA_EXCEEDED", "本月调用次数已用完")
 
-    # QPS 和并发限制（预留 Redis 实现）
-    # if config.qps_limit is not None: ...
-    # if config.concurrent_limit is not None: ...
+    # 7. QPS限制（Redis 预递增校验，秒级滑动窗口）
+    if config.qps_limit is not None and config.qps_limit > 0 and redis:
+        _eid = config.endpoint_id or 0
+        _second = int(time.time())
+        _qps_key = f"ai:qps:{config.tenant_id}:{config.function_code}:{_eid}:{_second}"
+        _qps_count = await RedisCURD(redis).incr(_qps_key)
+        await RedisCURD(redis).expire(_qps_key, 2)
+        if _qps_count > config.qps_limit:
+            return QuotaCheckResult.fail("AI_QPS_EXCEEDED", "QPS超过限制")
+
+    # 8. 并发限制（仅读检查，INCR/DECR 由 invoke 函数管理）
+    if config.concurrent_limit is not None and config.concurrent_limit > 0 and redis:
+        _eid = config.endpoint_id or 0
+        _con_key = f"ai:concurrent:{config.tenant_id}:{config.function_code}:{_eid}"
+        try:
+            _con_val = await RedisCURD(redis).get(_con_key)
+            if _con_val is not None and int(_con_val) >= config.concurrent_limit:
+                return QuotaCheckResult.fail("AI_CONCURRENT_EXCEEDED", "并发调用数超过限制")
+        except Exception as _:
+            pass
 
     return QuotaCheckResult.ok()
 

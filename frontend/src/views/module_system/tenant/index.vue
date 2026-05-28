@@ -102,7 +102,7 @@
                 v-hasPerm="['module_system:tenant:delete']"
                 type="danger"
                 icon="delete"
-                :disabled="selectIds.length === 0"
+                :disabled="selectIds.length === 0 || selectIds.includes(1)"
                 @click="handleDelete(selectIds)"
               >
                 批量删除
@@ -110,7 +110,7 @@
             </el-col>
             <el-col :span="1.5">
               <el-dropdown v-hasPerm="['module_system:tenant:patch']" trigger="click">
-                <el-button type="default" :disabled="selectIds.length === 0" icon="ArrowDown">
+                <el-button type="default" :disabled="selectIds.length === 0 || selectIds.includes(1)" icon="ArrowDown">
                   更多
                 </el-button>
                 <template #dropdown>
@@ -213,6 +213,13 @@
           label="租户编码"
           prop="code"
           min-width="100"
+        />
+        <el-table-column
+          v-if="tableColumns.find((col) => col.prop === 'sales_email')?.show"
+          key="sales_email"
+          label="业务员邮箱"
+          prop="sales_email"
+          min-width="150"
         />
         <el-table-column
           v-if="tableColumns.find((col) => col.prop === 'contact_name')?.show"
@@ -330,6 +337,7 @@
               size="small"
               link
               icon="edit"
+              :disabled="scope.row.id === 1"
               @click="handleOpenDialog('update', scope.row.id)"
             >
               编辑
@@ -340,6 +348,7 @@
               size="small"
               link
               icon="delete"
+              :disabled="scope.row.id === 1"
               @click="handleDelete([scope.row.id])"
             >
               删除
@@ -390,6 +399,9 @@
           <el-descriptions-item label="邮箱" :span="2">
             {{ detailFormData.email }}
           </el-descriptions-item>
+          <el-descriptions-item label="业务员邮箱" :span="2">
+            {{ detailFormData.sales_email }}
+          </el-descriptions-item>
           <el-descriptions-item label="地址" :span="2">
             {{ detailFormData.address }}
           </el-descriptions-item>
@@ -425,6 +437,9 @@
           </el-form-item>
           <el-form-item label="租户编码" prop="code">
             <el-input v-model="formData.code" placeholder="请输入租户编码" :maxlength="32" />
+          </el-form-item>
+          <el-form-item label="业务员邮箱" prop="sales_email">
+            <el-input v-model="formData.sales_email" placeholder="请输入业务员邮箱" :maxlength="60" />
           </el-form-item>
           <el-form-item label="排序" prop="order">
             <el-input-number v-model="formData.order" controls-position="right" :min="1" />
@@ -518,6 +533,7 @@ const tableColumns = ref([
   { prop: "index", label: "序号", show: true },
   { prop: "name", label: "租户名称", show: true },
   { prop: "code", label: "租户编码", show: true },
+  { prop: "sales_email", label: "业务员邮箱", show: true },
   { prop: "contact_name", label: "联系人", show: true },
   { prop: "contact_phone", label: "联系电话", show: true },
   { prop: "email", label: "邮箱", show: true },
@@ -554,6 +570,7 @@ const formData = reactive<TenantForm>({
   contact_name: undefined,
   contact_phone: undefined,
   email: undefined,
+  sales_email: undefined,
   address: undefined,
   status: "0",
   description: undefined,
@@ -634,6 +651,7 @@ const initialFormData: TenantForm = {
   contact_name: undefined,
   contact_phone: undefined,
   email: undefined,
+  sales_email: undefined,
   address: undefined,
   status: "0",
   description: undefined,
@@ -769,6 +787,7 @@ const exportColumns = [
   { prop: "contact_name", label: "联系人" },
   { prop: "contact_phone", label: "联系电话" },
   { prop: "email", label: "邮箱" },
+  { prop: "sales_email", label: "业务员邮箱" },
   { prop: "address", label: "地址" },
   { prop: "status", label: "状态" },
   { prop: "description", label: "描述" },

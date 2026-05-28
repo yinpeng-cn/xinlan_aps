@@ -117,9 +117,7 @@ class TenantModelConfigCreate(BaseModel):
     function_code: str | None = Field(None, max_length=64, description="功能编码，未传时后端按端点能力自动生成")
     endpoint_id: int = Field(..., description="模型端点ID")
     enabled: bool = True
-    start_time: datetime | None = None
-    expire_time: datetime | None = None
-    total_limit: int | None = None
+    total_limit: int = Field(100, description="总次数限制（新增默认100次）")
     daily_limit: int | None = None
     monthly_limit: int | None = None
     qps_limit: int | None = None
@@ -127,26 +125,13 @@ class TenantModelConfigCreate(BaseModel):
     param_override: dict | None = None
     remark: str | None = Field(None, max_length=512)
 
-    @field_validator("start_time", "expire_time", mode="before")
-    @classmethod
-    def strip_tz(cls, v: Any) -> Any:
-        if isinstance(v, datetime) and v.tzinfo is not None:
-            return v.replace(tzinfo=None)
-        if isinstance(v, str):
-            try:
-                dt = datetime.fromisoformat(v.replace("Z", "+00:00"))
-                if dt.tzinfo is not None:
-                    return dt.replace(tzinfo=None)
-            except (ValueError, TypeError):
-                pass
-        return v
-
 
 class TenantModelConfigUpdate(BaseModel):
     endpoint_id: int | None = None
     enabled: bool | None = None
-    start_time: datetime | None = None
-    expire_time: datetime | None = None
+    # start_time 和 expire_time 已弃用，不再限制时间
+    # start_time: datetime | None = None
+    # expire_time: datetime | None = None
     total_limit: int | None = None
     daily_limit: int | None = None
     monthly_limit: int | None = None
@@ -155,19 +140,20 @@ class TenantModelConfigUpdate(BaseModel):
     param_override: dict | None = None
     remark: str | None = None
 
-    @field_validator("start_time", "expire_time", mode="before")
-    @classmethod
-    def strip_tz(cls, v: Any) -> Any:
-        if isinstance(v, datetime) and v.tzinfo is not None:
-            return v.replace(tzinfo=None)
-        if isinstance(v, str):
-            try:
-                dt = datetime.fromisoformat(v.replace("Z", "+00:00"))
-                if dt.tzinfo is not None:
-                    return dt.replace(tzinfo=None)
-            except (ValueError, TypeError):
-                pass
-        return v
+    # start_time/expire_time 已弃用，对应的 validator 也注释掉
+    # @field_validator("start_time", "expire_time", mode="before")
+    # @classmethod
+    # def strip_tz(cls, v: Any) -> Any:
+    #     if isinstance(v, datetime) and v.tzinfo is not None:
+    #         return v.replace(tzinfo=None)
+    #     if isinstance(v, str):
+    #         try:
+    #             dt = datetime.fromisoformat(v.replace("Z", "+00:00"))
+    #             if dt.tzinfo is not None:
+    #                 return dt.replace(tzinfo=None)
+    #         except (ValueError, TypeError):
+    #             pass
+    #     return v
 
 
 class TenantModelConfigOut(BaseModel):
@@ -185,6 +171,35 @@ class TenantModelConfigOut(BaseModel):
     qps_limit: int | None = None
     concurrent_limit: int | None = None
     param_override: dict | None = None
+    remark: str | None = None
+    create_time: datetime | None = None
+    update_time: datetime | None = None
+
+
+# =============================================================================
+# AI使用充值订单 AiRechargeOrder
+# =============================================================================
+
+class RechargeOrderCreate(BaseModel):
+    tenant_id: str = Field(..., max_length=64, description="租户ID")
+    endpoint_id: int = Field(..., description="模型端点ID")
+    purchase_count: int = Field(..., ge=1, description="购买次数")
+    remark: str | None = Field(None, max_length=512, description="备注")
+
+
+class RechargeOrderUpdate(BaseModel):
+    purchase_count: int | None = None
+    remark: str | None = None
+
+
+class RechargeOrderOut(BaseModel):
+    order_id: int
+    tenant_id: str
+    endpoint_id: int
+    purchase_count: int
+    status: str
+    approver_id: int | None = None
+    approve_time: datetime | None = None
     remark: str | None = None
     create_time: datetime | None = None
     update_time: datetime | None = None

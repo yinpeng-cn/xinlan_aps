@@ -157,6 +157,7 @@ export interface UserPageQuery extends PageQuery {
   mobile?: string;
   email?: string;
   dept_id?: number;
+  role_id?: number;
   status?: string;
   created_time?: string[];
   tenant_id?: string;

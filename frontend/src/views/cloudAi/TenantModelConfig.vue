@@ -81,14 +81,14 @@
         <el-form-item label="启用">
           <el-switch v-model="form.enabled" />
         </el-form-item>
-        <el-form-item label="开始时间">
+        <el-form-item label="开始时间" v-if="false">
           <el-date-picker v-model="form.start_time" type="datetime" placeholder="选择开始时间" style="width: 100%" clearable />
         </el-form-item>
-        <el-form-item label="到期时间">
+        <el-form-item label="到期时间" v-if="false">
           <el-date-picker v-model="form.expire_time" type="datetime" placeholder="选择到期时间" style="width: 100%" clearable />
         </el-form-item>
         <el-form-item label="总次数限制">
-          <el-input-number v-model="form.total_limit" :min="0" :step="1000" style="width: 220px" />
+          <el-input-number v-model="form.total_limit" :min="0" :step="1000" style="width: 220px" disabled />
         </el-form-item>
         <el-form-item label="每日次数限制">
           <el-input-number v-model="form.daily_limit" :min="0" :step="100" style="width: 220px" />
@@ -219,7 +219,7 @@ function handleAdd() {
   form.enabled = true;
   form.start_time = null;
   form.expire_time = null;
-  form.total_limit = null;
+  form.total_limit = 100;
   form.daily_limit = null;
   form.monthly_limit = null;
   form.qps_limit = null;

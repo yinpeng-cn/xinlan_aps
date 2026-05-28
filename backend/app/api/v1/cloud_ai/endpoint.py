@@ -14,6 +14,7 @@ from typing import Annotated
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, Path, Query
+from sqlalchemy import select
 from fastapi.responses import JSONResponse
 
 from app.api.v1.module_system.auth.schema import AuthSchema
@@ -25,6 +26,21 @@ from app.cloud_ai.schemas import EndpointCreate, EndpointUpdate
 from app.cloud_ai import repository
 
 EndpointRouter = APIRouter(route_class=OperationLogRoute, prefix="/endpoints", tags=["AI模型端点"])
+
+
+@EndpointRouter.get("/simple", summary="查询端点简单列表（下拉选择用）")
+async def list_endpoints_simple(
+    auth: Annotated[AuthSchema, Depends(AuthPermission(["cloud_ai:recharge:create"]))],
+) -> JSONResponse:
+    """供充值页面下拉框使用，仅需充值创建权限"""
+    stmt = select(AiModelEndpoint).where(
+        AiModelEndpoint.deleted == False,
+        AiModelEndpoint.enabled == True,
+    ).order_by(AiModelEndpoint.endpoint_name)
+    result = await auth.db.execute(stmt)
+    rows = result.scalars().all()
+    data = [{"endpoint_id": row.endpoint_id, "endpoint_name": row.endpoint_name} for row in rows]
+    return SuccessResponse(data=data, msg="查询成功")
 
 
 @EndpointRouter.get("", summary="查询端点列表")

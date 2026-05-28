@@ -137,6 +137,23 @@ class AiCallLog(CloudAiMixin):
     trace_id: Mapped[str | None] = mapped_column(String(128), default=None, comment="链路追踪ID")
 
 
+class AiRechargeOrder(CloudAiMixin):
+    """AI使用充值订单表"""
+    __tablename__ = "ai_recharge_order"
+    __table_args__ = (
+        {"comment": "AI使用充值订单表：记录租户购买模型端点使用次数的充值订单。"}
+    )
+
+    order_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True, comment="订单主键ID")
+    tenant_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True, comment="租户ID，对应sys_tenant.tenant_id")
+    endpoint_id: Mapped[int] = mapped_column(BigInteger, nullable=False, comment="模型端点ID，关联ai_model_endpoint")
+    purchase_count: Mapped[int] = mapped_column(BigInteger, nullable=False, comment="购买次数")
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="pending", comment="订单状态：pending待审核/approved已通过/rejected已拒绝")
+    approver_id: Mapped[int | None] = mapped_column(BigInteger, default=None, comment="审核人用户ID")
+    approve_time: Mapped[datetime | None] = mapped_column(DateTime, default=None, comment="审核时间")
+    remark: Mapped[str | None] = mapped_column(String(512), default=None, comment="备注说明")
+
+
 class AiCallStatDaily(CloudAiMixin):
     """AI调用日统计表"""
     __tablename__ = "ai_call_stat_daily"

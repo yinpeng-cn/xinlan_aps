@@ -149,6 +149,9 @@ class TenantService:
         if not tenant:
             raise CustomException(msg="更新失败，该租户不存在")
 
+        if id == 1:
+            raise CustomException(msg="默认租户不可编辑")
+
         exist_tenant = await TenantCRUD(auth).get(name=data.name)
         if exist_tenant and exist_tenant.id != id:
             raise CustomException(msg="更新失败，租户名称重复")
@@ -178,6 +181,9 @@ class TenantService:
         """
         if len(ids) < 1:
             raise CustomException(msg="删除失败，删除对象不能为空")
+
+        if 1 in ids:
+            raise CustomException(msg="默认租户不可删除")
 
         await TenantCRUD(auth).delete(ids=ids)
 

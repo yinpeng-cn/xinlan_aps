@@ -29,6 +29,7 @@ class InitializeData:
         from app.api.v1.module_system.tenant.model import TenantModel
         from app.api.v1.module_system.user.model import UserModel, UserRolesModel
         from app.core.file_model import FileRecordModel
+        from app.cloud_ai.models import AiModelProvider, AiModelEndpoint, AiTenantModelConfig, AiCallLog, AiCallStatDaily, AiRechargeOrder
 
         # 按照依赖关系排序：先创建基础表，再创建关联表
         self.prepare_init_models = [

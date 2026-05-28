@@ -35,6 +35,22 @@
                 <el-option value="1" label="停用" />
               </el-select>
             </el-form-item>
+            <el-form-item prop="role_id" label="角色">
+              <el-select
+                v-model="queryFormData.role_id"
+                placeholder="请选择角色"
+                style="width: 167.5px"
+                clearable
+                @change="handleQuery"
+              >
+                <el-option
+                  v-for="item in roleSearchOptions"
+                  :key="item.value"
+                  :label="item.label"
+                  :value="item.value"
+                />
+              </el-select>
+            </el-form-item>
             <!-- 时间范围，收起状态下隐藏 -->
             <el-form-item v-if="isExpand" prop="start_time" label="创建时间">
               <DatePicker v-model="dateRange" @update:model-value="handleDateRangeChange" />
@@ -247,6 +263,11 @@
             <el-table-column label="部门" prop="dept" min-width="100">
               <template #default="scope">
                 {{ scope.row.dept ? scope.row.dept.name : "" }}
+              </template>
+            </el-table-column>
+            <el-table-column label="角色" prop="roles" min-width="160">
+              <template #default="scope">
+                {{ scope.row.roles ? scope.row.roles.map((item) => item.name).join("、") : "" }}
               </template>
             </el-table-column>
             <el-table-column label="性别" prop="gender" min-width="100">
@@ -623,6 +644,8 @@ const selectIds = ref<number[]>([]);
 const deptOptions = ref<OptionType[]>();
 // 角色下拉数据源
 const roleOptions = ref<Array<{ value: number; label: string; disabled?: boolean }>>([]);
+// 搜索角色下拉数据源
+const roleSearchOptions = ref<Array<{ value: number; label: string }>>([]);
 // 岗位下拉数据源
 const positionOptions = ref<Array<{ value: number; label: string; disabled?: boolean }>>([]);
 // 租户下拉数据源
@@ -644,6 +667,7 @@ const queryFormData = reactive<UserPageQuery>({
   name: undefined,
   status: undefined,
   dept_id: undefined,
+  role_id: undefined,
   created_time: undefined,
   tenant_id: undefined,
 });
@@ -765,6 +789,22 @@ async function loadTenantOptions() {
   }
 }
 
+// 加载角色下拉选项（搜索用）
+async function loadRoleSearchOptions() {
+  try {
+    const res = await RoleAPI.listRole({ page_no: 1, page_size: 100 });
+    const items = res.data?.data?.items || [];
+    roleSearchOptions.value = items
+      .filter((item: any) => item.id !== undefined && item.name !== undefined && item.status !== "1")
+      .map((item: any) => ({
+        value: item.id as number,
+        label: item.name as string,
+      }));
+  } catch (error) {
+    console.error("加载角色选项失败", error);
+  }
+}
+
 // 处理日期范围变化
 function handleDateRangeChange(range: [Date, Date]) {
   dateRange.value = range;
@@ -809,6 +849,7 @@ async function handleResetQuery() {
   queryFormData.created_time = undefined;
   // 清空部门并重置页码
   queryFormData.dept_id = undefined;
+  queryFormData.role_id = undefined;
   // 清空租户
   queryFormData.tenant_id = undefined;
   queryFormData.page_no = 1;
@@ -1065,6 +1106,7 @@ const handleUpload = async (formData: FormData) => {
 
 onMounted(() => {
   loadTenantOptions();
+  loadRoleSearchOptions();
   handleQuery();
 });
 </script>

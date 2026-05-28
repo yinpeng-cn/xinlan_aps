@@ -1,6 +1,7 @@
 import { createApp } from "vue";
 import App from "./App.vue";
 import setupPlugins from "@/plugins";
+import { Auth } from "@/utils/auth";
 
 // 暗黑主题样式
 import "element-plus/theme-chalk/dark/css-vars.css";
@@ -52,6 +53,10 @@ const setTitleAndFavicon = async () => {
 };
 
 app.mount("#app");
+
+// iframe 嵌入场景：从 URL 参数或 postMessage 注入 token
+Auth.injectTokenFromUrl();
+Auth.initPostMessageListener();
 
 // 在应用挂载后执行设置逻辑
 setTitleAndFavicon();

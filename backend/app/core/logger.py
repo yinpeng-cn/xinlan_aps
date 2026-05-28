@@ -24,6 +24,10 @@ class InterceptHandler(logging.Handler):
 
     @override
     def emit(self, record: logging.LogRecord) -> None:
+        # 过滤掉 watchfiles 热重载检测日志
+        if record.name.startswith("watchfiles"):
+            return
+
         # 尝试获取日志级别名称
         try:
             level = logger.level(record.levelname).name
@@ -56,6 +60,13 @@ def cleanup_logging() -> None:
     _logger_handlers.clear()
 
 
+def _watchfiles_filter(record):
+    """过滤掉 watchfiles 热重载检测日志"""
+    if record["name"].startswith("watchfiles"):
+        return False
+    return True
+
+
 def setup_logging() -> None:
     """
     配置日志系统
@@ -84,8 +95,8 @@ def setup_logging() -> None:
         "<level>{message}</level>"
     )
 
-    # 步骤3：配置控制台输出
-    handler_id = logger.add(sys.stdout, format=log_format, level=settings.LOGGER_LEVEL)
+    # 步骤3：配置控制台输出（过滤掉 watchfiles 热重载检测日志）
+    handler_id = logger.add(sys.stdout, format=log_format, level=settings.LOGGER_LEVEL, filter=_watchfiles_filter)
     _logger_handlers.append(handler_id)
 
     # 步骤4：创建日志目录

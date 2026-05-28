@@ -43,7 +43,6 @@
         <el-table-column label="操作" width="220" fixed="right">
           <template #default="{ row }">
             <el-button link type="primary" v-hasPerm="['cloud_ai:endpoint:update']" @click="handleEdit(row)">编辑</el-button>
-            <el-button link type="primary" v-hasPerm="['cloud_ai:endpoint:test']" @click="handleTest(row)">测试</el-button>
             <el-button link type="danger" v-hasPerm="['cloud_ai:endpoint:delete']" @click="handleDelete(row)">删除</el-button>
           </template>
         </el-table-column>
@@ -293,15 +292,6 @@ async function handleSave() {
     fetchData();
   } catch (e: any) {
     ElMessage.error(e?.message || "操作失败，请检查 JSON 格式");
-  }
-}
-
-async function handleTest(row: any) {
-  try {
-    const res = await EndpointAPI.test(row.endpoint_id);
-    ElMessage.success(res.data?.data?.message || "测试请求已发送");
-  } catch (e: any) {
-    ElMessage.error(e?.message || "测试失败");
   }
 }
 
