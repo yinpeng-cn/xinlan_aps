@@ -22,7 +22,11 @@
         <el-button type="primary" v-hasPerm="['cloud_ai:endpoint:create']" @click="handleAdd">新增</el-button>
       </div>
       <el-table :data="tableData" v-loading="loading" stripe>
-        <el-table-column prop="endpoint_id" label="ID" width="70" />
+        <el-table-column type="index" label="序号" width="60">
+          <template #default="scope">
+            {{ (queryParams.page_no - 1) * queryParams.page_size + scope.$index + 1 }}
+          </template>
+        </el-table-column>
         <el-table-column prop="endpoint_code" label="端点编码" min-width="150" />
         <el-table-column prop="endpoint_name" label="端点名称" min-width="160" />
         <el-table-column label="所属供应商" min-width="170">

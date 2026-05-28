@@ -22,7 +22,11 @@
         <el-button type="primary" v-hasPerm="['cloud_ai:tenant_model:create']" @click="handleAdd">新增</el-button>
       </div>
       <el-table :data="tableData" v-loading="loading" stripe>
-        <el-table-column prop="config_id" label="ID" width="70" />
+        <el-table-column type="index" label="序号" width="60">
+          <template #default="scope">
+            {{ (queryParams.page_no - 1) * queryParams.page_size + scope.$index + 1 }}
+          </template>
+        </el-table-column>
         <el-table-column label="租户" min-width="180">
           <template #default="{ row }">{{ tenantName(row.tenant_id) }}</template>
         </el-table-column>
