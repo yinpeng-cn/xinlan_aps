@@ -39,7 +39,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted } from "vue";
+import { ref, onMounted, computed } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import {
   Link,
@@ -60,8 +60,17 @@ const loading = ref(true);
 const authSuccess = ref(false);
 const loginError = ref("");
 
-// 目标页面地址
-const target = (route.query.target as string) || "/cloud-ai/recharge";
+// 目标页面地址（基础路径）
+const targetBase = (route.query.target as string) || "/cloud-ai/recharge";
+
+// 目标页面完整路径（保留 embedded 参数，使嵌入模式在跳转后不丢失）
+const targetUrl = computed(() => {
+  if (route.query.embedded === "1") {
+    const sep = targetBase.includes("?") ? "&" : "?";
+    return `${targetBase}${sep}embedded=1`;
+  }
+  return targetBase;
+});
 
 onMounted(() => {
   // 监听 postMessage（来自 SSOCallback 的回调通知）
@@ -82,8 +91,18 @@ onMounted(() => {
     if (event.data?.type === "SSO_AUTH_SUCCESS") {
       authSuccess.value = true;
       setTimeout(() => {
-        router.push(target).catch(() => {});
+        router.push(targetUrl.value).catch(() => {});
       }, 500);
+    }
+
+    // 外部系统直接传 SET_TOKEN，无需弹登录窗口
+    if (event.data?.type === "SET_TOKEN") {
+      Auth.setTokens(event.data.token, event.data.refreshToken || event.data.token, true);
+      authSuccess.value = true;
+      loading.value = false;
+      setTimeout(() => {
+        router.push(targetUrl.value).catch(() => {});
+      }, 300);
     }
 
     // 外部系统直接传账号密码，免去弹登录窗口
@@ -98,7 +117,7 @@ onMounted(() => {
     loading.value = false;
     authSuccess.value = true;
     setTimeout(() => {
-      router.push(target).catch(() => {});
+      router.push(targetUrl.value).catch(() => {});
     }, 500);
   } else {
     loading.value = false;
@@ -123,7 +142,7 @@ async function handleSsoLogin(username: string, password: string) {
       );
       authSuccess.value = true;
       setTimeout(() => {
-        router.push(target).catch(() => {});
+        router.push(targetUrl.value).catch(() => {});
       }, 500);
     } else {
       loginError.value = "登录返回数据异常";
@@ -136,7 +155,7 @@ async function handleSsoLogin(username: string, password: string) {
 }
 
 function handleLogin() {
-  const loginUrl = `${window.location.origin}/#/login?redirect=/sso-callback%3Ftarget%3D${encodeURIComponent(target)}`;
+  const loginUrl = `${window.location.origin}/#/login?redirect=/sso-callback%3Ftarget%3D${encodeURIComponent(targetBase)}`;
   window.open(loginUrl, "_blank", "width=800,height=700,menubar=no,toolbar=no,location=yes");
 }
 </script>

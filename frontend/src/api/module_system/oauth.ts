@@ -85,6 +85,7 @@ export default OAuthAPI;
 export interface OAuthClientPageQuery extends PageQuery {
   name?: string;
   status?: string;
+  tenant_id?: string;
 }
 
 export interface OAuthClientTable extends BaseType {
@@ -93,10 +94,14 @@ export interface OAuthClientTable extends BaseType {
   name?: string;
   redirect_uris?: string;
   granted_scopes?: string;
+  tenant_id?: string;
+  expires_time?: string;
 }
 
 export interface OAuthClientForm extends BaseFormType {
   name?: string;
   redirect_uris?: string[];
   granted_scopes?: string;
+  tenant_id?: string;
+  expires_time?: string;
 }

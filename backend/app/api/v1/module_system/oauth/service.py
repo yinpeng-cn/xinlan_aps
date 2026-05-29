@@ -6,6 +6,8 @@ from collections.abc import Sequence
 from datetime import datetime, timedelta
 from typing import Any
 
+from dateutil import parser as dateutil_parser
+
 from sqlalchemy import select
 
 from app.api.v1.module_system.auth.schema import AuthSchema
@@ -81,6 +83,17 @@ class OauthService:
         raw_secret = secrets.token_hex(32)
         hashed_secret = PwdUtil.set_password_hash(password=raw_secret)
 
+        # 租户：指定或使用当前用户租户
+        tenant_id = data.tenant_id or auth.tenant_id
+
+        # 到期时间
+        expires_time = None
+        if data.expires_time:
+            try:
+                expires_time = dateutil_parser.parse(data.expires_time)
+            except Exception:
+                raise CustomException(msg="到期时间格式无效，请使用ISO格式 (如 2026-12-31T23:59:59)")
+
         obj = OauthClientModel(
             client_id=client_id,
             client_secret=hashed_secret,
@@ -88,14 +101,15 @@ class OauthService:
             redirect_uris=json.dumps(data.redirect_uris, ensure_ascii=False) if data.redirect_uris else "[]",
             granted_scopes=data.granted_scopes or "openid,profile",
             description=data.description,
-            tenant_id=auth.tenant_id,
+            tenant_id=tenant_id,
+            expires_time=expires_time,
         )
         auth.db.add(obj)
         await auth.db.flush()
 
         result = OauthClientOutSchema.model_validate(obj).model_dump()
         result["client_secret"] = raw_secret  # 仅创建时返回明文密钥
-        log.info(f"创建OAuth客户端成功: {data.name}, client_id={client_id}")
+        log.info(f"创建OAuth客户端成功: {data.name}, client_id={client_id}, tenant_id={tenant_id}")
         return result
 
     @classmethod
@@ -111,6 +125,17 @@ class OauthService:
         update_data = data.model_dump(exclude_unset=True, exclude_none=True)
         if "redirect_uris" in update_data:
             update_data["redirect_uris"] = json.dumps(update_data["redirect_uris"], ensure_ascii=False)
+
+        # 处理到期时间
+        if "expires_time" in update_data:
+            et_val = update_data["expires_time"]
+            if et_val is not None:
+                try:
+                    update_data["expires_time"] = dateutil_parser.parse(et_val)
+                except Exception:
+                    raise CustomException(msg="到期时间格式无效，请使用ISO格式")
+            else:
+                update_data["expires_time"] = None
 
         obj = await crud.update_obj_crud(id=id, data=update_data)
         return OauthClientOutSchema.model_validate(obj).model_dump()
@@ -137,7 +162,11 @@ class OauthService:
     ) -> list[dict]:
         """查询OAuth客户端列表"""
         crud = OauthClientCRUD(auth)
-        obj_list = await crud.get_list_crud(search=search, order_by=order_by)
+        # 过滤已逻辑删除的记录
+        _search = search or {}
+        if "deleted" not in _search:
+            _search["deleted"] = False
+        obj_list = await crud.get_list_crud(search=_search, order_by=order_by)
         return [OauthClientOutSchema.model_validate(obj).model_dump() for obj in obj_list]
 
     @classmethod
@@ -213,6 +242,10 @@ class OauthService:
         if not client:
             raise CustomException(msg="OAuth客户端不存在或已禁用")
 
+        # 验证客户端是否已到期
+        if client.expires_time and datetime.now() > client.expires_time:
+            raise CustomException(msg="OAuth客户端已过期，请联系管理员")
+
         # 验证回调地址
         allowed_uris = json.loads(client.redirect_uris or "[]")
         if allowed_uris and redirect_uri not in allowed_uris:
@@ -265,6 +298,10 @@ class OauthService:
         client = result.scalars().first()
         if not client:
             raise CustomException(msg="OAuth客户端不存在或已禁用")
+
+        # 验证客户端是否已到期
+        if client.expires_time and datetime.now() > client.expires_time:
+            raise CustomException(msg="OAuth客户端已过期，请联系管理员")
 
         # 验证client_secret
         if not PwdUtil.verify_password(client_secret, client.client_secret):

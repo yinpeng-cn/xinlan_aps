@@ -1,4 +1,6 @@
-from sqlalchemy import Boolean, String, Text
+from datetime import datetime
+
+from sqlalchemy import Boolean, DateTime, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.base_model import ModelMixin
@@ -29,6 +31,9 @@ class OauthClientModel(ModelMixin):
     granted_scopes: Mapped[str | None] = mapped_column(
         String(255), nullable=True, default="openid,profile",
         comment="授权范围(逗号分隔)"
+    )
+    expires_time: Mapped[datetime | None] = mapped_column(
+        DateTime, nullable=True, default=None, comment="访问到期时间(NULL表示永不过期)"
     )
     deleted: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, comment="逻辑删除(0:未删除 1:已删除)"

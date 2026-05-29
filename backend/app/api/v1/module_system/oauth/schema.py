@@ -9,6 +9,8 @@ class OauthClientCreateSchema(BaseModel):
     redirect_uris: list[str] = Field(default=[], description="允许的回调地址列表")
     granted_scopes: str = Field(default="openid,profile", description="授权范围")
     description: str | None = Field(default=None, description="备注")
+    tenant_id: str | None = Field(default=None, description="租户ID（不传则使用当前用户租户）")
+    expires_time: str | None = Field(default=None, description="访问到期时间(ISO格式，不传表示永不过期)")
 
 
 class OauthClientUpdateSchema(BaseModel):
@@ -17,6 +19,7 @@ class OauthClientUpdateSchema(BaseModel):
     redirect_uris: list[str] | None = Field(default=None, description="允许的回调地址列表")
     granted_scopes: str | None = Field(default=None, description="授权范围")
     description: str | None = Field(default=None, description="备注")
+    expires_time: str | None = Field(default=None, description="访问到期时间(ISO格式，传null表示永不过期)")
 
 
 class OauthClientOutSchema(BaseModel):
@@ -28,6 +31,7 @@ class OauthClientOutSchema(BaseModel):
     name: str
     redirect_uris: str | None = None
     granted_scopes: str | None = None
+    expires_time: DateTimeStr | None = None
     status: str
     description: str | None = None
     created_time: DateTimeStr | None = None
@@ -44,6 +48,7 @@ class OauthClientDetailSchema(BaseModel):
     redirect_uris: str | None = None
     redirect_uris_parsed: list[str] | None = None
     granted_scopes: str | None = None
+    expires_time: DateTimeStr | None = None
     status: str
     description: str | None = None
     created_time: DateTimeStr | None = None

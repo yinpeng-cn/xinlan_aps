@@ -12,6 +12,22 @@
         <el-form-item prop="name" label="应用名称">
           <el-input v-model="queryFormData.name" placeholder="请输入应用名称" clearable />
         </el-form-item>
+        <el-form-item prop="tenant_id" label="所属租户">
+          <el-select
+            v-model="queryFormData.tenant_id"
+            filterable
+            clearable
+            placeholder="输入租户名称选择"
+            style="width: 240px"
+          >
+            <el-option
+              v-for="item in tenantOptions"
+              :key="tenantValue(item)"
+              :label="tenantOptionLabel(item)"
+              :value="tenantValue(item)"
+            />
+          </el-select>
+        </el-form-item>
         <el-form-item prop="status" label="状态">
           <el-select
             v-model="queryFormData.status"
@@ -142,12 +158,30 @@
           min-width="220"
           show-overflow-tooltip
         />
+        <el-table-column key="tenant_id" label="所属租户" min-width="120">
+          <template #default="scope">
+            {{ tenantName(scope.row.tenant_id) || scope.row.tenant_id || "-" }}
+          </template>
+        </el-table-column>
         <el-table-column
           key="granted_scopes"
           label="授权范围"
           prop="granted_scopes"
           min-width="140"
         />
+        <el-table-column key="expires_time" label="到期时间" prop="expires_time" min-width="170">
+          <template #default="scope">
+            <span v-if="!scope.row.expires_time" style="color: #67c23a">永不过期</span>
+            <span
+              v-else
+              :style="{
+                color: new Date(scope.row.expires_time) < new Date() ? '#f56c6c' : '#909399',
+              }"
+            >
+              {{ scope.row.expires_time }}
+            </span>
+          </template>
+        </el-table-column>
         <el-table-column
           key="description"
           label="描述"
@@ -281,6 +315,20 @@
               >{{ redirectUrisText }}</pre
             >
           </el-descriptions-item>
+          <el-descriptions-item label="所属租户" :span="1">
+            {{ detailFormData.tenant_id || "-" }}
+          </el-descriptions-item>
+          <el-descriptions-item label="到期时间" :span="1">
+            <span v-if="!detailFormData.expires_time" style="color: #67c23a">永不过期</span>
+            <span
+              v-else
+              :style="{
+                color: new Date(detailFormData.expires_time) < new Date() ? '#f56c6c' : undefined,
+              }"
+            >
+              {{ detailFormData.expires_time }}
+            </span>
+          </el-descriptions-item>
           <el-descriptions-item label="描述" :span="2">
             {{ detailFormData.description || "-" }}
           </el-descriptions-item>
@@ -301,6 +349,33 @@
         >
           <el-form-item label="应用名称" prop="name">
             <el-input v-model="formData.name" placeholder="请输入应用名称" maxlength="64" />
+          </el-form-item>
+          <el-form-item label="所属租户" prop="tenant_id">
+            <el-select
+              v-model="formData.tenant_id"
+              filterable
+              clearable
+              placeholder="不选则使用当前租户"
+              style="width: 100%"
+            >
+              <el-option
+                v-for="item in tenantOptions"
+                :key="tenantValue(item)"
+                :label="tenantOptionLabel(item)"
+                :value="tenantValue(item)"
+              />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="到期时间" prop="expires_time">
+            <el-date-picker
+              v-model="formData.expires_time"
+              type="datetime"
+              placeholder="不选则永不过期"
+              value-format="YYYY-MM-DDTHH:mm:ss"
+              :disabled-date="disabledDate"
+              style="width: 100%"
+              clearable
+            />
           </el-form-item>
           <el-form-item label="授权范围" prop="granted_scopes">
             <el-input v-model="formData.granted_scopes" placeholder="默认: openid,profile" />
@@ -402,16 +477,19 @@
 import { ref, reactive, onMounted, computed } from "vue";
 import { ElMessage, ElMessageBox, type FormInstance } from "element-plus";
 import OAuthAPI, { type OAuthClientForm, type OAuthClientTable } from "@/api/module_system/oauth";
+import TenantAPI from "@/api/module_system/tenant";
 
 defineOptions({ name: "OAuthClient" });
 
-onMounted(() => {
-  loadingData();
+onMounted(async () => {
+  await fetchTenantOptions();
+  await loadingData();
 });
 
 // ===== 查询 =====
 const queryFormData = reactive({
   name: "",
+  tenant_id: "",
   status: "",
   page_no: 1,
   page_size: 20,
@@ -440,6 +518,7 @@ function handleQuery() {
 function handleResetQuery() {
   queryFormData.name = "";
   queryFormData.status = "";
+  queryFormData.tenant_id = "";
   handleQuery();
 }
 
@@ -490,7 +569,39 @@ const formData = reactive<OAuthClientForm>({
   redirect_uris: [] as string[],
   granted_scopes: "openid,profile",
   description: "",
+  tenant_id: "",
+  expires_time: "",
 });
+
+// 租户选项
+const tenantOptions = ref<any[]>([]);
+
+function tenantValue(item: any) {
+  return String(item.tenant_id ?? "");
+}
+
+function tenantName(tenantId: string | undefined): string {
+  if (!tenantId) return "";
+  const found = tenantOptions.value.find((t: any) => String(t.tenant_id) === String(tenantId));
+  return found ? found.name || found.tenant_id : "";
+}
+
+function tenantOptionLabel(item: any) {
+  return item.name || tenantValue(item);
+}
+
+function disabledDate(time: Date) {
+  return time.getTime() < Date.now() - 3600 * 1000;
+}
+
+async function fetchTenantOptions() {
+  try {
+    const res = await TenantAPI.listTenantAvailable();
+    tenantOptions.value = res.data?.data || [];
+  } catch {
+    // handled
+  }
+}
 const detailFormData = reactive<OAuthClientTable>({});
 const submitLoading = ref(false);
 const createdSecret = ref("");
@@ -511,6 +622,8 @@ function handleOpenDialog(type: string, id?: number) {
     formData.redirect_uris = [""];
     formData.granted_scopes = "openid,profile";
     formData.description = "";
+    formData.tenant_id = "";
+    formData.expires_time = "";
   } else if (type === "detail") {
     dialogVisible.type = "detail";
     dialogVisible.title = "OAuth客户端详情";
@@ -534,6 +647,8 @@ async function loadDetail(id: number) {
         formData.name = item.name || "";
         formData.description = item.description || "";
         formData.granted_scopes = item.granted_scopes || "openid,profile";
+        formData.tenant_id = item.tenant_id || "";
+        formData.expires_time = item.expires_time || "";
         try {
           formData.redirect_uris =
             item.redirect_uris_parsed || JSON.parse(item.redirect_uris || "[]");

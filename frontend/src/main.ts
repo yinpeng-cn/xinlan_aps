@@ -52,11 +52,11 @@ const setTitleAndFavicon = async () => {
   }
 };
 
-app.mount("#app");
-
-// iframe 嵌入场景：从 URL 参数或 postMessage 注入 token
+// iframe 嵌入场景：从 URL 参数或 postMessage 注入 token（必须在 mount 之前，否则路由守卫拿不到 token）
 Auth.injectTokenFromUrl();
 Auth.initPostMessageListener();
+
+app.mount("#app");
 
 // 在应用挂载后执行设置逻辑
 setTitleAndFavicon();

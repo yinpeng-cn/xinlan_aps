@@ -160,9 +160,18 @@ async def revoke_token_controller(
 async def get_client_list_controller(
     page: Annotated[PaginationQueryParam, Depends()],
     auth: Annotated[AuthSchema, Depends(AuthPermission(["module_system:oauth:query"]))],
+    name: str = Query(default="", description="应用名称(模糊搜索)"),
+    tenant_id: str = Query(default="", description="租户ID"),
 ) -> JSONResponse:
+    # 构建搜索条件
+    search: dict = {}
+    if name:
+        search["name"] = ("like", name)
+    if tenant_id:
+        search["tenant_id"] = tenant_id
+
     result_dict_list = await OauthService.get_client_list_service(
-        auth=auth, order_by=page.order_by
+        auth=auth, search=search, order_by=page.order_by
     )
     result_dict = await PaginationService.paginate(
         data_list=result_dict_list,
