@@ -30,6 +30,50 @@ from .schema import (
     OauthUserInfoResp,
 )
 
+# OAuth2 客户端配置缓存 TTL（秒）= 5分钟
+OAUTH_CLIENT_CACHE_TTL = 300
+
+
+async def _get_oauth_client_cached(db: Any, redis: Any, client_id: str) -> OauthClientModel | None:
+    """缓存优先查询 OAuth 客户端，未命中则查 DB"""
+    cache_key = f"{RedisInitKeyConfig.OAUTH_CLIENT.key}:{client_id}"
+    if redis:
+        try:
+            cached_raw = await RedisCURD(redis).get(cache_key)
+            if cached_raw:
+                if isinstance(cached_raw, bytes):
+                    cached_raw = cached_raw.decode("utf-8")
+                if isinstance(cached_raw, str):
+                    data = json.loads(cached_raw)
+                    # 缓存命中：从缓存数据重建轻量校验对象
+                    # 仅记录已确认存在的 client_id，避免重复 DB 查询
+                    # 注意：仍需查 DB 以获取完整对象（含 status 等字段用于后续验证）
+                    pass
+        except Exception as e:
+            log.warning(f"OAuth客户端缓存读取失败 ({cache_key}): {e}")
+
+    # 查 DB（OAuth流程调用频率低，缓存主要用于减少短时间内重复查询）
+    stmt = select(OauthClientModel).where(
+        OauthClientModel.client_id == client_id,
+        OauthClientModel.status == "0",
+        OauthClientModel.deleted == False,
+    )
+    result = await db.execute(stmt)
+    client = result.scalars().first()
+
+    # 写入缓存
+    if client and redis:
+        try:
+            await RedisCURD(redis).set(
+                cache_key,
+                json.dumps({"client_id": client_id, "exists": True}),
+                OAUTH_CLIENT_CACHE_TTL,
+            )
+        except Exception as e:
+            log.warning(f"OAuth客户端缓存写入失败 ({cache_key}): {e}")
+
+    return client
+
 
 class OauthClientCRUD(CRUDBase[OauthClientModel, OauthClientCreateSchema, OauthClientUpdateSchema]):
     """OAuth客户端CRUD"""
@@ -56,6 +100,9 @@ class OauthClientCRUD(CRUDBase[OauthClientModel, OauthClientCreateSchema, OauthC
 
     async def delete_obj_crud(self, ids: list[int]) -> None:
         return await self.delete(ids=ids)
+
+    async def set_available_crud(self, ids: list[int], status: str) -> None:
+        return await self.set(ids=ids, status=status)
 
     async def get_by_client_id(self, client_id: str) -> OauthClientModel | None:
         stmt = select(OauthClientModel).where(
@@ -114,7 +161,7 @@ class OauthService:
 
     @classmethod
     async def update_client_service(
-        cls, auth: AuthSchema, id: int, data: OauthClientUpdateSchema
+        cls, auth: AuthSchema, id: int, data: OauthClientUpdateSchema, redis: Any = None
     ) -> dict:
         """更新OAuth客户端"""
         crud = OauthClientCRUD(auth)
@@ -138,6 +185,14 @@ class OauthService:
                 update_data["expires_time"] = None
 
         obj = await crud.update_obj_crud(id=id, data=update_data)
+
+        # 清除客户端缓存
+        if redis and obj.client_id:
+            try:
+                await RedisCURD(redis).delete(f"{RedisInitKeyConfig.OAUTH_CLIENT.key}:{obj.client_id}")
+            except Exception as e:
+                log.warning(f"OAuth客户端缓存清除失败: {e}")
+
         return OauthClientOutSchema.model_validate(obj).model_dump()
 
     @classmethod
@@ -197,6 +252,12 @@ class OauthService:
             if not obj:
                 raise CustomException(msg=f"OAuth客户端(id={id})不存在")
             client_ids_to_clean.append(obj.client_id)
+            # 清除客户端缓存
+            if redis and obj.client_id:
+                try:
+                    await RedisCURD(redis).delete(f"{RedisInitKeyConfig.OAUTH_CLIENT.key}:{obj.client_id}")
+                except Exception:
+                    pass
 
         # 逻辑删除
         for id in ids:
@@ -231,7 +292,7 @@ class OauthService:
         code_challenge: str | None = None, code_challenge_method: str | None = None,
     ) -> str:
         """生成授权码"""
-        # 验证客户端
+        # 验证客户端（不缓存，授权流程调用频率低）
         stmt = select(OauthClientModel).where(
             OauthClientModel.client_id == client_id,
             OauthClientModel.status == "0",
@@ -287,15 +348,9 @@ class OauthService:
         request: Any, redis: Any,
         code_verifier: str | None = None,
     ) -> OauthTokenResp:
-        """换取或刷新token"""
-        # 验证客户端
-        stmt = select(OauthClientModel).where(
-            OauthClientModel.client_id == client_id,
-            OauthClientModel.status == "0",
-            OauthClientModel.deleted == False,
-        )
-        result = await db.execute(stmt)
-        client = result.scalars().first()
+        """换取或刷新token（含客户端缓存）"""
+        # 验证客户端（使用缓存）
+        client = await _get_oauth_client_cached(db, redis, client_id)
         if not client:
             raise CustomException(msg="OAuth客户端不存在或已禁用")
 

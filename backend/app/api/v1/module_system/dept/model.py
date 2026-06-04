@@ -15,7 +15,7 @@ class DeptModel(ModelMixin):
     __table_args__: dict[str, str] = {"comment": "部门表"}
     __loader_options__: list[str] = []
 
-    name: Mapped[str] = mapped_column(String(64), nullable=False, comment="部门名称")
+    name: Mapped[str] = mapped_column(String(64), nullable=False, index=True, comment="部门名称")
     order: Mapped[int] = mapped_column(Integer, nullable=False, default=999, comment="显示排序")
     code: Mapped[str | None] = mapped_column(
         String(16), nullable=True, index=True, comment="部门编码"

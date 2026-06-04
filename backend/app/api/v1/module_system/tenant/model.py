@@ -13,7 +13,7 @@ class TenantModel(NoUuidModelMixin):
     __table_args__: dict[str, str] = {"comment": "租户表"}
     __loader_options__: list[str] = []
 
-    name: Mapped[str] = mapped_column(String(64), nullable=False, comment="租户名称")
+    name: Mapped[str] = mapped_column(String(64), nullable=False, index=True, comment="租户名称")
     code: Mapped[str | None] = mapped_column(
         String(32), nullable=True, index=True, comment="租户编码"
     )

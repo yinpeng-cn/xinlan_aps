@@ -39,7 +39,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted, computed } from "vue";
+import { ref, onMounted, onUnmounted, computed } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import {
   Link,
@@ -74,42 +74,7 @@ const targetUrl = computed(() => {
 
 onMounted(() => {
   // 监听 postMessage（来自 SSOCallback 的回调通知）
-  window.addEventListener("message", (event: MessageEvent) => {
-    // 安全校验：未配置白名单时仅允许同源消息
-    const allowedOrigins = (import.meta as any).env?.VITE_SSO_ALLOWED_ORIGINS;
-    if (allowedOrigins) {
-      const origins = allowedOrigins.split(",").map((s: string) => s.trim());
-      if (
-        !origins.some((origin: string) => event.origin === origin || event.origin.endsWith(origin))
-      ) {
-        return;
-      }
-    } else if (event.origin !== window.location.origin) {
-      return;
-    }
-
-    if (event.data?.type === "SSO_AUTH_SUCCESS") {
-      authSuccess.value = true;
-      setTimeout(() => {
-        router.push(targetUrl.value).catch(() => {});
-      }, 500);
-    }
-
-    // 外部系统直接传 SET_TOKEN，无需弹登录窗口
-    if (event.data?.type === "SET_TOKEN") {
-      Auth.setTokens(event.data.token, event.data.refreshToken || event.data.token, true);
-      authSuccess.value = true;
-      loading.value = false;
-      setTimeout(() => {
-        router.push(targetUrl.value).catch(() => {});
-      }, 300);
-    }
-
-    // 外部系统直接传账号密码，免去弹登录窗口
-    if (event.data?.type === "LOGIN") {
-      handleSsoLogin(event.data.username, event.data.password);
-    }
-  });
+  window.addEventListener("message", ssoMessageHandler);
 
   // 检查是否已有 token
   const token = Auth.getAccessToken();
@@ -123,6 +88,48 @@ onMounted(() => {
     loading.value = false;
   }
 });
+
+onUnmounted(() => {
+  window.removeEventListener("message", ssoMessageHandler);
+});
+
+/** postMessage 消息处理器（提取为具名函数以支持清理） */
+function ssoMessageHandler(event: MessageEvent) {
+  // 安全校验：未配置白名单时仅允许同源消息
+  const allowedOrigins = (import.meta as any).env?.VITE_SSO_ALLOWED_ORIGINS;
+  if (allowedOrigins) {
+    const origins = allowedOrigins.split(",").map((s: string) => s.trim());
+    if (
+      !origins.some((origin: string) => event.origin === origin || event.origin.endsWith(origin))
+    ) {
+      return;
+    }
+  } else if (event.origin !== window.location.origin) {
+    return;
+  }
+
+  if (event.data?.type === "SSO_AUTH_SUCCESS") {
+    authSuccess.value = true;
+    setTimeout(() => {
+      router.push(targetUrl.value).catch(() => {});
+    }, 500);
+  }
+
+  // 外部系统直接传 SET_TOKEN，无需弹登录窗口
+  if (event.data?.type === "SET_TOKEN") {
+    Auth.setTokens(event.data.token, event.data.refreshToken || event.data.token, true);
+    authSuccess.value = true;
+    loading.value = false;
+    setTimeout(() => {
+      router.push(targetUrl.value).catch(() => {});
+    }, 300);
+  }
+
+  // 外部系统直接传账号密码，免去弹登录窗口
+  if (event.data?.type === "LOGIN") {
+    handleSsoLogin(event.data.username, event.data.password);
+  }
+}
 
 async function handleSsoLogin(username: string, password: string) {
   loginError.value = "";

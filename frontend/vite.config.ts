@@ -8,7 +8,7 @@ import { ElementPlusResolver } from "unplugin-vue-components/resolvers";
 import UnoCSS from "unocss/vite";
 import { resolve } from "path";
 import { name, version, engines, dependencies, devDependencies } from "./package.json";
-import { createHtmlPlugin } from 'vite-plugin-html';
+import { createHtmlPlugin } from "vite-plugin-html";
 
 // 平台的名称、版本、运行所需的 node 版本、依赖、构建时间的类型提示
 const __APP_INFO__ = {
@@ -24,7 +24,7 @@ export default defineConfig(({ mode }: ConfigEnv): UserConfig => {
   const isProduction = mode === "production";
 
   return {
-    base: "/",  // 修改为根路径，避免/web前缀问题
+    base: "/", // 修改为根路径，避免/web前缀问题
     resolve: {
       alias: {
         "@": pathSrc,
@@ -50,6 +50,12 @@ export default defineConfig(({ mode }: ConfigEnv): UserConfig => {
           secure: false, // 请求是否https
           changeOrigin: true, // 是否跨域
           // rewrite: (path: string) => path.replace(new RegExp("^" + env.VITE_APP_BASE_API), ""),
+        },
+        // 代理 SSO 开发文档请求
+        "/sso-doc": {
+          target: env.VITE_API_BASE_URL,
+          secure: false,
+          changeOrigin: true,
         },
       },
     },
@@ -212,16 +218,16 @@ export default defineConfig(({ mode }: ConfigEnv): UserConfig => {
       minify: isProduction ? "terser" : false, // 只在生产环境启用压缩
       terserOptions: isProduction
         ? {
-          compress: {
-            keep_infinity: true, // 防止 Infinity 被压缩成 1/0，这可能会导致 Chrome 上的性能问题
-            drop_console: true, // 生产环境去除 console.log, console.warn, console.error 等
-            drop_debugger: true, // 生产环境去除 debugger
-            pure_funcs: ["console.log", "console.info"], // 移除指定的函数调用
-          },
-          format: {
-            comments: true, // 删除注释
-          },
-        }
+            compress: {
+              keep_infinity: true, // 防止 Infinity 被压缩成 1/0，这可能会导致 Chrome 上的性能问题
+              drop_console: true, // 生产环境去除 console.log, console.warn, console.error 等
+              drop_debugger: true, // 生产环境去除 debugger
+              pure_funcs: ["console.log", "console.info"], // 移除指定的函数调用
+            },
+            format: {
+              comments: true, // 删除注释
+            },
+          }
         : {},
       rollupOptions: {
         output: {
@@ -246,13 +252,19 @@ export default defineConfig(({ mode }: ConfigEnv): UserConfig => {
               if (id.includes("exceljs")) {
                 return "exceljs";
               }
+              if (id.includes("mermaid")) {
+                return "mermaid";
+              }
+              if (id.includes("highlight.js")) {
+                return "highlight";
+              }
 
               // 其他模块保持当前拆分方式，但避免生成以点号开头的文件名
               const module = id.toString().split("node_modules/")[1].split("/")[0];
               if (["birpc", "hookable"].includes(module)) return;
-              
+
               // 如果模块名以点号开头，添加前缀
-              if (module.startsWith('.')) {
+              if (module.startsWith(".")) {
                 return `pkg_${module.substring(1)}`;
               }
               return module;
@@ -274,13 +286,13 @@ export default defineConfig(({ mode }: ConfigEnv): UserConfig => {
             } else if (/\.(woff2?|eot|ttf|otf)(\?.*)?$/i.test(assetInfo.name)) {
               extType = "fonts";
             }
-            
+
             // 处理以点号开头的文件名
-            let fileName = info.slice(0, -1).join('.');
-            if (fileName.startsWith('.')) {
+            let fileName = info.slice(0, -1).join(".");
+            if (fileName.startsWith(".")) {
               fileName = `file_${fileName.substring(1)}`;
             }
-            
+
             return `${extType}/${fileName}.[hash].[ext]`;
           },
         },

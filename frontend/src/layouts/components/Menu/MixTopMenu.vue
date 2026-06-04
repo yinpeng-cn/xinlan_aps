@@ -56,6 +56,15 @@ const sidebarColorScheme = computed(() => settingsStore.sidebarColorScheme);
 // 顶部菜单列表
 const topMenus = ref<RouteRecordRaw[]>([]);
 
+// 响应式监听 routes 变化（修复登录后顶部菜单不完整的问题）
+watch(
+  () => permissionStore.routes,
+  (newRoutes) => {
+    topMenus.value = newRoutes.filter((item) => !item.meta || !item.meta.hidden);
+  },
+  { immediate: false, deep: false }
+);
+
 // 处理后的顶部菜单列表 - 智能显示唯一子菜单的标题
 const processedTopMenus = computed(() => {
   return topMenus.value.map((route) => {

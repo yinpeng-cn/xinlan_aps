@@ -16,11 +16,11 @@ class OperationLogModel(ModelMixin, UserMixin):
     __table_args__: dict[str, str] = {"comment": "系统日志表"}
     __loader_options__: list[str] = []
 
-    type: Mapped[int] = mapped_column(Integer, comment="日志类型(1登录日志 2操作日志)")
-    request_path: Mapped[str] = mapped_column(String(255), comment="请求路径")
+    type: Mapped[int] = mapped_column(Integer, index=True, comment="日志类型(1登录日志 2操作日志)")
+    request_path: Mapped[str] = mapped_column(String(255), index=True, comment="请求路径")
     request_method: Mapped[str] = mapped_column(String(10), comment="请求方式")
     request_payload: Mapped[str | None] = mapped_column(Text, comment="请求体")
-    request_ip: Mapped[str | None] = mapped_column(String(50), comment="请求IP地址")
+    request_ip: Mapped[str | None] = mapped_column(String(50), index=True, comment="请求IP地址")
     login_location: Mapped[str | None] = mapped_column(String(255), comment="登录位置")
     request_os: Mapped[str | None] = mapped_column(String(64), nullable=True, comment="操作系统")
     request_browser: Mapped[str | None] = mapped_column(String(64), nullable=True, comment="浏览器")

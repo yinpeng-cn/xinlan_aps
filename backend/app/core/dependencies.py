@@ -24,6 +24,10 @@ from app.core.logger import log
 from app.core.redis_crud import RedisCURD
 from app.core.security import OAuth2Schema, decode_access_token
 
+# ==================== 缓存 TTL 配置 ====================
+USER_BASIC_CACHE_TTL = 300       # 用户基础信息缓存 5 分钟（极少变动）
+USER_PERMISSIONS_CACHE_TTL = 600  # 用户权限集缓存 10 分钟（仅角色/菜单变更时变动）
+
 
 async def db_getter() -> AsyncGenerator[AsyncSession, None]:
     """获取数据库会话连接
@@ -96,12 +100,44 @@ async def get_current_user(
     username = user_info.get("user_name")
     if not username:
         raise CustomException(msg="认证已失效", code=10401, status_code=401)
-    # 获取用户信息
-    user = await UserCRUD(auth).get_by_username_crud(username=username)
+
+    # ---- 用户基础信息缓存 ----
+    user_basic_key = f"{RedisInitKeyConfig.USER_BASIC.key}:{username}"
+    cached_user_id = None
+    if redis:
+        try:
+            cached_raw = await RedisCURD(redis).get(user_basic_key)
+            if cached_raw:
+                if isinstance(cached_raw, bytes):
+                    cached_raw = cached_raw.decode("utf-8")
+                if isinstance(cached_raw, str):
+                    cached_data = json.loads(cached_raw)
+                    cached_user_id = cached_data.get("user_id")
+                    log.debug(f"用户基础信息命中缓存: {username}")
+        except Exception as e:
+            log.warning(f"用户基础信息缓存读取失败: {e}")
+
+    # 获取用户信息（缓存命中时用 ID 快速定位，未命中时走 username 查询）
+    if cached_user_id:
+        user = await UserCRUD(auth).get_by_id_crud(id=cached_user_id)
+    else:
+        user = await UserCRUD(auth).get_by_username_crud(username=username)
+
     if not user:
         raise CustomException(msg="用户不存在", code=10401, status_code=401)
     if user.status == "1":
         raise CustomException(msg="用户已被停用", code=10401, status_code=401)
+
+    # 写入用户基础信息缓存
+    if redis and not cached_user_id:
+        try:
+            await RedisCURD(redis).set(
+                user_basic_key,
+                json.dumps({"user_id": user.id, "tenant_id": user.tenant_id}),
+                USER_BASIC_CACHE_TTL,
+            )
+        except Exception as e:
+            log.warning(f"用户基础信息缓存写入失败: {e}")
 
     # 查询用户的角色（限定当前用户所属租户，避免跨租户脏数据）
     user_roles_result = await db.execute(
@@ -149,6 +185,7 @@ class AuthPermission:
         self,
         permissions: list[str] | None = None,
         check_data_scope: bool = True,
+        redis: Redis | None = Depends(redis_getter),
     ) -> None:
         """
         初始化权限验证
@@ -156,9 +193,11 @@ class AuthPermission:
         参数:
         - permissions (list[str] | None): 权限标识列表。
         - check_data_scope (bool): 是否启用严格模式校验。
+        - redis (Redis | None): Redis 连接，用于权限集缓存。
         """
         self.permissions = permissions or []
         self.check_data_scope = check_data_scope
+        self.redis = redis
 
     async def __call__(self, auth: AuthSchema = Depends(get_current_user)) -> AuthSchema:
         """
@@ -193,28 +232,54 @@ class AuthPermission:
         if not role_ids:
             raise CustomException(msg="无权限操作", code=10403, status_code=403)
 
-        # 通过关联表查询角色对应的菜单ID
-        role_menus_result = await auth.db.execute(
-            select(RoleMenusModel.menu_id).where(RoleMenusModel.role_id.in_(role_ids))
-        )
-        menu_ids = list(set(row[0] for row in role_menus_result.fetchall()))
+        # ---- 用户权限集缓存 ----
+        perm_cache_key = f"{RedisInitKeyConfig.USER_PERMISSIONS.key}:{auth.user.id}"
+        cached_permissions: set[str] | None = None
+        if self.redis:
+            try:
+                cached_raw = await RedisCURD(self.redis).get(perm_cache_key)
+                if cached_raw:
+                    if isinstance(cached_raw, bytes):
+                        cached_raw = cached_raw.decode("utf-8")
+                    if isinstance(cached_raw, str):
+                        cached_permissions = set(json.loads(cached_raw))
+                        log.debug(f"用户权限集命中缓存: user_id={auth.user.id}")
+            except Exception as e:
+                log.warning(f"用户权限集缓存读取失败: {e}")
 
-        # 查询菜单并获取权限标识
-        # 权限校验直接查菜单表，不经过 CRUD 租户过滤
-        # 菜单权限是结构性的（角色关联的菜单即表示拥有该权限），
-        # 与租户数据隔离无关，不应被 tenant_id 过滤
-        user_permissions = set()
-        if menu_ids:
-            menus_result = await auth.db.execute(
-                select(MenuModel).where(
-                    MenuModel.id.in_(menu_ids),
-                    MenuModel.status == "0",
-                )
+        if cached_permissions is not None:
+            user_permissions = cached_permissions
+        else:
+            # 通过关联表查询角色对应的菜单ID
+            role_menus_result = await auth.db.execute(
+                select(RoleMenusModel.menu_id).where(RoleMenusModel.role_id.in_(role_ids))
             )
-            menus = menus_result.scalars().all()
-            user_permissions = {
-                menu.permission for menu in menus if menu.permission
-            }
+            menu_ids = list(set(row[0] for row in role_menus_result.fetchall()))
+
+            # 查询菜单并获取权限标识
+            user_permissions = set()
+            if menu_ids:
+                menus_result = await auth.db.execute(
+                    select(MenuModel).where(
+                        MenuModel.id.in_(menu_ids),
+                        MenuModel.status == "0",
+                    )
+                )
+                menus = menus_result.scalars().all()
+                user_permissions = {
+                    menu.permission for menu in menus if menu.permission
+                }
+
+            # 写入权限集缓存
+            if self.redis:
+                try:
+                    await RedisCURD(self.redis).set(
+                        perm_cache_key,
+                        json.dumps(list(user_permissions)),
+                        USER_PERMISSIONS_CACHE_TTL,
+                    )
+                except Exception as e:
+                    log.warning(f"用户权限集缓存写入失败: {e}")
 
         # 权限验证 - 满足任一权限即可
         if not any(perm in user_permissions for perm in self.permissions):

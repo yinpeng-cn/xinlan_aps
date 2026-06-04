@@ -206,7 +206,7 @@ async def forget_password_controller(
 @UserRouter.get(
     "/list",
     summary="查询用户",
-    description="查询用户",
+    description="查询用户（数据库级分页）",
     response_model=list[UserOutSchema],
 )
 async def get_obj_list_controller(
@@ -225,13 +225,9 @@ async def get_obj_list_controller(
     返回:
     - JSONResponse: 分页查询结果JSON响应
     """
-    result_dict_list = await UserService.get_user_list_service(
-        search=search, auth=auth, order_by=page.order_by
-    )
-    result_dict = await PaginationService.paginate(
-        data_list=result_dict_list,
-        page_no=page.page_no,
-        page_size=page.page_size,
+    result_dict = await UserService.get_user_list_service(
+        search=search, auth=auth, order_by=page.order_by,
+        page_no=page.page_no, page_size=page.page_size,
     )
     log.info("查询用户成功")
     return SuccessResponse(data=result_dict, msg="查询用户成功")

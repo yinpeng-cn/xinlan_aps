@@ -40,6 +40,8 @@ def create_engine_and_session(
             echo=settings.DATABASE_ECHO,
             pool_pre_ping=settings.POOL_PRE_PING,
             pool_recycle=settings.POOL_RECYCLE,
+            pool_size=settings.POOL_SIZE,
+            max_overflow=settings.MAX_OVERFLOW,
         )
     except Exception as e:
         log.error(f"❌ 数据库连接失败 {e}")

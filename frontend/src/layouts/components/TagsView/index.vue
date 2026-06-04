@@ -105,11 +105,6 @@
       <DArrowRight />
     </el-icon>
 
-    <!-- 刷新按钮 -->
-    <el-icon class="btn" @click="handleAction('refreshCache')">
-      <RefreshRight />
-    </el-icon>
-
     <!-- 设置按钮 -->
     <el-dropdown class="btn" trigger="click">
       <el-icon>
@@ -177,7 +172,7 @@
 import { useRoute, useRouter, type RouteRecordRaw } from "vue-router";
 import { resolve } from "path-browserify";
 import { translateRouteTitle } from "@/utils/i18n";
-import { refreshAppCaches, usePermissionStore, useTagsViewStore } from "@/store";
+import { usePermissionStore, useTagsViewStore } from "@/store";
 import { VueDraggable } from "vue-draggable-plus";
 import { quickStartManager } from "@/utils/quickStartManager";
 import { ElMessage } from "element-plus";
@@ -537,19 +532,7 @@ const handleAction = async (action: string) => {
     case "closeAll":
       closeAllTags(currentTag);
       break;
-    case "refreshCache":
-      try {
-        // 1) 刷新服务端缓存（用户/权限/配置/公告/按需字典）并重建路由
-        await refreshAppCaches();
-        // 2) 软刷新当前页面，重新加载组件
-        refreshSelectedTag(currentTag);
-        // 3) 提示成功
-        ElMessage.success(t("navbar.refreshCache") + "完成");
-      } catch (error) {
-        console.error("刷新缓存失败:", error);
-        ElMessage.error("刷新失败");
-      }
-      break;
+
     default:
       console.warn(`Unknown action: ${action}`);
   }

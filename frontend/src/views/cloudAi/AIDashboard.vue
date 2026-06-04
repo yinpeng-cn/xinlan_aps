@@ -181,7 +181,23 @@
 
 <script setup lang="ts">
 import { ref, reactive, computed, onMounted, onUnmounted, nextTick } from "vue";
-import * as echarts from "echarts";
+import * as echarts from "echarts/core";
+import { LineChart, BarChart, PieChart } from "echarts/charts";
+import {
+  TitleComponent,
+  TooltipComponent,
+  LegendComponent,
+  GridComponent,
+  GraphicComponent,
+} from "echarts/components";
+import { CanvasRenderer } from "echarts/renderers";
+
+echarts.use([
+  LineChart, BarChart, PieChart,
+  TitleComponent, TooltipComponent, LegendComponent,
+  GridComponent, GraphicComponent,
+  CanvasRenderer,
+]);
 import { Refresh, Bell, TrendCharts, CircleCheck, Timer, Wallet, DataAnalysis } from "@element-plus/icons-vue";
 import { ElMessage } from "element-plus";
 import { useRouter } from "vue-router";

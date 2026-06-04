@@ -1,6 +1,12 @@
+import json
+from typing import TYPE_CHECKING
+
 from app.api.v1.module_system.auth.schema import AuthSchema
+from app.common.enums import RedisInitKeyConfig
 from app.core.base_schema import BatchSetAvailable
 from app.core.exceptions import CustomException
+from app.core.logger import log
+from app.core.redis_crud import RedisCURD
 from app.utils.common_util import (
     get_child_id_map,
     get_child_recursion,
@@ -16,6 +22,27 @@ from .schema import (
     DeptQueryParam,
     DeptUpdateSchema,
 )
+
+if TYPE_CHECKING:
+    from redis.asyncio.client import Redis
+
+# 部门树缓存 TTL（秒）= 6个月，与菜单树一致
+DEPT_TREE_CACHE_TTL = 86400 * 180
+
+
+def _dept_tree_cache_key(tenant_id: str) -> str:
+    return f"{RedisInitKeyConfig.DEPT_TREE.key}:{tenant_id}"
+
+
+async def _invalidate_dept_cache(redis: "Redis | None", tenant_id: str) -> None:
+    """清除部门树缓存"""
+    if not redis or not tenant_id:
+        return
+    try:
+        await RedisCURD(redis).delete(_dept_tree_cache_key(tenant_id))
+        log.debug(f"部门树缓存已清除: tenant_id={tenant_id}")
+    except Exception as e:
+        log.warning(f"部门树缓存清除失败: {e}")
 
 
 class DeptService:
@@ -49,29 +76,59 @@ class DeptService:
         auth: AuthSchema,
         search: DeptQueryParam | None = None,
         order_by: list[dict] | None = None,
+        redis: "Redis | None" = None,
     ) -> list[dict]:
         """
-        获取部门树形列表。
+        获取部门树形列表（优先从 Redis 缓存读取）。
 
         参数:
         - auth (AuthSchema): 认证对象。
         - search (DeptQueryParam | None): 查询参数对象。
         - order_by (list[dict] | None): 排序参数。
+        - redis (Redis | None): Redis 连接。
 
         返回:
         - list[dict]: 部门树形列表对象。
         """
-        # 使用树形结构查询，预加载children关系
+        tid = auth.tenant_id
+        # 仅无搜索条件时使用缓存，有搜索条件时直接查库
+        has_search = search and any(v for v in search.__dict__.values() if v)
+
+        if tid and redis and not has_search:
+            cache_key = _dept_tree_cache_key(tid)
+            try:
+                cached = await RedisCURD(redis).get(cache_key)
+                if cached:
+                    if isinstance(cached, bytes):
+                        cached = cached.decode("utf-8")
+                    if isinstance(cached, str):
+                        log.debug(f"部门树命中缓存: {cache_key}")
+                        return json.loads(cached)
+            except Exception as e:
+                log.warning(f"读取部门树缓存失败: {e}")
+
+        # 缓存未命中，从数据库查询
         dept_list = await DeptCRUD(auth).get_tree_list_crud(
-            search=search.__dict__, order_by=order_by
+            search=search.__dict__ if search else {}, order_by=order_by
         )
-        # 转换为字典列表
         dept_dict_list = [DeptOutSchema.model_validate(dept).model_dump() for dept in dept_list]
-        # 使用traversal_to_tree构建树形结构
-        return traversal_to_tree(dept_dict_list)
+        tree = traversal_to_tree(dept_dict_list)
+
+        # 写入缓存（仅无搜索条件时）
+        if tid and redis and not has_search:
+            try:
+                await RedisCURD(redis).set(
+                    _dept_tree_cache_key(tid),
+                    json.dumps(tree, ensure_ascii=False),
+                    DEPT_TREE_CACHE_TTL,
+                )
+            except Exception as e:
+                log.warning(f"部门树缓存写入失败: {e}")
+
+        return tree
 
     @classmethod
-    async def create_dept_service(cls, auth: AuthSchema, data: DeptCreateSchema) -> dict:
+    async def create_dept_service(cls, auth: AuthSchema, data: DeptCreateSchema, redis: "Redis | None" = None) -> dict:
         """
         创建部门。
 
@@ -92,10 +149,11 @@ class DeptService:
         if obj:
             raise CustomException(msg="创建失败，编码已存在")
         dept = await DeptCRUD(auth).create(data=data)
+        await _invalidate_dept_cache(redis, auth.tenant_id)
         return DeptOutSchema.model_validate(dept).model_dump()
 
     @classmethod
-    async def update_dept_service(cls, auth: AuthSchema, id: int, data: DeptUpdateSchema) -> dict:
+    async def update_dept_service(cls, auth: AuthSchema, id: int, data: DeptUpdateSchema, redis: "Redis | None" = None) -> dict:
         """
         更新部门。
 
@@ -117,10 +175,11 @@ class DeptService:
         if exist_dept and exist_dept.id != id:
             raise CustomException(msg="更新失败，部门名称重复")
         dept = await DeptCRUD(auth).update(id=id, data=data)
+        await _invalidate_dept_cache(redis, auth.tenant_id)
         return DeptOutSchema.model_validate(dept).model_dump()
 
     @classmethod
-    async def delete_dept_service(cls, auth: AuthSchema, ids: list[int]) -> None:
+    async def delete_dept_service(cls, auth: AuthSchema, ids: list[int], redis: "Redis | None" = None) -> None:
         """
         删除部门。
 
@@ -156,9 +215,10 @@ class DeptService:
 
         # 执行批量删除操作
         await DeptCRUD(auth).delete(ids=delete_ids)
+        await _invalidate_dept_cache(redis, auth.tenant_id)
 
     @classmethod
-    async def batch_set_available_service(cls, auth: AuthSchema, data: BatchSetAvailable) -> None:
+    async def batch_set_available_service(cls, auth: AuthSchema, data: BatchSetAvailable, redis: "Redis | None" = None) -> None:
         """
         批量设置部门可用状态。
 
@@ -184,3 +244,4 @@ class DeptService:
                 total_ids.extend(disable_ids)
 
         await DeptCRUD(auth).set_available_crud(ids=total_ids, status=data.status)
+        await _invalidate_dept_cache(redis, auth.tenant_id)

@@ -16,6 +16,11 @@ from .schema import (
     SysInfoSchema,
 )
 
+# ---- 服务器监控信息内存缓存（5秒 TTL） ----
+_SERVER_MONITOR_CACHE: dict | None = None
+_SERVER_MONITOR_CACHE_TIME: float = 0.0
+SERVER_MONITOR_CACHE_TTL: int = 5  # 秒
+
 
 class ServerService:
     """服务监控模块服务层"""
@@ -23,18 +28,28 @@ class ServerService:
     @classmethod
     async def get_server_monitor_info_service(cls) -> dict:
         """
-        获取服务器监控信息
+        获取服务器监控信息（5秒内重复请求直接返回缓存）
 
         返回:
         - Dict: 包含服务器监控信息的字典。
         """
-        return ServerMonitorSchema(
+        global _SERVER_MONITOR_CACHE, _SERVER_MONITOR_CACHE_TIME
+
+        now = time.time()
+        if _SERVER_MONITOR_CACHE and (now - _SERVER_MONITOR_CACHE_TIME) < SERVER_MONITOR_CACHE_TTL:
+            return _SERVER_MONITOR_CACHE
+
+        result = ServerMonitorSchema(
             cpu=cls._get_cpu_info(),
             mem=cls._get_memory_info(),
             sys=cls._get_system_info(),
             py=cls._get_python_info(),
             disks=cls._get_disk_info(),
         ).model_dump()
+
+        _SERVER_MONITOR_CACHE = result
+        _SERVER_MONITOR_CACHE_TIME = now
+        return result
 
     @classmethod
     def _get_cpu_info(cls) -> CpuInfoSchema:

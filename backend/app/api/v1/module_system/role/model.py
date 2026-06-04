@@ -82,7 +82,7 @@ class RoleModel(ModelMixin):
     __table_args__: dict[str, str] = {"comment": "角色表"}
     __loader_options__: list[str] = ["menus", "depts"]
 
-    name: Mapped[str] = mapped_column(String(64), nullable=False, comment="角色名称")
+    name: Mapped[str] = mapped_column(String(64), nullable=False, index=True, comment="角色名称")
     code: Mapped[str | None] = mapped_column(
         String(16), nullable=True, index=True, comment="角色编码"
     )

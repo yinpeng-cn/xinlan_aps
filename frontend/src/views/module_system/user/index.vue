@@ -947,49 +947,52 @@ async function handleOpenDialog(type: "create" | "update" | "detail", id?: numbe
       dataFormRef.value.clearValidate();
     }
 
-    // 获取部门树
-    const deptResponse = await DeptAPI.listDept(queryFormData);
-    const treeData = deptResponse.data.data;
-    deptOptions.value = formatTree(treeData);
-
-    // 获取角色列表
-    const roleResponse = await RoleAPI.listRole({ page_no: 1, page_size: 100 });
-    roleOptions.value = roleResponse.data.data.items
-      .filter((item) => item.id !== undefined && item.name !== undefined)
-      .map((item) => ({
-        value: item.id as number,
-        label: item.name as string,
-        disabled: item.status === "1",
-      }))
-      .filter((opt) => !opt.disabled);
-
-    // 获取岗位列表
-    const positionResponse = await PositionAPI.listPosition({ page_no: 1, page_size: 100 });
-    positionOptions.value = positionResponse.data.data.items
-      .filter((item) => item.id !== undefined && item.name !== undefined)
-      .map((item) => ({
-        value: item.id as number,
-        label: item.name as string,
-        disabled: item.status === "1",
-      }))
-      .filter((opt) => !opt.disabled);
+    // 获取部门树、角色列表、岗位列表、租户列表（并行请求，减少弹窗打开延迟）
+    const parallelPromises: Promise<any>[] = [
+      DeptAPI.listDept(queryFormData).then((res) => {
+        deptOptions.value = formatTree(res.data.data);
+      }),
+      RoleAPI.listRole({ page_no: 1, page_size: 100 }).then((res) => {
+        roleOptions.value = res.data.data.items
+          .filter((item) => item.id !== undefined && item.name !== undefined)
+          .map((item) => ({
+            value: item.id as number,
+            label: item.name as string,
+            disabled: item.status === "1",
+          }))
+          .filter((opt) => !opt.disabled);
+      }),
+      PositionAPI.listPosition({ page_no: 1, page_size: 100 }).then((res) => {
+        positionOptions.value = res.data.data.items
+          .filter((item) => item.id !== undefined && item.name !== undefined)
+          .map((item) => ({
+            value: item.id as number,
+            label: item.name as string,
+            disabled: item.status === "1",
+          }))
+          .filter((opt) => !opt.disabled);
+      }),
+    ];
 
     // 获取可用租户列表（只在有权限时加载）
     if (hasTenantPerm.value) {
-      try {
-        const tenantResponse = await TenantAPI.listTenantAvailable();
-        tenantOptions.value = (tenantResponse.data.data || [])
-          .filter((item) => item.tenant_id !== undefined && item.name !== undefined)
-          .map((item) => ({
-            value: item.tenant_id as string,
-            label: item.name as string,
-          }));
-      } catch {
-        tenantOptions.value = [];
-      }
+      parallelPromises.push(
+        TenantAPI.listTenantAvailable().then((res) => {
+          tenantOptions.value = (res.data.data || [])
+            .filter((item) => item.tenant_id !== undefined && item.name !== undefined)
+            .map((item) => ({
+              value: item.tenant_id as string,
+              label: item.name as string,
+            }));
+        }).catch(() => {
+          tenantOptions.value = [];
+        })
+      );
     } else {
       tenantOptions.value = [];
     }
+
+    await Promise.allSettled(parallelPromises);
   } catch (error: any) {
     console.error("打开弹窗时加载数据失败", error);
   }
@@ -1105,9 +1108,8 @@ const handleUpload = async (formData: FormData) => {
 };
 
 onMounted(() => {
-  loadTenantOptions();
-  loadRoleSearchOptions();
-  handleQuery();
+  // 并行加载下拉选项和列表数据
+  Promise.allSettled([loadTenantOptions(), loadRoleSearchOptions(), handleQuery()]);
 });
 </script>
 

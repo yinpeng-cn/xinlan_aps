@@ -29,11 +29,12 @@ export const useUserStore = defineStore("user", {
     // 获取用户信息
     async getUserInfo() {
       const response = await UserAPI.getCurrentUserInfo();
-      const routers: MenuTable[] = response.data.data.menus || [];
-      const apiPermissions: string[] = response.data.data.permissions || [];
-      delete response.data.data.menus;
-      delete response.data.data.permissions;
-      this.basicInfo = { ...this.basicInfo, ...response.data.data };
+      // 使用解构提取 menus/permissions，避免 delete 污染 request.ts 中的 GET 响应缓存对象引用
+      // @ts-ignore
+      const { menus, permissions, ...userData } = response.data.data;
+      const routers: MenuTable[] = menus || [];
+      const apiPermissions: string[] = permissions || [];
+      this.basicInfo = { ...this.basicInfo, ...userData };
       // 然后设置路由信息
       this.setRoute(routers);
       // 合并后端返回的全量权限（含 type=3 按钮权限），确保前端 v-hasPerm 指令能匹配操作按钮

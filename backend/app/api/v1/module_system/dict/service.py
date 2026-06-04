@@ -24,6 +24,24 @@ from .schema import (
 )
 
 
+# 字典类型列表缓存 TTL（秒）= 1小时
+DICT_TYPE_LIST_CACHE_TTL = 3600
+
+
+def _dict_type_list_cache_key(tenant_id: str) -> str:
+    return f"{RedisInitKeyConfig.DICT_TYPE_LIST.key}:{tenant_id}"
+
+
+async def _invalidate_dict_type_list_cache(redis: Redis | None, tenant_id: str) -> None:
+    """清除字典类型列表缓存"""
+    if not redis or not tenant_id:
+        return
+    try:
+        await RedisCURD(redis).delete(_dict_type_list_cache_key(tenant_id))
+    except Exception as e:
+        log.warning(f"字典类型列表缓存清除失败: {e}")
+
+
 class DictTypeService:
     """
     字典类型管理模块服务层
@@ -50,22 +68,54 @@ class DictTypeService:
         auth: AuthSchema,
         search: DictTypeQueryParam | None = None,
         order_by: list[dict] | None = None,
+        redis: Redis | None = None,
     ) -> list[dict]:
         """
-        获取数据字典类型列表
+        获取数据字典类型列表（无搜索条件时优先从缓存读取）
 
         参数:
         - auth (AuthSchema): 认证信息模型
         - search (DictTypeQueryParam | None): 搜索条件模型
         - order_by (list[dict] | None): 排序字段列表
+        - redis (Redis | None): Redis 连接
 
         返回:
         - list[dict]: 数据字典类型详情字典列表
         """
+        tid = auth.tenant_id
+        has_search = search and any(v for v in search.__dict__.values() if v)
+
+        # 无搜索条件时尝试读缓存
+        if tid and redis and not has_search:
+            cache_key = _dict_type_list_cache_key(tid)
+            try:
+                cached = await RedisCURD(redis).get(cache_key)
+                if cached:
+                    if isinstance(cached, bytes):
+                        cached = cached.decode("utf-8")
+                    if isinstance(cached, str):
+                        log.debug(f"字典类型列表命中缓存: {cache_key}")
+                        return json.loads(cached)
+            except Exception as e:
+                log.warning(f"读取字典类型列表缓存失败: {e}")
+
         obj_list = await DictTypeCRUD(auth).get_obj_list_crud(
-            search=search.__dict__, order_by=order_by
+            search=search.__dict__ if search else {}, order_by=order_by
         )
-        return [DictTypeOutSchema.model_validate(obj).model_dump() for obj in obj_list]
+        result = [DictTypeOutSchema.model_validate(obj).model_dump() for obj in obj_list]
+
+        # 无搜索条件时写入缓存
+        if tid and redis and not has_search:
+            try:
+                await RedisCURD(redis).set(
+                    _dict_type_list_cache_key(tid),
+                    json.dumps(result, ensure_ascii=False),
+                    DICT_TYPE_LIST_CACHE_TTL,
+                )
+            except Exception as e:
+                log.warning(f"字典类型列表缓存写入失败: {e}")
+
+        return result
 
     @classmethod
     async def create_obj_service(
@@ -101,6 +151,9 @@ class DictTypeService:
             log.error(f"创建字典类型失败: {e}")
             raise CustomException(msg=f"创建字典类型失败 {e}")
 
+        # 清除字典类型列表缓存
+        await _invalidate_dict_type_list_cache(redis, auth.tenant_id)
+
         return new_obj_dict
 
     @classmethod
@@ -132,27 +185,26 @@ class DictTypeService:
         dict_data_list = []
         # 如果字典类型修改或状态变更，则修改对应字典数据的类型和状态，并更新Redis缓存
         if exist_obj.dict_type != data.dict_type or exist_obj.status != data.status:
-            # 检查字典数据类型是否被修改
-            exist_obj_type_list = await DictDataCRUD(auth).list(
-                search={"dict_type": exist_obj.dict_type}
+            # 批量更新：单条SQL替代逐条更新的N+1模式
+            from sqlalchemy import update as sql_update
+            from .model import DictDataModel
+
+            stmt = (
+                sql_update(DictDataModel)
+                .where(DictDataModel.dict_type == exist_obj.dict_type)
+                .values(
+                    dict_type=data.dict_type,
+                    status=data.status,
+                    updated_id=getattr(auth.user, 'id', None),
+                )
             )
-            if exist_obj_type_list:
-                for item in exist_obj_type_list:
-                    item.dict_type = data.dict_type
-                    dict_data = DictDataUpdateSchema(
-                        dict_sort=item.dict_sort,
-                        dict_label=item.dict_label,
-                        dict_value=item.dict_value,
-                        dict_type=data.dict_type,
-                        dict_type_id=item.dict_type_id,
-                        css_class=item.css_class,
-                        list_class=item.list_class,
-                        is_default=item.is_default,
-                        status=data.status,
-                        description=item.description,
-                    )
-                    obj = await DictDataCRUD(auth).update_obj_crud(id=item.id, data=dict_data)
-                    dict_data_list.append(DictDataOutSchema.model_validate(obj).model_dump())
+            await auth.db.execute(stmt)
+            # 获取更新后的数据用于Redis缓存刷新
+            exist_obj_type_list = await DictDataCRUD(auth).list(
+                search={"dict_type": data.dict_type}
+            )
+            for item in exist_obj_type_list:
+                dict_data_list.append(DictDataOutSchema.model_validate(item).model_dump())
 
         obj = await DictTypeCRUD(auth).update_obj_crud(id=id, data=data)
 
@@ -177,6 +229,9 @@ class DictTypeService:
         except Exception as e:
             log.error(f"更新字典类型缓存失败: {e}")
             raise CustomException(msg=f"更新字典类型缓存失败 {e}")
+
+        # 清除字典类型列表缓存
+        await _invalidate_dict_type_list_cache(redis, auth.tenant_id)
 
         return new_obj_dict
 
@@ -213,6 +268,9 @@ class DictTypeService:
                 log.error(f"删除字典类型失败: {e}")
                 raise CustomException(msg="删除字典类型失败")
         await DictTypeCRUD(auth).delete_obj_crud(ids=ids)
+
+        # 清除字典类型列表缓存
+        await _invalidate_dict_type_list_cache(redis, auth.tenant_id)
 
     @classmethod
     async def set_obj_available_service(cls, auth: AuthSchema, data: BatchSetAvailable) -> None:

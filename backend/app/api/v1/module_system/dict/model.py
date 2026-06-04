@@ -13,8 +13,8 @@ class DictTypeModel(ModelMixin):
     __table_args__: dict[str, str] = {"comment": "字典类型表"}
     __loader_options__: list[str] = []
 
-    dict_name: Mapped[str] = mapped_column(String(64), nullable=False, comment="字典名称")
-    dict_type: Mapped[str] = mapped_column(String(255), nullable=False, comment="字典类型")
+    dict_name: Mapped[str] = mapped_column(String(64), nullable=False, index=True, comment="字典名称")
+    dict_type: Mapped[str] = mapped_column(String(255), nullable=False, index=True, comment="字典类型")
 
 
 class DictDataModel(ModelMixin):
@@ -41,7 +41,7 @@ class DictDataModel(ModelMixin):
         default=False,
         comment="是否默认（True是 False否）",
     )
-    dict_type: Mapped[str] = mapped_column(String(255), nullable=False, comment="字典类型")
+    dict_type: Mapped[str] = mapped_column(String(255), nullable=False, index=True, comment="字典类型")
 
     # 字典类型ID
     dict_type_id: Mapped[int] = mapped_column(

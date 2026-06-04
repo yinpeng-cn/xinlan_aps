@@ -221,8 +221,9 @@ async def update_client_controller(
     data: OauthClientUpdateSchema,
     id: Annotated[int, Path(description="客户端ID")],
     auth: Annotated[AuthSchema, Depends(AuthPermission(["module_system:oauth:update"]))],
+    redis: Annotated[Redis | None, Depends(redis_getter)] = None,
 ) -> JSONResponse:
-    result_dict = await OauthService.update_client_service(auth=auth, id=id, data=data)
+    result_dict = await OauthService.update_client_service(auth=auth, id=id, data=data, redis=redis)
     log.info(f"修改OAuth客户端成功: id={id}")
     return SuccessResponse(data=result_dict, msg="修改成功")
 

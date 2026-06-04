@@ -53,6 +53,12 @@ class RedisInitKeyConfig(Enum):
         "key": "scheduler_job_lock",
         "remark": "定时任务初始化锁",
     }
+    USER_BASIC = {"key": "user:basic", "remark": "用户基础信息缓存"}
+    USER_PERMISSIONS = {"key": "user:permissions", "remark": "用户权限集缓存"}
+    DEPT_TREE = {"key": "dept:tree", "remark": "部门树缓存"}
+    DICT_TYPE_LIST = {"key": "dict:type:list", "remark": "字典类型列表缓存"}
+    SERVER_MONITOR = {"key": "monitor:server", "remark": "服务器监控信息缓存"}
+    OAUTH_CLIENT = {"key": "oauth:client", "remark": "OAuth2客户端配置缓存"}
 
     @property
     def key(self) -> str:

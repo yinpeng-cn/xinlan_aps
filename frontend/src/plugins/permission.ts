@@ -69,16 +69,18 @@ async function handleAuthenticatedUser(
   next: NavigationGuardNext
 ) {
   const permissionStore = usePermissionStore();
-  const userStore = useUserStore();
 
   try {
     // 检查路由是否已生成
     if (!permissionStore.isRouteGenerated) {
-      if (!userStore.basicInfo?.roles?.length) {
-        await userStore.getUserInfo();
-      }
-
+      // generateRoutes 内部已调用 userStore.getUserInfo()，无需在此重复调用
+      // 重复调用会在 request.ts 的 GET 响应缓存 TTL(3s) 内命中被 delete 污染的缓存对象
+      console.log("🔍 [guard] isRouteGenerated=false, calling generateRoutes...");
       const dynamicRoutes = await permissionStore.generateRoutes();
+      console.log("🔍 [guard] generateRoutes returned, count:", dynamicRoutes.length);
+      console.log("🔍 [guard] isRouteGenerated after:", permissionStore.isRouteGenerated);
+      console.log("🔍 [guard] permissionStore.routes count:", permissionStore.routes.length);
+
       // 添加路由到路由器
       dynamicRoutes.forEach((route: RouteRecordRaw) => {
         router.addRoute(route);
@@ -88,6 +90,8 @@ async function handleAuthenticatedUser(
       next({ ...to, replace: true });
       return;
     }
+
+    console.log("🔍 [guard] isRouteGenerated=true, proceeding directly");
 
     // 路由已加载，检查路由是否存在
     if (to.matched.length === 0) {

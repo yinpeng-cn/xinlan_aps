@@ -6,7 +6,7 @@
         <!-- Logo -->
         <AppLogo v-if="isShowLogo" :collapse="isLogoCollapsed" />
         <!-- 菜单 -->
-        <BasicMenu :data="routes" menu-mode="horizontal" base-path="" />
+        <BasicMenu v-if="permissionStore.isRouteGenerated" :data="routes" menu-mode="horizontal" base-path="" />
       </div>
       <!-- 操作按钮 -->
       <div class="layout__header-right">
@@ -27,6 +27,7 @@ import { computed } from "vue";
 import { useWindowSize } from "@vueuse/core";
 import { useLayout } from "../composables/useLayout";
 import { useLayoutMenu } from "../composables/useLayoutMenu";
+import { usePermissionStore } from "@/store";
 import BaseLayout from "./BaseLayout.vue";
 import AppLogo from "../components/AppLogo/index.vue";
 import BasicMenu from "../components/Menu/BasicMenu.vue";
@@ -39,6 +40,7 @@ const { isShowTagsView, isShowLogo } = useLayout();
 
 // 菜单相关
 const { routes } = useLayoutMenu();
+const permissionStore = usePermissionStore();
 
 // 响应式窗口尺寸
 const { width } = useWindowSize();

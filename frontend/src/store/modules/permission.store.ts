@@ -88,11 +88,17 @@ export const usePermissionStore = defineStore("permission", () => {
       await userStore.getUserInfo();
 
       const data = generator(filterRemovedMenus(userStore.routeList));
+      console.log("🔍 [generateRoutes] menu data count:", data.length);
+      console.log("🔍 [generateRoutes] menu data titles:", data.map(d => d.meta?.title));
 
       // 解析动态路由
       const dynamicRoutes = transformRoutes(data);
+      console.log("🔍 [generateRoutes] dynamic routes count:", dynamicRoutes.length);
+      console.log("🔍 [generateRoutes] dynamic routes paths:", dynamicRoutes.map(r => r.path));
 
       routes.value = [...constantRoutes, ...dynamicRoutes];
+      console.log("🔍 [generateRoutes] total routes count:", routes.value.length);
+      console.log("🔍 [generateRoutes] total routes paths:", routes.value.map(r => r.path));
 
       isRouteGenerated.value = true;
 

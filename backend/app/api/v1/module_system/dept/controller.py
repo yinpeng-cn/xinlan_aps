@@ -2,11 +2,12 @@ from typing import Annotated
 
 from fastapi import APIRouter, Body, Depends, Path
 from fastapi.responses import JSONResponse
+from redis.asyncio.client import Redis
 
 from app.api.v1.module_system.auth.schema import AuthSchema
 from app.common.response import SuccessResponse
 from app.core.base_schema import BatchSetAvailable
-from app.core.dependencies import AuthPermission
+from app.core.dependencies import AuthPermission, redis_getter
 from app.core.logger import log
 from app.core.router_class import OperationLogRoute
 
@@ -25,6 +26,7 @@ DeptRouter = APIRouter(route_class=OperationLogRoute, prefix="/dept", tags=["部
 async def get_dept_tree_controller(
     search: Annotated[DeptQueryParam, Depends()],
     auth: Annotated[AuthSchema, Depends(AuthPermission(["module_system:dept:query"]))],
+    redis: Annotated[Redis | None, Depends(redis_getter)] = None,
 ) -> JSONResponse:
     """
     查询部门树
@@ -32,6 +34,7 @@ async def get_dept_tree_controller(
     参数:
     - search (DeptQueryParam): 查询参数模型
     - auth (AuthSchema): 认证信息模型
+    - redis (Redis | None): Redis 连接
 
     返回:
     - JSONResponse: 包含部门树的响应模型
@@ -41,7 +44,7 @@ async def get_dept_tree_controller(
     """
     order_by = [{"order": "asc"}]
     result_dict_list = await DeptService.get_dept_tree_service(
-        search=search, auth=auth, order_by=order_by
+        search=search, auth=auth, order_by=order_by, redis=redis
     )
     log.info("查询部门树成功")
     return SuccessResponse(data=result_dict_list, msg="查询部门树成功")
@@ -84,6 +87,7 @@ async def get_obj_detail_controller(
 async def create_obj_controller(
     data: DeptCreateSchema,
     auth: Annotated[AuthSchema, Depends(AuthPermission(["module_system:dept:create"]))],
+    redis: Annotated[Redis | None, Depends(redis_getter)] = None,
 ) -> JSONResponse:
     """
     创建部门
@@ -98,7 +102,7 @@ async def create_obj_controller(
     异常:
     - CustomException: 创建部门失败时抛出异常。
     """
-    result_dict = await DeptService.create_dept_service(data=data, auth=auth)
+    result_dict = await DeptService.create_dept_service(data=data, auth=auth, redis=redis)
     log.info(f"创建部门成功: {result_dict}")
     return SuccessResponse(data=result_dict, msg="创建部门成功")
 
@@ -113,6 +117,7 @@ async def update_obj_controller(
     data: DeptUpdateSchema,
     id: Annotated[int, Path(description="部门ID")],
     auth: Annotated[AuthSchema, Depends(AuthPermission(["module_system:dept:update"]))],
+    redis: Annotated[Redis | None, Depends(redis_getter)] = None,
 ) -> JSONResponse:
     """
     修改部门
@@ -128,7 +133,7 @@ async def update_obj_controller(
     异常:
     - CustomException: 修改部门失败时抛出异常。
     """
-    result_dict = await DeptService.update_dept_service(auth=auth, id=id, data=data)
+    result_dict = await DeptService.update_dept_service(auth=auth, id=id, data=data, redis=redis)
     log.info(f"修改部门成功: {result_dict}")
     return SuccessResponse(data=result_dict, msg="修改部门成功")
 
@@ -141,6 +146,7 @@ async def update_obj_controller(
 async def delete_obj_controller(
     ids: Annotated[list[int], Body(description="ID列表")],
     auth: Annotated[AuthSchema, Depends(AuthPermission(["module_system:dept:delete"]))],
+    redis: Annotated[Redis | None, Depends(redis_getter)] = None,
 ) -> JSONResponse:
     """
     删除部门
@@ -155,7 +161,7 @@ async def delete_obj_controller(
     异常:
     - CustomException: 删除部门失败时抛出异常。
     """
-    await DeptService.delete_dept_service(ids=ids, auth=auth)
+    await DeptService.delete_dept_service(ids=ids, auth=auth, redis=redis)
     log.info(f"删除部门成功: {ids}")
     return SuccessResponse(msg="删除部门成功")
 
@@ -168,6 +174,7 @@ async def delete_obj_controller(
 async def batch_set_available_obj_controller(
     data: BatchSetAvailable,
     auth: Annotated[AuthSchema, Depends(AuthPermission(["module_system:dept:patch"]))],
+    redis: Annotated[Redis | None, Depends(redis_getter)] = None,
 ) -> JSONResponse:
     """
     批量修改部门状态
@@ -182,6 +189,6 @@ async def batch_set_available_obj_controller(
     异常:
     - CustomException: 批量修改部门状态失败时抛出异常。
     """
-    await DeptService.batch_set_available_service(data=data, auth=auth)
+    await DeptService.batch_set_available_service(data=data, auth=auth, redis=redis)
     log.info(f"批量修改部门状态成功: {data.ids}")
     return SuccessResponse(msg="批量修改部门状态成功")

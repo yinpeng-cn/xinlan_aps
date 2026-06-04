@@ -83,42 +83,66 @@ class UserService:
         auth: AuthSchema,
         search: UserQueryParam | None = None,
         order_by: list[dict[str, str]] | None = None,
-    ) -> list[dict]:
+        page_no: int = 1,
+        page_size: int = 20,
+    ) -> list[dict] | dict:
         """
-        获取用户列表
+        获取用户列表（数据库级分页）
 
         参数:
         - auth (AuthSchema): 认证信息模型
         - search (UserQueryParam | None): 查询参数对象。
         - order_by (list[dict[str, str]] | None): 排序参数列表。
+        - page_no (int): 页码（默认1，0表示不分页）
+        - page_size (int): 每页数量（默认20）
 
         返回:
-        - list[dict]: 用户详情字典列表
+        - list[dict] | dict: 不分页时返回列表，分页时返回{items, total, page_no, page_size}
         """
         search_dict = search.__dict__ if search else {}
         role_id = search_dict.pop("role_id", None)
 
-        user_list = await UserCRUD(auth).get_list_crud(search=search_dict, order_by=order_by)
-
-        # 按角色ID过滤：只保留拥有该角色的用户
+        # 角色筛选走SQL子查询，避免全量加载后Python内存过滤
         if role_id is not None:
-            stmt = select(UserRolesModel.user_id).where(UserRolesModel.role_id == role_id)
+            role_subquery = select(UserRolesModel.user_id).where(UserRolesModel.role_id == role_id)
+            search_dict["id"] = ("subquery", role_subquery)
+
+        # 数据库级分页（page_no=0 表示不分页，兼容旧调用）
+        if page_no > 0:
+            order = order_by or [{"id": "asc"}]
+            offset = (page_no - 1) * page_size
+            paginated = await UserCRUD(auth).page(
+                offset=offset,
+                limit=page_size,
+                order_by=order,
+                search=search_dict,
+                out_schema=UserOutSchema,
+            )
+            user_items = paginated["items"]
+        else:
+            paginated = None
+            # 不分页模式（向后兼容）
+            user_list = await UserCRUD(auth).get_list_crud(search=search_dict, order_by=order_by)
+            user_items = [UserOutSchema.model_validate(u).model_dump() for u in user_list]
+
+        # 批量获取租户名称（单条IN查询代替N+1逐条查询）
+        tenant_ids = list({item.get("tenant_id") for item in user_items if item.get("tenant_id")})
+        tenant_map: dict[str, str] = {}
+        if tenant_ids:
+            stmt = select(TenantModel).where(TenantModel.tenant_id.in_(tenant_ids))
             result = await auth.db.execute(stmt)
-            user_ids_with_role = set(row[0] for row in result.fetchall())
-            user_list = [user for user in user_list if user.id in user_ids_with_role]
+            tenant_map = {t.tenant_id: t.name for t in result.scalars().all()}
 
-        user_dict_list = []
-        for user in user_list:
-            user_dict = UserOutSchema.model_validate(user).model_dump()
-            # 获取租户名称（直接注入，绕过类属性设值不可靠的问题）
-            if user.tenant_id:
-                stmt = select(TenantModel).where(TenantModel.tenant_id == user.tenant_id)
-                result = await auth.db.execute(stmt)
-                tenant = result.scalars().first()
-                user_dict["tenant_name"] = tenant.name if tenant else None
-            user_dict_list.append(user_dict)
+        # 注入租户名称
+        for item in user_items:
+            tid = item.get("tenant_id")
+            if tid:
+                item["tenant_name"] = tenant_map.get(tid)
 
-        return user_dict_list
+        if paginated:
+            paginated["items"] = user_items
+            return paginated
+        return user_items
 
     @classmethod
     async def create_user_service(cls, data: UserCreateSchema, auth: AuthSchema) -> dict:
@@ -662,51 +686,74 @@ class UserService:
 
             error_msgs = []
             success_count = 0
-            count = 0
 
-            # 处理每一行数据
+            # 预先解析所有行数据
+            rows_data = []
             for _index, row in df.iterrows():
-                try:
-                    count = count + 1
-                    # 数据转换
-                    gender = 1 if row["gender"] == "男" else (2 if row["gender"] == "女" else 1)
-                    status = "0" if row["status"] == "正常" else "1"
+                gender = 1 if row["gender"] == "男" else (2 if row["gender"] == "女" else 1)
+                status = "0" if row["status"] == "正常" else "1"
+                rows_data.append({
+                    "username": str(row["username"]).strip(),
+                    "name": str(row["name"]).strip(),
+                    "email": str(row["email"]).strip(),
+                    "mobile": str(row["mobile"]).strip(),
+                    "gender": gender,
+                    "status": status,
+                    "dept_id": int(row["dept_id"]),
+                    "password": PwdUtil.set_password_hash(password="123456"),
+                })
 
-                    # 构建用户数据
-                    user_data = {
-                        "username": str(row["username"]).strip(),
-                        "name": str(row["name"]).strip(),
-                        "email": str(row["email"]).strip(),
-                        "mobile": str(row["mobile"]).strip(),
-                        "gender": gender,
-                        "status": status,
-                        "dept_id": int(row["dept_id"]),
-                        "password": PwdUtil.set_password_hash(password="123456"),  # 设置默认密码
-                    }
+            # 批量查询已存在的用户（1次查询代替N次逐条查询）
+            all_usernames = [d["username"] for d in rows_data]
+            existing_users = {}
+            if all_usernames:
+                stmt = select(
+                    UserModel.id, UserModel.username, UserModel.is_superuser
+                ).where(UserModel.username.in_(all_usernames))
+                result = await auth.db.execute(stmt)
+                existing_users = {
+                    row.username: {"id": row.id, "is_superuser": row.is_superuser}
+                    for row in result.fetchall()
+                }
 
-                    # 处理用户导入
-                    exists_user = await UserCRUD(auth).get_by_username_crud(
-                        username=user_data["username"]
-                    )
-                    if exists_user:
-                        # 检查是否是超级管理员
-                        if exists_user.is_superuser:
-                            error_msgs.append(f"第{count}行: 超级管理员不允许修改")
-                            continue
-                        if update_support:
-                            user_update_data = UserUpdateSchema(**user_data)
-                            await UserCRUD(auth).update(id=exists_user.id, data=user_update_data)
-                            success_count += 1
-                        else:
-                            error_msgs.append(f"第{count}行: 用户 {user_data['username']} 已存在")
+            # 批量处理：预先分类，减少数据库往返
+            users_to_create: list[dict] = []
+            users_to_update: list[tuple[int, dict]] = []
+            for idx, user_data in enumerate(rows_data):
+                row_num = idx + 1
+                username = user_data["username"]
+                exists = existing_users.get(username)
+
+                if exists:
+                    if exists["is_superuser"]:
+                        error_msgs.append(f"第{row_num}行: 超级管理员不允许修改")
+                        continue
+                    if update_support:
+                        users_to_update.append((exists["id"], user_data))
                     else:
-                        user_create_data = UserCreateSchema(**user_data)
+                        error_msgs.append(f"第{row_num}行: 用户 {username} 已存在")
+                else:
+                    users_to_create.append(user_data)
+
+            # 批量创建新用户
+            if users_to_create:
+                for data in users_to_create:
+                    try:
+                        user_create_data = UserCreateSchema(**data)
                         await UserCRUD(auth).create(data=user_create_data)
                         success_count += 1
+                    except Exception as e:
+                        error_msgs.append(f"批量创建用户异常: {e!s}")
 
-                except Exception as e:
-                    error_msgs.append(f"第{count}行: 异常{e!s}")
-                    continue
+            # 批量更新已存在用户
+            if users_to_update:
+                for user_id, data in users_to_update:
+                    try:
+                        user_update_data = UserUpdateSchema(**data)
+                        await UserCRUD(auth).update(id=user_id, data=user_update_data)
+                        success_count += 1
+                    except Exception as e:
+                        error_msgs.append(f"批量更新用户异常: {e!s}")
 
             # 返回详细的导入结果
             result = f"成功导入 {success_count} 条数据"

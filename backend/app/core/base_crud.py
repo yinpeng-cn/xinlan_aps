@@ -431,6 +431,9 @@ class CRUDBase(Generic[ModelType, CreateSchemaType, UpdateSchemaType]):
                     conditions.append(attr.like(f"%{val}%"))
                 elif seq == "in" and val:
                     conditions.append(attr.in_(val))
+                elif seq == "subquery" and val:
+                    # 支持子查询过滤（如角色筛选），避免Python内存过滤
+                    conditions.append(attr.in_(val))
                 elif seq == "between" and isinstance(val, (list, tuple)) and len(val) == 2:
                     conditions.append(attr.between(val[0], val[1]))
                 elif seq == "!=" or (seq == "ne" and val):

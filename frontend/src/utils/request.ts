@@ -19,6 +19,38 @@ function isInIframe(): boolean {
   }
 }
 
+// ==================== 请求去重与响应缓存 ====================
+/** GET 请求响应缓存（短 TTL，减少短时间内重复请求） */
+const responseCache = new Map<string, { data: any; timestamp: number }>();
+const RESPONSE_CACHE_TTL = 3000; // 3 秒
+
+/** 不缓存的 URL 模式（验证码、认证等需要每次获取最新数据） */
+const CACHE_EXCLUDE_PATTERNS = ["/captcha/", "/login", "/logout", "/auth/"];
+
+/** 判断请求是否应该跳过缓存 */
+function shouldSkipCache(url: string): boolean {
+  return CACHE_EXCLUDE_PATTERNS.some((pattern) => url.includes(pattern));
+}
+
+/** 生成请求缓存键 */
+function getCacheKey(config: InternalAxiosRequestConfig): string {
+  const url = config.url || "";
+  const method = (config.method || "GET").toUpperCase();
+  let key = `${method}:${url}`;
+  if (config.params) {
+    key += `:${JSON.stringify(config.params)}`;
+  }
+  if (config.data && method === "GET") {
+    key += `:${JSON.stringify(config.data)}`;
+  }
+  return key;
+}
+
+/** 清除所有响应缓存（在 POST/PUT/DELETE 后调用） */
+function clearResponseCache() {
+  responseCache.clear();
+}
+
 /**
  * 创建 HTTP 请求实例
  */
@@ -54,6 +86,25 @@ httpRequest.interceptors.request.use(
       config.headers["X-Module-Code"] = "image_design";
     }
 
+    // GET 请求响应缓存：相同请求在 TTL 内直接复用缓存，跳过 HTTP 请求
+    // 验证码、认证等端点每次都需要最新数据，跳过缓存
+    const method = (config.method || "GET").toUpperCase();
+    if (method === "GET" && !shouldSkipCache(config.url || "")) {
+      const cacheKey = getCacheKey(config);
+      const cached = responseCache.get(cacheKey);
+      if (cached && Date.now() - cached.timestamp < RESPONSE_CACHE_TTL) {
+        config.adapter = (cfg: any) =>
+          Promise.resolve({
+            data: cached.data,
+            status: 200,
+            statusText: "OK (cached)",
+            headers: {},
+            config: cfg,
+            request: {},
+          });
+      }
+    }
+
     return config;
   },
   (error) => {
@@ -80,13 +131,16 @@ httpRequest.interceptors.response.use(
       return Promise.reject(response);
     }
 
-    // 如果请求不是 GET 请求，且不是登录或退出登录接口，请求成功时显示成功提示
-    if (
-      response.config.method?.toUpperCase() !== "GET" &&
-      !response.config.url?.includes("login") &&
-      !response.config.url?.includes("logout")
-    ) {
-      // ElMessage.success(data.msg);
+    // GET 请求成功响应缓存（后续相同请求在TTL内直接复用）
+    const respMethod = (response.config.method || "GET").toUpperCase();
+    if (respMethod === "GET" && !shouldSkipCache(response.config.url || "")) {
+      const respCacheKey = getCacheKey(response.config);
+      responseCache.set(respCacheKey, { data: response.data, timestamp: Date.now() });
+    }
+
+    // 非 GET 请求成功后清除缓存（数据已变更，缓存可能过时）
+    if ((response.config.method || "GET").toUpperCase() !== "GET") {
+      clearResponseCache();
     }
 
     return response;

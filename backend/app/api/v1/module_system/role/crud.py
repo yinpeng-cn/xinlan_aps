@@ -66,6 +66,7 @@ class RoleCRUD(CRUDBase[RoleModel, RoleCreateSchema, RoleUpdateSchema]):
     ) -> tuple[list[int], dict[int, int]]:
         """
         将菜单ID解析到指定租户，确保菜单行存在于该租户中。
+        批量查询优化：避免逐条N+1查询，减少数据库往返。
 
         返回:
         - resolved_menu_ids: 目标租户中可用的菜单ID列表
@@ -73,33 +74,90 @@ class RoleCRUD(CRUDBase[RoleModel, RoleCreateSchema, RoleUpdateSchema]):
         """
         resolved_menu_ids: list[int] = []
         id_mapping: dict[int, int] = {}
+
+        if not unique_menu_ids:
+            return resolved_menu_ids, id_mapping
+
+        # 批量检查：哪些菜单ID在目标租户中已存在（1次查询代替N次）
+        existing_result = await self.auth.db.execute(
+            select(MenuModel.id, MenuModel.id).where(
+                MenuModel.id.in_(unique_menu_ids),
+                MenuModel.tenant_id == target_tenant_id,
+            )
+        )
+        existing_ids = set(row[0] for row in existing_result.fetchall())
+
+        # 标记已存在的菜单
         for mid in unique_menu_ids:
-            existing = await self.auth.db.execute(
-                select(MenuModel.id).where(
-                    MenuModel.id == mid,
+            if mid in existing_ids:
+                resolved_menu_ids.append(mid)
+                id_mapping[mid] = mid
+
+        # 需要复制的菜单ID
+        missing_ids = [mid for mid in unique_menu_ids if mid not in existing_ids]
+        if not missing_ids:
+            return resolved_menu_ids, id_mapping
+
+        # 批量查询原始菜单
+        orig_result = await self.auth.db.execute(
+            select(MenuModel).where(MenuModel.id.in_(missing_ids))
+        )
+        orig_menus = {m.id: m for m in orig_result.scalars().all()}
+
+        # 收集所有route_path用于批量查找
+        route_paths = [orig_menus[mid].route_path for mid in missing_ids if orig_menus.get(mid) and orig_menus[mid].route_path]
+        route_path_target_ids: dict[str, int] = {}
+        if route_paths:
+            route_result = await self.auth.db.execute(
+                select(MenuModel.route_path, MenuModel.id).where(
+                    MenuModel.route_path.in_(route_paths),
                     MenuModel.tenant_id == target_tenant_id,
                 )
             )
-            if existing.scalar_one_or_none():
-                resolved_menu_ids.append(mid)
-                id_mapping[mid] = mid
-                continue
+            route_path_target_ids = {row[0]: row[1] for row in route_result.fetchall()}
 
-            orig = await self.auth.db.get(MenuModel, mid)
+        # 需要新建的菜单（批量INSERT）
+        menus_to_insert: list[dict] = []
+        insert_map: dict[int, int] = {}  # 临时索引映射: missing_ids索引 -> 实际菜单ID
+        for idx, mid in enumerate(missing_ids):
+            orig = orig_menus.get(mid)
             if not orig:
                 continue
 
-            target_id: int | None = None
-            if orig.route_path:
-                target = await self.auth.db.execute(
-                    select(MenuModel.id).where(
-                        MenuModel.route_path == orig.route_path,
-                        MenuModel.tenant_id == target_tenant_id,
-                    )
-                )
-                target_id = target.scalar_one_or_none()
+            target_id = route_path_target_ids.get(orig.route_path) if orig.route_path else None
 
-            if target_id is None:
+            if target_id is not None:
+                resolved_menu_ids.append(target_id)
+                id_mapping[mid] = target_id
+            else:
+                # 收集待批量插入的菜单数据
+                menus_to_insert.append({
+                    "tenant_id": target_tenant_id,
+                    "uuid": uuid.uuid4().hex,
+                    "status": orig.status,
+                    "description": orig.description,
+                    "name": orig.name,
+                    "type": orig.type,
+                    "order": orig.order,
+                    "permission": orig.permission,
+                    "icon": orig.icon,
+                    "route_name": orig.route_name,
+                    "route_path": orig.route_path,
+                    "component_path": orig.component_path,
+                    "redirect": orig.redirect,
+                    "hidden": orig.hidden,
+                    "keep_alive": orig.keep_alive,
+                    "always_show": orig.always_show,
+                    "title": orig.title,
+                    "params": json.dumps(orig.params) if orig.params else "[]",
+                    "affix": orig.affix,
+                    "parent_id": orig.parent_id,
+                })
+                insert_map[len(menus_to_insert) - 1] = mid
+
+        # 批量INSERT菜单并获取新ID
+        if menus_to_insert:
+            for i, menu_data in enumerate(menus_to_insert):
                 new_id_result = await self.auth.db.execute(
                     text("""
                         INSERT INTO sys_menu
@@ -114,33 +172,13 @@ class RoleCRUD(CRUDBase[RoleModel, RoleCreateSchema, RoleUpdateSchema]):
                          :title, :params, :affix, :parent_id)
                         RETURNING id
                     """),
-                    {
-                        "tenant_id": target_tenant_id,
-                        "uuid": uuid.uuid4().hex,
-                        "status": orig.status,
-                        "description": orig.description,
-                        "name": orig.name,
-                        "type": orig.type,
-                        "order": orig.order,
-                        "permission": orig.permission,
-                        "icon": orig.icon,
-                        "route_name": orig.route_name,
-                        "route_path": orig.route_path,
-                        "component_path": orig.component_path,
-                        "redirect": orig.redirect,
-                        "hidden": orig.hidden,
-                        "keep_alive": orig.keep_alive,
-                        "always_show": orig.always_show,
-                        "title": orig.title,
-                        "params": json.dumps(orig.params) if orig.params else "[]",
-                        "affix": orig.affix,
-                        "parent_id": orig.parent_id,
-                    },
+                    menu_data,
                 )
-                target_id = new_id_result.scalar()
-
-            resolved_menu_ids.append(target_id)
-            id_mapping[mid] = target_id
+                new_id = new_id_result.scalar()
+                if new_id is not None and i in insert_map:
+                    target_id = new_id
+                    resolved_menu_ids.append(target_id)
+                    id_mapping[insert_map[i]] = target_id
 
         return resolved_menu_ids, id_mapping
 

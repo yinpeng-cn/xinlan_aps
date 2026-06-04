@@ -57,6 +57,9 @@ const settingsStore = useSettingsStore();
 const appStore = useAppStore();
 const currentRoute = useRoute();
 
+console.log("🔍 [BasicMenu] data length:", props.data.length);
+console.log("🔍 [BasicMenu] data paths:", props.data.map(r => r.path));
+
 // 存储已展开的菜单项索引
 const expandedMenuIndexes = ref<string[]>([]);
 

@@ -12,6 +12,11 @@
         <Fullscreen />
       </div>
 
+      <!-- 开发文档 -->
+      <div class="navbar-actions__item">
+        <DocButton />
+      </div>
+
       <!-- 布局大小 -->
       <div v-if="settingStore.showSizeSelect" class="navbar-actions__item">
         <SizeSelect />
@@ -115,6 +120,7 @@ import { LayoutMode } from "@/enums";
 // 导入子组件
 import MenuSearch from "@/components/MenuSearch/index.vue";
 import Fullscreen from "@/components/Fullscreen/index.vue";
+import DocButton from "@/components/DocButton/index.vue";
 import SizeSelect from "@/components/SizeSelect/index.vue";
 import LangSelect from "@/components/LangSelect/index.vue";
 import Notification from "@/components/Notification/index.vue";

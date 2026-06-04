@@ -104,7 +104,7 @@ def setup_logging() -> None:
     # 确保日志目录存在,如果不存在则创建
     log_dir.mkdir(parents=True, exist_ok=True)
 
-    # 步骤5：配置常规日志文件
+    # 步骤5：配置常规日志文件（enqueue=True 异步写入，避免阻塞事件循环）
     handler_id = logger.add(
         str(log_dir / "info.log"),
         format=log_format,
@@ -113,10 +113,11 @@ def setup_logging() -> None:
         retention=30,  # 日志保留天数，超过此天数的日志文件将被自动清理
         compression="gz",
         encoding="utf-8",
+        enqueue=True,  # 异步写入
     )
     _logger_handlers.append(handler_id)
 
-    # 步骤6：配置错误日志文件
+    # 步骤6：配置错误日志文件（enqueue=True 异步写入，避免阻塞事件循环）
     handler_id = logger.add(
         str(log_dir / "error.log"),
         format=log_format,
@@ -127,6 +128,7 @@ def setup_logging() -> None:
         encoding="utf-8",
         backtrace=True,
         diagnose=True,
+        enqueue=True,  # 异步写入
     )
     _logger_handlers.append(handler_id)
 

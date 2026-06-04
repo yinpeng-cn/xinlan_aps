@@ -18,6 +18,11 @@ from app.core.exceptions import CustomException
 from app.core.logger import log
 from app.core.security import decode_access_token
 
+# 中间件系统配置内存缓存（减少每次请求的Redis查询）
+_middleware_config_cache: dict | None = None
+_middleware_config_cache_time: float = 0.0
+MIDDLEWARE_CONFIG_CACHE_TTL = 10  # 秒
+
 
 class CustomCORSMiddleware(CORSMiddleware):
     """CORS跨域中间件"""
@@ -65,6 +70,12 @@ class RequestLogMiddleware(BaseHTTPMiddleware):
 
             # 处理Bearer token
             token = authorization.replace("Bearer ", "").strip()
+
+            # 跳过公开端点（登录、验证码、OAuth token等）的JWT解码
+            path = request.scope.get("path", "")
+            for excluded in settings.TOKEN_REQUEST_PATH_EXCLUDE:
+                if excluded in path:
+                    return None
 
             # 解码token
             payload = decode_access_token(token)
@@ -124,8 +135,16 @@ class RequestLogMiddleware(BaseHTTPMiddleware):
                 # 从应用实例获取Redis连接（如果Redis未启用则跳过）
                 redis = getattr(request.app.state, "redis", None)
                 if redis:
-                    # 使用ParamsService获取系统配置
-                    system_config = await ParamsService.get_system_config_for_middleware(redis)
+                    # 使用内存缓存减少重复Redis查询（10秒TTL，配置极少变动）
+                    global _middleware_config_cache, _middleware_config_cache_time
+                    now = time.time()
+                    if (
+                        _middleware_config_cache is None
+                        or (now - _middleware_config_cache_time) > MIDDLEWARE_CONFIG_CACHE_TTL
+                    ):
+                        _middleware_config_cache = await ParamsService.get_system_config_for_middleware(redis)
+                        _middleware_config_cache_time = now
+                    system_config = _middleware_config_cache
                     # 提取配置值
                     demo_enable = system_config["demo_enable"]
                     ip_white_list = system_config["ip_white_list"]

@@ -217,7 +217,7 @@ class Settings(BaseSettings):
 	# ================================================= #
 	GZIP_ENABLE: bool = True  # 是否启用Gzip
 	GZIP_MIN_SIZE: int = 1000  # 最小压缩大小(字节)
-	GZIP_COMPRESS_LEVEL: int = 9  # 压缩级别(1-9)
+	GZIP_COMPRESS_LEVEL: int = 4  # 压缩级别(1-9)，级别4在CPU与压缩率之间最佳平衡
 
 	# ================================================= #
 	# ***************** 静态文件配置 ***************** #

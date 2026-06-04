@@ -9,9 +9,9 @@
       <div :class="{ 'has-logo': isShowLogo }" class="layout-sidebar">
         <!-- Logo -->
         <AppLogo v-if="isShowLogo" :collapse="!isSidebarOpen" />
-        <!-- 主菜单内容 -->
+        <!-- 主菜单内容 - 路由就绪后才渲染，避免 el-menu 无法动态添加菜单项 -->
         <el-scrollbar>
-          <BasicMenu :data="routes" base-path="" />
+          <BasicMenu v-if="permissionStore.isRouteGenerated" :data="routes" base-path="" />
         </el-scrollbar>
       </div>
     </div>
@@ -37,6 +37,7 @@
 <script setup lang="ts">
 import { useLayout } from "../composables/useLayout";
 import { useLayoutMenu } from "../composables/useLayoutMenu";
+import { usePermissionStore } from "@/store";
 import BaseLayout from "./BaseLayout.vue";
 import AppLogo from "../components/AppLogo/index.vue";
 import NavBar from "../components/NavBar/index.vue";
@@ -49,6 +50,12 @@ const { isShowTagsView, isShowLogo, isSidebarOpen, isEmbedded } = useLayout();
 
 // 菜单相关
 const { routes } = useLayoutMenu();
+const permissionStore = usePermissionStore();
+
+// DEBUG: 调试菜单路由
+console.log("🔍 [LeftLayout] isRouteGenerated:", permissionStore.isRouteGenerated);
+console.log("🔍 [LeftLayout] routes count:", permissionStore.routes.length);
+console.log("🔍 [LeftLayout] routes paths:", permissionStore.routes.map(r => r.path));
 </script>
 
 <style lang="scss" scoped>

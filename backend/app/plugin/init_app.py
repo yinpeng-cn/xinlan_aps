@@ -1,3 +1,4 @@
+import re
 from collections.abc import AsyncGenerator
 from typing import Any
 
@@ -8,7 +9,7 @@ from fastapi.openapi.docs import (
     get_swagger_ui_html,
     get_swagger_ui_oauth2_redirect_html,
 )
-from fastapi.responses import HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi_limiter import FastAPILimiter
 from fastapi_limiter.depends import RateLimiter, WebSocketRateLimiter
@@ -69,6 +70,21 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[Any, Any]:
         from app.utils.scheduler_util import SchedulerUtil
 
         await SchedulerUtil.init_system_scheduler()
+
+        # 注册 OAuth 到期检查定时任务（每5分钟执行一次）
+        from app.utils.oauth_expire_check import check_expired_oauth_clients
+        await _init_oauth_expire_notice_template(app)
+        SchedulerUtil.add_interval_job(
+            func=check_expired_oauth_clients,
+            job_id="oauth_expire_check",
+            minutes=5,
+            name="OAuth客户端到期检查",
+            replace_existing=True,
+        )
+
+        # 启动后立即执行一次到期检查，避免等待 5 分钟触发
+        await check_expired_oauth_clients()
+        log.info("🔍 已触发 OAuth 到期启动检查")
 
         # 导入并显示最终的启动信息面板
         from app.common.enums import EnvironmentEnum
@@ -176,6 +192,10 @@ def register_routers(app: FastAPI) -> None:
 
     app.include_router(cloud_ai_router)
 
+    from app.plugin.module_lowcode.proxy import router as lowcode_router
+
+    app.include_router(lowcode_router)
+
     # 先将动态路由注册到应用，只有在启用 Redis 时才使用速率限制器
     from app.core.discover import get_dynamic_router
 
@@ -208,6 +228,35 @@ def register_files(app: FastAPI) -> None:
             app=StaticFiles(directory=settings.STATIC_ROOT),
             name=settings.STATIC_DIR,
         )
+
+    # 挂载 SSO 集成开发文档
+    from app.config.path_conf import BASE_DIR
+
+    SSO_DOC_PATH = BASE_DIR.parent / "SSO集成开发文档.md"
+    IMAGES_PATH = BASE_DIR.parent / "imges"
+
+    # 挂载图片目录为静态文件
+    if IMAGES_PATH.exists():
+        app.mount("/sso-doc/imges", StaticFiles(directory=str(IMAGES_PATH)), name="sso-doc-imges")
+
+    @app.get("/sso-doc", include_in_schema=False)
+    async def get_sso_doc():
+        if SSO_DOC_PATH.exists():
+            return FileResponse(str(SSO_DOC_PATH), media_type="text/markdown; charset=utf-8", filename="SSO集成开发文档.md")
+        return HTMLResponse("<h1>❌ SSO集成开发文档未找到</h1>", status_code=404)
+
+    @app.get("/sso-doc/content", include_in_schema=False)
+    async def get_sso_doc_content():
+        if SSO_DOC_PATH.exists():
+            content = SSO_DOC_PATH.read_text(encoding="utf-8")
+            # 将本地图片绝对路径替换为后端静态资源 URL
+            content = re.sub(
+                r'!\[([^\]]*)\]\([^)]*[\\/]imges[\\/]([^)]+)\)',
+                r'![\1](/sso-doc/imges/\2)',
+                content,
+            )
+            return {"code": 200, "msg": "success", "content": content}
+        return {"code": 404, "msg": "文档未找到", "content": ""}
 
 
 def reset_api_docs(app: FastAPI) -> None:
@@ -244,3 +293,66 @@ def reset_api_docs(app: FastAPI) -> None:
             redoc_js_url=settings.REDOC_JS_URL,
             redoc_favicon_url=settings.FAVICON_URL,
         )
+
+
+async def _init_oauth_expire_notice_template(app: FastAPI) -> None:
+    """
+    初始化 OAuth 到期邮件通知模板（如不存在则创建）
+    用户需在管理后台自行配置 SMTP 发件信息
+    """
+    from app.api.v1.module_system.notice_template.model import NoticeTemplateModel
+    from app.core.database import async_db_session
+    from sqlalchemy import select, func, update
+
+    try:
+        async with async_db_session() as db:
+            # 查询现有模板
+            stmt = select(NoticeTemplateModel).where(
+                NoticeTemplateModel.name == "oauth_expire_notice"
+            )
+            result = await db.execute(stmt)
+            exist = result.scalar_one_or_none()
+
+            if exist:
+                if exist.type != "email":
+                    # 升级为 email 类型
+                    stmt_upd = (
+                        update(NoticeTemplateModel)
+                        .where(NoticeTemplateModel.id == exist.id)
+                        .values(
+                            type="email",
+                            title="OAuth应用授权到期通知",
+                            content=(
+                                "您好，您的应用「{{app_name}}」使用授权已到期"
+                                "（到期时间：{{expires_time}}），"
+                                "请尽快联系相关管理人员处理。"
+                            ),
+                            description="OAuth客户端到期邮件通知模板，"
+                            "变量：app_name(应用名称), expires_time(到期时间)",
+                        )
+                    )
+                    await db.execute(stmt_upd)
+                    await db.commit()
+                    log.info("✅ 通知模板已升级为 email 类型: oauth_expire_notice")
+                else:
+                    log.info("ℹ️  通知模板已存在: oauth_expire_notice，跳过创建")
+            else:
+                template = NoticeTemplateModel(
+                    name="oauth_expire_notice",
+                    type="email",
+                    title="OAuth应用授权到期通知",
+                    content=(
+                        "您好，您的应用「{{app_name}}」使用授权已到期"
+                        "（到期时间：{{expires_time}}），"
+                        "请尽快联系相关管理人员处理。"
+                    ),
+                    description="OAuth客户端到期邮件通知模板，"
+                    "变量：app_name(应用名称), expires_time(到期时间)",
+                    status="0",
+                )
+                db.add(template)
+                await db.flush()
+                await db.commit()
+                log.info("✅ 通知模板创建成功: oauth_expire_notice (email)")
+    except Exception as e:
+        log.warning(f"⚠️ 通知模板初始化失败: {e!s}")

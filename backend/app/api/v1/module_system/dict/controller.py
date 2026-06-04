@@ -67,6 +67,7 @@ async def get_type_list_controller(
     page: Annotated[PaginationQueryParam, Depends()],
     search: Annotated[DictTypeQueryParam, Depends()],
     auth: Annotated[AuthSchema, Depends(AuthPermission(["module_system:dict_type:query"]))],
+    redis: Annotated[Redis | None, Depends(redis_getter)] = None,
 ) -> JSONResponse:
     """
     查询字典类型
@@ -83,7 +84,7 @@ async def get_type_list_controller(
     - CustomException: 查询字典类型失败时抛出异常。
     """
     result_dict_list = await DictTypeService.get_obj_list_service(
-        auth=auth, search=search, order_by=page.order_by
+        auth=auth, search=search, order_by=page.order_by, redis=redis
     )
     result_dict = await PaginationService.paginate(
         data_list=result_dict_list,
@@ -102,6 +103,7 @@ async def get_type_list_controller(
 )
 async def get_type_loptionselect_controller(
     auth: Annotated[AuthSchema, Depends(AuthPermission(["module_system:dict_type:query"]))],
+    redis: Annotated[Redis | None, Depends(redis_getter)] = None,
 ) -> JSONResponse:
     """
     获取全部字典类型
@@ -115,7 +117,7 @@ async def get_type_loptionselect_controller(
     异常:
     - CustomException: 获取字典类型列表失败时抛出异常。
     """
-    result_dict_list = await DictTypeService.get_obj_list_service(auth=auth)
+    result_dict_list = await DictTypeService.get_obj_list_service(auth=auth, redis=redis)
     log.info("获取字典类型列表成功")
     return SuccessResponse(data=result_dict_list, msg="获取字典类型列表成功")
 

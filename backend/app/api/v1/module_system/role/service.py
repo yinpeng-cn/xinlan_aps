@@ -5,8 +5,11 @@ from sqlalchemy import select
 from app.api.v1.module_system.auth.schema import AuthSchema
 from app.api.v1.module_system.menu.service import _invalidate_menu_cache
 from app.api.v1.module_system.user.model import UserRolesModel
+from app.common.enums import RedisInitKeyConfig
 from app.core.base_schema import BatchSetAvailable
 from app.core.exceptions import CustomException
+from app.core.logger import log
+from app.core.redis_crud import RedisCURD
 from app.utils.excel_util import ExcelUtil
 
 from .crud import RoleCRUD
@@ -156,6 +159,21 @@ class RoleService:
 
         # 清除菜单树缓存，确保权限变更后前端立即看到最新菜单
         await _invalidate_menu_cache(redis, auth.tenant_id)
+
+        # 清除所有持有该角色的用户的权限集缓存
+        if data.role_ids and redis:
+            try:
+                user_ids_result = await auth.db.execute(
+                    select(UserRolesModel.user_id).where(
+                        UserRolesModel.role_id.in_(data.role_ids)
+                    ).distinct()
+                )
+                for row in user_ids_result.fetchall():
+                    perm_key = f"{RedisInitKeyConfig.USER_PERMISSIONS.key}:{row[0]}"
+                    await RedisCURD(redis).delete(perm_key)
+                log.debug("已清除相关用户权限集缓存")
+            except Exception as e:
+                log.warning(f"清除用户权限集缓存失败: {e}")
 
         # 清除所有持有该角色的租户的菜单树缓存
         if data.role_ids:

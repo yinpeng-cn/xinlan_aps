@@ -8,9 +8,9 @@
           <AppLogo :collapse="isLogoCollapsed" />
         </div>
 
-        <!-- 顶部菜单区域 -->
+        <!-- 顶部菜单区域 - 路由就绪后才渲染，避免 el-menu 无法动态添加菜单项 -->
         <div class="layout__header-menu">
-          <MixTopMenu />
+          <MixTopMenu v-if="permissionStore.isRouteGenerated" />
         </div>
 
         <!-- 右侧操作区域 -->
@@ -22,26 +22,28 @@
 
     <!-- 主内容区容器 -->
     <div class="layout__container">
-      <!-- 左侧菜单栏 -->
+      <!-- 左侧菜单栏 - 路由就绪后才渲染，避免 el-menu 无法动态添加菜单项 -->
       <div class="layout__sidebar--left" :class="{ 'layout__sidebar--collapsed': !isSidebarOpen }">
-        <el-scrollbar>
-          <el-menu
-            :default-active="activeLeftMenuPath"
-            :collapse="!isSidebarOpen"
-            :collapse-transition="false"
-            :unique-opened="false"
-            :background-color="variables['menu-background']"
-            :text-color="variables['menu-text']"
-            :active-text-color="variables['menu-active-text']"
-          >
-            <MenuItem
-              v-for="item in sideMenuRoutes"
-              :key="item.path"
-              :item="item"
-              :base-path="resolvePath(item.path)"
-            />
-          </el-menu>
-        </el-scrollbar>
+        <template v-if="permissionStore.isRouteGenerated">
+          <el-scrollbar>
+            <el-menu
+              :default-active="activeLeftMenuPath"
+              :collapse="!isSidebarOpen"
+              :collapse-transition="false"
+              :unique-opened="false"
+              :background-color="variables['menu-background']"
+              :text-color="variables['menu-text']"
+              :active-text-color="variables['menu-active-text']"
+            >
+              <MenuItem
+                v-for="item in sideMenuRoutes"
+                :key="item.path"
+                :item="item"
+                :base-path="resolvePath(item.path)"
+              />
+            </el-menu>
+          </el-scrollbar>
+        </template>
         <!-- 侧边栏切换按钮 -->
         <div class="layout__sidebar-toggle">
           <Hamburger :is-active="isSidebarOpen" @toggle-click="toggleSidebar" />
@@ -72,7 +74,7 @@ import MenuItem from "../components/Menu/components/MenuItem.vue";
 import Hamburger from "@/components/Hamburger/index.vue";
 import variables from "@/styles/variables.module.scss";
 import { isExternal } from "@/utils/index";
-import { computed, watch } from "vue";
+import { computed, watch, nextTick } from "vue";
 import { useAppStore, usePermissionStore } from "@/store";
 
 const route = useRoute();
@@ -114,6 +116,22 @@ function resolvePath(routePath: string) {
   return `${activeTopMenuPath.value}/${routePath}`;
 }
 
+// 路由就绪时重新初始化左侧菜单（配合 v-if 确保路由完整后渲染）
+watch(
+  () => permissionStore.isRouteGenerated,
+  async (generated) => {
+    if (!generated) return;
+    await nextTick();
+    const currentPath = route.path;
+    const topMenuPath =
+      currentPath.split("/").filter(Boolean).length > 1
+        ? currentPath.match(/^\/[^/]+/)?.[0] || "/"
+        : "/";
+    permissionStore.setMixLayoutSideMenus(topMenuPath);
+  },
+  { immediate: true }
+);
+
 watch(
   () => route.path,
   (newPath) => {
@@ -136,7 +154,7 @@ watch(
       permissionStore.setMixLayoutSideMenus(topMenuPath);
     }
   },
-  { immediate: true }
+  { immediate: false }
 );
 </script>
 
