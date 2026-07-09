@@ -22,10 +22,6 @@ dependencies = [
     "httpx==0.27.2",                            # HTTP 客户端
     "itsdangerous==2.2.0",                      # 用于安全处理各种数据，如密码、密钥等
     "jinja2==3.1.6",                            # 模板引擎
-    "langchain==1.2.0",                         # 大模型
-    "langchain-anthropic==1.3.0",               # 大模型 anthropic 适配器
-    "langchain-mcp-adapters==0.2.1",            # 大模型 mcp 适配器
-    "langchain-openai==1.1.6",                  # 大模型 openai 适配器
     "loguru==0.7.3",                            # 日志
     "minio==7.2.15",
     "openpyxl==3.1.5",                          # Excel

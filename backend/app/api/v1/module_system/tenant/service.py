@@ -1,9 +1,8 @@
-import uuid
+﻿import uuid
 
 from app.api.v1.module_system.auth.schema import AuthSchema
 from app.core.base_schema import BatchSetAvailable
 from app.core.exceptions import CustomException
-from app.scripts.init_cloud_ai_menu import seed_cloud_ai_menus, _assign_menus
 
 from .crud import TenantCRUD
 from .schema import (
@@ -118,15 +117,6 @@ class TenantService:
         await auth.db.flush()
         await auth.db.refresh(obj)
 
-        # 自动为新租户初始化 AI 调用治理菜单（含 type-3 按钮权限）
-        try:
-            sync_conn = auth.db.sync_session.connection()
-            menu_ids = seed_cloud_ai_menus(sync_conn, obj.tenant_id)
-            _assign_menus(sync_conn, obj.tenant_id, menu_ids)
-            await auth.db.flush()
-        except Exception:
-            pass  # 菜单初始化失败不阻断租户创建
-
         return TenantOutSchema.model_validate(obj).model_dump()
 
     @classmethod
@@ -200,3 +190,4 @@ class TenantService:
         - None
         """
         await TenantCRUD(auth).set_available_crud(ids=data.ids, status=data.status)
+

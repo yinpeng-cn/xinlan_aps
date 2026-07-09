@@ -65,7 +65,7 @@ watch(
   { immediate: false, deep: false }
 );
 
-// 处理后的顶部菜单列表 - 智能显示唯一子菜单的标题
+// 处理后的顶部菜单列表 - 自动显示唯一子菜单的标题
 const processedTopMenus = computed(() => {
   return topMenus.value.map((route) => {
     // 如果路由设置了 alwaysShow=true，或者没有子菜单，直接返回原路由

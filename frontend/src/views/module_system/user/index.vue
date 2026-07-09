@@ -267,7 +267,7 @@
             </el-table-column>
             <el-table-column label="角色" prop="roles" min-width="160">
               <template #default="scope">
-                {{ scope.row.roles ? scope.row.roles.map((item) => item.name).join("、") : "" }}
+                {{ formatRoleNames(scope.row.roles) }}
               </template>
             </el-table-column>
             <el-table-column label="性别" prop="gender" min-width="100">
@@ -387,7 +387,7 @@
           </el-descriptions-item>
           <el-descriptions-item label="角色" :span="2">
             {{
-              detailFormData.roles ? detailFormData.roles.map((item) => item.name).join("、") : ""
+              formatRoleNames(detailFormData.roles)
             }}
           </el-descriptions-item>
           <el-descriptions-item label="岗位" :span="2">
@@ -477,7 +477,7 @@
             <el-input v-model="formData.sales_email" placeholder="请输入业务员邮箱（选填）" maxlength="50" />
           </el-form-item>
 
-          <el-form-item v-if="dialogVisible.type !== 'detail' && hasTenantPerm" label="租户" prop="tenant_id">
+          <el-form-item v-if="hasTenantPerm" label="租户" prop="tenant_id">
             <el-select v-model="formData.tenant_id" placeholder="请选择租户" clearable>
               <el-option
                 v-for="item in tenantOptions"
@@ -649,7 +649,7 @@ const roleSearchOptions = ref<Array<{ value: number; label: string }>>([]);
 // 岗位下拉数据源
 const positionOptions = ref<Array<{ value: number; label: string; disabled?: boolean }>>([]);
 // 租户下拉数据源
-const tenantOptions = ref<Array<{ value: string; label: string }>>();
+const tenantOptions = ref<Array<{ value: string; label: string }>>([]);
 // 导入弹窗显示状态
 const importDialogVisible = ref(false);
 // 导出弹窗显示状态
@@ -695,6 +695,10 @@ const formData = reactive<UserForm>({
 });
 
 // 弹窗状态
+function formatRoleNames(roles: UserInfo["roles"]) {
+  return roles?.map((item) => item.name).filter(Boolean).join("、") || "";
+}
+
 const dialogVisible = reactive({
   title: "",
   visible: false,
@@ -707,7 +711,25 @@ const rules = reactive({
   name: [{ required: true, message: "请输入用户名", trigger: "blur" }],
   tenant_id: [{ required: true, message: "请选择租户", trigger: "change" }],
   role_ids: [{ required: true, message: "请选择角色", trigger: "change" }],
-  password: [{ required: true, message: "请输入密码", trigger: "blur" }],
+  password: [
+    { required: true, message: "请输入密码", trigger: "blur" },
+    { min: 6, max: 8, message: "密码长度必须为6-8位", trigger: "blur" },
+    {
+      pattern: /[a-z]/,
+      message: "密码必须包含小写字母",
+      trigger: "blur",
+    },
+    {
+      pattern: /\d/,
+      message: "密码必须包含数字",
+      trigger: "blur",
+    },
+    {
+      pattern: /[^a-zA-Z0-9]/,
+      message: "密码必须包含特殊字符（如 @#$%! 等）",
+      trigger: "blur",
+    },
+  ],
   gender: [{ required: false, message: "请选择性别", trigger: "blur" }],
   email: [
     { required: true, message: "请输入邮箱", trigger: "blur" },
@@ -780,10 +802,12 @@ async function loadTenantOptions() {
   try {
     const res = await TenantAPI.listTenantAvailable();
     const data = res.data?.data || [];
-    tenantOptions.value = data.map((item: TenantTable) => ({
-      value: item.tenant_id,
-      label: item.name,
-    }));
+    tenantOptions.value = data
+      .filter((item: TenantTable) => item.tenant_id !== undefined && item.name !== undefined)
+      .map((item: TenantTable) => ({
+        value: item.tenant_id as string,
+        label: item.name as string,
+      }));
   } catch (error) {
     console.error("加载租户选项失败", error);
   }
@@ -903,8 +927,24 @@ function hancleResetPassword(row: UserInfo) {
   }).then(
     async (result: any) => {
       const value = result.value;
-      if (!value || value.length < 6) {
-        ElMessage.warning("密码至少需要6位字符，请重新输入");
+      if (!value) {
+        ElMessage.warning("密码不能为空");
+        return false;
+      }
+      if (value.length < 6 || value.length > 8) {
+        ElMessage.warning("密码长度必须为6-8位");
+        return false;
+      }
+      if (!/[a-z]/.test(value)) {
+        ElMessage.warning("密码必须包含小写字母");
+        return false;
+      }
+      if (!/\d/.test(value)) {
+        ElMessage.warning("密码必须包含数字");
+        return false;
+      }
+      if (!/[^a-zA-Z0-9]/.test(value)) {
+        ElMessage.warning("密码必须包含特殊字符（如 @#$%! 等）");
         return false;
       }
       await UserAPI.resetUserPassword({ id: row.id!, password: value });

@@ -1,4 +1,4 @@
-import axios, {
+﻿import axios, {
   type InternalAxiosRequestConfig,
   type AxiosResponse,
   type AxiosInstance,
@@ -77,13 +77,6 @@ httpRequest.interceptors.request.use(
     const tenantId = userStore.basicInfo?.tenant_id;
     if (tenantId) {
       config.headers["X-Tenant-Id"] = tenantId;
-    }
-
-    const url = config.url || "";
-    if (url.includes("/product/scheduling")) {
-      config.headers["X-Module-Code"] = "scheduling";
-    } else if (url.includes("/product/image-design")) {
-      config.headers["X-Module-Code"] = "image_design";
     }
 
     // GET 请求响应缓存：相同请求在 TTL 内直接复用缓存，跳过 HTTP 请求
@@ -231,3 +224,4 @@ async function redirectToLogin(message: string = "请重新登录"): Promise<voi
 }
 
 export default httpRequest;
+

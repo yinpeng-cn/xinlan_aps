@@ -16,7 +16,7 @@ TaskRouter = APIRouter(route_class=OperationLogRoute, prefix="/tasks", tags=["�
 
 @TaskRouter.get("/list", summary="任务列表")
 async def list_tasks(
-    auth: Annotated[AuthSchema, Depends(AuthPermission(["product:module:view"]))],
+    auth: Annotated[AuthSchema, Depends(AuthPermission(["module_system:task:query"]))],
     page_no: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
 ) -> JSONResponse:

@@ -10,6 +10,8 @@ const OAuthAPI = {
     response_type?: string;
     scope?: string;
     state?: string;
+    code_challenge?: string;
+    code_challenge_method?: string;
   }) {
     return request<ApiResponse>({
       url: `${API_PATH}/authorize`,
@@ -78,6 +80,14 @@ const OAuthAPI = {
       data: body,
     });
   },
+  /** 获取OAuth客户端基本信息（公开） */
+  clientInfo(clientId: string) {
+    return request<ApiResponse>({
+      url: `${API_PATH}/client/info`,
+      method: "get",
+      params: { client_id: clientId },
+    });
+  },
 };
 
 export default OAuthAPI;
@@ -93,6 +103,7 @@ export interface OAuthClientTable extends BaseType {
   client_secret?: string;
   name?: string;
   redirect_uris?: string;
+  redirect_uris_parsed?: string[];
   granted_scopes?: string;
   tenant_id?: string;
   expires_time?: string;
@@ -100,7 +111,7 @@ export interface OAuthClientTable extends BaseType {
 
 export interface OAuthClientForm extends BaseFormType {
   name?: string;
-  redirect_uris?: string[];
+  redirect_uris: string[];
   granted_scopes?: string;
   tenant_id?: string;
   expires_time?: string;

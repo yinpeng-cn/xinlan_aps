@@ -78,6 +78,8 @@ import { computed, watch, nextTick } from "vue";
 import { useAppStore, usePermissionStore } from "@/store";
 
 const route = useRoute();
+const appStore = useAppStore();
+const permissionStore = usePermissionStore();
 
 // 布局相关参数
 const { isShowTagsView, isShowLogo, isSidebarOpen, toggleSidebar } = useLayout();
@@ -147,9 +149,6 @@ watch(
     // 仅在顶级路径实际变化时才执行更新
     else if (topMenuPath !== activeTopMenuPath.value) {
       // 主动更新顶部菜单和左侧菜单
-      const appStore = useAppStore();
-      const permissionStore = usePermissionStore();
-
       appStore.activeTopMenu(topMenuPath);
       permissionStore.setMixLayoutSideMenus(topMenuPath);
     }

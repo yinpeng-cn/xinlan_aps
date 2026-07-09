@@ -30,7 +30,6 @@ export const SIDEBAR_COLOR_SCHEME_KEY = "sidebarColorScheme";
 export const THEME_KEY = "theme";
 export const THEME_COLOR_KEY = "themeColor";
 export const GRAY_MODE_KEY = "grayMode";
-export const AI_ENABLED_KEY = "aiEnabled";
 
 export const ROLE_ROOT = "ADMIN"; // 超级管理员角色
 
@@ -65,7 +64,6 @@ export const SETTINGS_KEYS = {
   THEME_COLOR: THEME_COLOR_KEY,
   THEME: THEME_KEY,
   GRAY_MODE: GRAY_MODE_KEY,
-  AI_ENABLED: AI_ENABLED_KEY,
 } as const;
 
 // 📦 所有存储键的统一集合

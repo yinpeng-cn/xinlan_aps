@@ -126,6 +126,7 @@ class Settings(BaseSettings):
 		"api/v1/auth/captcha/get",
 		"api/v1/oauth/token",
 		"api/v1/oauth/authorize",
+		"api/v1/system/oauth/client/info",
 	]  # JWT / RBAC 路由白名单
 
 	# ================================================= #
@@ -147,6 +148,7 @@ class Settings(BaseSettings):
 	# ******************** 数据库配置 ******************* #
 	# ================================================= #
 	SQL_DB_ENABLE: bool = True  # 是否启用数据库
+	SQL_SCRIPT_ENABLE: bool = True  # 是否启用 SQL 初始化脚本（启动时自动执行 backend/sql/{db_type}/*.sql）
 	DATABASE_ECHO: bool | Literal["debug"] = False  # 是否显示SQL日志
 	ECHO_POOL: bool | Literal["debug"] = False  # 是否显示连接池日志
 	POOL_SIZE: int = 10  # 连接池大小
@@ -161,7 +163,7 @@ class Settings(BaseSettings):
 	EXPIRE_ON_COMMIT: bool = False  # 是否在提交时过期
 
 	# MySQL/PostgreSQL数据库连接
-	DATABASE_TYPE: Literal["mysql", "postgres", "sqlite", "dm"] = "mysql"
+	DATABASE_TYPE: Literal["mysql", "postgres", "sqlite"] = "mysql"
 	DATABASE_HOST: str = "localhost"
 	DATABASE_PORT: int = 3306
 	DATABASE_USER: str = "root"
@@ -269,19 +271,6 @@ class Settings(BaseSettings):
 	SWAGGER_JS_URL: str = "static/swagger/swagger-ui/swagger-ui-bundle.js"
 	REDOC_JS_URL: str = "static/swagger/redoc/bundles/redoc.standalone.js"
 	FAVICON_URL: str = "static/swagger/favicon.png"
-
-	# ================================================= #
-	# ******************* AI大模型配置 ****************** #
-	# ================================================= #
-	OPENAI_BASE_URL: str = ""
-	OPENAI_API_KEY: str = ""
-	OPENAI_MODEL: str = ""
-
-	@field_validator('OPENAI_API_KEY', mode='before')
-	@classmethod
-	def decrypt_openai_api_key(cls, v: str) -> str:
-		"""解密 OpenAI API Key"""
-		return cls._decrypt_field(v)
 
 	# ================================================= #
 	# ******************* MinIO配置 ******************* #

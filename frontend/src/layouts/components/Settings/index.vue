@@ -145,11 +145,6 @@
           <el-switch v-model="settingsStore.grayMode" />
         </div>
 
-        <div class="flex-x-between">
-          <span class="text-xs">AI 助手</span>
-          <el-switch v-model="settingsStore.userEnableAi" />
-        </div>
-
         <!-- 工具控制 -->
         <el-divider>{{ t("settings.showDesktopTools") }}</el-divider>
 
@@ -384,7 +379,6 @@ const generateSettingsCode = (): string => {
     watermarkContent: "pkg.name",
     sidebarColorScheme: `SidebarColor.${settingsStore.sidebarColorScheme.toUpperCase().replace("-", "_")}`,
     grayMode: settingsStore.grayMode,
-    userEnableAi: settingsStore.userEnableAi,
   };
 
   return `const defaultSettings: AppSettings = {
@@ -407,7 +401,6 @@ const generateSettingsCode = (): string => {
   watermarkContent: ${settings.watermarkContent},
   sidebarColorScheme: ${settings.sidebarColorScheme},
   grayMode: ${settings.grayMode},
-  userEnableAi: ${settings.userEnableAi},
 };`;
 };
 

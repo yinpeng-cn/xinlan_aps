@@ -1,4 +1,4 @@
-import re
+﻿import re
 from collections.abc import AsyncGenerator
 from typing import Any
 
@@ -12,7 +12,7 @@ from fastapi.openapi.docs import (
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi_limiter import FastAPILimiter
-from fastapi_limiter.depends import RateLimiter, WebSocketRateLimiter
+from fastapi_limiter.depends import RateLimiter
 
 from app.config.setting import settings
 from app.core.exceptions import handle_exception
@@ -156,58 +156,24 @@ def register_exceptions(app: FastAPI) -> None:
 
 def register_routers(app: FastAPI) -> None:
     """
-    注册根路由。
+    Register the framework API routers.
 
-    参数:
-    - app (FastAPI): FastAPI 应用实例。
-
-    返回:
-    - None
+    Only common infrastructure and system/auth modules are kept in this
+    permission-framework edition.
     """
     from app.api.v1.module_common import common_router
-    from app.api.v1.module_monitor import monitor_router
     from app.api.v1.module_system import system_router
+    from app.plugin.module_admin.tasks.controller import TaskRouter
 
-    # 只有在启用 Redis 时才使用限流器
     if settings.REDIS_ENABLE:
-        app.include_router(common_router, dependencies=[Depends(RateLimiter(times=50, seconds=10))])
-        app.include_router(system_router, dependencies=[Depends(RateLimiter(times=50, seconds=10))])
-        app.include_router(monitor_router, dependencies=[Depends(RateLimiter(times=50, seconds=10))])
+        limiter = Depends(RateLimiter(times=50, seconds=10))
+        app.include_router(common_router, dependencies=[limiter])
+        app.include_router(system_router, dependencies=[limiter])
+        app.include_router(TaskRouter, prefix="/admin", dependencies=[limiter])
     else:
         app.include_router(common_router)
         app.include_router(system_router)
-        app.include_router(monitor_router)
-
-    from app.plugin.module_application.ai.ws import WS_AI
-
-    # 手动注册WebSocket路由，只有在启用 Redis 时才使用速率限制器
-    if settings.REDIS_ENABLE:
-        app.include_router(
-            router=WS_AI, dependencies=[Depends(WebSocketRateLimiter(times=1, seconds=5))]
-        )
-    else:
-        app.include_router(router=WS_AI)
-
-    from app.api.v1.cloud_ai import cloud_ai_router
-
-    app.include_router(cloud_ai_router)
-
-    from app.plugin.module_lowcode.proxy import router as lowcode_router
-
-    app.include_router(lowcode_router)
-
-    # 先将动态路由注册到应用，只有在启用 Redis 时才使用速率限制器
-    from app.core.discover import get_dynamic_router
-
-    # 获取动态路由实例
-    if settings.REDIS_ENABLE:
-        app.include_router(
-            router=get_dynamic_router(),
-            dependencies=[Depends(RateLimiter(times=50, seconds=10))],
-        )
-    else:
-        app.include_router(router=get_dynamic_router())
-
+        app.include_router(TaskRouter, prefix="/admin")
 
 def register_files(app: FastAPI) -> None:
     """
@@ -356,3 +322,4 @@ async def _init_oauth_expire_notice_template(app: FastAPI) -> None:
                 log.info("✅ 通知模板创建成功: oauth_expire_notice (email)")
     except Exception as e:
         log.warning(f"⚠️ 通知模板初始化失败: {e!s}")
+

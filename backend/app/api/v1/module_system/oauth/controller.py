@@ -42,6 +42,7 @@ OAuthRouter = APIRouter(route_class=OperationLogRoute, prefix="/oauth", tags=["O
 async def authorize_controller(
     request: Request,
     db: Annotated[AsyncSession, Depends(db_getter)],
+    redis: Annotated[Redis | None, Depends(redis_getter)],
     auth: Annotated[AuthSchema, Depends(get_current_user)],
     client_id: str = Query(..., description="客户端ID"),
     redirect_uri: str = Query(..., description="回调地址"),
@@ -64,6 +65,7 @@ async def authorize_controller(
     )
 
     code = await OauthService.authorize_code_service(
+        redis=redis,
         db=db, client_id=req.client_id,
         redirect_uri=req.redirect_uri,
         user_id=auth.user.id,
@@ -271,3 +273,33 @@ async def batch_set_available_controller(
     await crud.set_available_crud(ids=data.ids, status=data.status)
     log.info(f"批量修改OAuth客户端状态成功: {data.ids}")
     return SuccessResponse(msg="批量修改状态成功")
+
+@OAuthRouter.get(
+    "/client/info",
+    summary="获取OAuth客户端基本信息（公开）",
+    description="通过client_id获取客户端名称和logo，用于授权确认页展示",
+    include_in_schema=True,
+)
+async def get_client_info_controller(
+    db: Annotated[AsyncSession, Depends(db_getter)],
+    client_id: str = Query(..., description="客户端ID"),
+) -> JSONResponse:
+    """通过client_id查询客户端基本信息（不需要登录，用于授权确认页展示）"""
+    from sqlalchemy import select
+    from .model import OauthClientModel
+    from app.core.exceptions import CustomException
+    stmt = select(OauthClientModel).where(
+        OauthClientModel.client_id == client_id,
+        OauthClientModel.status == "0",
+        OauthClientModel.deleted == False,
+    )
+    result = await db.execute(stmt)
+    client = result.scalars().first()
+    if not client:
+        raise CustomException(msg="OAuth客户端不存在或已禁用")
+    return SuccessResponse(data={
+        "name": client.name,
+        "granted_scopes": client.granted_scopes or "",
+    }, msg="查询成功")
+
+

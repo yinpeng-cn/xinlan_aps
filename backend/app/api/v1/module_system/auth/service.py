@@ -8,7 +8,6 @@ from redis.asyncio.client import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 from user_agents import parse
 
-from app.api.v1.module_monitor.online.schema import OnlineOutSchema
 from app.api.v1.module_system.user.crud import UserCRUD
 from app.api.v1.module_system.user.model import UserModel
 from app.common.enums import RedisInitKeyConfig
@@ -32,6 +31,7 @@ from .schema import (
     JWTOutSchema,
     JWTPayloadSchema,
     LogoutPayloadSchema,
+    OnlineOutSchema,
     RefreshTokenPayloadSchema,
 )
 

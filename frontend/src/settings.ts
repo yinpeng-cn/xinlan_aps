@@ -45,8 +45,6 @@ export const defaultSettings: AppSettings = {
   guideVisible: false,
   /** 是否启动引导 */
   showGuide: true,
-  /** 是否开启AI助手 */
-  aiEnabled: false,
   /** 是否开启灰色模式 */
   grayMode: false,
 };

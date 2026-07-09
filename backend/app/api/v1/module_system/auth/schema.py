@@ -42,6 +42,23 @@ class JWTOutSchema(BaseModel):
     expires_in: int = Field(..., gt=0, description="过期时间(秒)")
 
 
+class OnlineOutSchema(BaseModel):
+    """当前在线会话载荷。"""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    name: str = Field(..., description="用户名称")
+    session_id: str = Field(..., description="会话编号")
+    user_id: int = Field(..., description="用户ID")
+    user_name: str = Field(..., description="用户名")
+    ipaddr: str | None = Field(default=None, description="登录IP地址")
+    login_location: str | None = Field(default=None, description="登录所属地")
+    os: str | None = Field(default=None, description="操作系统")
+    browser: str | None = Field(default=None, description="浏览器")
+    login_time: datetime | None = Field(default=None, description="登录时间")
+    login_type: str | None = Field(default=None, description="登录类型")
+
+
 class RefreshTokenPayloadSchema(BaseModel):
     """刷新Token载荷模型"""
 

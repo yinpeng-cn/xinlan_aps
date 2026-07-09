@@ -1,4 +1,4 @@
-import io
+﻿import io
 from typing import Any
 
 import pandas as pd
@@ -376,36 +376,6 @@ class UserService:
                 all_permissions = list({m.permission for m in menus_all if m.permission})
                 # 只保留目录/菜单/链接类型用于侧边栏树
                 menu_ids = {menu.id for menu in menus_all if menu.type in [1, 2, 4]}
-
-                # 兜底：如果角色有菜单关联但同租户匹配为 0，说明 cloud_ai 菜单未分配给该租户角色
-                if not menus_all:
-                    try:
-                        sync_conn = auth.db.sync_session.connection()
-                        from app.scripts.init_cloud_ai_menu import seed_cloud_ai_menus, _assign_menus
-                        seed_result = seed_cloud_ai_menus(sync_conn, auth.tenant_id)
-                        _assign_menus(sync_conn, auth.tenant_id, seed_result)
-                        await auth.db.flush()
-                        # 重新拉取菜单（增加 tenant_id 过滤）
-                        role_menus_result2 = await auth.db.execute(
-                            select(RoleMenusModel.menu_id).where(
-                                RoleMenusModel.role_id.in_(role_ids),
-                                RoleMenusModel.tenant_id == auth.tenant_id,
-                            )
-                        )
-                        menu_ids = set(row[0] for row in role_menus_result2.fetchall())
-                        if menu_ids:
-                            menus_all_result2 = await auth.db.execute(
-                                select(MenuModel).where(
-                                    MenuModel.id.in_(list(menu_ids)),
-                                    MenuModel.status == "0",
-                                    MenuModel.tenant_id == auth.tenant_id,
-                                )
-                            )
-                            menus_all2 = menus_all_result2.scalars().all()
-                            all_permissions = list({m.permission for m in menus_all2 if m.permission})
-                            menu_ids = {menu.id for menu in menus_all2 if menu.type in [1, 2, 4]}
-                    except Exception:
-                        pass  # 兜底失败不影响登录
 
             # 使用树形结构查询
             menus = (
@@ -841,3 +811,4 @@ class UserService:
             )
 
         return ExcelUtil.export_list2excel(list_data=data, mapping_dict=mapping_dict)
+

@@ -16,6 +16,14 @@
           <el-icon color="#67c23a"><Check /></el-icon>
           <span>获取你的身份信息（用户名、租户）</span>
         </div>
+        <div v-if="scopeList.includes('profile')" class="oauth-scope-item">
+          <el-icon color="#67c23a"><Check /></el-icon>
+          <span>获取你的真实姓名</span>
+        </div>
+        <div v-if="scopeList.includes('email')" class="oauth-scope-item">
+          <el-icon color="#67c23a"><Check /></el-icon>
+          <span>获取你的邮箱地址</span>
+        </div>
       </div>
 
       <div v-if="loading" class="oauth-auth-loading">
@@ -45,6 +53,7 @@ import { Link, Check, Loading, WarningFilled } from "@element-plus/icons-vue";
 import { ElMessage } from "element-plus";
 import OAuthAPI from "@/api/module_system/oauth";
 import { Auth } from "@/utils/auth";
+import request from "@/utils/request";
 
 defineOptions({ name: "OAuthAuthorize" });
 
@@ -54,6 +63,7 @@ const router = useRouter();
 const clientName = ref("未知应用");
 const loading = ref(false);
 const errorMsg = ref("");
+const scopeList = ref<string[]>([]);
 
 // 从路由参数中获取授权请求参数
 const clientId = (route.query.client_id as string) || "";
@@ -61,16 +71,27 @@ const redirectUri = (route.query.redirect_uri as string) || "";
 const responseType = (route.query.response_type as string) || "code";
 const scope = (route.query.scope as string) || "openid,profile";
 const stateVal = (route.query.state as string) || "";
+const codeChallenge = (route.query.code_challenge as string) || "";
+const codeChallengeMethod = (route.query.code_challenge_method as string) || "";
 
-onMounted(() => {
+onMounted(async () => {
   // 检查是否已登录
   if (!Auth.isLoggedIn()) {
     router.replace(`/login?redirect=${encodeURIComponent(route.fullPath)}`);
     return;
   }
-  // 尝试从 URL 参数获取应用名（可选）
-  if (route.query.app_name) {
-    clientName.value = route.query.app_name as string;
+  // 从后端获取客户端名称和授权范围
+  if (clientId) {
+    try {
+      const res = await OAuthAPI.clientInfo(clientId);
+      if (res.data?.data?.name) {
+        clientName.value = res.data.data.name;
+      }
+      const scopes = (res.data?.data?.granted_scopes || scope).split(",").map((s: string) => s.trim()).filter(Boolean);
+      scopeList.value = scopes;
+    } catch {
+      // 静默失败，使用默认值
+    }
   }
 });
 
@@ -89,6 +110,8 @@ async function handleApprove() {
       response_type: responseType,
       scope,
       state: stateVal,
+      code_challenge: codeChallenge || undefined,
+      code_challenge_method: codeChallengeMethod || undefined,
     });
 
     if (res.data?.data?.redirect_url) {
@@ -110,9 +133,12 @@ function handleReject() {
   if (redirectUri) {
     // 如果外部系统提供了错误回调，可重定向回去携带错误信息
     const sep = redirectUri.includes("?") ? "&" : "?";
-    window.location.href = `${redirectUri}${sep}error=access_denied&state=${stateVal}`;
-  } else {
-    router.push("/");
+    // 只允许跳转到有效的 URL，防止开放重定向
+    if (redirectUri.startsWith("https://") || redirectUri.startsWith("http://")) {
+      window.location.href = `${redirectUri}${sep}error=access_denied&state=${stateVal}`;
+    } else {
+      router.push("/");
+    }
   }
 }
 </script>

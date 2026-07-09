@@ -13,7 +13,7 @@ from pydantic import (
 from app.api.v1.module_system.menu.schema import MenuOutSchema
 from app.api.v1.module_system.role.schema import RoleOutSchema
 from app.core.base_schema import BaseSchema, CommonSchema, UserBySchema
-from app.core.validator import DateTimeStr, email_validator, mobile_validator
+from app.core.validator import DateTimeStr, email_validator, mobile_validator, password_validator
 
 
 class CurrentUserUpdateSchema(BaseModel):
@@ -71,6 +71,11 @@ class UserRegisterSchema(BaseModel):
     def validate_mobile(cls, value: str | None):
         return mobile_validator(value)
 
+    @field_validator("password")
+    @classmethod
+    def validate_password(cls, value: str | None):
+        return password_validator(value)
+
     @field_validator("username")
     @classmethod
     def validate_username(cls, value: str):
@@ -109,6 +114,11 @@ class UserForgetPasswordSchema(BaseModel):
     def validate_mobile(cls, value: str | None):
         return mobile_validator(value)
 
+    @field_validator("new_password")
+    @classmethod
+    def validate_new_password(cls, value: str | None):
+        return password_validator(value)
+
 
 class UserChangePasswordSchema(BaseModel):
     """修改密码"""
@@ -116,12 +126,22 @@ class UserChangePasswordSchema(BaseModel):
     old_password: str = Field(..., max_length=128, description="旧密码")
     new_password: str = Field(..., max_length=128, description="新密码")
 
+    @field_validator("new_password")
+    @classmethod
+    def validate_new_password(cls, value: str | None):
+        return password_validator(value)
+
 
 class ResetPasswordSchema(BaseModel):
     """重置密码"""
 
     id: int = Field(..., description="主键ID")
     password: str = Field(..., min_length=6, max_length=128, description="新密码")
+
+    @field_validator("password")
+    @classmethod
+    def validate_password(cls, value: str | None):
+        return password_validator(value)
 
 
 class UserCreateSchema(CurrentUserUpdateSchema):
@@ -139,6 +159,11 @@ class UserCreateSchema(CurrentUserUpdateSchema):
     position_ids: list[int] | None = Field(default=[], description="岗位ID")
     tenant_id: str | None = Field(default=None, description="租户ID")
 
+    @field_validator("password")
+    @classmethod
+    def validate_password(cls, value: str | None):
+        return password_validator(value)
+
 
 class UserUpdateSchema(UserCreateSchema):
     """更新"""
@@ -148,15 +173,35 @@ class UserUpdateSchema(UserCreateSchema):
     last_login: DateTimeStr | None = Field(default=None, description="最后登录时间")
 
 
-class UserOutSchema(UserUpdateSchema, BaseSchema, UserBySchema):
+class UserOutSchema(BaseSchema, UserBySchema):
     """响应"""
 
     model_config = ConfigDict(arbitrary_types_allowed=True, from_attributes=True)
+
+    # 基本信息
+    name: str | None = Field(default=None, description="名称")
+    mobile: str | None = Field(default=None, description="手机号")
+    email: EmailStr | None = Field(default=None, description="邮箱")
+    sales_email: str | None = Field(default=None, max_length=64, description="业务员邮箱")
+    gender: str | None = Field(default=None, description="性别")
+    avatar: str | None = Field(default=None, description="头像")
+    username: str | None = Field(default=None, max_length=32, description="用户名")
+    status: str = Field(default="0", description="是否可用")
+    description: str | None = Field(default=None, max_length=255, description="备注")
+    is_superuser: bool | None = Field(default=False, description="是否超管")
+    dept_id: int | None = Field(default=None, description="部门ID")
+    role_ids: list[int] | None = Field(default=[], description="角色ID")
+    position_ids: list[int] | None = Field(default=[], description="岗位ID")
+    tenant_id: str | None = Field(default=None, description="租户ID")
+    last_login: DateTimeStr | None = Field(default=None, description="最后登录时间")
+
+    # 第三方登录关联
     gitee_login: str | None = Field(default=None, max_length=32, description="Gitee登录")
     github_login: str | None = Field(default=None, max_length=32, description="Github登录")
     wx_login: str | None = Field(default=None, max_length=32, description="微信登录")
     qq_login: str | None = Field(default=None, max_length=32, description="QQ登录")
-    sales_email: str | None = Field(default=None, max_length=64, description="业务员邮箱")
+
+    # 关联对象
     dept_name: str | None = Field(default=None, description="部门名称")
     dept: CommonSchema | None = Field(default=None, description="部门")
     positions: list[CommonSchema] | None = Field(default=[], description="岗位")

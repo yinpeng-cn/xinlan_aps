@@ -1,4 +1,4 @@
-import sys
+﻿import sys
 from pathlib import Path
 
 def get_base_dir() -> Path:
@@ -45,8 +45,12 @@ ENV_DIR = BASE_DIR / "env"
 # 初始化脚本
 SCRIPT_DIR: Path = BASE_DIR / "app" / "scripts" / "data"
 
+# SQL 初始化脚本目录（按数据库类型分子目录）
+SQL_DIR: Path = BASE_DIR / "sql"
+
 # 模版文件配置
-TEMPLATE_DIR: Path = BASE_DIR / "app" / "plugin" / "module_generator" / "gencode" / "templates"
+TEMPLATE_DIR: Path = BASE_DIR / "templates"
 
 # banner.txt 文件路径
 BANNER_FILE = BASE_DIR / "banner.txt"
+

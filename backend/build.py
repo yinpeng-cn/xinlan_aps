@@ -56,10 +56,6 @@ def build_with_nuitka(onefile: bool = True):
 		"--include-package=typer",  # 包含typer
 		"--include-package=click",  # 包含click
 		"--include-package=apscheduler",  # 包含apscheduler
-		"--include-package=langchain",  # 包含langchain
-		"--include-package=langchain_core",  # 包含langchain_core
-		"--include-package=langchain_openai",
-		"--include-package=langchain_anthropic",
 		"--include-package=pydantic",  # 包含pydantic
 		"--include-package=pydantic_settings",
 		"--include-package=sqlalchemy",  # 包含sqlalchemy
@@ -99,7 +95,7 @@ def build_with_nuitka(onefile: bool = True):
 		"--assume-yes-for-downloads",  # 自动下载需要的依赖
 		"--lto=no",  # 禁用链接时优化，加快打包速度
 		"--prefer-source-code",  # 优先使用源代码，加快打包速度
-		"--jobs=4",  # 并行编译，加快打包速度
+		f"--jobs={os.cpu_count() or 4}",  # 并行编译（自动检测CPU核数）
 		"--noinclude-setuptools-mode=nofollow",  # 不包含setuptools
 		"--noinclude-IPython-mode=nofollow",  # 不包含IPython
 	]

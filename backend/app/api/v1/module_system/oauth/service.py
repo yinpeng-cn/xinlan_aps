@@ -289,6 +289,7 @@ class OauthService:
     @classmethod
     async def authorize_code_service(
         cls, db: Any, client_id: str, redirect_uri: str, user_id: int, scope: str,
+        redis: Any = None,
         code_challenge: str | None = None, code_challenge_method: str | None = None,
     ) -> str:
         """生成授权码"""
@@ -332,7 +333,7 @@ class OauthService:
         }
 
         # 存入Redis
-        redis_curd = RedisCURD(None)
+        redis_curd = RedisCURD(redis)
         redis_key = f"{RedisInitKeyConfig.OAUTH_AUTH_CODE.key}:{code}"
         await redis_curd.set(
             key=redis_key,

@@ -25,7 +25,6 @@ interface SettingsState {
   layout: LayoutMode;
   sidebarColorScheme: string;
   grayMode: boolean;
-  userEnableAi: boolean;
 
   // 主题设置
   theme: ThemeMode;
@@ -106,8 +105,6 @@ export const useSettingsStore = defineStore("setting", () => {
 
   // 是否开启灰色模式
   const grayMode = useStorage<boolean>(SETTINGS_KEYS.GRAY_MODE, defaultSettings.grayMode);
-  // 是否开启AI助手
-  const userEnableAi = useStorage<boolean>(SETTINGS_KEYS.AI_ENABLED, defaultSettings.aiEnabled);
 
   // 🎯 设置项映射
   const settingsMap = {
@@ -124,7 +121,6 @@ export const useSettingsStore = defineStore("setting", () => {
     sidebarColorScheme,
     layout,
     grayMode,
-    userEnableAi,
   } as const;
 
   // 🎯 监听器 - 主题变化
@@ -199,11 +195,6 @@ export const useSettingsStore = defineStore("setting", () => {
     settingsVisible.value = false;
   }
 
-  // 更新AI助手状态
-  function updateUserEnableAi(newValue: boolean): void {
-    userEnableAi.value = newValue;
-  }
-
   // 更新灰色模式状态
   function updateGrayMode(newValue: boolean): void {
     grayMode.value = newValue;
@@ -233,7 +224,6 @@ export const useSettingsStore = defineStore("setting", () => {
 
     // 系统设置
     grayMode.value = defaultSettings.grayMode;
-    userEnableAi.value = defaultSettings.aiEnabled;
   }
 
   return {
@@ -274,10 +264,8 @@ export const useSettingsStore = defineStore("setting", () => {
 
     // 🎯 系统设置状态
     grayMode,
-    userEnableAi,
 
     // 🎯 更新系统设置方法
-    updateUserEnableAi,
     updateGrayMode,
 
     // 🎯 重置功能

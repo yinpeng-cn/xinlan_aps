@@ -2,7 +2,7 @@
   <div class="logo">
     <transition enter-active-class="animate__animated animate__fadeInLeft">
       <router-link :key="+collapse" class="wh-full flex-center" to="/">
-        <img src="@/assets/images/ai.svg" class="w50px h50px" />
+        <span class="brand-mark" aria-hidden="true">玖</span>
         <span v-if="!collapse" class="title">玖蕴智能</span>
       </router-link>
     </transition>
@@ -28,14 +28,31 @@ defineProps({
   background-color: $sidebar-logo-background;
 
   .title {
-    max-width: 100px;
-    margin-left: 10px;
+    max-width: 120px;
+    margin-left: 12px;
     overflow: hidden;
     text-overflow: ellipsis;
-    font-size: 14px;
-    font-weight: bold;
+    font-size: 16px;
+    font-weight: 700;
     color: $sidebar-logo-text-color;
+    letter-spacing: 0;
     white-space: nowrap;
+  }
+
+  .brand-mark {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 38px;
+    height: 38px;
+    border: 1px solid rgba(255, 255, 255, 0.2);
+    border-radius: 8px;
+    color: #ffffff;
+    font-size: 20px;
+    font-weight: 800;
+    line-height: 1;
+    background: linear-gradient(135deg, #2f80ed 0%, #22c55e 100%);
+    box-shadow: 0 8px 18px rgba(15, 23, 42, 0.22);
   }
 }
 </style>
