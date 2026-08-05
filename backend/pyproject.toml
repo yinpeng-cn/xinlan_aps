@@ -28,6 +28,7 @@ dependencies = [
     "langchain-openai==1.1.6",                  # 大模型 openai 适配器
     "loguru==0.7.3",                            # 日志
     "openpyxl==3.1.5",                          # Excel
+    "ortools==9.15.6755",                       # CP-SAT scheduling solver
     "pandas==2.2.2",                            # 数据处理
     "passlib==1.7.4",                           # 密码加密
     "pillow==11.0.0",                           # 图片处理

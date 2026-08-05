@@ -12,6 +12,7 @@ from app.api.v1.module_system.params.model import ParamsModel
 from app.api.v1.module_system.position.model import PositionModel
 from app.api.v1.module_system.role.model import RoleModel
 from app.api.v1.module_system.user.model import UserModel, UserRolesModel
+from app.config.setting import settings
 from app.config.path_conf import SCRIPT_DIR
 from app.core.database import async_db_session, create_tables
 from app.core.logger import log
@@ -213,7 +214,11 @@ class InitializeData:
                 # 确保提交事务
                 await session.commit()
 
-        # 初始化排程模块数据
+        # 初始化排程演示模块数据
+        if not self.should_init_schedule_demo_data():
+            log.info("⏭️ 已禁用 module_schedule，跳过排程演示数据初始化")
+            return
+
         try:
             from app.plugin.module_schedule.init_data import init_schedule_data
             async with async_db_session() as session:
@@ -222,3 +227,7 @@ class InitializeData:
                 log.info("✅ 排程模块数据初始化完成")
         except Exception as e:
             log.warning(f"⚠️ 排程模块数据初始化失败(可能已存在): {e}")
+
+    def should_init_schedule_demo_data(self) -> bool:
+        """是否初始化旧排程演示模块数据。"""
+        return "module_schedule" not in settings.DISABLED_PLUGIN_MODULE_SET

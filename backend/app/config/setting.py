@@ -98,6 +98,20 @@ class Settings(BaseSettings):
 	ROOT_PATH: str = "/api/v1"  # API路由前缀
 
 	# ================================================= #
+	# ******************* 插件模块配置 ****************** #
+	# ================================================= #
+	DISABLED_PLUGIN_MODULES: str = ""  # 逗号分隔，不自动注册路由/模型/初始化的插件模块目录名
+
+	@property
+	def DISABLED_PLUGIN_MODULE_SET(self) -> set[str]:
+		"""获取禁用插件模块集合。"""
+		return {
+			module.strip()
+			for module in self.DISABLED_PLUGIN_MODULES.split(",")
+			if module.strip()
+		}
+
+	# ================================================= #
 	# ******************** 日志配置 ******************** #
 	# ================================================= #
 	LOGGER_LEVEL: str = "DEBUG"  # 日志级别

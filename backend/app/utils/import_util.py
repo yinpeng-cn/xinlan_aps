@@ -8,6 +8,7 @@ from typing import Any
 from sqlalchemy import inspect as sa_inspect
 
 from app.config.path_conf import BASE_DIR
+from app.config.setting import settings
 from app.core.exceptions import CustomException
 
 
@@ -82,6 +83,7 @@ class ImportUtil:
             "sql",
             "env",
         }
+        disabled_plugin_modules = settings.DISABLED_PLUGIN_MODULE_SET
 
         # 定义要搜索的模型目录模式
         model_dir_patterns = ["model.py", "models.py"]
@@ -90,7 +92,7 @@ class ImportUtil:
         model_files = []
         for root, dirs, files in os.walk(project_root):
             # 过滤排除目录
-            dirs[:] = [d for d in dirs if d not in exclude_dirs]
+            dirs[:] = [d for d in dirs if d not in exclude_dirs and d not in disabled_plugin_modules]
 
             for file in files:
                 if file in model_dir_patterns:

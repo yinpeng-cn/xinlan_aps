@@ -1,6 +1,7 @@
 import atexit
 import logging
 import sys
+from typing import TextIO
 
 from loguru import logger
 from typing_extensions import override
@@ -10,6 +11,18 @@ from app.config.setting import settings
 
 # 全局变量记录日志处理器ID
 _logger_handlers = []
+
+
+def _configure_console_encoding(stream: TextIO) -> None:
+    """Keep icon-rich logs writable on Windows GBK consoles."""
+    reconfigure = getattr(stream, "reconfigure", None)
+    if not callable(reconfigure):
+        return
+
+    try:
+        reconfigure(encoding="utf-8", errors="backslashreplace")
+    except Exception:
+        pass
 
 
 class InterceptHandler(logging.Handler):
@@ -85,6 +98,7 @@ def setup_logging() -> None:
     )
 
     # 步骤3：配置控制台输出
+    _configure_console_encoding(sys.stdout)
     handler_id = logger.add(sys.stdout, format=log_format, level=settings.LOGGER_LEVEL)
     _logger_handlers.append(handler_id)
 

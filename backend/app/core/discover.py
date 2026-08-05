@@ -15,6 +15,7 @@ from pathlib import Path
 from fastapi import APIRouter
 
 # 内部库导入
+from app.config.setting import settings
 from app.core.logger import log
 
 
@@ -55,6 +56,9 @@ def get_dynamic_router() -> APIRouter:
 
             # 获取顶级模块名
             top_module = path_parts[0]
+            if top_module in settings.DISABLED_PLUGIN_MODULE_SET:
+                log.debug(f"⏭️ 跳过禁用插件模块路由: {top_module}")
+                continue
 
             # 生成路由前缀 (module_xxx -> /xxx)
             prefix = f"/{top_module[7:]}"
