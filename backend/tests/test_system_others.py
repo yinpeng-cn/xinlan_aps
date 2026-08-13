@@ -123,11 +123,11 @@ class TestAuth:
         """测试登录接口"""
         login_data = {
             "username": "admin",
-            "password": "admin123"
+            "password": "123456"
         }
         response = await client.post(
             "/api/v1/system/auth/login",
-            json=login_data
+            data=login_data
         )
         # 登录可能成功或失败，取决于数据库中是否有该用户
         assert response.status_code == 200

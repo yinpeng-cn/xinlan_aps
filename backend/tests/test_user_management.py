@@ -5,7 +5,7 @@
 import pytest
 from httpx import AsyncClient
 
-from tests.utils import TestDataFactory, generate_random_email, generate_random_password
+from tests.utils import TestDataFactory, generate_random_email, generate_test_password
 
 
 class TestUserManagement:

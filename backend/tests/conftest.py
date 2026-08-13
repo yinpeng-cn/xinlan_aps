@@ -4,6 +4,19 @@
 import os
 from pathlib import Path
 
+os.environ.setdefault("CAPTCHA_ENABLE", "false")
+os.environ.setdefault("OPERATION_LOG_RECORD", "false")
+
+from tests import (
+    auth_headers,
+    auth_token,
+    authenticated_client,
+    client,
+    db_session,
+    event_loop,
+    sync_client,
+)
+
 # 项目根目录
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
 

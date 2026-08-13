@@ -59,17 +59,17 @@ async def auth_token(client: AsyncClient) -> str:
         # 尝试使用默认管理员账号登录
         login_data = {
             "username": "admin",
-            "password": "admin123"
+            "password": "123456"
         }
         response = await client.post(
             "/api/v1/system/auth/login",
-            json=login_data
+            data=login_data
         )
         
         if response.status_code == 200:
             data = response.json()
-            if data.get("code") == 200 and "data" in data:
-                token = data["data"].get("token", "")
+            if data.get("success") is True and "data" in data:
+                token = data["data"].get("access_token", "")
                 return token
     except Exception as e:
         print(f"\n获取 token 失败：{e}")

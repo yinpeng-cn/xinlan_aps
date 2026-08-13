@@ -13,17 +13,13 @@ from app.config.path_conf import BASE_DIR
 
 fastapiadmin_cli = typer.Typer()
 
-# 动态确定 alembic.ini 路径
 ALEMBIC_INI_PATH = BASE_DIR / "alembic.ini"
 if not ALEMBIC_INI_PATH.exists():
-    # 如果打包后找不到，尝试从工作目录找
     ALEMBIC_INI_PATH = Path("alembic.ini")
 
 alembic_cfg = Config(str(ALEMBIC_INI_PATH))
 
-
 def create_app() -> FastAPI:
-    """创建 FastAPI 应用实例"""
     from app.config.setting import settings
     from app.plugin.init_app import (
         lifespan,
@@ -34,7 +30,7 @@ def create_app() -> FastAPI:
         reset_api_docs,
     )
 
-    # 创建FastAPI应用
+    # 创建FastAPI应用d
     app = FastAPI(**settings.FASTAPI_CONFIG, lifespan=lifespan)
 
     from app.core.logger import setup_logging
@@ -100,9 +96,11 @@ def run(
     except Exception:
         raise
     finally:
+    # 表示不管成功、失败，还是手动停止，最后都要执行下面的代码    
         from app.core.logger import cleanup_logging
-
+        # 导入日志清理函数
         cleanup_logging()
+        # 执行日志清理，确保日志资源被正确释放
 
 
 @fastapiadmin_cli.command(
@@ -137,3 +135,5 @@ def upgrade(
 
 if __name__ == "__main__":
     fastapiadmin_cli()
+
+"""python main.py run --env dev"""

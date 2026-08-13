@@ -71,6 +71,16 @@ export const constantRoutes: RouteRecordRaw[] = [
         meta: { title: "个人中心", icon: "user", hidden: true },
         component: () => import("@/views/current/profile.vue"),
       },
+      {
+        path: "xinlan",
+        name: "XinlanDashboard",
+        meta: {
+          title: "鑫兰排程",
+          icon: "project",
+          keepAlive: true,
+        },
+        component: () => import("@/views/module_xinlan/dashboard/index.vue"),
+      },
       // 应用内部打开页面
       {
         path: "internal-app/:appId",

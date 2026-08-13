@@ -1,0 +1,29 @@
+import type { App } from "vue";
+
+import { setupDirective } from "@/directives";
+import { setupI18n } from "@/lang";
+import { setupRouter } from "@/router";
+import { setupStore } from "@/store";
+import { setupElIcons } from "./icons";
+import { setupPermission } from "./permission";
+import ElementPlus from "element-plus";
+
+export default {
+  install(app: App<Element>) {
+    // 自定义指令(directive)
+    setupDirective(app);
+    // 路由(router)
+    setupRouter(app);
+    // 状态管理(store)
+    setupStore(app);
+    // 国际化
+    setupI18n(app);
+    // Element-plus图标
+    setupElIcons(app);
+    // 路由守卫
+    setupPermission();
+    // CodeMirror 已移除全局注册 — 仅在需要代码编辑的组件中按需动态导入
+    // 注册 ElementPlus
+    app.use(ElementPlus);
+  },
+};

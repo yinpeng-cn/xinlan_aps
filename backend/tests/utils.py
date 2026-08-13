@@ -38,7 +38,7 @@ def create_past_datetime(days: int = 7) -> datetime:
     return datetime.now() - timedelta(days=days)
 
 
-def create_test_data(model_class: type, **kwargs) -> dict[str, Any]:
+def create_test_data(model_class: type | None = None, **kwargs) -> dict[str, Any]:
     """
     创建测试数据
     
