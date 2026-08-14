@@ -143,7 +143,11 @@ class XinlanMetadataService:
 
     @classmethod
     def _list_xinlan_tables_sync(cls) -> dict[str, Any]:
+    # 这段函数的作用：从数据库里找出所有 xinlan_ 开头的表，
+    # 并统计每张表有几个字段。    
         with engine.connect() as conn:
+        #连接数据库。conn 就是数据库连接。
+        # with 的好处是用完自动关闭连接。    
             result = conn.execute(
                 text(
                     """
@@ -174,10 +178,15 @@ class XinlanMetadataService:
             "count": len(tables),
             "tables": tables,
         }
+        # 返回总数量和表列表。
 
     @classmethod
     def _legacy_demo_table_count(cls, conn) -> int:
+    # 定义一个类方法。_legacy_demo_table_count：统计旧演示表数量
         return cls._scalar(
+        # 调用本类里的 _scalar(...) 方法。
+        # _scalar 一般表示：执行 SQL，只拿第一行第一列的值。
+        
             conn,
             f"""
             select count(*)
@@ -187,17 +196,30 @@ class XinlanMetadataService:
               and ({LEGACY_DEMO_TABLE_FILTER})
             """,
         )
+            # f"""...""" 就是“可以写多行、还能把变量塞进去的字符串”。
+            #where table_schema = 'public'只看 public 下面的表。
+            #只看真正的数据表，不看视图。套用前面定义的过滤规则
 
     @staticmethod
+    # @staticmethod表示这是静态方法。就是说它只是放在类里面的“工具函数”。
     def _scalar(conn, sql: str) -> Any:
+    # _scalar 是一个查数据库的小工具：执行 SQL，
+    # 然后只拿一个单独的值回来。
         result = conn.execute(text(sql))
+        # sql: str：SQL 字符串
         value = result.scalar_one()
+        # 只取结果里的第一行第一列。
         if isinstance(value, int):
+        # isinstance 的意思是：判断一个东西是不是某种类型。
+        #     
             return value
+        # 如果这个值是整数，就直接返回。
         return value
+        # 如果不是整数，也直接返回。
 
 
 class XinlanDashboardService:
+    # XinlanDashboardService 是看板统计服务
     """Read-only overview metrics for the formal Xinlan business tables."""
 
     CORE_TABLES = {
@@ -208,19 +230,32 @@ class XinlanDashboardService:
         "schedule_plans": "xinlan_schedule_plan",
         "schedule_tasks": "xinlan_schedule_task",
     }
+    # 定义一个类变量，叫 CORE_TABLES。它是一个字典。
+    # 作用是：保存“业务名字”和“数据库表名”的对应关系。
+    # CORE_TABLES 记录了首页统计要关注的几张核心业务表。
 
     @classmethod
     async def get_overview(cls) -> dict[str, int]:
+    # 定义异步函数。 get_overview：获取概览统计   
         return await asyncio.to_thread(cls._get_overview_sync)
+    # 把真正干活的同步函数 _get_overview_sync 放到
+    # 另一个线程里执行，然后等待结果返回。
+    # get_overview 是给接口调用的异步方法，它自己不统计，
+    # 只把任务交给_get_overview_sync 去数据库查统计数据。
 
     @staticmethod
     def _get_overview_sync() -> dict[str, int]:
+    # 这段是真正去数据库里统计“看板数字”的函数。    
         with engine.connect() as conn:
             overview: dict[str, int] = {}
+            # 创建一个空字典，用来装统计结果。
             for key, table_name in XinlanDashboardService.CORE_TABLES.items():
+            # 遍历刚才那个核心表字典。    
                 overview[key] = XinlanDashboardService._count_table_rows(conn, table_name)
+                # 统计这张表有多少行数据。
 
             overview["legacy_demo_tables"] = XinlanMetadataService._legacy_demo_table_count(conn)
+            # 再额外统计旧演示表数量。
 
         return overview
 

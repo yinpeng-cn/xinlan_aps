@@ -10,8 +10,8 @@ from app.config.path_conf import SCRIPT_DIR, SQL_DIR
 from app.config.setting import settings
 from app.core.database import async_db_session, async_engine, create_tables
 from app.core.logger import log
-
-
+from app.api.v1.module_system.dept.model import DeptModel
+from app.api.v1.module_system.menu.model import MenuModel
 class InitializeData:
     """
     初始化数据库和基础数据

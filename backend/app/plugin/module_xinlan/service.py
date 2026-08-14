@@ -196,7 +196,7 @@ class XinlanDashboardService:
             for key, table_name in XinlanDashboardService.CORE_TABLES.items():
                 overview[key] = XinlanDashboardService._count_table_rows(conn, table_name)
 
-            overview["legacy_demo_tables"] = XinlanMetadataService._legacy_demo_table_count(conn)
+            overview["legacy_demo_tables"] = XinlanMetadataService；uconn)
 
         return overview
 
