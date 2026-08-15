@@ -1,4 +1,5 @@
 -- 鑫兰辅助排程：PostgreSQL 开发初始化脚本
+-- Manual only: this script is intentionally excluded from startup SQL loading.
 -- 目标库：xinlan-schedule / public schema
 -- 注意：本脚本会清空所有 public.xinlan_* 开发数据并重建模拟数据。
 -- 不会删除 sys_* 框架用户、角色、菜单和权限数据。

@@ -1,4 +1,5 @@
 -- 鑫兰辅助排程开发演示数据（PostgreSQL）
+-- Manual only: this script is intentionally excluded from startup SQL loading.
 -- 用途：本地开发/联调。会删除并重建 xinlan schema，请勿在生产库执行。
 
 BEGIN;

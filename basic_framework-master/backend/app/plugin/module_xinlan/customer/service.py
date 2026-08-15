@@ -12,6 +12,7 @@ class CustomerService:
     async def get_list_service(
     # “查询客户列表”的业务函数    
         session: AsyncSession,
+        tenant_id: str,
         # session：数据库会话对象，也就是前面说的 db
         customer_name: str | None = None,
         customer_level: str | None = None,
@@ -21,6 +22,7 @@ class CustomerService:
         customers = await CustomerCRUD.get_list(
         # 真正的数据库查询，交给 CustomerCRUD.get_list 去做    
             session=session,
+            tenant_id=tenant_id,
             customer_name=customer_name,
             customer_level=customer_level,
         )
@@ -50,11 +52,13 @@ class CustomerService:
     @staticmethod
     async def get_detail_service(
         session: AsyncSession,
+        tenant_id: str,
         customer_id: int,
     ) -> dict | None:
         # 调用 CRUD 层，根据客户主键查询一条记录。
         customer = await CustomerCRUD.get_by_id(
             session=session,
+            tenant_id=tenant_id,
             customer_id=customer_id,
         )
 
@@ -72,11 +76,13 @@ class CustomerService:
     @staticmethod
     async def create_service(
         session: AsyncSession,
+        tenant_id: str,
         data: CustomerCreateSchema,
     ) -> dict:
         # 调用 CRUD 层，将新客户写入数据库。
         customer = await CustomerCRUD.create(
             session=session,
+            tenant_id=tenant_id,
             data=data,
         )
 
@@ -89,6 +95,7 @@ class CustomerService:
     async def update_service(
         cls,
         session: AsyncSession,
+        tenant_id: str,
         customer_id: int,
         update_data: CustomerUpdateSchema,
     ):
@@ -96,6 +103,7 @@ class CustomerService:
 
         customer = await CustomerCRUD.update(
             session=session,
+            tenant_id=tenant_id,
             customer_id=customer_id,
             update_data=update_data,
         )
@@ -110,6 +118,7 @@ class CustomerService:
     @staticmethod
     async def delete_service(
         session: AsyncSession,
+        tenant_id: str,
         customer_id: int,
     ) -> dict | None:
         """
@@ -124,6 +133,7 @@ class CustomerService:
         # deleted 是 True 表示删除成功，False 表示没找到客户。
         deleted = await CustomerCRUD.delete(
             session=session,
+            tenant_id=tenant_id,
             customer_id=customer_id,
         )
 

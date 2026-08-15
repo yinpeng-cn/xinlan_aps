@@ -16,10 +16,12 @@ class CustomerCRUD:
     @staticmethod
     async def get_list(
         session: AsyncSession,
+        tenant_id: str,
         customer_name: str | None = None,
         customer_level: str | None = None,
     ) -> Sequence[CustomerModel]:
-        statement = select(CustomerModel)
+        # 所有客户数据先按当前登录用户的租户隔离。
+        statement = select(CustomerModel).where(CustomerModel.tenant_id == tenant_id)
 
         if customer_name:
             statement = statement.where(
@@ -42,11 +44,13 @@ class CustomerCRUD:
     @staticmethod
     async def get_by_id(
         session: AsyncSession,
+        tenant_id: str,
         customer_id: int,
     ) -> CustomerModel | None:
         # 按主键查询一条客户数据。
         statement = select(CustomerModel).where(
-            CustomerModel.id == customer_id
+            CustomerModel.id == customer_id,
+            CustomerModel.tenant_id == tenant_id,
         )
         return await session.scalar(statement)   
     
@@ -57,18 +61,17 @@ class CustomerCRUD:
     @staticmethod
     async def create(
         session: AsyncSession,
+        tenant_id: str,
         data: CustomerCreateSchema,
     ) -> CustomerModel:
         # 先取得前端填写的客户业务数据。
         customer_data = data.model_dump()
 
         # 租户、状态、时间、版本属于系统管理字段。
-        # 本机开发阶段统一使用默认租户；
-        # 以后接入正式登录系统后，会从当前登录用户中自动取得租户信息。
+        # tenant_id 来自当前已登录用户，不允许由前端请求自行指定。
         customer_data.update(
     {
-        "tenant_id": "1",
-        "tenant_name": "默认租户",
+        "tenant_id": tenant_id,
         "status": "ACTIVE",
         "created_time": datetime.now(timezone.utc),
         "updated_time": datetime.now(timezone.utc),
@@ -99,6 +102,7 @@ class CustomerCRUD:
     @staticmethod
     async def update(
         session: AsyncSession,
+        tenant_id: str,
         customer_id: int,
         update_data: CustomerUpdateSchema,
     ) -> CustomerModel | None:
@@ -106,7 +110,10 @@ class CustomerCRUD:
 
         # 先根据 id 查询要修改的客户。
         result = await session.execute(
-            select(CustomerModel).where(CustomerModel.id == customer_id)
+            select(CustomerModel).where(
+                CustomerModel.id == customer_id,
+                CustomerModel.tenant_id == tenant_id,
+            )
         )
         customer = result.scalar_one_or_none()
 
@@ -137,13 +144,17 @@ class CustomerCRUD:
     @staticmethod
     async def delete(
         session: AsyncSession,
+        tenant_id: str,
         customer_id: int,
     ) -> bool:
         """按客户 ID 删除客户。找不到时返回 False。"""
 
         # 先查出要删除的客户，避免删除不存在的数据。
         result = await session.execute(
-            select(CustomerModel).where(CustomerModel.id == customer_id)
+            select(CustomerModel).where(
+                CustomerModel.id == customer_id,
+                CustomerModel.tenant_id == tenant_id,
+            )
         )
         customer = result.scalar_one_or_none()
 

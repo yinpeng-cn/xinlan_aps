@@ -4,8 +4,9 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.v1.module_system.auth.schema import AuthSchema
 from app.common.response import SuccessResponse
-from app.core.dependencies import db_getter
+from app.core.dependencies import AuthPermission, db_getter
 from app.core.router_class import OperationLogRoute
 
 from .schema import CustomerCreateSchema, CustomerOutSchema, CustomerQueryParam,CustomerUpdateSchema
@@ -41,12 +42,16 @@ async def get_customer_list_controller(
     # Depends(db_getter)让 FastAPI 先去执行 db_getter，再把结果传给 db
     # 简而言之就是，这个接口要用数据库工具，但不用自己去拿，
     # 系统会按 db_getter 这套规则自动发给我。
+    # AuthPermission([]) 的作用是要求当前请求已经登录。
+    # 暂时不传具体权限编码，后续配置“鑫兰客户”菜单权限后再细分到查询、创建等操作。
+    auth: Annotated[AuthSchema, Depends(AuthPermission([]))],
 ) -> JSONResponse:
     
     # 接收页面传来的筛选条件，再交给业务层查询。
     customers = await CustomerService.get_list_service(
     # 这里是真正把工作交出去    
         session=db,
+        tenant_id=auth.tenant_id,
         # 把数据库连接 db 传给业务层
         customer_name=search.customer_name,
         customer_level=search.customer_level,
@@ -72,10 +77,12 @@ async def get_customer_list_controller(
 async def create_customer_controller(
     data: CustomerCreateSchema,
     db: Annotated[AsyncSession, Depends(db_getter)],
+    auth: Annotated[AuthSchema, Depends(AuthPermission([]))],
 ) -> JSONResponse:
     # 接收 Swagger 或前端提交的客户资料。
     customer = await CustomerService.create_service(
         session=db,
+        tenant_id=auth.tenant_id,
         data=data,
     )
 
@@ -95,10 +102,12 @@ async def create_customer_controller(
 async def get_customer_detail_controller(
     customer_id: int,
     db: Annotated[AsyncSession, Depends(db_getter)],
+    auth: Annotated[AuthSchema, Depends(AuthPermission([]))],
 ) -> JSONResponse:
     # 根据网址中的客户 ID 查询一条客户资料。
     customer = await CustomerService.get_detail_service(
         session=db,
+        tenant_id=auth.tenant_id,
         customer_id=customer_id,
     )
 
@@ -123,11 +132,13 @@ async def update_customer_controller(
     customer_id: int,
     update_data: CustomerUpdateSchema,
     db: Annotated[AsyncSession, Depends(db_getter)],
+    auth: Annotated[AuthSchema, Depends(AuthPermission([]))],
 ) -> SuccessResponse:
     """修改指定客户的信息。"""
 
     customer = await CustomerService.update_service(
         session=db,
+        tenant_id=auth.tenant_id,
         customer_id=customer_id,
         update_data=update_data,
     )
@@ -146,6 +157,7 @@ async def update_customer_controller(
 async def delete_customer_controller(
     customer_id: int,
     db: Annotated[AsyncSession, Depends(db_getter)],
+    auth: Annotated[AuthSchema, Depends(AuthPermission([]))],
 ) -> JSONResponse:
     """
     删除指定客户。
@@ -157,6 +169,7 @@ async def delete_customer_controller(
     # 将客户 ID 和数据库连接交给业务层处理。
     result = await CustomerService.delete_service(
         session=db,
+        tenant_id=auth.tenant_id,
         customer_id=customer_id,
     )
 
