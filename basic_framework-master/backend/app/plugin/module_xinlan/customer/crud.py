@@ -1,9 +1,14 @@
+from datetime import datetime, timezone
 from collections.abc import Sequence
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .model import CustomerModel
+from .schema import CustomerCreateSchema,CustomerUpdateSchema
+
+
+
 
 
 class CustomerCRUD:
@@ -44,3 +49,110 @@ class CustomerCRUD:
             CustomerModel.id == customer_id
         )
         return await session.scalar(statement)   
+    
+
+
+
+
+    @staticmethod
+    async def create(
+        session: AsyncSession,
+        data: CustomerCreateSchema,
+    ) -> CustomerModel:
+        # 先取得前端填写的客户业务数据。
+        customer_data = data.model_dump()
+
+        # 租户、状态、时间、版本属于系统管理字段。
+        # 本机开发阶段统一使用默认租户；
+        # 以后接入正式登录系统后，会从当前登录用户中自动取得租户信息。
+        customer_data.update(
+    {
+        "tenant_id": "1",
+        "tenant_name": "默认租户",
+        "status": "ACTIVE",
+        "created_time": datetime.now(timezone.utc),
+        "updated_time": datetime.now(timezone.utc),
+        "version": 1,
+    }
+)
+
+        # 用字典创建一条客户数据库记录。
+        customer = CustomerModel(**customer_data)
+
+        # 将新记录加入本次数据库操作。
+        session.add(customer)
+
+        # 将新增数据发送给数据库，但不在这里提交事务。
+        # 框架会在本次接口正常结束后自动提交。
+        await session.flush()
+
+        # 提交后重新读取一次，取得数据库自动生成的 id、时间等字段。
+        await session.refresh(customer)
+
+        return customer   
+
+     
+
+
+
+
+    @staticmethod
+    async def update(
+        session: AsyncSession,
+        customer_id: int,
+        update_data: CustomerUpdateSchema,
+    ) -> CustomerModel | None:
+        """按客户 id 修改客户信息。找不到客户时返回 None。"""
+
+        # 先根据 id 查询要修改的客户。
+        result = await session.execute(
+            select(CustomerModel).where(CustomerModel.id == customer_id)
+        )
+        customer = result.scalar_one_or_none()
+
+        if customer is None:
+            return None
+
+        # 只取前端实际传入、且不是空值的字段。
+        # 例如只传 customer_name，就只更新客户名称。
+        update_dict = update_data.model_dump(exclude_unset=True, exclude_none=True)
+
+        for field_name, field_value in update_dict.items():
+            setattr(customer, field_name, field_value)
+
+        # 记录本次修改时间，并让版本号加 1。
+        customer.updated_time = datetime.now(timezone.utc)
+        customer.version = (customer.version or 0) + 1
+
+        # 执行 UPDATE，但不要 commit。
+        # 框架会在接口正常结束后统一提交事务。
+        await session.flush()
+        await session.refresh(customer)
+
+        return customer    
+
+
+
+
+    @staticmethod
+    async def delete(
+        session: AsyncSession,
+        customer_id: int,
+    ) -> bool:
+        """按客户 ID 删除客户。找不到时返回 False。"""
+
+        # 先查出要删除的客户，避免删除不存在的数据。
+        result = await session.execute(
+            select(CustomerModel).where(CustomerModel.id == customer_id)
+        )
+        customer = result.scalar_one_or_none()
+
+        if customer is None:
+            return False
+
+        # 标记删除并发送到数据库，但不在 CRUD 层 commit。
+        await session.delete(customer)
+        await session.flush()
+
+        return True
+    

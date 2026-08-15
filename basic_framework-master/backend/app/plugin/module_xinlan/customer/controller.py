@@ -8,7 +8,7 @@ from app.common.response import SuccessResponse
 from app.core.dependencies import db_getter
 from app.core.router_class import OperationLogRoute
 
-from .schema import CustomerOutSchema, CustomerQueryParam
+from .schema import CustomerCreateSchema, CustomerOutSchema, CustomerQueryParam,CustomerUpdateSchema
 from .service import CustomerService
 
 
@@ -19,23 +19,73 @@ CustomerRouter = APIRouter(
 )
 
 
+
+
+
 @CustomerRouter.get(
     "",
     summary="查询客户列表",
     response_model=list[CustomerOutSchema],
 )
+# 这一段是在声明这个一个get接口，用来查询客户列表，
+# 返回的数据格式是 list[CustomerOutSchema]这是一个列表，
+# 并且每一个列表里面都是一个客户对象
 async def get_customer_list_controller(
+# 用异步函数来查询    
     search: Annotated[CustomerQueryParam, Depends()],
+    # 表示从请求里拿查询参数，并且自动装进CustomerQueryParam
+    # 之后就可以通过 search.customer_name、search.customer_level 去取值
+    # Depends()表示这个 search 对象，不需要自己写，FastAPI 把请求参数自动装成查询对象
     db: Annotated[AsyncSession, Depends(db_getter)],
+    # AsyncSession 说明 db 类型（异步数据库会话对象），可以理解为是操作数据库的工具
+    # Depends(db_getter)让 FastAPI 先去执行 db_getter，再把结果传给 db
+    # 简而言之就是，这个接口要用数据库工具，但不用自己去拿，
+    # 系统会按 db_getter 这套规则自动发给我。
 ) -> JSONResponse:
+    
     # 接收页面传来的筛选条件，再交给业务层查询。
     customers = await CustomerService.get_list_service(
+    # 这里是真正把工作交出去    
         session=db,
+        # 把数据库连接 db 传给业务层
         customer_name=search.customer_name,
         customer_level=search.customer_level,
+        # 把查询条件一起传过去
+        # 这一层只是“转发任务”，真正的查询逻辑在 service.py 里
     )
 
     return SuccessResponse(data=customers, msg="客户列表查询成功")
+    # 把查到的客户列表放进 data，再附带一句 "客户列表查询成功"，用统一格式返回给前端
+
+
+
+
+
+
+
+
+@CustomerRouter.post(
+    "",
+    summary="新增客户",
+    response_model=CustomerOutSchema,
+)
+async def create_customer_controller(
+    data: CustomerCreateSchema,
+    db: Annotated[AsyncSession, Depends(db_getter)],
+) -> JSONResponse:
+    # 接收 Swagger 或前端提交的客户资料。
+    customer = await CustomerService.create_service(
+        session=db,
+        data=data,
+    )
+
+    # 返回刚创建成功的客户资料。
+    return SuccessResponse(data=customer, msg="客户新增成功")
+
+
+
+
+
 
 @CustomerRouter.get(
     "/{customer_id}",
@@ -59,3 +109,60 @@ async def get_customer_detail_controller(
 
     # 查到后，统一包装成项目标准的成功返回格式。
     return SuccessResponse(data=customer, msg="客户详情查询成功")
+
+
+
+
+
+@CustomerRouter.put(
+        "/{customer_id}", 
+        summary="修改客户"
+
+)
+async def update_customer_controller(
+    customer_id: int,
+    update_data: CustomerUpdateSchema,
+    db: Annotated[AsyncSession, Depends(db_getter)],
+) -> SuccessResponse:
+    """修改指定客户的信息。"""
+
+    customer = await CustomerService.update_service(
+        session=db,
+        customer_id=customer_id,
+        update_data=update_data,
+    )
+
+    if customer is None:
+        raise HTTPException(status_code=404, detail="客户不存在")
+
+    # 返回数据库中已更新并转换完成的客户资料，而不是原始请求参数。
+    return SuccessResponse(data=customer, msg="客户信息修改成功")
+
+
+@CustomerRouter.delete(
+    "/{customer_id}",
+    summary="删除客户",
+)
+async def delete_customer_controller(
+    customer_id: int,
+    db: Annotated[AsyncSession, Depends(db_getter)],
+) -> JSONResponse:
+    """
+    删除指定客户。
+
+    网址示例：
+    DELETE /api/v1/xinlan/customers/1
+    """
+
+    # 将客户 ID 和数据库连接交给业务层处理。
+    result = await CustomerService.delete_service(
+        session=db,
+        customer_id=customer_id,
+    )
+
+    # 业务层返回 None，表示数据库中没有这个客户。
+    if result is None:
+        raise HTTPException(status_code=404, detail="客户不存在")
+
+    # 删除成功后，返回被删除的客户 ID。
+    return SuccessResponse(data=result, msg="客户删除成功")
