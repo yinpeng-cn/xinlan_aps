@@ -4,6 +4,9 @@ from collections.abc import Sequence
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.v1.module_system.tenant.model import TenantModel
+from app.core.exceptions import CustomException
+
 from .model import CustomerModel
 from .schema import CustomerCreateSchema,CustomerUpdateSchema
 
@@ -67,11 +70,25 @@ class CustomerCRUD:
         # 先取得前端填写的客户业务数据。
         customer_data = data.model_dump()
 
+        # 登录信息中的 tenant_id 是文本，系统租户表主键是整数。
+        # 先转换类型，再由后端查询租户名称，避免前端伪造或自行指定。
+        try:
+            tenant_primary_key = int(tenant_id)
+        except (TypeError, ValueError) as exc:
+            raise CustomException(msg="当前登录用户的租户编号无效", status_code=400) from exc
+
+        tenant_name = await session.scalar(
+            select(TenantModel.name).where(TenantModel.id == tenant_primary_key)
+        )
+        if not tenant_name:
+            raise CustomException(msg="当前登录用户所属租户不存在", status_code=400)
+
         # 租户、状态、时间、版本属于系统管理字段。
         # tenant_id 来自当前已登录用户，不允许由前端请求自行指定。
         customer_data.update(
     {
         "tenant_id": tenant_id,
+        "tenant_name": tenant_name,
         "status": "ACTIVE",
         "created_time": datetime.now(timezone.utc),
         "updated_time": datetime.now(timezone.utc),

@@ -44,7 +44,10 @@ async def get_customer_list_controller(
     # 系统会按 db_getter 这套规则自动发给我。
     # AuthPermission([]) 的作用是要求当前请求已经登录。
     # 暂时不传具体权限编码，后续配置“鑫兰客户”菜单权限后再细分到查询、创建等操作。
+
     auth: Annotated[AuthSchema, Depends(AuthPermission([]))],
+    # 调用这个接口前，必须先确认当前用户已经登录。
+    # 客户的 5 个接口都加了这一行，所以 Swagger 自动给它们都显示锁。
 ) -> JSONResponse:
     
     # 接收页面传来的筛选条件，再交给业务层查询。

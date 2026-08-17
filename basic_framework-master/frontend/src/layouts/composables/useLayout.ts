@@ -29,8 +29,15 @@ export function useLayout() {
   // 是否移动设备
   const isMobile = computed(() => appStore.device === DeviceEnum.MOBILE);
 
-  /** 是否嵌入模式（外部系统 iframe 嵌入，隐藏侧边栏和顶栏） */
-  const isEmbedded = computed(() => route.query.embedded === "1");
+  /**
+   * 嵌入模式：
+   * 1. 外部系统通过 ?embedded=1 打开时隐藏基础框架外壳；
+   * 2. Xinlan 页面本身已经有完整的业务侧栏和顶部栏，也应隐藏基础框架外壳，
+   *    避免出现两套侧栏、两套顶部栏。
+   */
+  const isEmbedded = computed(
+    () => route.query.embedded === "1" || route.name === "XinlanPrototype"
+  );
 
   // 布局CSS类
   const layoutClass = computed(() => ({

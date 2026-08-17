@@ -165,17 +165,21 @@ def register_routers(app: FastAPI) -> None:
     from app.api.v1.module_system import system_router
     from app.plugin.module_admin.tasks.controller import TaskRouter
     from app.plugin.module_xinlan.customer.controller import CustomerRouter
+    from app.plugin.module_xinlan.process_route.controller import ProcessRouteRouter
     if settings.REDIS_ENABLE:
         limiter = Depends(RateLimiter(times=50, seconds=10))
         app.include_router(common_router, dependencies=[limiter])
         app.include_router(system_router, dependencies=[limiter])
         app.include_router(TaskRouter, prefix="/admin", dependencies=[limiter])
         app.include_router(CustomerRouter, prefix="/xinlan", dependencies=[limiter])
+        app.include_router(ProcessRouteRouter, prefix="/xinlan", dependencies=[limiter])
+        
     else:
         app.include_router(common_router)
         app.include_router(system_router)
         app.include_router(TaskRouter, prefix="/admin")
         app.include_router(CustomerRouter, prefix="/xinlan")
+        app.include_router(ProcessRouteRouter, prefix="/xinlan")
         
 
 def register_files(app: FastAPI) -> None:

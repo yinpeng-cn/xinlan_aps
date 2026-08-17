@@ -18,6 +18,8 @@ from app.api.v1.module_system.user.model import (
     UserRolesModel,
 )
 from app.common.enums import RedisInitKeyConfig
+from app.config.setting import settings
+#
 from app.core.database import async_db_session
 from app.core.exceptions import CustomException
 from app.core.logger import log
@@ -88,12 +90,20 @@ async def get_current_user(
     if not session_id:
         raise CustomException(msg="认证已失效", code=10401, status_code=401)
 
-    # 检查用户是否在线
-    online_ok = await RedisCURD(redis).exists(
-        key=f"{RedisInitKeyConfig.ACCESS_TOKEN.key}:{session_id}"
-    )
-    if not online_ok:
-        raise CustomException(msg="认证已失效", code=10401, status_code=401)
+
+
+    # Redis 开启时，检查登录会话是否仍然存在。
+    # 本地开发关闭 Redis 时，只验证 JWT 令牌本身，
+    # 这样后端重启不会让 Swagger 的登录状态失效。
+    if settings.REDIS_ENABLE:
+        online_ok = await RedisCURD(redis).exists(
+            key=f"{RedisInitKeyConfig.ACCESS_TOKEN.key}:{session_id}"
+        )
+        if not online_ok:
+            raise CustomException(msg="认证已失效", code=10401, status_code=401)
+
+
+
 
     # 关闭数据权限过滤，避免当前用户查询被拦截
     auth = AuthSchema(db=db, check_data_scope=False)

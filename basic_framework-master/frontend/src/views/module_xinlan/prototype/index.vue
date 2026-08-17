@@ -1,89 +1,218 @@
 <template>
-  <div class="xinlan-prototype-page">
-    <div class="prototype-toolbar">
-      <div>
-        <h1>鑫兰辅助排程系统 V3.3.21</h1>
-        <p>静态前端原型已接入当前 Vue 框架，后续可按模块拆成正式页面。</p>
-      </div>
-      <div class="toolbar-actions">
-        <el-button :icon="Refresh" @click="reloadPrototype">刷新</el-button>
-        <el-button :icon="TopRight" type="primary" @click="openPrototype">新窗口打开</el-button>
-      </div>
+  <div ref="legacyHost" class="xinlan-legacy-host">
+    <div v-if="loadError" class="xinlan-load-error">
+      鑫兰原页面加载失败：{{ loadError }}
     </div>
-
-    <iframe
-      ref="prototypeFrame"
-      class="prototype-frame"
-      src="/xinlan-v3.3.21/index.html"
-      title="鑫兰辅助排程系统 V3.3.21"
-    />
   </div>
 </template>
 
 <script setup lang="ts">
-import { Refresh, TopRight } from "@element-plus/icons-vue";
+import { XinlanCustomerAPI, type XinlanCustomer } from "@/api/module_xinlan/customer";
 
 defineOptions({ name: "XinlanPrototype" });
 
-const prototypeFrame = ref<HTMLIFrameElement>();
-const prototypeUrl = "/xinlan-v3.3.21/index.html";
+interface LegacyCustomer {
+  code: string;
+  name: string;
+  grade: string;
+  region: string;
+  transportBuffer: number;
+  maxEarlyDays: number;
+  allowCrossOrderCombine: boolean;
+  allowCrossCustomerCombine: boolean;
+  quality: string;
+  source: string;
+  status: string;
+}
 
-function reloadPrototype() {
-  if (prototypeFrame.value) {
-    prototypeFrame.value.src = prototypeUrl;
+interface CustomerChangeEventDetail {
+  source: "internal" | "user-edit";
+  customers: LegacyCustomer[];
+}
+
+interface XinlanWindow extends Window {
+  XinlanBackend?: {
+    customers: {
+      list: () => Promise<LegacyCustomer[]>;
+      sync: (customers: LegacyCustomer[]) => Promise<void>;
+    };
+  };
+}
+
+const legacyHost = ref<HTMLDivElement>();
+const loadError = ref("");
+const injectedNodes: HTMLElement[] = [];
+let shouldSyncCustomerChanges = false;
+
+/**
+ * 原 V3.3.21 的客户页面字段比当前后端表更多。
+ * 已落库的基础字段优先使用；尚未建表的排产参数保留原页面默认值，等待后端模型扩展。
+ */
+function toLegacyCustomer(customer: XinlanCustomer): LegacyCustomer {
+  return {
+    code: customer.customer_code,
+    name: customer.customer_name,
+    grade: customer.customer_level || "B",
+    region: customer.region_code || "-",
+    transportBuffer: 2,
+    maxEarlyDays: 10,
+    allowCrossOrderCombine: true,
+    allowCrossCustomerCombine: false,
+    quality: "待维护",
+    source: customer.source_system || "ERP",
+    status: customer.status === "停用" ? "disabled" : "active",
+  };
+}
+
+function toCustomerPayload(customer: LegacyCustomer) {
+  return {
+    customer_code: customer.code,
+    customer_name: customer.name,
+    customer_level: customer.grade || undefined,
+    region_code: customer.region || undefined,
+    priority_score: 0,
+    source_system: customer.source || "MANUAL",
+    source_version: "V3.3.21",
+  };
+}
+
+async function syncCustomerChanges(event: Event) {
+  if (!shouldSyncCustomerChanges) return;
+  const detail = (event as CustomEvent<CustomerChangeEventDetail>).detail;
+  // 只接受客户弹窗中明确点击“保存”发出的事件。
+  // 页面初始化产生的 internal 事件不允许写入数据库。
+  if (detail?.source !== "user-edit") return;
+  const customers = detail.customers;
+  if (!Array.isArray(customers)) return;
+
+  try {
+    await (window as XinlanWindow).XinlanBackend?.customers.sync(customers);
+  } catch (error) {
+    console.error("客户主数据同步失败", error);
+    ElMessage.error("客户主数据保存失败，请检查后端服务");
   }
 }
 
-function openPrototype() {
-  window.open(prototypeUrl, "_blank", "noopener,noreferrer");
+function installCustomerBridge() {
+  const xinlanWindow = window as XinlanWindow;
+  xinlanWindow.XinlanBackend = {
+    customers: {
+      async list() {
+        const response = await XinlanCustomerAPI.list({});
+        return (response.data.data || []).map(toLegacyCustomer);
+      },
+      async sync(legacyCustomers) {
+        const response = await XinlanCustomerAPI.list({});
+        const existing = new Map((response.data.data || []).map((item) => [item.customer_code, item]));
+
+        await Promise.all(
+          legacyCustomers.map(async (legacyCustomer) => {
+            const payload = toCustomerPayload(legacyCustomer);
+            const saved = existing.get(legacyCustomer.code);
+            if (saved) {
+              await XinlanCustomerAPI.update(saved.id, {
+                customer_name: payload.customer_name,
+                customer_level: payload.customer_level,
+                region_code: payload.region_code,
+                priority_score: payload.priority_score,
+                source_system: payload.source_system,
+                source_version: payload.source_version,
+              });
+            } else {
+              await XinlanCustomerAPI.create(payload);
+            }
+          })
+        );
+      },
+    },
+  };
+
+  // 原客户模块每次保存都会抛出该事件；首次初始化不写入，避免把默认模拟数据回灌数据库。
+  window.addEventListener("xinlan:customer-master-changed", syncCustomerChanges);
 }
+
+function appendStyles(sourceDocument: Document, baseUrl: string) {
+  sourceDocument.head.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"]').forEach((sourceLink) => {
+    const link = document.createElement("link");
+    link.rel = "stylesheet";
+    link.href = new URL(sourceLink.getAttribute("href") || "", baseUrl).href;
+    link.dataset.xinlanLegacyAsset = "style";
+    document.head.appendChild(link);
+    injectedNodes.push(link);
+  });
+}
+
+async function appendScript(source: string, baseUrl: string) {
+  await new Promise<void>((resolve, reject) => {
+    const script = document.createElement("script");
+    script.src = new URL(source, baseUrl).href;
+    script.async = false;
+    script.dataset.xinlanLegacyAsset = "script";
+    script.onload = () => resolve();
+    script.onerror = () => reject(new Error(`脚本加载失败：${source}`));
+    document.body.appendChild(script);
+    injectedNodes.push(script);
+  });
+}
+
+async function mountLegacyPage() {
+  const baseUrl = new URL("/xinlan-v3.3.21/index.html", window.location.origin).href;
+  const response = await fetch(baseUrl, { cache: "no-store" });
+  if (!response.ok) throw new Error(`原页面请求失败（${response.status}）`);
+
+  const sourceDocument = new DOMParser().parseFromString(await response.text(), "text/html");
+  const scriptSources = Array.from(sourceDocument.body.querySelectorAll<HTMLScriptElement>("script[src]")).map(
+    (script) => script.getAttribute("src") || ""
+  );
+
+  sourceDocument.body.querySelectorAll("script").forEach((script) => script.remove());
+  appendStyles(sourceDocument, baseUrl);
+
+  if (!legacyHost.value) return;
+  // 客户数据以 PostgreSQL 为准，不沿用旧页面 localStorage 中的演示数据。
+  localStorage.removeItem("xinlan_aps_customer_master_v1");
+  legacyHost.value.innerHTML = sourceDocument.body.innerHTML;
+
+  // 原脚本有顺序依赖：应用外壳先创建模块容器，其余模块脚本再挂载内容。
+  for (const source of scriptSources) {
+    await appendScript(source, baseUrl);
+  }
+  shouldSyncCustomerChanges = true;
+}
+
+onMounted(async () => {
+  try {
+    installCustomerBridge();
+    await mountLegacyPage();
+  } catch (error) {
+    loadError.value = error instanceof Error ? error.message : "未知错误";
+  }
+});
+
+onBeforeUnmount(() => {
+  // 避免离开后再进入页面时，同一次客户保存触发多次后端同步。
+  window.removeEventListener("xinlan:customer-master-changed", syncCustomerChanges);
+  shouldSyncCustomerChanges = false;
+  delete (window as XinlanWindow).XinlanBackend;
+  injectedNodes.forEach((node) => node.remove());
+  injectedNodes.length = 0;
+  if (legacyHost.value) legacyHost.value.replaceChildren();
+});
 </script>
 
-<style scoped lang="scss">
-.xinlan-prototype-page {
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-  min-height: 720px;
-  background: var(--el-bg-color-page);
-}
-
-.prototype-toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 16px;
-  align-items: center;
-  justify-content: space-between;
-  padding: 14px 18px;
-  background: var(--el-bg-color);
-  border-bottom: 1px solid var(--el-border-color-light);
-
-  h1 {
-    margin: 0 0 4px;
-    font-size: 18px;
-    font-weight: 600;
-    line-height: 1.3;
-    color: var(--el-text-color-primary);
-  }
-
-  p {
-    margin: 0;
-    font-size: 13px;
-    color: var(--el-text-color-secondary);
-  }
-}
-
-.toolbar-actions {
-  display: flex;
-  gap: 10px;
-  align-items: center;
-}
-
-.prototype-frame {
+<style lang="scss">
+.xinlan-legacy-host {
   width: 100%;
-  flex: 1;
-  min-height: 0;
-  border: 0;
-  background: #fff;
+  height: 100vh;
+  overflow: hidden;
+}
+
+.xinlan-load-error {
+  display: grid;
+  width: 100%;
+  height: 100%;
+  place-items: center;
+  color: #f56c6c;
+  background: #f5f7fa;
 }
 </style>

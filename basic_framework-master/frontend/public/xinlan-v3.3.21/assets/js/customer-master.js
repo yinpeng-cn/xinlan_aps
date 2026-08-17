@@ -22,7 +22,9 @@
     return clone(defaults);
   }
   let customers=load(),dialogSave=null;
-  const save=()=>{localStorage.setItem(KEY,JSON.stringify(customers));window.dispatchEvent(new CustomEvent("xinlan:customer-master-changed",{detail:clone(customers)}));};
+  // 只有人工点击客户弹窗中的“保存”才标记为 user-edit。
+  // 页面初始化、切换模块等内部保存不能写入后端，避免演示数据进入 PostgreSQL。
+  const save=(source="internal")=>{localStorage.setItem(KEY,JSON.stringify(customers));window.dispatchEvent(new CustomEvent("xinlan:customer-master-changed",{detail:{source,customers:clone(customers)}}));};
   const audit=(action,object,opt={})=>window.XinlanAudit?.log?.(action,object,{module:"客户主数据",...opt});
   const permitted=p=>window.XinlanPermissions?.has?.(p)!==false;
   function toast(text,type="success"){const el=$("customerToast");el.textContent=text;el.className=`toast show ${type}`;setTimeout(()=>el.classList.remove("show"),1800)}
@@ -51,7 +53,7 @@
     openDialog(row?`编辑客户排产参数 · ${x.name}`:"新增客户规则",`<div class="form-grid"><label>客户编码</label><input id="cCode" value="${esc(x.code)}" ${row?"readonly":""}><label>客户名称</label><input id="cName" value="${esc(x.name)}"><label>客户等级</label><select id="cGrade"><option ${x.grade==="S"?"selected":""}>S</option><option ${x.grade==="A"?"selected":""}>A</option><option ${x.grade==="B"?"selected":""}>B</option><option ${x.grade==="C"?"selected":""}>C</option></select><label>地区</label><input id="cRegion" value="${esc(x.region)}"><label>运输缓冲</label><input id="cBuffer" type="number" value="${x.transportBuffer}"><label>最大提前天数</label><input id="cEarlyDays" type="number" value="${x.maxEarlyDays}"><label>允许同客户跨订单合缸</label><select id="cCrossOrder"><option value="1" ${x.allowCrossOrderCombine?"selected":""}>允许</option><option value="0" ${!x.allowCrossOrderCombine?"selected":""}>不允许</option></select><label>允许跨客户合缸</label><select id="cCrossCustomer"><option value="1" ${x.allowCrossCustomerCombine?"selected":""}>允许</option><option value="0" ${!x.allowCrossCustomerCombine?"selected":""}>不允许</option></select><label>状态</label><select id="cStatus"><option value="active" ${x.status==="active"?"selected":""}>生效</option><option value="disabled" ${x.status!=="active"?"selected":""}>停用</option></select><label>特殊质量要求</label><textarea id="cQuality" class="full">${esc(x.quality)}</textarea></div>`,()=>{
       const code=$("cCode").value.trim(),name=$("cName").value.trim();if(!code||!name){toast("请填写客户编码和名称","error");return false}
       const next={code,name,grade:$("cGrade").value,region:$("cRegion").value.trim(),transportBuffer:Number($("cBuffer").value||0),maxEarlyDays:Number($("cEarlyDays").value||0),allowCrossOrderCombine:$("cCrossOrder").value==="1",allowCrossCustomerCombine:$("cCrossCustomer").value==="1",quality:$("cQuality").value.trim(),source:"ERP",status:$("cStatus").value};
-      const i=customers.findIndex(c=>c.code===code);if(i>=0)customers[i]=next;else customers.push(next);save();audit(row?"修改客户排产参数":"新增客户排产参数",code,{risk:"MEDIUM",detail:`${name}/${next.grade}级`});render();toast("客户排产参数已保存");return true;
+      const i=customers.findIndex(c=>c.code===code);if(i>=0)customers[i]=next;else customers.push(next);save("user-edit");audit(row?"修改客户排产参数":"新增客户排产参数",code,{risk:"MEDIUM",detail:`${name}/${next.grade}级`});render();toast("客户排产参数已保存");return true;
     });
   }
   function exportCsv(){const rows=["客户编码,客户名称,地区,等级,运输缓冲,最大提前天数,允许跨订单合缸,允许跨客户合缸,质量要求,状态",...customers.map(x=>[x.code,x.name,x.region,x.grade,x.transportBuffer,x.maxEarlyDays,x.allowCrossOrderCombine?"是":"否",x.allowCrossCustomerCombine?"是":"否",x.quality,x.status].map(v=>`"${String(v??"").replaceAll('"','""')}"`).join(","))];const b=new Blob(["\ufeff"+rows.join("\n")],{type:"text/csv;charset=utf-8"}),u=URL.createObjectURL(b),a=document.createElement("a");a.href=u;a.download=`客户主数据_${new Date().toISOString().slice(0,10)}.csv`;a.click();setTimeout(()=>URL.revokeObjectURL(u),500)}
@@ -85,4 +87,24 @@
   window.addEventListener("xinlan:module-changed",e=>{if(e.detail?.name==="customer-master")render()});
   window.XinlanCustomerMaster={data:()=>clone(customers),getCustomerByName:byName,getCustomerGrade,customerForOrder,canCombineOrders};
   save();render();
+  // Vue 页面提供 XinlanBackend 后，客户基础信息以已开发的后端接口为准。
+  async function loadCustomersFromBackend(){
+    const backend=window.XinlanBackend?.customers;
+    if(!backend?.list)return;
+    try{
+      const remoteCustomers=await backend.list();
+      if(Array.isArray(remoteCustomers)){
+        customers=remoteCustomers;
+        render();
+        const notice=$("customerSyncNotice");
+        if(notice)notice.textContent=`最近同步：${now()}。当前已从后端加载 ${customers.length} 个客户。`;
+      }
+    }catch(error){
+      console.error("客户主数据加载失败",error);
+      toast("客户主数据加载失败，请检查后端服务","error");
+    }
+  }
+  // 原按钮不再写回静态 defaults，而是重新读取当前租户的后端客户数据。
+  $("customerSyncBtn").onclick=loadCustomersFromBackend;
+  loadCustomersFromBackend();
 })();
