@@ -110,3 +110,196 @@ class ProcessRouteModel(MappedBase):
         Integer,
         nullable=False,
     )
+
+
+class OperationModel(MappedBase):
+    """工艺字典模型，对应 xinlan_operation 表。"""
+
+    __tablename__ = "xinlan_operation"
+    __table_args__ = {
+        "schema": "public",
+        "comment": "Xinlan 工艺字典",
+    }
+
+    id: Mapped[int] = mapped_column(
+        BigInteger,
+        primary_key=True,
+    )
+
+    tenant_id: Mapped[str] = mapped_column(
+        String,
+        nullable=False,
+    )
+
+    tenant_name: Mapped[str] = mapped_column(
+        String,
+        nullable=False,
+    )
+
+    operation_code: Mapped[str] = mapped_column(
+        String,
+        nullable=False,
+    )
+
+    operation_name: Mapped[str] = mapped_column(
+        String,
+        nullable=False,
+    )
+
+    operation_category: Mapped[str | None] = mapped_column(
+        String,
+        nullable=True,
+    )
+
+    status: Mapped[str] = mapped_column(
+        String,
+        nullable=False,
+    )
+
+    description: Mapped[str | None] = mapped_column(
+        String,
+        nullable=True,
+    )
+
+    created_time: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+    )
+
+    updated_time: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+    )
+
+    created_id: Mapped[int | None] = mapped_column(
+        BigInteger,
+        nullable=True,
+    )
+
+    updated_id: Mapped[int | None] = mapped_column(
+        BigInteger,
+        nullable=True,
+    )
+
+    version: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+    )
+
+
+class ProcessOperationModel(MappedBase):
+    """工艺路线步骤模型，对应 xinlan_process_operation 表。"""
+
+    __tablename__ = "xinlan_process_operation"
+    __table_args__ = {
+        "schema": "public",
+        "comment": "Xinlan 工艺路线步骤",
+    }
+
+    id: Mapped[int] = mapped_column(
+        BigInteger,
+        primary_key=True,
+    )
+
+    tenant_id: Mapped[str] = mapped_column(
+        String,
+        nullable=False,
+    )
+
+    tenant_name: Mapped[str] = mapped_column(
+        String,
+        nullable=False,
+    )
+
+    route_id: Mapped[int] = mapped_column(
+        BigInteger,
+        nullable=False,
+    )
+
+    operation_id: Mapped[int] = mapped_column(
+        BigInteger,
+        nullable=False,
+    )
+
+    seq_no: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+    )
+
+    duration_mode: Mapped[str] = mapped_column(
+        String,
+        nullable=False,
+    )
+
+    standard_qty: Mapped[float | None] = mapped_column(
+        nullable=True,
+    )
+
+    quantity_unit: Mapped[str | None] = mapped_column(
+        String,
+        nullable=True,
+    )
+
+    standard_minutes: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+    )
+
+    setup_minutes: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+    )
+
+    changeover_minutes: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+    )
+
+    min_transfer_minutes: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+    )
+
+    resource_type: Mapped[str] = mapped_column(
+        String,
+        nullable=False,
+    )
+
+    can_outsource: Mapped[bool] = mapped_column(
+        nullable=False,
+    )
+
+    outsource_lead_minutes: Mapped[int | None] = mapped_column(
+        Integer,
+        nullable=True,
+    )
+
+    status: Mapped[str] = mapped_column(
+        String,
+        nullable=False,
+    )
+
+    created_time: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+    )
+
+    updated_time: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+    )
+
+    created_id: Mapped[int | None] = mapped_column(
+        BigInteger,
+        nullable=True,
+    )
+
+    updated_id: Mapped[int | None] = mapped_column(
+        BigInteger,
+        nullable=True,
+    )
+
+    version: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+    )

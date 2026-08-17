@@ -1,7 +1,7 @@
 from datetime import datetime
 
 from fastapi import Query
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class ProcessRouteOutSchema(BaseModel):
@@ -72,3 +72,175 @@ class ProcessRouteQueryParam:
         self.route_code = route_code
         self.route_version = route_version
         self.status = status
+
+
+class ProcessRouteCreateSchema(BaseModel):
+    """新增工艺路线时接收的数据格式。"""
+
+    # 工艺路线编号
+    route_code: str = Field(
+        ...,
+        min_length=1,
+        description="工艺路线编号",
+    )
+
+    # 工艺路线版本
+    route_version: str = Field(
+        default="V1",
+        min_length=1,
+        description="工艺路线版本",
+    )
+
+    # 对应产品 ID
+    product_id: int = Field(
+        ...,
+        description="产品 ID",
+    )
+
+    # 生效时间
+    effective_from: datetime = Field(
+        ...,
+        description="生效时间",
+    )
+
+    # 失效时间，可以为空
+    effective_to: datetime | None = Field(
+        default=None,
+        description="失效时间",
+    )
+
+    # 新增时默认是草稿状态
+    status: str = Field(
+        default="DRAFT",
+        description="工艺路线状态",
+    )
+
+    # 来源系统
+    source_system: str | None = Field(
+        default="MANUAL",
+        description="来源系统",
+    )
+
+    # 来源版本
+    source_version: str | None = Field(
+        default="V1",
+        description="来源版本",
+    )
+
+
+class ProcessRouteUpdateSchema(BaseModel):
+    """修改工艺路线时接收的数据格式。"""
+
+    # 所有字段都可选，只修改实际传入的字段
+    route_code: str | None = Field(
+        default=None,
+        description="工艺路线编号",
+    )
+
+    route_version: str | None = Field(
+        default=None,
+        description="工艺路线版本",
+    )
+
+    product_id: int | None = Field(
+        default=None,
+        description="产品 ID",
+    )
+
+    effective_from: datetime | None = Field(
+        default=None,
+        description="生效时间",
+    )
+
+    effective_to: datetime | None = Field(
+        default=None,
+        description="失效时间",
+    )
+
+    status: str | None = Field(
+        default=None,
+        description="工艺路线状态",
+    )
+
+    source_system: str | None = Field(
+        default=None,
+        description="来源系统",
+    )
+
+    source_version: str | None = Field(
+        default=None,
+        description="来源版本",
+    )
+
+
+class ProcessOperationOutSchema(BaseModel):
+    """工艺路线步骤接口返回的数据格式。"""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    tenant_id: str
+    tenant_name: str
+    route_id: int
+    operation_id: int
+
+    # 下面三个字段来自工艺字典表，便于前端直接显示步骤名称
+    operation_code: str
+    operation_name: str
+    operation_category: str | None = None
+
+    seq_no: int
+    duration_mode: str
+    standard_qty: float | None = None
+    quantity_unit: str | None = None
+    standard_minutes: int
+    setup_minutes: int
+    changeover_minutes: int
+    min_transfer_minutes: int
+    resource_type: str
+    can_outsource: bool
+    outsource_lead_minutes: int | None = None
+    status: str
+    created_time: datetime
+    updated_time: datetime
+    created_id: int | None = None
+    updated_id: int | None = None
+    version: int
+
+
+class ProcessOperationCreateSchema(BaseModel):
+    """新增工艺路线步骤时接收的数据格式。"""
+
+    # operation_id 只允许引用当前租户已有的工艺字典记录
+    operation_id: int = Field(..., description="工艺字典 ID")
+    seq_no: int = Field(..., ge=1, description="步骤顺序，从 1 开始")
+    duration_mode: str = Field(default="BY_QUANTITY", min_length=1, description="时长计算方式")
+    standard_qty: float | None = Field(default=None, ge=0, description="标准数量")
+    quantity_unit: str | None = Field(default=None, description="数量单位")
+    standard_minutes: int = Field(..., ge=0, description="标准加工分钟数")
+    setup_minutes: int = Field(default=0, ge=0, description="准备分钟数")
+    changeover_minutes: int = Field(default=0, ge=0, description="换产分钟数")
+    min_transfer_minutes: int = Field(default=0, ge=0, description="最小转移分钟数")
+    resource_type: str = Field(default="MACHINE", min_length=1, description="资源类型")
+    can_outsource: bool = Field(default=False, description="是否允许外协")
+    outsource_lead_minutes: int | None = Field(default=None, ge=0, description="外协提前期分钟数")
+    status: str = Field(default="ACTIVE", min_length=1, description="步骤状态")
+
+
+class ProcessOperationUpdateSchema(BaseModel):
+    """修改工艺路线步骤时接收的数据格式。"""
+
+    # 所有字段可选，避免未传字段被默认值覆盖
+    operation_id: int | None = Field(default=None, description="工艺字典 ID")
+    seq_no: int | None = Field(default=None, ge=1, description="步骤顺序，从 1 开始")
+    duration_mode: str | None = Field(default=None, min_length=1, description="时长计算方式")
+    standard_qty: float | None = Field(default=None, ge=0, description="标准数量")
+    quantity_unit: str | None = Field(default=None, description="数量单位")
+    standard_minutes: int | None = Field(default=None, ge=0, description="标准加工分钟数")
+    setup_minutes: int | None = Field(default=None, ge=0, description="准备分钟数")
+    changeover_minutes: int | None = Field(default=None, ge=0, description="换产分钟数")
+    min_transfer_minutes: int | None = Field(default=None, ge=0, description="最小转移分钟数")
+    resource_type: str | None = Field(default=None, min_length=1, description="资源类型")
+    can_outsource: bool | None = Field(default=None, description="是否允许外协")
+    outsource_lead_minutes: int | None = Field(default=None, ge=0, description="外协提前期分钟数")
+    status: str | None = Field(default=None, min_length=1, description="步骤状态")
