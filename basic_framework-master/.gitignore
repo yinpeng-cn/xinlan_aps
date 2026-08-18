@@ -1,6 +1,9 @@
 # Local environment files may contain database passwords and application secrets.
 .env
-backend/env/.env.dev
+backend/env/.env.*
+!backend/env/.env.*.example
+frontend/.env.*
+!frontend/.env.*.example
 
 # Local development artifacts.
 .idea/

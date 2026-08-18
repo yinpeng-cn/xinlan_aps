@@ -209,33 +209,34 @@ check_env() {
 
     if [ ! -f "$ENV_FILE" ]; then
         log_info ".env 文件不存在，正在从默认配置创建..."
+        if command -v openssl &> /dev/null; then
+            DEFAULT_POSTGRES_PASSWORD=$(openssl rand -hex 24)
+            DEFAULT_REDIS_PASSWORD=$(openssl rand -hex 24)
+        else
+            DEFAULT_POSTGRES_PASSWORD=$(tr -dc 'A-Za-z0-9' < /dev/urandom 2>/dev/null | head -c 48)
+            DEFAULT_REDIS_PASSWORD=$(tr -dc 'A-Za-z0-9' < /dev/urandom 2>/dev/null | head -c 48)
+        fi
         cat > "$ENV_FILE" << 'ENVEOF'
 # ============================================
 # FastapiAdmin Docker Compose 环境变量
 # ============================================
 POSTGRES_USER=fastapiadmin
-POSTGRES_PASSWORD=REMOVED_POSTGRES_PASSWORD
+POSTGRES_PASSWORD=__GENERATED__
 POSTGRES_DB=fastapiadmin
 POSTGRES_PORT=5432
-REDIS_PASSWORD=REMOVED_REDIS_PASSWORD
+REDIS_PASSWORD=__GENERATED__
 REDIS_PORT=6379
 BACKEND_PORT=8001
 FRONTEND_PORT=8080
 NODERED_PORT=1880
 NGINX_PORT=80
 ENVEOF
-        log_info ".env 已创建（默认密码），建议部署后修改 POSTGRES_PASSWORD 和 REDIS_PASSWORD"
+        sed -i "s/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=$DEFAULT_POSTGRES_PASSWORD/" "$ENV_FILE"
+        sed -i "s/^REDIS_PASSWORD=.*/REDIS_PASSWORD=$DEFAULT_REDIS_PASSWORD/" "$ENV_FILE"
+        log_info ".env 已创建，并已生成随机数据库密码"
     fi
 
     log_info "检测到 .env 配置文件"
-
-    # 检查密码是否还是默认值
-    if grep -q "REMOVED_POSTGRES_PASSWORD" "$ENV_FILE" 2>/dev/null; then
-        log_warn "PostgreSQL 密码仍为默认值，建议修改 .env 中的 POSTGRES_PASSWORD"
-    fi
-    if grep -q "REMOVED_REDIS_PASSWORD" "$ENV_FILE" 2>/dev/null; then
-        log_warn "Redis 密码仍为默认值，建议修改 .env 中的 REDIS_PASSWORD"
-    fi
 }
 
 # ---- 检查端口占用（仅检查 Nginx 网关端口，其余仅内部访问）----
