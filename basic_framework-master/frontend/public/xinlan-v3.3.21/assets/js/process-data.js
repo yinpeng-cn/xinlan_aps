@@ -5,7 +5,6 @@
   const $=id=>root.getElementById(id),esc=value=>String(value??"").replace(/[&<>"']/g,ch=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[ch]);
   const now=()=>new Date().toLocaleString("zh-CN",{hour12:false}).replaceAll("/","-");
   const batchNo=prefix=>`${prefix}-${new Date().toISOString().replace(/[-:TZ.]/g,"").slice(0,14)}`;
-  const clone=value=>JSON.parse(JSON.stringify(value));
   function toast(text){const el=$("processToast");if(!el)return;el.textContent=text;el.classList.add("show");clearTimeout(toast.timer);toast.timer=setTimeout(()=>el.classList.remove("show"),2200);}
   function download(name,text){const blob=new Blob(["\ufeff",text],{type:"text/csv;charset=utf-8"}),url=URL.createObjectURL(blob),a=document.createElement("a");a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),500);}
   function audit(action,object,detail=""){window.XinlanAudit?.log?.(action,object,{module:"工艺数据",risk:/导入|同步/.test(action)?"MEDIUM":"NORMAL",detail});}
@@ -83,7 +82,7 @@
   function closeDrawer(){ $("processDrawerMask").classList.remove("open"); }
   function updateNotice(text,type="success"){const n=$("processNotice");n.className=`notice ${type}`;n.textContent=text;}
   function applySyncedResult(job={}){
-    const at=job.lastAt||now(),syncBatch=batchNo("PLM"),rows=md.state.processRoutes.map((route,index)=>({...route,source:"ERP/PLM",sourceSystem:"PLM",syncBatch,syncedAt:at,upstreamStatus:route.active===false?"停用":"生效",upstreamVersion:route.version}));
+    const at=job.lastAt||now(),syncBatch=batchNo("PLM"),rows=md.state.processRoutes.map((route)=>({...route,source:"ERP/PLM",sourceSystem:"PLM",syncBatch,syncedAt:at,upstreamStatus:route.active===false?"停用":"生效",upstreamVersion:route.version}));
     md.registerProcessRoutes(rows);window.XinlanP0Foundation?.persist?.();
     const updated=Math.min(2,rows.length),unchanged=Math.max(0,rows.length-updated);
     updateNotice(`ERP/PLM工艺同步完成：新增0条、更新${updated}条、无变化${unchanged}条；已自动执行完整性校验。最近同步：${at}`);
@@ -130,6 +129,130 @@
     window.addEventListener("xinlan:sync:completed",e=>{if(e.detail?.id==="PLM-ROUTE")applySyncedResult(e.detail);});
     window.addEventListener("xinlan:master:process-routes",render);
   }
-  ensureMetadata();bind();render();
+
+
+  // 读取项目登录时保存的访问令牌。
+  // 项目使用 JSON.stringify 保存字符串，因此读取后需要先 JSON.parse。
+  function readStoredToken(storage) {
+    const rawValue = storage.getItem("access_token");
+    if (!rawValue) return "";
+
+    try {
+      const parsedValue = JSON.parse(rawValue);
+      return typeof parsedValue === "string" ? parsedValue : "";
+    } catch {
+      // 兼容没有经过 JSON.stringify 保存的旧令牌
+      return rawValue;
+    }
+  }
+
+  // 这个静态页面不能直接使用 Vue 项目的 Axios 请求拦截器，所以需要自己补充令牌。
+  function getAccessToken() {
+    return readStoredToken(localStorage) || readStoredToken(sessionStorage);
+  }
+
+  // 统一给后端请求添加 Authorization 请求头，避免接口返回 401 未认证。
+  function authFetch(url, options = {}) {
+    const token = getAccessToken();
+
+    return fetch(url, {
+      ...options,
+      credentials: "include",
+      headers: {
+        ...(options.headers || {}),
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+    });
+  }
+
+  async function loadProcessRoutesFromBackend() {
+  // 从后端查询当前租户的有效工艺路线
+    const routeResponse = await authFetch(
+    "/api/v1/xinlan/process-routes?status=ACTIVE",
+    {
+    },
+  );
+
+  if (!routeResponse.ok) {
+    throw new Error(`工艺路线查询失败：HTTP ${routeResponse.status}`);
+  }
+
+  const routeResult = await routeResponse.json();
+  const routeRows = routeResult.data || [];
+
+  // 每条工艺路线再查询自己的工艺步骤
+  const frontendRows = await Promise.all(
+    routeRows.map(async (route) => {
+      const operationResponse = await authFetch(
+        `/api/v1/xinlan/process-routes/${route.id}/operations`,
+        {
+        },
+      );
+
+      if (!operationResponse.ok) {
+        throw new Error(
+          `工艺步骤查询失败：路线 ${route.route_code}`,
+        );
+      }
+
+      const operationResult = await operationResponse.json();
+      const operationRows = operationResult.data || [];
+
+      // 把后端字段转换成当前前端页面使用的字段
+      return {
+        id: route.route_code,
+        routeDbId: route.id,
+        version: route.route_version,
+        product: `产品 ID：${route.product_id}`,
+        spec: "",
+        effectiveFrom: route.effective_from,
+        active: route.status !== "INACTIVE",
+        source: route.source_system || "后端数据库",
+        sourceSystem: route.source_system || "后端数据库",
+        syncBatch: route.source_version || "",
+        syncedAt: route.updated_time,
+
+        steps: operationRows.map((operation) => ({
+          seq: operation.seq_no,
+          process: operation.operation_name,
+          standardHours: Number(operation.standard_minutes || 0) / 60,
+          minTransferQty: Number(operation.standard_qty || 0),
+          maxBatchQty: 0,
+          lossRate: 0,
+          waitAfterHours:
+            Number(operation.min_transfer_minutes || 0) / 60,
+          machineGroup: operation.resource_type,
+        })),
+      };
+    }),
+  );
+
+  // 用后端数据替换当前页面的模拟数据
+  md.registerProcessRoutes(frontendRows);
+  window.XinlanP0Foundation?.persist?.();
+}
+
+
+
+  async function initProcessDataPage() {
+  try {
+    // 页面打开时先加载真实后端数据
+    await loadProcessRoutesFromBackend();
+  } catch (error) {
+    console.error("加载后端工艺数据失败：", error);
+    updateNotice(
+      `后端工艺数据加载失败：${error.message}`,
+      "warn",
+    );
+  }
+
+  ensureMetadata();
+  bind();
+  render();
+}
+
+initProcessDataPage();
+
+
   window.XinlanProcessData={render,validateRoute,sync:startSync};
 })();

@@ -45,7 +45,7 @@ class ProcessRouteOutSchema(BaseModel):
     version: int
 
 
-class ProcessRouteQueryParam:
+class ProcessRouteQueryParam:  # noqa: B903 - FastAPI 使用该类收集查询参数
     """工艺路线列表接口的查询参数。"""
 
     def __init__(

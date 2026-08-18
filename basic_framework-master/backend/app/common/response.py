@@ -1,6 +1,6 @@
 from collections.abc import Mapping
 from datetime import date, datetime
-from typing import Any
+from typing import Any, Generic, TypeVar
 
 from fastapi import status
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
@@ -24,12 +24,15 @@ class _BaseResponse(JSONResponse):
         raise TypeError(f"Object of type '{type(o).__name__}' is not JSON serializable")
 
 
-class ResponseSchema(BaseModel):
-    """响应模型"""
+ResponseDataT = TypeVar("ResponseDataT")
+
+
+class ResponseSchema(BaseModel, Generic[ResponseDataT]):
+    """统一响应模型，泛型参数用于准确描述 data 的实际类型。"""
 
     code: int = Field(default=RET.OK.code, description="业务状态码")
     msg: str = Field(default=RET.OK.msg, description="响应消息")
-    data: Any = Field(default=None, description="响应数据")
+    data: ResponseDataT | None = Field(default=None, description="响应数据")
     status_code: int = Field(default=status.HTTP_200_OK, description="HTTP状态码")
     success: bool = Field(default=True, description="操作是否成功")
 
@@ -58,7 +61,7 @@ class SuccessResponse(_BaseResponse):
         返回:
         - None
         """
-        content = ResponseSchema(
+        content = ResponseSchema[Any](
             code=code,
             msg=msg,
             data=data,
@@ -92,7 +95,7 @@ class ErrorResponse(_BaseResponse):
         返回:
         - None
         """
-        content = ResponseSchema(
+        content = ResponseSchema[Any](
             code=code,
             msg=msg,
             data=data,

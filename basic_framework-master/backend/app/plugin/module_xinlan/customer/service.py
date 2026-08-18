@@ -1,16 +1,13 @@
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .crud import CustomerCRUD
-from .schema import CustomerCreateSchema, CustomerOutSchema,CustomerUpdateSchema
-
-
-
+from .schema import CustomerCreateSchema, CustomerOutSchema, CustomerUpdateSchema
 
 
 class CustomerService:
     @staticmethod
     async def get_list_service(
-    # “查询客户列表”的业务函数    
+    # “查询客户列表”的业务函数
         session: AsyncSession,
         tenant_id: str,
         # session：数据库会话对象，也就是前面说的 db
@@ -20,7 +17,7 @@ class CustomerService:
         # 这一层接收了 controller 传过来的查询条件
     ) -> list[dict]:
         customers = await CustomerCRUD.get_list(
-        # 真正的数据库查询，交给 CustomerCRUD.get_list 去做    
+        # 真正的数据库查询，交给 CustomerCRUD.get_list 去做
             session=session,
             tenant_id=tenant_id,
             customer_name=customer_name,
@@ -45,10 +42,6 @@ class CustomerService:
         return result
         """
 
-
-
-
-
     @staticmethod
     async def get_detail_service(
         session: AsyncSession,
@@ -69,10 +62,8 @@ class CustomerService:
 
         # 将 SQLAlchemy 的客户对象转换为普通 JSON 字典。
         # mode="json" 会把时间等特殊类型转换成浏览器能识别的格式。
-        return CustomerOutSchema.model_validate(customer).model_dump(mode="json")  
+        return CustomerOutSchema.model_validate(customer).model_dump(mode="json")
 
-
-    
     @staticmethod
     async def create_service(
         session: AsyncSession,
@@ -87,9 +78,7 @@ class CustomerService:
         )
 
         # 将新建后的数据库对象转换为浏览器可读取的 JSON 数据。
-        return CustomerOutSchema.model_validate(customer).model_dump(mode="json")    
-
-
+        return CustomerOutSchema.model_validate(customer).model_dump(mode="json")
 
     @classmethod
     async def update_service(
@@ -113,7 +102,6 @@ class CustomerService:
             return None
 
         return CustomerOutSchema.model_validate(customer).model_dump(mode="json")
-
 
     @staticmethod
     async def delete_service(
@@ -144,4 +132,3 @@ class CustomerService:
 
         # 返回简单结果给 controller，供接口成功响应使用。
         return {"customer_id": customer_id}
-          

@@ -1,5 +1,5 @@
-from datetime import datetime, timezone
 from collections.abc import Sequence
+from datetime import datetime, timezone
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -8,14 +8,11 @@ from app.api.v1.module_system.tenant.model import TenantModel
 from app.core.exceptions import CustomException
 
 from .model import CustomerModel
-from .schema import CustomerCreateSchema,CustomerUpdateSchema
-
-
-
+from .schema import CustomerCreateSchema, CustomerUpdateSchema
 
 
 class CustomerCRUD:
-    
+
     @staticmethod
     async def get_list(
         session: AsyncSession,
@@ -55,11 +52,7 @@ class CustomerCRUD:
             CustomerModel.id == customer_id,
             CustomerModel.tenant_id == tenant_id,
         )
-        return await session.scalar(statement)   
-    
-
-
-
+        return await session.scalar(statement)
 
     @staticmethod
     async def create(
@@ -109,12 +102,7 @@ class CustomerCRUD:
         # 提交后重新读取一次，取得数据库自动生成的 id、时间等字段。
         await session.refresh(customer)
 
-        return customer   
-
-     
-
-
-
+        return customer
 
     @staticmethod
     async def update(
@@ -153,10 +141,7 @@ class CustomerCRUD:
         await session.flush()
         await session.refresh(customer)
 
-        return customer    
-
-
-
+        return customer
 
     @staticmethod
     async def delete(
@@ -183,4 +168,3 @@ class CustomerCRUD:
         await session.flush()
 
         return True
-    

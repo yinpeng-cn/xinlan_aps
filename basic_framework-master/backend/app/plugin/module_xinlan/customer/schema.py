@@ -3,12 +3,11 @@ from datetime import datetime
 from fastapi import Query
 from pydantic import BaseModel, ConfigDict, Field
 
+
 class CustomerOutSchema(BaseModel):
-# 定义了一个“客户输出数据格式”。也就是说，
-# 当程序要把客户信息返回给前端、接口调用方、或者其他系统时，
-# 就按这个格式来整理数据。
-
-
+    # 定义了一个“客户输出数据格式”。也就是说，
+    # 当程序要把客户信息返回给前端、接口调用方、或者其他系统时，
+    # 就按这个格式来整理数据。
 
     # 这句配置的意思是：
     # 这个模型不仅可以接收“字典数据”，也可以直接从数据库对象、ORM对象的属性里取值。
@@ -56,11 +55,7 @@ class CustomerOutSchema(BaseModel):
     version: int | None = None
 
 
-
-
-
-
-class CustomerQueryParam:
+class CustomerQueryParam:  # noqa: B903 - FastAPI 使用该类收集查询参数
     # 这个类的作用：
     # 专门用来接收“查询客户列表时”的请求参数。
     # 比如前端调用接口时，可能会传 customer_name、customer_level 来筛选数据。
@@ -78,12 +73,6 @@ class CustomerQueryParam:
         # 后面在接口函数或业务逻辑里，就可以用 self.customer_name / self.customer_level 取值
         self.customer_name = customer_name
         self.customer_level = customer_level
-
-
-
-        
-
-from pydantic import Field
 
 
 class CustomerCreateSchema(BaseModel):
@@ -120,9 +109,15 @@ class CustomerUpdateSchema(BaseModel):
     region_code: str | None = Field(default=None, description="区域编码")
     priority_score: int | None = Field(default=None, description="优先级分数")
     source_system: str | None = Field(default=None, description="来源系统")
-    source_version: str | None = Field(default=None, description="来源版本")    
-    # str | None = 
+    source_version: str | None = Field(default=None, description="来源版本")
+    # str | None =
     # 例如只想把客户名称改掉，前端只传："customer_name": "杭州锦华纺织集团有限公司"，其他字段不会因为没传而被清空。
     # 暂时不允许修改：id、customer_code、tenant_id、created_time
     # 因为他们分别是客户身份、客户编号、租户归属、创建记录，不应该被普通修改接口随意改变
     # 这一步只是在定义“修改数据的格式”，还没有真的修改数据库
+
+
+class CustomerDeleteOutSchema(BaseModel):
+    """客户删除成功后返回的数据格式。"""
+
+    customer_id: int = Field(..., description="已删除的客户 ID")
