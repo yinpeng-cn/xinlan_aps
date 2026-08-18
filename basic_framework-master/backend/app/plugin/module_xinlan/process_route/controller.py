@@ -1,6 +1,8 @@
+import json
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from pydantic import TypeAdapter, ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.module_system.auth.schema import AuthSchema
@@ -8,6 +10,7 @@ from app.common.response import ResponseSchema
 from app.core.dependencies import AuthPermission, db_getter
 from app.core.router_class import OperationLogRoute
 
+from .import_schema import ProcessRouteImportItem, ProcessRouteImportResult
 from .schema import (
     ProcessOperationCreateSchema,
     ProcessOperationOutSchema,
@@ -17,7 +20,11 @@ from .schema import (
     ProcessRouteQueryParam,
     ProcessRouteUpdateSchema,
 )
-from .service import ProcessOperationService, ProcessRouteService
+from .service import (
+    ProcessOperationService,
+    ProcessRouteImportService,
+    ProcessRouteService,
+)
 
 # 工艺路线接口路由
 ProcessRouteRouter = APIRouter(
@@ -25,6 +32,51 @@ ProcessRouteRouter = APIRouter(
     prefix="/process-routes",
     tags=["鑫兰工艺数据"],
 )
+
+
+@ProcessRouteRouter.post(
+    "/import",
+    summary="导入工艺路线",
+)
+async def import_process_route_controller(
+    file: Annotated[UploadFile, File(description="工艺路线 JSON 文件")],
+    db: Annotated[AsyncSession, Depends(db_getter)],
+    auth: Annotated[
+        AuthSchema,
+        Depends(AuthPermission(["module_xinlan:process_route:create"])),
+    ],
+) -> ResponseSchema[ProcessRouteImportResult]:
+    """
+    上传并导入工艺路线 JSON。
+
+    工序通过 operation_code 匹配当前租户已有的工序字典，
+    前端不能直接传入 tenant_id 或 operation_id。
+    """
+    if not file.filename or not file.filename.lower().endswith(".json"):
+        raise HTTPException(status_code=400, detail="目前只支持 JSON 工艺文件")
+
+    content = await file.read()
+    if len(content) > 5 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="工艺文件不能超过 5 MB")
+
+    try:
+        payload = json.loads(content.decode("utf-8-sig"))
+        routes = TypeAdapter(list[ProcessRouteImportItem]).validate_python(payload)
+    except (UnicodeDecodeError, json.JSONDecodeError, ValidationError) as exc:
+        raise HTTPException(status_code=400, detail=f"工艺文件格式错误：{exc}") from exc
+
+    if not routes:
+        raise HTTPException(status_code=400, detail="工艺文件不能为空")
+
+    result = await ProcessRouteImportService.import_service(
+        session=db,
+        tenant_id=auth.tenant_id,
+        routes=routes,
+    )
+    return ResponseSchema(
+        data=result,
+        msg=f"工艺路线导入成功：{result['imported_count']} 条路线，{result['operation_count']} 个工序",
+    )
 
 
 @ProcessRouteRouter.get(
@@ -47,6 +99,34 @@ async def get_process_operation_list_controller(
         route_id=route_id,
     )
     return ResponseSchema(data=operations, msg="工艺路线步骤查询成功")
+
+
+@ProcessRouteRouter.post(
+    "/sync",
+    summary="同步工艺路线数据",
+)
+async def sync_process_route_controller(
+    db: Annotated[AsyncSession, Depends(db_getter)],
+    auth: Annotated[
+        AuthSchema,
+        Depends(AuthPermission(["module_xinlan:process_route:query"])),
+    ],
+) -> ResponseSchema[dict]:
+    """
+    刷新当前租户的工艺路线数据。
+
+    当前从 PostgreSQL 查询；
+    后续再接入真实 ERP/PLM。
+    """
+    sync_result = await ProcessRouteService.sync_service(
+        session=db,
+        tenant_id=auth.tenant_id,
+    )
+
+    return ResponseSchema(
+        data=sync_result,
+        msg="工艺路线数据同步成功",
+    )
 
 
 @ProcessRouteRouter.get(

@@ -64,11 +64,12 @@ export const constantRoutes: RouteRecordRaw[] = [
     component: () => import("@/views/error/404.vue"),
     meta: { hidden: true, title: "404" },
   },
-  // 以下内容必须放在后面
+  // 以下内容必须放在后面，redirect: "/home",会使主界面变为玖蕴系统界面
   {
     path: "/",
     name: "/",
-    redirect: "/home",
+    redirect: "/xinlan/prototype",
+
     component: Layout,
     children: [
       {

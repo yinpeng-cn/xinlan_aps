@@ -1,14 +1,49 @@
+from datetime import datetime, timezone
+
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .crud import ProcessRouteCRUD
+from .crud import (
+    ProcessPrecedenceCRUD,
+    ProcessRouteCRUD,
+    ProductResourceMappingCRUD,
+)
+from .import_schema import ProcessRouteImportItem
+from .importer import import_process_routes
 from .schema import (
     ProcessOperationCreateSchema,
     ProcessOperationOutSchema,
     ProcessOperationUpdateSchema,
+    ProcessPrecedenceCreateSchema,
+    ProcessPrecedenceOutSchema,
+    ProcessPrecedenceUpdateSchema,
     ProcessRouteCreateSchema,
     ProcessRouteOutSchema,
     ProcessRouteUpdateSchema,
+    ProductResourceMappingCreateSchema,
+    ProductResourceMappingOutSchema,
+    ProductResourceMappingUpdateSchema,
 )
+
+
+class ProcessRouteImportService:
+    @staticmethod
+    async def import_service(
+        session: AsyncSession,
+        tenant_id: str,
+        routes: list[ProcessRouteImportItem],
+    ) -> dict:
+        """校验并导入工艺路线 JSON 数据。"""
+        imported_count, operation_count = await import_process_routes(
+            session=session,
+            tenant_id=tenant_id,
+            routes=routes,
+        )
+        return {
+            "imported_count": imported_count,
+            "operation_count": operation_count,
+            "source": "FILE_IMPORT",
+            "import_time": datetime.now(timezone.utc),
+        }
 
 
 class ProcessRouteService:
@@ -44,6 +79,30 @@ class ProcessRouteService:
             ).model_dump(mode="json")
             for process_route in process_routes
         ]
+
+    @staticmethod
+    async def sync_service(
+        session: AsyncSession,
+        tenant_id: str,
+    ) -> dict:
+        """
+        刷新当前租户的工艺路线数据。
+
+        当前阶段从 PostgreSQL 重新查询数据。
+        等拿到真实 ERP/PLM 信息后，再把这里替换为外部系统同步逻辑。
+        """
+        process_routes = await ProcessRouteService.get_list_service(
+            session=session,
+            tenant_id=tenant_id,
+            status="ACTIVE",
+        )
+
+        return {
+            "source": "PostgreSQL",
+            "route_count": len(process_routes),
+            "sync_time": datetime.now(timezone.utc),
+            "status": "SUCCESS",
+        }
 
     @staticmethod
     async def get_detail_service(
@@ -206,5 +265,229 @@ class ProcessOperationService:
     async def deactivate_service(cls, session, tenant_id: str, route_id: int, process_operation_id: int) -> dict | None:
         row = await ProcessRouteCRUD.deactivate_operation(
             session, tenant_id, route_id, process_operation_id
+        )
+        return None if row is None else cls._to_dict(row)
+
+
+class ProcessPrecedenceService:
+    """工序前后置关系业务层。"""
+
+    @staticmethod
+    def _to_dict(row: tuple) -> dict:
+        model, predecessor, successor = row
+        data = {
+            "id": model.id,
+            "tenant_id": model.tenant_id,
+            "tenant_name": model.tenant_name,
+            "route_id": model.route_id,
+            "predecessor_operation_id": model.predecessor_operation_id,
+            "predecessor_operation_code": predecessor.operation_code,
+            "predecessor_operation_name": predecessor.operation_name,
+            "successor_operation_id": model.successor_operation_id,
+            "successor_operation_code": successor.operation_code,
+            "successor_operation_name": successor.operation_name,
+            "min_lag_minutes": model.min_lag_minutes,
+            "max_lag_minutes": model.max_lag_minutes,
+            "created_time": model.created_time,
+            "updated_time": model.updated_time,
+            "created_id": model.created_id,
+            "updated_id": model.updated_id,
+            "version": model.version,
+        }
+        return ProcessPrecedenceOutSchema.model_validate(data).model_dump(
+            mode="json"
+        )
+
+    @classmethod
+    async def get_list_service(
+        cls,
+        session,
+        tenant_id: str,
+        route_id: int,
+    ) -> list[dict]:
+        rows = await ProcessPrecedenceCRUD.get_list(
+            session,
+            tenant_id,
+            route_id,
+        )
+        return [cls._to_dict(row) for row in rows]
+
+    @classmethod
+    async def get_detail_service(
+        cls,
+        session,
+        tenant_id: str,
+        route_id: int,
+        precedence_id: int,
+    ) -> dict | None:
+        row = await ProcessPrecedenceCRUD.get_by_id(
+            session,
+            tenant_id,
+            route_id,
+            precedence_id,
+        )
+        return None if row is None else cls._to_dict(row)
+
+    @classmethod
+    async def create_service(
+        cls,
+        session,
+        tenant_id: str,
+        route_id: int,
+        data: ProcessPrecedenceCreateSchema,
+    ) -> dict:
+        row = await ProcessPrecedenceCRUD.create(
+            session,
+            tenant_id,
+            route_id,
+            data,
+        )
+        return cls._to_dict(row)
+
+    @classmethod
+    async def update_service(
+        cls,
+        session,
+        tenant_id: str,
+        route_id: int,
+        precedence_id: int,
+        data: ProcessPrecedenceUpdateSchema,
+    ) -> dict | None:
+        row = await ProcessPrecedenceCRUD.update(
+            session,
+            tenant_id,
+            route_id,
+            precedence_id,
+            data,
+        )
+        return None if row is None else cls._to_dict(row)
+
+    @classmethod
+    async def deactivate_service(
+        cls,
+        session,
+        tenant_id: str,
+        route_id: int,
+        precedence_id: int,
+    ) -> dict | None:
+        row = await ProcessPrecedenceCRUD.deactivate(
+            session,
+            tenant_id,
+            route_id,
+            precedence_id,
+        )
+        return None if row is None else cls._to_dict(row)
+
+
+class ProductResourceMappingService:
+    """产品与设备能力映射业务层。"""
+
+    @staticmethod
+    def _to_dict(row: tuple) -> dict:
+        model, operation = row
+        data = {
+            "id": model.id,
+            "tenant_id": model.tenant_id,
+            "tenant_name": model.tenant_name,
+            "product_id": model.product_id,
+            "operation_id": model.operation_id,
+            "operation_code": operation.operation_code,
+            "operation_name": operation.operation_name,
+            "resource_type": model.resource_type,
+            "resource_code": model.resource_code,
+            "mapping_type": model.mapping_type,
+            "efficiency_factor": model.efficiency_factor,
+            "min_batch_qty": model.min_batch_qty,
+            "max_batch_qty": model.max_batch_qty,
+            "effective_from": model.effective_from,
+            "effective_to": model.effective_to,
+            "status": model.status,
+            "created_time": model.created_time,
+            "updated_time": model.updated_time,
+            "created_id": model.created_id,
+            "updated_id": model.updated_id,
+            "version": model.version,
+        }
+        return ProductResourceMappingOutSchema.model_validate(
+            data
+        ).model_dump(mode="json")
+
+    @classmethod
+    async def get_list_service(
+        cls,
+        session,
+        tenant_id: str,
+        product_id: int,
+    ) -> list[dict]:
+        rows = await ProductResourceMappingCRUD.get_list(
+            session,
+            tenant_id,
+            product_id,
+        )
+        return [cls._to_dict(row) for row in rows]
+
+    @classmethod
+    async def get_detail_service(
+        cls,
+        session,
+        tenant_id: str,
+        product_id: int,
+        mapping_id: int,
+    ) -> dict | None:
+        row = await ProductResourceMappingCRUD.get_by_id(
+            session,
+            tenant_id,
+            product_id,
+            mapping_id,
+        )
+        return None if row is None else cls._to_dict(row)
+
+    @classmethod
+    async def create_service(
+        cls,
+        session,
+        tenant_id: str,
+        product_id: int,
+        data: ProductResourceMappingCreateSchema,
+    ) -> dict:
+        row = await ProductResourceMappingCRUD.create(
+            session,
+            tenant_id,
+            product_id,
+            data,
+        )
+        return cls._to_dict(row)
+
+    @classmethod
+    async def update_service(
+        cls,
+        session,
+        tenant_id: str,
+        product_id: int,
+        mapping_id: int,
+        data: ProductResourceMappingUpdateSchema,
+    ) -> dict | None:
+        row = await ProductResourceMappingCRUD.update(
+            session,
+            tenant_id,
+            product_id,
+            mapping_id,
+            data,
+        )
+        return None if row is None else cls._to_dict(row)
+
+    @classmethod
+    async def deactivate_service(
+        cls,
+        session,
+        tenant_id: str,
+        product_id: int,
+        mapping_id: int,
+    ) -> dict | None:
+        row = await ProductResourceMappingCRUD.deactivate(
+            session,
+            tenant_id,
+            product_id,
+            mapping_id,
         )
         return None if row is None else cls._to_dict(row)

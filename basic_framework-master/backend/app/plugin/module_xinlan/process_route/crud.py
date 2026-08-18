@@ -1,18 +1,29 @@
 from collections.abc import Sequence
 from datetime import datetime, timezone
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from app.api.v1.module_system.tenant.model import TenantModel
 from app.core.exceptions import CustomException
 
-from .model import OperationModel, ProcessOperationModel, ProcessRouteModel
+from .model import (
+    OperationModel,
+    ProcessOperationModel,
+    ProcessOperationPrecedenceModel,
+    ProcessRouteModel,
+    ProductResourceMappingModel,
+)
 from .schema import (
     ProcessOperationCreateSchema,
     ProcessOperationUpdateSchema,
+    ProcessPrecedenceCreateSchema,
+    ProcessPrecedenceUpdateSchema,
     ProcessRouteCreateSchema,
     ProcessRouteUpdateSchema,
+    ProductResourceMappingCreateSchema,
+    ProductResourceMappingUpdateSchema,
 )
 
 
@@ -462,3 +473,520 @@ class ProcessRouteCRUD:
         await session.flush()
         await session.refresh(process_operation)
         return process_operation, operation
+
+
+class ProcessPrecedenceCRUD:
+    """工序前后置关系的数据访问层。"""
+
+    @staticmethod
+    def _list_statement(tenant_id: str, route_id: int):
+        predecessor = aliased(OperationModel)
+        successor = aliased(OperationModel)
+        return (
+            select(
+                ProcessOperationPrecedenceModel,
+                predecessor,
+                successor,
+            )
+            .join(
+                predecessor,
+                predecessor.id
+                == ProcessOperationPrecedenceModel.predecessor_operation_id,
+            )
+            .join(
+                successor,
+                successor.id
+                == ProcessOperationPrecedenceModel.successor_operation_id,
+            )
+            .where(
+                ProcessOperationPrecedenceModel.tenant_id == tenant_id,
+                ProcessOperationPrecedenceModel.route_id == route_id,
+                predecessor.tenant_id == tenant_id,
+                successor.tenant_id == tenant_id,
+            )
+            .order_by(
+                ProcessOperationPrecedenceModel.id,
+            )
+        )
+
+    @staticmethod
+    async def get_list(
+        session: AsyncSession,
+        tenant_id: str,
+        route_id: int,
+    ) -> Sequence[tuple]:
+        """查询指定路线的全部工序衔接关系。"""
+        result = await session.execute(
+            ProcessPrecedenceCRUD._list_statement(tenant_id, route_id)
+        )
+        return result.all()
+
+    @staticmethod
+    async def get_by_id(
+        session: AsyncSession,
+        tenant_id: str,
+        route_id: int,
+        precedence_id: int,
+    ) -> tuple | None:
+        """按 ID 查询关系，并同时限制租户和路线范围。"""
+        statement = ProcessPrecedenceCRUD._list_statement(
+            tenant_id,
+            route_id,
+        ).where(
+            ProcessOperationPrecedenceModel.id == precedence_id,
+        )
+        result = await session.execute(statement)
+        return result.one_or_none()
+
+    @staticmethod
+    async def _validate_route(
+        session: AsyncSession,
+        tenant_id: str,
+        route_id: int,
+    ) -> None:
+        route_exists = await session.scalar(
+            select(ProcessRouteModel.id).where(
+                ProcessRouteModel.id == route_id,
+                ProcessRouteModel.tenant_id == tenant_id,
+            )
+        )
+        if route_exists is None:
+            raise CustomException(msg="工艺路线不存在", status_code=404)
+
+    @staticmethod
+    async def _validate_operations(
+        session: AsyncSession,
+        tenant_id: str,
+        predecessor_operation_id: int,
+        successor_operation_id: int,
+    ) -> None:
+        if predecessor_operation_id == successor_operation_id:
+            raise CustomException(
+                msg="前置工序和后置工序不能相同",
+                status_code=400,
+            )
+
+        operation_ids = await session.scalars(
+            select(OperationModel.id).where(
+                OperationModel.tenant_id == tenant_id,
+                OperationModel.id.in_(
+                    [predecessor_operation_id, successor_operation_id]
+                ),
+                OperationModel.status == "ACTIVE",
+            )
+        )
+        if len(operation_ids.all()) != 2:
+            raise CustomException(
+                msg="前置工序或后置工序不存在，或已停用",
+                status_code=400,
+            )
+
+    @staticmethod
+    async def create(
+        session: AsyncSession,
+        tenant_id: str,
+        route_id: int,
+        data: ProcessPrecedenceCreateSchema,
+    ) -> tuple:
+        """新增关系，并阻止重复关系和无效等待时间。"""
+        await ProcessPrecedenceCRUD._validate_route(
+            session,
+            tenant_id,
+            route_id,
+        )
+        await ProcessPrecedenceCRUD._validate_operations(
+            session,
+            tenant_id,
+            data.predecessor_operation_id,
+            data.successor_operation_id,
+        )
+        if (
+            data.max_lag_minutes is not None
+            and data.max_lag_minutes < data.min_lag_minutes
+        ):
+            raise CustomException(
+                msg="最大等待时间不能小于最小等待时间",
+                status_code=400,
+            )
+
+        duplicate = await session.scalar(
+            select(ProcessOperationPrecedenceModel.id).where(
+                ProcessOperationPrecedenceModel.tenant_id == tenant_id,
+                ProcessOperationPrecedenceModel.route_id == route_id,
+                ProcessOperationPrecedenceModel.predecessor_operation_id
+                == data.predecessor_operation_id,
+                ProcessOperationPrecedenceModel.successor_operation_id
+                == data.successor_operation_id,
+            )
+        )
+        if duplicate is not None:
+            raise CustomException(msg="工序前后置关系已存在", status_code=400)
+
+        tenant_name = await session.scalar(
+            select(TenantModel.name).where(TenantModel.id == int(tenant_id))
+        )
+        if not tenant_name:
+            raise CustomException(msg="当前租户不存在", status_code=400)
+
+        now = datetime.now(timezone.utc)
+        model = ProcessOperationPrecedenceModel(
+            **data.model_dump(),
+            tenant_id=tenant_id,
+            tenant_name=tenant_name,
+            route_id=route_id,
+            created_time=now,
+            updated_time=now,
+            version=1,
+        )
+        session.add(model)
+        await session.flush()
+        return await ProcessPrecedenceCRUD.get_by_id(
+            session,
+            tenant_id,
+            route_id,
+            model.id,
+        )
+
+    @staticmethod
+    async def update(
+        session: AsyncSession,
+        tenant_id: str,
+        route_id: int,
+        precedence_id: int,
+        update_data: ProcessPrecedenceUpdateSchema,
+    ) -> tuple | None:
+        """修改关系，只更新请求中真正传入的字段。"""
+        current = await ProcessPrecedenceCRUD.get_by_id(
+            session,
+            tenant_id,
+            route_id,
+            precedence_id,
+        )
+        if current is None:
+            return None
+
+        model = current[0]
+        data = update_data.model_dump(
+            exclude_unset=True,
+            exclude_none=True,
+        )
+        predecessor_id = data.get(
+            "predecessor_operation_id",
+            model.predecessor_operation_id,
+        )
+        successor_id = data.get(
+            "successor_operation_id",
+            model.successor_operation_id,
+        )
+        await ProcessPrecedenceCRUD._validate_operations(
+            session,
+            tenant_id,
+            predecessor_id,
+            successor_id,
+        )
+        min_lag = data.get("min_lag_minutes", model.min_lag_minutes)
+        max_lag = data.get("max_lag_minutes", model.max_lag_minutes)
+        if max_lag is not None and max_lag < min_lag:
+            raise CustomException(
+                msg="最大等待时间不能小于最小等待时间",
+                status_code=400,
+            )
+
+        duplicate = await session.scalar(
+            select(ProcessOperationPrecedenceModel.id).where(
+                ProcessOperationPrecedenceModel.tenant_id == tenant_id,
+                ProcessOperationPrecedenceModel.route_id == route_id,
+                ProcessOperationPrecedenceModel.predecessor_operation_id
+                == predecessor_id,
+                ProcessOperationPrecedenceModel.successor_operation_id
+                == successor_id,
+                ProcessOperationPrecedenceModel.id != precedence_id,
+            )
+        )
+        if duplicate is not None:
+            raise CustomException(msg="修改后的工序前后置关系已存在", status_code=400)
+
+        for field_name, field_value in data.items():
+            setattr(model, field_name, field_value)
+        model.updated_time = datetime.now(timezone.utc)
+        model.version = (model.version or 0) + 1
+        await session.flush()
+        return await ProcessPrecedenceCRUD.get_by_id(
+            session,
+            tenant_id,
+            route_id,
+            precedence_id,
+        )
+
+    @staticmethod
+    async def deactivate(
+        session: AsyncSession,
+        tenant_id: str,
+        route_id: int,
+        precedence_id: int,
+    ) -> tuple | None:
+        """停用关系。关系表没有 status 字段，因此采用删除记录。"""
+        current = await ProcessPrecedenceCRUD.get_by_id(
+            session,
+            tenant_id,
+            route_id,
+            precedence_id,
+        )
+        if current is None:
+            return None
+        await session.delete(current[0])
+        await session.flush()
+        return current
+
+
+class ProductResourceMappingCRUD:
+    """产品与设备能力映射的数据访问层。"""
+
+    @staticmethod
+    def _list_statement(tenant_id: str, product_id: int):
+        return (
+            select(ProductResourceMappingModel, OperationModel)
+            .join(
+                OperationModel,
+                OperationModel.id == ProductResourceMappingModel.operation_id,
+            )
+            .where(
+                ProductResourceMappingModel.tenant_id == tenant_id,
+                ProductResourceMappingModel.product_id == product_id,
+                OperationModel.tenant_id == tenant_id,
+            )
+            .order_by(
+                ProductResourceMappingModel.operation_id,
+                ProductResourceMappingModel.resource_code,
+                ProductResourceMappingModel.id,
+            )
+        )
+
+    @staticmethod
+    async def _validate_product(
+        session: AsyncSession,
+        tenant_id: str,
+        product_id: int,
+    ) -> None:
+        product_exists = await session.scalar(
+            text(
+                """
+                SELECT 1
+                FROM public.xinlan_product
+                WHERE id = :product_id AND tenant_id = :tenant_id
+                """
+            ),
+            {"product_id": product_id, "tenant_id": tenant_id},
+        )
+        if product_exists is None:
+            raise CustomException(msg="产品不存在", status_code=404)
+
+    @staticmethod
+    async def _validate_operation(
+        session: AsyncSession,
+        tenant_id: str,
+        operation_id: int,
+    ) -> None:
+        operation_exists = await session.scalar(
+            select(OperationModel.id).where(
+                OperationModel.id == operation_id,
+                OperationModel.tenant_id == tenant_id,
+                OperationModel.status == "ACTIVE",
+            )
+        )
+        if operation_exists is None:
+            raise CustomException(msg="工艺字典工序不存在或已停用", status_code=400)
+
+    @staticmethod
+    async def get_list(
+        session: AsyncSession,
+        tenant_id: str,
+        product_id: int,
+    ) -> Sequence[tuple]:
+        await ProductResourceMappingCRUD._validate_product(
+            session,
+            tenant_id,
+            product_id,
+        )
+        result = await session.execute(
+            ProductResourceMappingCRUD._list_statement(
+                tenant_id,
+                product_id,
+            )
+        )
+        return result.all()
+
+    @staticmethod
+    async def get_by_id(
+        session: AsyncSession,
+        tenant_id: str,
+        product_id: int,
+        mapping_id: int,
+    ) -> tuple | None:
+        statement = ProductResourceMappingCRUD._list_statement(
+            tenant_id,
+            product_id,
+        ).where(ProductResourceMappingModel.id == mapping_id)
+        result = await session.execute(statement)
+        return result.one_or_none()
+
+    @staticmethod
+    async def create(
+        session: AsyncSession,
+        tenant_id: str,
+        product_id: int,
+        data: ProductResourceMappingCreateSchema,
+    ) -> tuple:
+        await ProductResourceMappingCRUD._validate_product(
+            session,
+            tenant_id,
+            product_id,
+        )
+        await ProductResourceMappingCRUD._validate_operation(
+            session,
+            tenant_id,
+            data.operation_id,
+        )
+        if (
+            data.max_batch_qty is not None
+            and data.min_batch_qty is not None
+            and data.max_batch_qty < data.min_batch_qty
+        ):
+            raise CustomException(msg="最大批量不能小于最小批量", status_code=400)
+
+        duplicate = await session.scalar(
+            select(ProductResourceMappingModel.id).where(
+                ProductResourceMappingModel.tenant_id == tenant_id,
+                ProductResourceMappingModel.product_id == product_id,
+                ProductResourceMappingModel.operation_id == data.operation_id,
+                ProductResourceMappingModel.resource_type == data.resource_type,
+                ProductResourceMappingModel.resource_code == data.resource_code,
+            )
+        )
+        if duplicate is not None:
+            raise CustomException(msg="产品与设备能力映射已存在", status_code=400)
+
+        tenant_name = await session.scalar(
+            select(TenantModel.name).where(TenantModel.id == int(tenant_id))
+        )
+        if not tenant_name:
+            raise CustomException(msg="当前租户不存在", status_code=400)
+
+        now = datetime.now(timezone.utc)
+        data_dict = data.model_dump(exclude_none=True)
+        data_dict.setdefault("effective_from", now)
+        model = ProductResourceMappingModel(
+            **data_dict,
+            tenant_id=tenant_id,
+            tenant_name=tenant_name,
+            product_id=product_id,
+            created_time=now,
+            updated_time=now,
+            version=1,
+        )
+        session.add(model)
+        await session.flush()
+        return await ProductResourceMappingCRUD.get_by_id(
+            session,
+            tenant_id,
+            product_id,
+            model.id,
+        )
+
+    @staticmethod
+    async def update(
+        session: AsyncSession,
+        tenant_id: str,
+        product_id: int,
+        mapping_id: int,
+        update_data: ProductResourceMappingUpdateSchema,
+    ) -> tuple | None:
+        current = await ProductResourceMappingCRUD.get_by_id(
+            session,
+            tenant_id,
+            product_id,
+            mapping_id,
+        )
+        if current is None:
+            return None
+
+        model = current[0]
+        data = update_data.model_dump(
+            exclude_unset=True,
+            exclude_none=True,
+        )
+        operation_id = data.get("operation_id", model.operation_id)
+        await ProductResourceMappingCRUD._validate_operation(
+            session,
+            tenant_id,
+            operation_id,
+        )
+        min_batch_qty = data.get("min_batch_qty", model.min_batch_qty)
+        max_batch_qty = data.get("max_batch_qty", model.max_batch_qty)
+        if (
+            max_batch_qty is not None
+            and min_batch_qty is not None
+            and max_batch_qty < min_batch_qty
+        ):
+            raise CustomException(msg="最大批量不能小于最小批量", status_code=400)
+
+        unique_fields = {
+            "operation_id": operation_id,
+            "resource_type": data.get("resource_type", model.resource_type),
+            "resource_code": data.get("resource_code", model.resource_code),
+        }
+        duplicate = await session.scalar(
+            select(ProductResourceMappingModel.id).where(
+                ProductResourceMappingModel.tenant_id == tenant_id,
+                ProductResourceMappingModel.product_id == product_id,
+                ProductResourceMappingModel.operation_id
+                == unique_fields["operation_id"],
+                ProductResourceMappingModel.resource_type
+                == unique_fields["resource_type"],
+                ProductResourceMappingModel.resource_code
+                == unique_fields["resource_code"],
+                ProductResourceMappingModel.id != mapping_id,
+            )
+        )
+        if duplicate is not None:
+            raise CustomException(msg="修改后的产品设备能力映射已存在", status_code=400)
+
+        for field_name, field_value in data.items():
+            setattr(model, field_name, field_value)
+        model.updated_time = datetime.now(timezone.utc)
+        model.version = (model.version or 0) + 1
+        await session.flush()
+        return await ProductResourceMappingCRUD.get_by_id(
+            session,
+            tenant_id,
+            product_id,
+            mapping_id,
+        )
+
+    @staticmethod
+    async def deactivate(
+        session: AsyncSession,
+        tenant_id: str,
+        product_id: int,
+        mapping_id: int,
+    ) -> tuple | None:
+        """停用映射，保留历史记录。"""
+        current = await ProductResourceMappingCRUD.get_by_id(
+            session,
+            tenant_id,
+            product_id,
+            mapping_id,
+        )
+        if current is None:
+            return None
+        model = current[0]
+        model.status = "INACTIVE"
+        model.updated_time = datetime.now(timezone.utc)
+        model.version = (model.version or 0) + 1
+        await session.flush()
+        return await ProductResourceMappingCRUD.get_by_id(
+            session,
+            tenant_id,
+            product_id,
+            mapping_id,
+        )

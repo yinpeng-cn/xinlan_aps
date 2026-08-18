@@ -244,3 +244,173 @@ class ProcessOperationUpdateSchema(BaseModel):
     can_outsource: bool | None = Field(default=None, description="是否允许外协")
     outsource_lead_minutes: int | None = Field(default=None, ge=0, description="外协提前期分钟数")
     status: str | None = Field(default=None, min_length=1, description="步骤状态")
+
+
+class ProcessPrecedenceOutSchema(BaseModel):
+    """工序前后置关系接口返回格式。"""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    tenant_id: str
+    tenant_name: str
+    route_id: int
+    predecessor_operation_id: int
+    predecessor_operation_code: str
+    predecessor_operation_name: str
+    successor_operation_id: int
+    successor_operation_code: str
+    successor_operation_name: str
+    min_lag_minutes: int
+    max_lag_minutes: int | None = None
+    created_time: datetime
+    updated_time: datetime
+    created_id: int | None = None
+    updated_id: int | None = None
+    version: int
+
+
+class ProcessPrecedenceCreateSchema(BaseModel):
+    """新增工序前后置关系时的请求格式。"""
+
+    predecessor_operation_id: int = Field(..., description="前置工序字典 ID")
+    successor_operation_id: int = Field(..., description="后置工序字典 ID")
+    min_lag_minutes: int = Field(
+        default=0,
+        ge=0,
+        description="前置工序完成后至少等待的分钟数",
+    )
+    max_lag_minutes: int | None = Field(
+        default=None,
+        ge=0,
+        description="允许的最大等待分钟数，可不填",
+    )
+
+
+class ProcessPrecedenceUpdateSchema(BaseModel):
+    """修改工序前后置关系时的请求格式。"""
+
+    predecessor_operation_id: int | None = Field(
+        default=None,
+        description="前置工序字典 ID",
+    )
+    successor_operation_id: int | None = Field(
+        default=None,
+        description="后置工序字典 ID",
+    )
+    min_lag_minutes: int | None = Field(
+        default=None,
+        ge=0,
+        description="前置工序完成后至少等待的分钟数",
+    )
+    max_lag_minutes: int | None = Field(
+        default=None,
+        ge=0,
+        description="允许的最大等待分钟数",
+    )
+
+
+class ProductResourceMappingOutSchema(BaseModel):
+    """产品与设备能力映射接口返回格式。"""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    tenant_id: str
+    tenant_name: str
+    product_id: int
+    operation_id: int
+    operation_code: str
+    operation_name: str
+    resource_type: str
+    resource_code: str
+    mapping_type: str
+    efficiency_factor: float
+    min_batch_qty: float | None = None
+    max_batch_qty: float | None = None
+    effective_from: datetime
+    effective_to: datetime | None = None
+    status: str
+    created_time: datetime
+    updated_time: datetime
+    created_id: int | None = None
+    updated_id: int | None = None
+    version: int
+
+
+class ProductResourceMappingCreateSchema(BaseModel):
+    """新增产品设备能力映射时的请求格式。"""
+
+    operation_id: int = Field(..., description="工艺字典 ID")
+    resource_type: str = Field(default="MACHINE", min_length=1, description="资源类型")
+    resource_code: str = Field(..., min_length=1, description="设备或资源编码")
+    mapping_type: str = Field(
+        default="ALLOWED",
+        min_length=1,
+        description="映射类型，例如 PREFERRED、ALLOWED",
+    )
+    efficiency_factor: float = Field(
+        default=1,
+        gt=0,
+        description="效率系数，必须大于 0",
+    )
+    min_batch_qty: float | None = Field(default=None, ge=0, description="最小批量")
+    max_batch_qty: float | None = Field(default=None, ge=0, description="最大批量")
+    effective_from: datetime | None = Field(default=None, description="生效时间")
+    effective_to: datetime | None = Field(default=None, description="失效时间")
+    status: str = Field(default="ACTIVE", min_length=1, description="映射状态")
+
+
+class ProductResourceMappingUpdateSchema(BaseModel):
+    """修改产品设备能力映射时的请求格式。"""
+
+    operation_id: int | None = Field(default=None, description="工艺字典 ID")
+    resource_type: str | None = Field(default=None, min_length=1, description="资源类型")
+    resource_code: str | None = Field(default=None, min_length=1, description="设备或资源编码")
+    mapping_type: str | None = Field(default=None, min_length=1, description="映射类型")
+    efficiency_factor: float | None = Field(default=None, gt=0, description="效率系数")
+    min_batch_qty: float | None = Field(default=None, ge=0, description="最小批量")
+    max_batch_qty: float | None = Field(default=None, ge=0, description="最大批量")
+    effective_from: datetime | None = Field(default=None, description="生效时间")
+    effective_to: datetime | None = Field(default=None, description="失效时间")
+    status: str | None = Field(default=None, min_length=1, description="映射状态")
+
+
+class OperationOutSchema(BaseModel):
+    """工艺字典接口返回格式。"""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    tenant_id: str
+    tenant_name: str
+    operation_code: str
+    operation_name: str
+    operation_category: str | None = None
+    status: str
+    description: str | None = None
+    created_time: datetime
+    updated_time: datetime
+    created_id: int | None = None
+    updated_id: int | None = None
+    version: int
+
+
+class OperationCreateSchema(BaseModel):
+    """新增工艺字典时的请求格式。"""
+
+    operation_code: str = Field(..., min_length=1, description="工序编码")
+    operation_name: str = Field(..., min_length=1, description="工序名称")
+    operation_category: str | None = Field(default=None, description="工序类别")
+    description: str | None = Field(default=None, description="工序说明")
+    status: str = Field(default="ACTIVE", min_length=1, description="工序状态")
+
+
+class OperationUpdateSchema(BaseModel):
+    """修改工艺字典时的请求格式。"""
+
+    operation_code: str | None = Field(default=None, min_length=1, description="工序编码")
+    operation_name: str | None = Field(default=None, min_length=1, description="工序名称")
+    operation_category: str | None = Field(default=None, description="工序类别")
+    description: str | None = Field(default=None, description="工序说明")
+    status: str | None = Field(default=None, min_length=1, description="工序状态")

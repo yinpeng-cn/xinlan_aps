@@ -89,11 +89,60 @@
     $("processSyncBtn").disabled=false;$("processSyncBtn").textContent="同步ERP/PLM工艺";
     audit("同步ERP/PLM工艺",syncBatch,`共${rows.length}条，更新${updated}条`);render();
   }
-  function startSync(){
-    const btn=$("processSyncBtn");btn.disabled=true;btn.textContent="同步中…";updateNotice("正在通过数据同步中心读取ERP/PLM工艺路线、版本和工序参数…","warn");
-    if(window.XinlanSyncCenter?.run?.("PLM-ROUTE"))return;
-    setTimeout(()=>applySyncedResult({lastAt:now()}),650);
+
+
+
+
+
+async function startSync() {
+  const btn = $("processSyncBtn");
+
+  btn.disabled = true;
+  btn.textContent = "同步中...";
+  updateNotice("正在请求后端刷新工艺数据...", "warn");
+
+  try {
+    // 调用后端同步接口
+    const response = await authFetch(
+      "/api/v1/xinlan/process-routes/sync",
+      {
+        method: "POST",
+      },
+    );
+
+    const result = await response.json();
+
+    if (!response.ok) {
+      throw new Error(result.msg || result.detail || `HTTP ${response.status}`);
+    }
+
+    // 后端同步成功后，再重新查询路线和工艺步骤
+    await loadProcessRoutesFromBackend();
+
+    const syncInfo = result.data || {};
+    updateNotice(
+      `后端工艺数据刷新成功：当前 ${syncInfo.route_count || 0} 条路线，来源：${syncInfo.source || "后端数据库"}，同步时间：${syncInfo.sync_time || now()}`,
+      "success",
+    );
+
+    render();
+  } catch (error) {
+    console.error("工艺数据同步失败:", error);
+    updateNotice(
+      `工艺数据同步失败：${error.message || "请检查后端服务"}`,
+      "warn",
+    );
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "同步 ERP/PLM 工艺";
   }
+}
+
+
+
+
+
+
   function csvCell(value){return `"${String(value??"").replaceAll('"','""')}"`;}
   function exportRows(rows){
     const header=["路线编码","版本","产品","规格","工序顺序","工序","标准周期小时","最小流转量","最大批量","损耗率","工序后等待小时","生效日期","状态","数据来源"];
@@ -234,6 +283,73 @@
 
 
 
+  function installBackendImportBridge() {
+    const input=$("processImportFile");
+    if(!input)return;
+
+    const templateButton=$("processDownloadTemplateBtn");
+    templateButton?.addEventListener("click",event=>{
+      event.stopImmediatePropagation();
+      const sample=[{
+        route_code:"ROUTE-NEW-001",
+        route_version:"V1",
+        product_id:1,
+        effective_from:new Date().toISOString(),
+        status:"DRAFT",
+        source_system:"FILE_IMPORT",
+        source_version:"IMPORT-V1",
+        operations:[{
+          operation_code:"WEAVING",
+          seq_no:1,
+          duration_mode:"BY_QUANTITY",
+          standard_qty:100,
+          quantity_unit:"米",
+          standard_minutes:60,
+          setup_minutes:10,
+          changeover_minutes:5,
+          min_transfer_minutes:0,
+          resource_type:"MACHINE",
+          can_outsource:false
+        }]
+      }];
+      download("工艺数据导入模板.json",JSON.stringify(sample,null,2));
+      toast("JSON 工艺导入模板已下载");
+    },true);
+
+    // Capture phase runs before the legacy localStorage import handler.
+    input.addEventListener("change",async event=>{
+      event.stopImmediatePropagation();
+      const file=event.target.files?.[0];
+      if(!file)return;
+
+      try{
+        if(!/\.json$/i.test(file.name))throw new Error("目前只支持 JSON 工艺文件");
+        const formData=new FormData();
+        formData.append("file",file);
+
+        const response=await authFetch("/api/v1/xinlan/process-routes/import",{
+          method:"POST",
+          body:formData,
+        });
+        const result=await response.json();
+        if(!response.ok)throw new Error(result.msg||result.detail||`HTTP ${response.status}`);
+
+        // Database write succeeded. Reload routes and operations from the backend.
+        await loadProcessRoutesFromBackend();
+        const imported=result.data||{};
+        updateNotice(`工艺数据导入成功：${imported.imported_count||0} 条路线，${imported.operation_count||0} 个工序`,"success");
+        audit("导入工艺数据",file.name,`${imported.imported_count||0} 条路线`);
+        render();
+      }catch(error){
+        console.error("工艺数据导入失败:",error);
+        updateNotice(`工艺数据导入失败：${error.message||"请检查导入文件"}`,"warn");
+        toast("工艺数据导入失败");
+      }finally{
+        event.target.value="";
+      }
+    },true);
+  }
+
   async function initProcessDataPage() {
   try {
     // 页面打开时先加载真实后端数据
@@ -248,6 +364,7 @@
 
   ensureMetadata();
   bind();
+  installBackendImportBridge();
   render();
 }
 

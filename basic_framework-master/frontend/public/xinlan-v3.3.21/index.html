@@ -42,6 +42,7 @@
 <div class="menu-item" data-app-module="reed-management" data-permission="reed.view"><span class="menu-ico">筘</span><span>钢筘管理</span></div>
 <div class="menu-item" data-app-module="workshop-calendar"><span class="menu-ico">▦</span><span>车间日历</span></div>
 <div class="menu-item" data-app-module="equipment-fault"><span class="menu-ico">◇</span><span>设备状态与停机记录</span></div>
+<div class="menu-item" data-app-module="order-management"><span class="menu-ico">单</span><span>订单管理</span></div>
 <div class="yarn-menu-root collapsed" id="yarnMenuRoot">
 <div aria-expanded="false" class="menu-item yarn-menu-parent" id="yarnMenuParent" role="button" tabindex="0">
 <span class="menu-ico">纱</span><span>纱线管理</span><span class="menu-arrow">⌄</span>
@@ -388,7 +389,7 @@
 <section aria-live="polite" class="integrated-module-stage" id="integratedModuleStage">
 <div class="integrated-module-host" data-integrated-module="business-analysis" id="businessAnalysisHost"></div>
 <div class="integrated-module-host" data-integrated-module="warp-beam" id="warpBeamHost"></div>
-<div class="integrated-module-host" data-integrated-module="reed-management" id="reedManagementHost"></div><div class="integrated-module-host" data-integrated-module="customer-master" id="customerMasterHost"></div>
+<div class="integrated-module-host" data-integrated-module="reed-management" id="reedManagementHost"></div><div class="integrated-module-host" data-integrated-module="customer-master" id="customerMasterHost"></div><div class="integrated-module-host" data-integrated-module="order-management" id="orderManagementHost"></div>
 <div class="integrated-module-host" data-integrated-module="process-data" id="processDataHost"></div>
 
 <div class="integrated-module-host" data-integrated-module="equipment-fault" id="equipmentFaultHost"></div>
@@ -1884,9 +1885,16 @@
 </template>
 <template id="process-dataTemplate">
 <section class="process-page">
-<header class="process-head"><div><h1>工艺数据</h1><p>工艺路线、版本和工序参数来源ERP/PLM同步或文件导入；APS仅查看、校验并用于排产，不维护正式工艺。</p></div><div class="process-actions"><button class="btn primary" data-permission="sync.execute" id="processSyncBtn">同步ERP/PLM工艺</button><button class="btn" data-permission="sync.execute" id="processImportBtn">导入工艺</button><button class="btn" id="processDownloadTemplateBtn">下载模板</button><button class="btn" id="processValidateBtn">重新校验</button><button class="btn" id="processExportBtn">导出</button><input accept=".csv,.json,text/csv,application/json" class="hidden" id="processImportFile" type="file"/></div></header>
+<header class="process-head"><div><h1>工艺数据</h1><p>工艺路线、版本和工序参数来源ERP/PLM同步或文件导入；APS仅查看、校验并用于排产，不维护正式工艺。</p></div><div class="process-actions"><button class="btn primary" data-permission="sync.execute" id="processSyncBtn">同步ERP/PLM工艺</button><button class="btn" data-permission="sync.execute" id="processImportBtn">导入工艺</button><button class="btn" id="processDownloadTemplateBtn">下载模板</button><button class="btn" id="processValidateBtn">重新校验</button><button class="btn" id="processExportBtn">导出</button><input accept=".json,application/json" class="hidden" id="processImportFile" type="file"/></div></header>
 <main class="process-body"><section class="panel"><div class="notice" id="processNotice">工艺主数据由ERP/PLM作为唯一来源；文件导入仅用于接口暂未开放或初始化场景。校验不通过的路线不能进入批次确认和联动排产。</div><div class="toolbar"><input id="processSearch" placeholder="搜索产品、路线、版本、规格或工序"/><select id="processSourceFilter"><option value="">全部来源</option><option value="PLM">PLM</option><option value="ERP">ERP</option><option value="文件导入">文件导入</option></select><select id="processStateFilter"><option value="">全部状态</option><option value="active">生效</option><option value="inactive">停用</option></select><select id="processValidationFilter"><option value="">全部校验状态</option><option value="ok">可用于排产</option><option value="error">数据不完整</option></select><span class="spacer"></span><span class="count" id="processCount"></span></div><div class="table-wrap"><table><colgroup><col style="width:12%"/><col style="width:16%"/><col style="width:15%"/><col style="width:17%"/><col style="width:12%"/><col style="width:11%"/><col style="width:7%"/><col style="width:8%"/><col style="width:5%"/></colgroup><thead><tr><th>路线/版本</th><th>产品/规格</th><th>工艺路线</th><th>最小流转量</th><th>来源/同步批次</th><th>最近同步</th><th>状态</th><th>校验状态</th><th>操作</th></tr></thead><tbody id="processBody"></tbody></table></div></section></main>
 <div class="drawer-mask" id="processDrawerMask"><aside class="drawer"><header class="drawer-head"><div><h2 id="processDrawerTitle">工艺详情</h2><p id="processDrawerSub"></p></div><button class="drawer-close" id="processDrawerClose">×</button></header><main class="drawer-body" id="processDrawerBody"></main><footer class="drawer-foot"><button class="btn" id="processDrawerCancel">关闭</button></footer></aside></div><div class="toast" id="processToast"></div>
+</section>
+</template>
+<template id="order-managementTemplate">
+<section class="order-page">
+<header class="order-head"><div><h1>订单管理</h1><p>维护销售订单及订单明细，为生产订单和排程提供数量、客户与交期输入。</p></div><div class="order-actions"><button class="btn" id="orderRefreshBtn">刷新</button><button class="btn primary" id="orderAddBtn">新增订单</button></div></header>
+<main class="order-body"><div class="order-notice" id="orderNotice">当前数据来自 PostgreSQL 订单接口。</div><section class="order-panel"><div class="order-toolbar"><input id="orderSearch" placeholder="搜索订单号"/><select id="orderStatusFilter"><option value="">全部状态</option><option value="PENDING">待确认</option><option value="CONFIRMED">已确认</option><option value="IN_PROGRESS">生产中</option><option value="COMPLETED">已完成</option><option value="CANCELLED">已取消</option></select><span class="order-count" id="orderCount"></span></div><div class="order-table-wrap"><table><thead><tr><th>订单号</th><th>客户</th><th>下单日期</th><th>承诺交期</th><th>优先级</th><th>明细数量</th><th>状态</th><th>操作</th></tr></thead><tbody id="orderBody"></tbody></table></div></section></main>
+<div class="order-dialog-mask" id="orderDialogMask"><section class="order-dialog"><header><b id="orderDialogTitle">新增订单</b><button id="orderDialogClose">×</button></header><main><div class="order-form-grid"><label>订单号</label><input id="orderNoInput"/><label>客户 ID</label><input id="orderCustomerInput" type="number"/><label>下单日期</label><input id="orderDateInput" type="date"/><label>承诺交期</label><input id="orderDueInput" type="date"/><label>优先级</label><input id="orderPriorityInput" type="number" min="1" max="5" value="3"/><label>状态</label><select id="orderStatusInput"><option value="PENDING">待确认</option><option value="CONFIRMED">已确认</option><option value="IN_PROGRESS">生产中</option><option value="COMPLETED">已完成</option><option value="CANCELLED">已取消</option></select><label>备注</label><textarea id="orderRemarkInput"></textarea></div><h3>订单明细</h3><div id="orderLinesEditor"></div><button class="btn small" id="orderAddLineBtn">增加明细</button></main><footer><button class="btn" id="orderDialogCancel">取消</button><button class="btn primary" id="orderDialogSave">保存</button></footer></section></div><div class="order-toast" id="orderToast"></div>
 </section>
 </template>
 <template id="customer-masterTemplate">
@@ -1956,7 +1964,8 @@
 <script src="assets/js/business-analysis.js"></script>
 <script src="assets/js/message-center.js"></script>
 <script src="assets/js/process-data.js"></script>
-<script src="assets/js/customer-master.js"></script><script src="assets/js/system-backup.js"></script><script src="assets/js/p0-interaction-safety.js"></script>
+<script src="assets/js/process-admin.js"></script>
+<script src="assets/js/customer-master.js"></script><script src="assets/js/order-management.js"></script><script src="assets/js/system-backup.js"></script><script src="assets/js/p0-interaction-safety.js"></script>
 <script src="assets/js/aps-closed-loop-fixes.js"></script>
 </body>
 </html>

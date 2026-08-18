@@ -1,0 +1,32 @@
+.process-admin-nav{display:flex;align-items:center;gap:4px;padding:10px 18px 0;background:#fff;border-bottom:1px solid #ebeef5}
+.process-admin-tab{height:36px;padding:0 14px;border:0;border-bottom:2px solid transparent;background:transparent;color:#606266;cursor:pointer}
+.process-admin-tab:hover{color:#5361a8}
+.process-admin-tab.active{color:#5361a8;border-bottom-color:#5361a8;font-weight:650}
+.process-admin-panel{margin:14px 18px 22px;overflow:hidden}
+.process-admin-panel[hidden]{display:none}
+.process-admin-toolbar{display:flex;align-items:center;gap:9px;flex-wrap:wrap;padding:12px 14px;border-bottom:1px solid #ebeef5;background:#fbfcfe}
+.process-admin-toolbar input,.process-admin-toolbar select{height:34px;border:1px solid #dcdfe6;border-radius:4px;background:#fff;padding:0 10px;color:#606266;outline:none}
+.process-admin-toolbar input{width:220px}
+.process-admin-toolbar .spacer{flex:1}
+.process-admin-table{width:100%;min-width:900px;border-collapse:collapse}
+.process-admin-table th{height:42px;background:#f5f7fa;color:#606266;font-size:12px;font-weight:650;text-align:left;padding:0 10px;border-bottom:1px solid #ebeef5}
+.process-admin-table td{padding:10px;border-bottom:1px solid #f0f2f5;vertical-align:middle;line-height:1.5}
+.process-admin-table tbody tr:hover{background:#fafcff}
+.process-admin-action{border:0;background:transparent;color:#2f7bff;cursor:pointer;padding:2px 5px}
+.process-admin-action.danger{color:#f56c6c}
+.process-admin-empty{padding:42px 18px;text-align:center;color:#909399}
+.process-admin-modal{position:fixed;inset:0;z-index:1800;display:none;align-items:center;justify-content:center;background:rgba(16,22,44,.34)}
+.process-admin-modal.open{display:flex}
+.process-admin-dialog{width:min(620px,92vw);max-height:90vh;overflow:auto;background:#fff;border-radius:8px;box-shadow:0 12px 36px rgba(0,0,0,.2)}
+.process-admin-dialog-head{display:flex;align-items:center;padding:14px 18px;border-bottom:1px solid #ebeef5}
+.process-admin-dialog-head h3{margin:0;font-size:16px}
+.process-admin-dialog-close{margin-left:auto;border:0;background:transparent;color:#909399;font-size:22px;cursor:pointer}
+.process-admin-form{display:block}
+.process-admin-modal-body{display:grid;grid-template-columns:130px minmax(0,1fr);gap:12px 14px;padding:18px}
+.process-admin-modal-body label{align-self:center;color:#606266}
+.process-admin-modal-body input,.process-admin-modal-body select,.process-admin-modal-body textarea{width:100%;min-height:34px;border:1px solid #dcdfe6;border-radius:4px;padding:7px 10px;color:#303133;background:#fff}
+.process-admin-modal-body textarea{min-height:74px;resize:vertical}
+.process-admin-form .full{grid-column:1 / -1}
+.process-admin-dialog-foot{display:flex;justify-content:flex-end;gap:8px;padding:12px 18px;border-top:1px solid #ebeef5}
+.process-admin-note{margin:12px 14px 0;padding:9px 11px;border:1px solid #d9e4ff;border-radius:5px;background:#f4f7ff;color:#536078;line-height:1.55}
+@media(max-width:760px){.process-admin-nav{overflow:auto}.process-admin-tab{white-space:nowrap}.process-admin-modal-body{grid-template-columns:1fr}.process-admin-modal-body label{margin-bottom:-7px}}

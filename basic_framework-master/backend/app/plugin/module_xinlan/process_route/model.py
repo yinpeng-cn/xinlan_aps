@@ -303,3 +303,93 @@ class ProcessOperationModel(MappedBase):
         Integer,
         nullable=False,
     )
+
+
+class ProcessOperationPrecedenceModel(MappedBase):
+    """工序前后置关系模型，对应 xinlan_process_operation_precedence 表。"""
+
+    __tablename__ = "xinlan_process_operation_precedence"
+    __table_args__ = {
+        "schema": "public",
+        "comment": "Xinlan 工序前后置关系",
+    }
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(String, nullable=False)
+    tenant_name: Mapped[str] = mapped_column(String, nullable=False)
+    route_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    predecessor_operation_id: Mapped[int] = mapped_column(
+        BigInteger,
+        nullable=False,
+    )
+    successor_operation_id: Mapped[int] = mapped_column(
+        BigInteger,
+        nullable=False,
+    )
+    min_lag_minutes: Mapped[int] = mapped_column(Integer, nullable=False)
+    max_lag_minutes: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    created_time: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+    )
+    updated_time: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+    )
+    created_id: Mapped[int | None] = mapped_column(
+        BigInteger,
+        nullable=True,
+    )
+    updated_id: Mapped[int | None] = mapped_column(
+        BigInteger,
+        nullable=True,
+    )
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+
+
+class ProductResourceMappingModel(MappedBase):
+    """产品与设备能力映射模型，对应 xinlan_product_resource_mapping 表。"""
+
+    __tablename__ = "xinlan_product_resource_mapping"
+    __table_args__ = {
+        "schema": "public",
+        "comment": "Xinlan 产品设备能力映射",
+    }
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(String, nullable=False)
+    tenant_name: Mapped[str] = mapped_column(String, nullable=False)
+    product_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    operation_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    resource_type: Mapped[str] = mapped_column(String, nullable=False)
+    resource_code: Mapped[str] = mapped_column(String, nullable=False)
+    mapping_type: Mapped[str] = mapped_column(String, nullable=False)
+    efficiency_factor: Mapped[float] = mapped_column(nullable=False)
+    min_batch_qty: Mapped[float | None] = mapped_column(nullable=True)
+    max_batch_qty: Mapped[float | None] = mapped_column(nullable=True)
+    effective_from: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+    )
+    effective_to: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+    status: Mapped[str] = mapped_column(String, nullable=False)
+    created_time: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+    )
+    updated_time: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+    )
+    created_id: Mapped[int | None] = mapped_column(
+        BigInteger,
+        nullable=True,
+    )
+    updated_id: Mapped[int | None] = mapped_column(
+        BigInteger,
+        nullable=True,
+    )
+    version: Mapped[int] = mapped_column(Integer, nullable=False)

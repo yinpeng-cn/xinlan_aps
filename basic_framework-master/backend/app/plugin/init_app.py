@@ -165,6 +165,11 @@ def register_routers(app: FastAPI) -> None:
     from app.api.v1.module_system import system_router
     from app.plugin.module_admin.tasks.controller import TaskRouter
     from app.plugin.module_xinlan.customer.controller import CustomerRouter
+    from app.plugin.module_xinlan.order.controller import SalesOrderRouter
+    from app.plugin.module_xinlan.process_constraint.controller import (
+        ProcessConstraintRouter,
+    )
+    from app.plugin.module_xinlan.process_operation.controller import OperationRouter
     from app.plugin.module_xinlan.process_route.controller import ProcessRouteRouter
     if settings.REDIS_ENABLE:
         limiter = Depends(RateLimiter(times=50, seconds=10))
@@ -172,15 +177,21 @@ def register_routers(app: FastAPI) -> None:
         app.include_router(system_router, dependencies=[limiter])
         app.include_router(TaskRouter, prefix="/admin", dependencies=[limiter])
         app.include_router(CustomerRouter, prefix="/xinlan", dependencies=[limiter])
+        app.include_router(SalesOrderRouter, prefix="/xinlan", dependencies=[limiter])
         app.include_router(ProcessRouteRouter, prefix="/xinlan", dependencies=[limiter])
-        
+        app.include_router(ProcessConstraintRouter, prefix="/xinlan", dependencies=[limiter])
+        app.include_router(OperationRouter, prefix="/xinlan", dependencies=[limiter])
+
     else:
         app.include_router(common_router)
         app.include_router(system_router)
         app.include_router(TaskRouter, prefix="/admin")
         app.include_router(CustomerRouter, prefix="/xinlan")
+        app.include_router(SalesOrderRouter, prefix="/xinlan")
         app.include_router(ProcessRouteRouter, prefix="/xinlan")
-        
+        app.include_router(ProcessConstraintRouter, prefix="/xinlan")
+        app.include_router(OperationRouter, prefix="/xinlan")
+
 
 def register_files(app: FastAPI) -> None:
     """
@@ -273,9 +284,10 @@ async def _init_oauth_expire_notice_template(app: FastAPI) -> None:
     初始化 OAuth 到期邮件通知模板（如不存在则创建）
     用户需在管理后台自行配置 SMTP 发件信息
     """
+    from sqlalchemy import select, update
+
     from app.api.v1.module_system.notice_template.model import NoticeTemplateModel
     from app.core.database import async_db_session
-    from sqlalchemy import select, func, update
 
     try:
         async with async_db_session() as db:
@@ -329,4 +341,3 @@ async def _init_oauth_expire_notice_template(app: FastAPI) -> None:
                 log.info("✅ 通知模板创建成功: oauth_expire_notice (email)")
     except Exception as e:
         log.warning(f"⚠️ 通知模板初始化失败: {e!s}")
-
