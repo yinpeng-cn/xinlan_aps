@@ -113,7 +113,7 @@
             <template v-if="col.templet === 'custom'">
               <el-table-column v-bind="col">
                 <template #default="scope">
-                  <slot :name="col.slotName ?? col.prop" :prop="col.prop" v-bind="scope" />
+                  <slot :name="col.slotName ?? col.prop" :prop="col.prop ?? ''" v-bind="scope" />
                 </template>
               </el-table-column>
             </template>

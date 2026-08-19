@@ -194,10 +194,10 @@ class YarnService:
 
     @classmethod
     async def upsert_purchase_plan(cls, session: AsyncSession, tenant_id: str, data: PurchasePlanUpsertSchema) -> dict:
-        await YarnCRUD.upsert_purchase_plan(session, tenant_id, data)
+        row = await YarnCRUD.upsert_purchase_plan(session, tenant_id, data)
         # 写入后重新按列表格式返回，避免前端拿到半成品字段。
         plans = await cls.purchase_plan_list(session, tenant_id)
-        return next((plan for plan in plans if plan["planNo"] == data.plan_no), plans[0] if plans else {})
+        return next((plan for plan in plans if plan["planNo"] == row.requirement_no), {})
 
     @classmethod
     async def update_purchase_plan(

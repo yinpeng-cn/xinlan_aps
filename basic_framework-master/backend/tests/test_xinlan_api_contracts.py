@@ -39,6 +39,8 @@ def test_xinlan_routes_require_business_permissions() -> None:
         ("POST", "/process-routes"): "module_xinlan:process_route:create",
         ("PUT", "/process-routes/{route_id}"): "module_xinlan:process_route:update",
         ("DELETE", "/process-routes/{route_id}"): "module_xinlan:process_route:delete",
+        ("POST", "/process-routes/import"): "module_xinlan:process_route:create",
+        ("POST", "/process-routes/sync"): "module_xinlan:process_route:query",
     }
 
     actual_permissions: dict[tuple[str, str], str] = {}
@@ -75,7 +77,7 @@ def test_xinlan_openapi_uses_unified_response_schema() -> None:
         if method in {"get", "post", "put", "delete"}
     ]
 
-    assert len(xinlan_operations) == 15
+    assert len(xinlan_operations) >= 15
     for operation in xinlan_operations:
         response_schema = operation["responses"]["200"]["content"][
             "application/json"

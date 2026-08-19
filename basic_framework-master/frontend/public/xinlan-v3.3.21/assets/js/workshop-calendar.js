@@ -19,10 +19,10 @@
   const toast=qs('#toast');
   let dirty=false, modalMode='', editRow=null;
   const erpDefaults={
-    name:'鑫兰 ERP 生产系统',enabled:true,interfaceType:'rest',timeout:10,companyCode:'XL01',timezone:'Asia/Shanghai',
-    rest:{baseUrl:'http://erp.xinlan.local:8080',apiPrefix:'/api/v1',healthPath:'/api/health',sslVerify:true,authType:'appkey',appKey:'aps_scheduler',appSecret:'xinlan-erp-secret',bearerToken:'',username:'',password:''},
-    webservice:{wsdlUrl:'http://erp.xinlan.local/ErpDataService?wsdl',soapVersion:'1.2',namespace:'http://tempuri.org/',serviceName:'ErpDataService',bindingName:'ErpDataServiceSoap12',testMethod:'Ping',sslVerify:true,authType:'basic',username:'aps_scheduler',password:'',certificate:'',certificatePassword:''},
-    database:{dbType:'sqlserver',host:'192.168.1.100',port:1433,dbName:'ERPDB',schema:'dbo',maxConnections:5,username:'aps_readonly',password:'',charset:'UTF-8',ssl:false,readonly:true},
+    name:'鑫兰 ERP 生产系统',enabled:false,interfaceType:'rest',timeout:10,companyCode:'XL01',timezone:'Asia/Shanghai',
+    rest:{baseUrl:'',apiPrefix:'/api/v1',healthPath:'/api/health',sslVerify:true,authType:'appkey',appKey:'',appSecret:'',bearerToken:'',username:'',password:''},
+    webservice:{wsdlUrl:'',soapVersion:'1.2',namespace:'http://tempuri.org/',serviceName:'ErpDataService',bindingName:'ErpDataServiceSoap12',testMethod:'Ping',sslVerify:true,authType:'basic',username:'',password:'',certificate:'',certificatePassword:''},
+    database:{dbType:'sqlserver',host:'',port:1433,dbName:'',schema:'dbo',maxConnections:5,username:'',password:'',charset:'UTF-8',ssl:false,readonly:true},
     syncDirection:'erpToAps',syncMode:'scheduleTrigger',syncModes:{rest:'scheduleTrigger',webservice:'schedule',database:'dbIncremental'},syncInterval:30,retryCount:3,incrementField:'LASTUPD',pageSize:500,initialDays:90,
     objects:{orders:true,bom:true,material:true,inventory:true,workOrder:true,customer:false},
     sources:{
