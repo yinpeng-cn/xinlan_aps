@@ -165,7 +165,9 @@ def register_routers(app: FastAPI) -> None:
     from app.api.v1.module_system import system_router
     from app.plugin.module_admin.tasks.controller import TaskRouter
     from app.plugin.module_xinlan.customer.controller import CustomerRouter
+    from app.plugin.module_xinlan.equipment.controller import EquipmentFaultRouter
     from app.plugin.module_xinlan.order.controller import SalesOrderRouter
+    from app.plugin.module_xinlan.yarn.controller import YarnRouter
     from app.plugin.module_xinlan.process_constraint.controller import (
         ProcessConstraintRouter,
     )
@@ -177,7 +179,9 @@ def register_routers(app: FastAPI) -> None:
         app.include_router(system_router, dependencies=[limiter])
         app.include_router(TaskRouter, prefix="/admin", dependencies=[limiter])
         app.include_router(CustomerRouter, prefix="/xinlan", dependencies=[limiter])
+        app.include_router(EquipmentFaultRouter, prefix="/xinlan", dependencies=[limiter])
         app.include_router(SalesOrderRouter, prefix="/xinlan", dependencies=[limiter])
+        app.include_router(YarnRouter, prefix="/xinlan", dependencies=[limiter])
         app.include_router(ProcessRouteRouter, prefix="/xinlan", dependencies=[limiter])
         app.include_router(ProcessConstraintRouter, prefix="/xinlan", dependencies=[limiter])
         app.include_router(OperationRouter, prefix="/xinlan", dependencies=[limiter])
@@ -187,7 +191,9 @@ def register_routers(app: FastAPI) -> None:
         app.include_router(system_router)
         app.include_router(TaskRouter, prefix="/admin")
         app.include_router(CustomerRouter, prefix="/xinlan")
+        app.include_router(EquipmentFaultRouter, prefix="/xinlan")
         app.include_router(SalesOrderRouter, prefix="/xinlan")
+        app.include_router(YarnRouter, prefix="/xinlan")
         app.include_router(ProcessRouteRouter, prefix="/xinlan")
         app.include_router(ProcessConstraintRouter, prefix="/xinlan")
         app.include_router(OperationRouter, prefix="/xinlan")

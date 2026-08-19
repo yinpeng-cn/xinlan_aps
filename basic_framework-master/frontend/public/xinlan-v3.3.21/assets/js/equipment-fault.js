@@ -1,54 +1,351 @@
 (function(){
   "use strict";
-  const host=window.XinlanModuleRegistry?.getHost?.("equipment-fault"),root=host?.shadowRoot;if(!root)return;
-  const q=id=>root.getElementById(id),qa=sel=>[...root.querySelectorAll(sel)];
-  const records=[
-    {id:"MES-GD-260719-018",source:"MES",workshop:"织造二车间",device:"W2-07",deviceName:"织机2-07",type:"fault",status:"unavailable",reason:"主轴振动超限，MES自动停机",start:"2026/07/19 06:30",expected:"2026/07/20 08:00",recovered:"",duration:25.5,owner:"MES维修工单",lastSync:"2026/07/19 16:30",tasks:[]},
-    {id:"ERP-BY-260720-006",source:"ERP",workshop:"织造一车间",device:"W1-08",deviceName:"织机1-08",type:"maintenance",status:"unavailable",reason:"月度计划保养：主传动与润滑系统",start:"2026/07/20 08:00",expected:"2026/07/20 16:00",recovered:"",duration:8,owner:"ERP保养计划",lastSync:"2026/07/19 16:30",tasks:[]},
-    {id:"MES-WX-260719-011",source:"MES",workshop:"染色车间",device:"PD-002",deviceName:"片染2号线",type:"repair",status:"recovering",reason:"循环泵更换完成，等待MES复机确认",start:"2026/07/19 09:20",expected:"2026/07/19 18:30",recovered:"",duration:9.2,owner:"MES维修工单",lastSync:"2026/07/19 16:30",tasks:[]},
-    {id:"MES-LK-260719-003",source:"MES",workshop:"染色车间",device:"SD-002",deviceName:"束染2号线",type:"locked",status:"unavailable",reason:"质量参数异常，MES执行设备锁机",start:"2026/07/19 13:10",expected:"2026/07/19 20:00",recovered:"",duration:6.8,owner:"MES设备状态",lastSync:"2026/07/19 16:30",tasks:[]},
-    {id:"ERP-BY-260721-009",source:"ERP",workshop:"织造二车间",device:"W2-09",deviceName:"织机2-09",type:"maintenance",status:"unavailable",reason:"年度电气柜检修计划",start:"2026/07/21 08:00",expected:"2026/07/21 18:00",recovered:"",duration:10,owner:"ERP保养计划",lastSync:"2026/07/19 16:30",tasks:[]},
-    {id:"MES-GD-260718-027",source:"MES",workshop:"织造一车间",device:"W1-12",deviceName:"织机1-12",type:"fault",status:"recovered",reason:"储纬器皮带松动",start:"2026/07/18 10:20",expected:"2026/07/18 13:00",recovered:"2026/07/18 12:48",duration:2.5,owner:"MES故障工单",lastSync:"2026/07/19 16:30",tasks:[]},
-    {id:"MES-GD-260717-013",source:"MES",workshop:"染色车间",device:"PD-001",deviceName:"片染1号线",type:"fault",status:"recovered",reason:"循环泵压力开关异常",start:"2026/07/17 14:20",expected:"2026/07/17 19:00",recovered:"2026/07/17 18:42",duration:4.4,owner:"MES故障工单",lastSync:"2026/07/19 16:30",tasks:[]},
-    {id:"ERP-BY-260716-004",source:"ERP",workshop:"织造一车间",device:"W1-03",deviceName:"织机1-03",type:"maintenance",status:"recovered",reason:"定期润滑与安全回路检查",start:"2026/07/16 08:00",expected:"2026/07/16 12:00",recovered:"2026/07/16 11:35",duration:3.6,owner:"ERP保养计划",lastSync:"2026/07/19 16:30",tasks:[]}
-  ];
-  let current=null,lastSync="2026/07/19 16:30:00";
+  const host=window.XinlanModuleRegistry?.getHost?.("equipment-fault");
+  const root=host?.shadowRoot;
+  if(!root)return;
+
+  const q=id=>root.getElementById(id);
+  const qa=selector=>[...root.querySelectorAll(selector)];
+  let records=[];
+  let current=null;
+
+  const token=()=>{
+    for(const storage of [window.localStorage,window.sessionStorage]){
+      const raw=storage.getItem("access_token");
+      if(!raw)continue;
+      try{
+        const value=JSON.parse(raw);
+        if(typeof value==="string")return value;
+        if(value?.access_token)return value.access_token;
+      }catch(_){}
+      return raw;
+    }
+    return "";
+  };
+
+  async function api(url,options={}){
+    const response=await fetch(`/api/v1${url}`,{
+      ...options,
+      credentials:"include",
+      headers:{
+        "Content-Type":"application/json",
+        ...(token()?{Authorization:`Bearer ${token()}`} : {}),
+        ...(options.headers||{})
+      }
+    });
+    const body=await response.json().catch(()=>({}));
+    if(!response.ok)throw new Error(body.detail||body.msg||`请求失败（${response.status}）`);
+    return body.data;
+  }
+
   const typeText={fault:"故障停机",maintenance:"计划保养",repair:"维修检修",locked:"MES锁机"};
   const statusText={unavailable:"不可用",recovering:"待恢复",recovered:"已恢复"};
-  const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[c]);
-  function toast(text,error=false){const el=q("faultToast");el.textContent=text;el.className=`fault-toast show ${error?"error":"success"}`;clearTimeout(toast.t);toast.t=setTimeout(()=>el.className="fault-toast",2400)}
-  function activeRows(){return records.filter(r=>r.status!=="recovered")}
-  function syncToMaster(){
-    const md=window.XinlanMasterData;if(!md)return;
-    md.registerFaults(records.map(r=>({id:r.id,device:r.device,deviceName:r.deviceName,workshop:r.workshop,desc:r.reason,type:typeText[r.type],status:r.status==="recovered"?"recovered":r.status==="recovering"?"confirm":"repairing",time:r.start,expected:r.expected,recovery:r.recovered,duration:r.duration,impact:r.tasks.length,source:r.source,readOnly:true,tasks:r.tasks})));
-    md.registerCalendarExceptions(activeRows().map(r=>({id:`SYNC-${r.id}`,machineId:r.device,machineName:r.deviceName,workshop:r.workshop,type:typeText[r.type],start:r.start,end:r.expected,action:"排程避让",source:r.source,sourceDoc:r.id,active:true,readOnly:true})));
-    const activeDevices=new Set(activeRows().map(r=>r.device));
-    records.forEach(r=>{if(activeDevices.has(r.device))md.setMachineStatus?.(r.device,{currentStatus:"fault",unavailableUntil:String(r.expected).slice(0,10).replaceAll("/","-"),recoveryNote:`${r.source} ${r.id}：${r.reason}`});else md.setMachineStatus?.(r.device,{currentStatus:"normal",unavailableUntil:"",recoveryNote:`${r.source}同步：设备可用`})});
+  const esc=value=>String(value??"").replace(/[&<>"']/g,char=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[char]));
+
+  function formatDateTime(value){
+    if(!value)return "";
+    const date=new Date(value);
+    if(Number.isNaN(date.getTime()))return String(value).replace("T"," ").slice(0,16);
+    return date.toLocaleString("zh-CN",{year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",hour12:false});
   }
-  function recalcImpacts(){let total=0;activeRows().forEach(r=>{const tasks=window.XinlanMasterData?.getAffectedTasks?.(r.device)||[];r.tasks=tasks;r.impact=tasks.length;total+=tasks.length});syncToMaster();return total}
-  function statusBadge(r){return `<span class="fault-status ${r.status==="unavailable"?"repairing":r.status==="recovering"?"confirm":"recovered"}">${statusText[r.status]}</span>`}
-  function filters(){return {kw:q("faultSearchInput").value.trim().toLowerCase(),workshop:q("faultWorkshopFilter").value,type:q("faultTypeFilter").value,status:q("faultStatusFilter").value,source:q("faultSourceFilter").value}}
-  function currentFiltered(){const f=filters();return records.filter(r=>r.status!=="recovered").filter(r=>(!f.kw||[r.id,r.device,r.deviceName,r.reason].join(" ").toLowerCase().includes(f.kw))&&(!f.workshop||r.workshop===f.workshop)&&(!f.type||r.type===f.type)&&(!f.status||r.status===f.status)&&(!f.source||r.source===f.source))}
-  function renderStats(){const active=activeRows();q("faultStatUnavailable").textContent=new Set(active.map(r=>r.device)).size;q("faultStatMaintenance").textContent=active.filter(r=>r.type==="maintenance"||r.type==="repair").length;q("faultStatPendingRecovery").textContent=active.filter(r=>r.status==="recovering").length;q("faultStatImpact").textContent=active.reduce((s,r)=>s+(r.tasks?.length||0),0);q("faultLastSync").textContent=lastSync}
-  function renderCurrent(){const rows=currentFiltered();q("faultVisibleCount").textContent=`当前 ${rows.length} 条`;q("faultCurrentBody").innerHTML=rows.map(r=>`<tr><td><span class="fault-code" data-action="detail" data-id="${r.id}">${r.id}</span></td><td><span class="equipment-source-badge ${r.source.toLowerCase()}">${r.source}</span></td><td><div class="fault-device-name">${esc(r.device)} · ${esc(r.deviceName)}</div><div class="fault-device-sub">${esc(r.workshop)}</div></td><td>${typeText[r.type]}</td><td>${statusBadge(r)}</td><td>${r.start}</td><td>${r.recovered||r.expected}</td><td>${r.tasks.length?`<span class="fault-impact-link" data-action="impact" data-id="${r.id}">${r.tasks.length}项</span>`:'<span class="fault-no-impact">无</span>'}</td><td>${r.lastSync}</td><td><span class="fault-action-link" data-action="detail" data-id="${r.id}">查看详情</span><span class="fault-action-link" data-action="upstream" data-id="${r.id}">上游单据</span></td></tr>`).join("")||'<tr><td colspan="10" class="fault-empty">暂无符合条件的设备停机记录</td></tr>'}
-  function renderHistory(){const rows=records.filter(r=>r.status==="recovered");q("faultHistoryBody").innerHTML=rows.map(r=>`<tr><td><span class="fault-code" data-action="detail" data-id="${r.id}">${r.id}</span></td><td>${r.device} · ${r.deviceName}</td><td>${typeText[r.type]}</td><td>${esc(r.reason)}</td><td>${r.start}</td><td>${r.recovered}</td><td>${Number(r.duration).toFixed(1)} h</td><td>${r.source}</td><td><span class="fault-action-link" data-action="detail" data-id="${r.id}">查看</span></td></tr>`).join("")}
-  function renderStatsChart(){const days=["07/14","07/15","07/16","07/17","07/18","07/19"],hours=[2.1,0,3.6,4.4,2.5,51.5],max=Math.max(...hours,1);q("faultBarChart").innerHTML=days.map((d,i)=>`<div class="fault-bar-item"><div class="fault-bar-value">${hours[i]}</div><div class="fault-bar" style="height:${Math.max(4,hours[i]/max*180)}px"></div><div class="fault-bar-label">${d}</div></div>`).join("");const by={};records.forEach(r=>by[r.device]=(by[r.device]||0)+Number(r.duration||0));q("faultRankList").innerHTML=Object.entries(by).sort((a,b)=>b[1]-a[1]).slice(0,6).map(([d,h],i)=>`<div class="fault-rank-row"><span class="fault-rank-no">${i+1}</span><span class="fault-rank-name">${d}</span><span class="fault-rank-hours">${h.toFixed(1)} h</span></div>`).join("")}
-  function render(){renderStats();renderCurrent();renderHistory();renderStatsChart()}
-  function detailHtml(r){return `<div class="fault-detail-grid"><div class="fault-detail-label">来源单号</div><div class="fault-detail-value">${r.id}</div><div class="fault-detail-label">数据来源</div><div class="fault-detail-value"><span class="equipment-source-badge ${r.source.toLowerCase()}">${r.source}</span></div><div class="fault-detail-label">设备</div><div class="fault-detail-value">${r.workshop} · ${r.device}（${r.deviceName}）</div><div class="fault-detail-label">当前状态</div><div class="fault-detail-value">${statusBadge(r)}</div><div class="fault-detail-label">停机类型</div><div class="fault-detail-value">${typeText[r.type]}</div><div class="fault-detail-label">预计恢复</div><div class="fault-detail-value">${r.recovered||r.expected}</div><div class="fault-detail-label">原因/内容</div><div class="fault-detail-value" style="grid-column:2/5">${esc(r.reason)}</div><div class="fault-detail-label">最近同步</div><div class="fault-detail-value">${r.lastSync}</div><div class="fault-detail-label">APS权限</div><div class="fault-detail-value">只读，不允许修改设备状态</div></div><div class="fault-section-title">APS排产影响</div>${r.tasks.length?`<table class="fault-impact-table"><thead><tr><th>任务</th><th>订单/产品</th><th>原计划</th><th>系统建议</th></tr></thead><tbody>${r.tasks.map(t=>`<tr><td>${esc(t[0])}</td><td>${esc(t[1])}</td><td>${esc(t[2])}</td><td>${esc(t[3])}</td></tr>`).join("")}</tbody></table>`:'<div style="color:#909399;padding:10px 0">当前未识别到受影响的已排任务。</div>'}<div class="fault-section-title">处理边界</div><div class="equipment-readonly-note">设备故障、保养、维修和恢复状态请在${r.source}处理。APS仅使用同步后的不可用时窗进行排产计算失效判断、消息提醒和局部重排。</div>`}
-  function openDrawer(r){current=r;q("faultDrawerTitle").textContent=`${r.id} · ${r.device}`;q("faultDrawerSub").textContent=`${r.source}同步 · ${typeText[r.type]}`;q("faultDrawerBody").innerHTML=detailHtml(r);q("faultDrawerMask").classList.add("open")}
-  function closeDrawer(){q("faultDrawerMask").classList.remove("open");current=null}
-  root.addEventListener("click",e=>{const a=e.target.closest("[data-action]");if(!a)return;const r=records.find(x=>x.id===a.dataset.id);if(!r)return;if(a.dataset.action==="detail"||a.dataset.action==="impact")openDrawer(r);if(a.dataset.action==="upstream")toast(`已定位${r.source}单据 ${r.id}（原型仅展示跳转结果）`)});
-  ["faultSearchInput","faultWorkshopFilter","faultTypeFilter","faultStatusFilter","faultSourceFilter"].forEach(id=>q(id).addEventListener(id==="faultSearchInput"?"input":"change",renderCurrent));
-  q("faultResetFilter").addEventListener("click",()=>{["faultSearchInput","faultWorkshopFilter","faultTypeFilter","faultStatusFilter","faultSourceFilter"].forEach(id=>q(id).value="");renderCurrent()});
-  qa(".fault-subtab").forEach(btn=>btn.addEventListener("click",()=>{qa(".fault-subtab").forEach(x=>x.classList.toggle("active",x===btn));qa(".fault-tab-pane").forEach(p=>p.classList.toggle("active",p.dataset.faultPane===btn.dataset.faultTab))}));
-  q("faultDrawerClose").addEventListener("click",closeDrawer);q("faultDrawerCloseBtn").addEventListener("click",closeDrawer);q("faultDrawerMask").addEventListener("click",e=>{if(e.target===q("faultDrawerMask"))closeDrawer()});
-  q("faultOpenUpstreamBtn").addEventListener("click",()=>{if(current)toast(`已定位${current.source}单据 ${current.id}（原型仅展示跳转结果）`)});
-  q("faultOpenPlanBtn").addEventListener("click",()=>{closeDrawer();window.XinlanModuleRegistry?.show?.("plan");window.XinlanPlanAPI?.openWorkshop?.("overview");toast("已返回联动排产总览")});
-  function csv(rows,name){const blob=new Blob(["\ufeff"+rows.map(r=>r.map(v=>`"${String(v??"").replaceAll('"','""')}"`).join(",")).join("\n")],{type:"text/csv;charset=utf-8"}),a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download=name;a.click();URL.revokeObjectURL(a.href)}
-  q("faultExportBtn").addEventListener("click",()=>{csv([["来源单号","来源","车间","设备","类型","状态","开始时间","预计/实际恢复","受影响任务","原因"],...records.map(r=>[r.id,r.source,r.workshop,r.device,typeText[r.type],statusText[r.status],r.start,r.recovered||r.expected,r.tasks.length,r.reason])],"设备状态与停机记录.csv");toast("已导出设备状态与停机记录")});
-  q("repairRecordExportBtn").addEventListener("click",()=>{const rows=records.filter(r=>r.status==="recovered");csv([["来源单号","来源","设备","类型","开始时间","恢复时间","停机时长","内容"],...rows.map(r=>[r.id,r.source,r.device,typeText[r.type],r.start,r.recovered,r.duration,r.reason])],"历史设备停机记录.csv");toast("已导出历史记录")});
-  q("faultRecalculateBtn").addEventListener("click",()=>{const n=recalcImpacts();render();window.XinlanMasterData?.emit?.("fault:impact",{count:n,records:activeRows()});toast(n?`已重新校验，${n}项排产任务受设备不可用时窗影响`:"当前设备停机未影响已排任务")});
-  q("faultSyncBtn").addEventListener("click",()=>{const b=q("faultSyncBtn");b.disabled=true;b.textContent="同步中...";setTimeout(()=>{lastSync=new Date().toLocaleString("zh-CN",{hour12:false}).replaceAll("/","/");records.forEach(r=>r.lastSync=lastSync.slice(0,16));const n=recalcImpacts();render();b.disabled=false;b.textContent="同步ERP/MES设备状态";toast(`同步完成：设备台账92台，更新状态5台，新增停机2项，关闭记录1项；影响任务${n}项`)},700)});
-  [...new Set(records.map(r=>r.workshop))].forEach(w=>q("faultWorkshopFilter").insertAdjacentHTML("beforeend",`<option>${w}</option>`));
-  recalcImpacts();render();
+
+  function toast(text,error=false){
+    const element=q("faultToast");
+    element.textContent=text;
+    element.className=`fault-toast show ${error?"error":"success"}`;
+    clearTimeout(toast.timer);
+    toast.timer=setTimeout(()=>{element.className="fault-toast"},2400);
+  }
+
+  function activeRows(){
+    return records.filter(row=>row.status!=="recovered");
+  }
+
+  // 将后端读取的停机时窗继续传给原型中的排产计算模块。
+  function syncToMaster(){
+    const master=window.XinlanMasterData;
+    if(!master)return;
+    master.registerFaults(records.map(row=>({
+      id:row.record_id,
+      device:row.device_code,
+      deviceName:row.device_name,
+      workshop:row.workshop,
+      desc:row.reason,
+      type:typeText[row.type]||row.type,
+      status:row.status==="recovered"?"recovered":row.status==="recovering"?"confirm":"repairing",
+      time:row.start_at,
+      expected:row.expected_recover_at,
+      recovery:row.actual_recover_at,
+      impact:row.affected_task_count,
+      source:row.source,
+      readOnly:true,
+      tasks:row.affected_tasks||[]
+    })));
+    master.registerCalendarExceptions(activeRows().map(row=>({
+      id:`SYNC-${row.record_id}`,
+      machineId:row.device_code,
+      machineName:row.device_name,
+      workshop:row.workshop,
+      type:typeText[row.type]||row.type,
+      start:row.start_at,
+      end:row.actual_recover_at||row.expected_recover_at,
+      action:"排程避让",
+      source:row.source,
+      sourceDoc:row.source_no,
+      active:true,
+      readOnly:true
+    })));
+  }
+
+  function filters(){
+    return {
+      keyword:q("faultSearchInput").value.trim().toLowerCase(),
+      workshop:q("faultWorkshopFilter").value,
+      type:q("faultTypeFilter").value,
+      status:q("faultStatusFilter").value,
+      source:q("faultSourceFilter").value
+    };
+  }
+
+  function currentFiltered(){
+    const filter=filters();
+    return activeRows().filter(row=>{
+      const text=[row.source_no,row.device_code,row.device_name,row.reason].join(" ").toLowerCase();
+      return (!filter.keyword||text.includes(filter.keyword))
+        &&(!filter.workshop||row.workshop===filter.workshop)
+        &&(!filter.type||row.type===filter.type)
+        &&(!filter.status||row.status===filter.status)
+        &&(!filter.source||row.source===filter.source);
+    });
+  }
+
+  function updateFilterOptions(){
+    const workshops=[...new Set(records.map(row=>row.workshop).filter(Boolean))];
+    const sources=[...new Set(records.map(row=>row.source).filter(Boolean))];
+    q("faultWorkshopFilter").innerHTML=`<option value="">全部车间</option>${workshops.map(value=>`<option value="${esc(value)}">${esc(value)}</option>`).join("")}`;
+    q("faultSourceFilter").innerHTML=`<option value="">全部来源</option>${sources.map(value=>`<option value="${esc(value)}">${esc(value)}</option>`).join("")}`;
+  }
+
+  function renderStats(summary){
+    const active=activeRows();
+    q("faultStatUnavailable").textContent=summary?.unavailable_device_count??new Set(active.map(row=>row.device_code)).size;
+    q("faultStatMaintenance").textContent=summary?.maintenance_or_repair_count??active.filter(row=>row.type==="maintenance"||row.type==="repair").length;
+    q("faultStatPendingRecovery").textContent=summary?.pending_recovery_count??active.filter(row=>row.status==="recovering").length;
+    q("faultStatImpact").textContent=summary?.affected_task_count??active.reduce((total,row)=>total+Number(row.affected_task_count||0),0);
+    q("faultLastSync").textContent=formatDateTime(summary?.last_sync_at||records.map(row=>row.last_sync_at).filter(Boolean).sort().at(-1))||"暂无同步记录";
+  }
+
+  function statusBadge(row){
+    const className=row.status==="unavailable"?"repairing":row.status==="recovering"?"confirm":"recovered";
+    return `<span class="fault-status ${className}">${statusText[row.status]||row.status}</span>`;
+  }
+
+  function renderCurrent(){
+    const rows=currentFiltered();
+    q("faultVisibleCount").textContent=`当前 ${rows.length} 条`;
+    q("faultCurrentBody").innerHTML=rows.map(row=>`<tr>
+      <td><span class="fault-code" data-action="detail" data-id="${esc(row.record_id)}">${esc(row.source_no)}</span></td>
+      <td><span class="equipment-source-badge ${esc(String(row.source||"").toLowerCase())}">${esc(row.source)}</span></td>
+      <td><div class="fault-device-name">${esc(row.device_code)} · ${esc(row.device_name)}</div><div class="fault-device-sub">${esc(row.workshop)}</div></td>
+      <td>${esc(typeText[row.type]||row.type)}</td>
+      <td>${statusBadge(row)}</td>
+      <td>${formatDateTime(row.start_at)}</td>
+      <td>${formatDateTime(row.actual_recover_at||row.expected_recover_at)||"待同步"}</td>
+      <td>${row.affected_task_count?`<span class="fault-impact-link" data-action="detail" data-id="${esc(row.record_id)}">${row.affected_task_count}项</span>`:'<span class="fault-no-impact">无</span>'}</td>
+      <td>${formatDateTime(row.last_sync_at)}</td>
+      <td><span class="fault-action-link" data-action="detail" data-id="${esc(row.record_id)}">查看详情</span><span class="fault-action-link" data-action="upstream" data-id="${esc(row.record_id)}">上游单据</span></td>
+    </tr>`).join("")||'<tr><td colspan="10" class="fault-empty">暂无符合条件的设备停机记录</td></tr>';
+  }
+
+  function renderHistory(){
+    const rows=records.filter(row=>row.status==="recovered");
+    q("faultHistoryBody").innerHTML=rows.map(row=>`<tr>
+      <td><span class="fault-code" data-action="detail" data-id="${esc(row.record_id)}">${esc(row.source_no)}</span></td>
+      <td>${esc(row.device_code)} · ${esc(row.device_name)}</td>
+      <td>${esc(typeText[row.type]||row.type)}</td>
+      <td>${esc(row.reason)}</td>
+      <td>${formatDateTime(row.start_at)}</td>
+      <td>${formatDateTime(row.actual_recover_at||row.expected_recover_at)}</td>
+      <td>${hoursBetween(row.start_at,row.actual_recover_at||row.expected_recover_at)} h</td>
+      <td>${esc(row.source)}</td>
+      <td><span class="fault-action-link" data-action="detail" data-id="${esc(row.record_id)}">查看</span></td>
+    </tr>`).join("")||'<tr><td colspan="9" class="fault-empty">暂无已恢复的历史记录</td></tr>';
+  }
+
+  function hoursBetween(start,end){
+    const value=(new Date(end).getTime()-new Date(start).getTime())/3600000;
+    return Number.isFinite(value)&&value>=0?value.toFixed(1):"-";
+  }
+
+  function renderStatsChart(){
+    const byDay={};
+    const byDevice={};
+    records.forEach(row=>{
+      const day=formatDateTime(row.start_at).slice(0,10)||"未知";
+      const hours=Number(hoursBetween(row.start_at,row.actual_recover_at||row.expected_recover_at));
+      if(Number.isFinite(hours)){
+        byDay[day]=(byDay[day]||0)+hours;
+        byDevice[row.device_code]=(byDevice[row.device_code]||0)+hours;
+      }
+    });
+    const days=Object.entries(byDay).sort((a,b)=>a[0].localeCompare(b[0])).slice(-6);
+    const max=Math.max(...days.map(([,hours])=>hours),1);
+    q("faultBarChart").innerHTML=days.map(([day,hours])=>`<div class="fault-bar-item"><div class="fault-bar-value">${hours.toFixed(1)}</div><div class="fault-bar" style="height:${Math.max(4,hours/max*180)}px"></div><div class="fault-bar-label">${esc(day.slice(5))}</div></div>`).join("")||'<div class="fault-empty">暂无停机统计</div>';
+    q("faultRankList").innerHTML=Object.entries(byDevice).sort((a,b)=>b[1]-a[1]).slice(0,6).map(([device,hours],index)=>`<div class="fault-rank-row"><span class="fault-rank-no">${index+1}</span><span class="fault-rank-name">${esc(device)}</span><span class="fault-rank-hours">${hours.toFixed(1)} h</span></div>`).join("")||'<div class="fault-empty">暂无停机排行</div>';
+  }
+
+  function render(summary){
+    renderStats(summary);
+    renderCurrent();
+    renderHistory();
+    renderStatsChart();
+  }
+
+  function detailHtml(row){
+    const tasks=row.affected_tasks||[];
+    return `<div class="fault-detail-grid">
+      <div class="fault-detail-label">来源单号</div><div class="fault-detail-value">${esc(row.source_no)}</div>
+      <div class="fault-detail-label">数据来源</div><div class="fault-detail-value"><span class="equipment-source-badge ${esc(String(row.source||"").toLowerCase())}">${esc(row.source)}</span></div>
+      <div class="fault-detail-label">设备</div><div class="fault-detail-value">${esc(row.workshop)} · ${esc(row.device_code)}（${esc(row.device_name)}）</div>
+      <div class="fault-detail-label">当前状态</div><div class="fault-detail-value">${statusBadge(row)}</div>
+      <div class="fault-detail-label">停机类型</div><div class="fault-detail-value">${esc(typeText[row.type]||row.type)}</div>
+      <div class="fault-detail-label">预计恢复</div><div class="fault-detail-value">${formatDateTime(row.actual_recover_at||row.expected_recover_at)||"待同步"}</div>
+      <div class="fault-detail-label">原因/内容</div><div class="fault-detail-value" style="grid-column:2/5">${esc(row.reason)}</div>
+      <div class="fault-detail-label">最近同步</div><div class="fault-detail-value">${formatDateTime(row.last_sync_at)}</div>
+      <div class="fault-detail-label">APS权限</div><div class="fault-detail-value">只读；设备事实状态由 ERP/MES 或当前 PostgreSQL 快照维护</div>
+    </div>
+    <div class="fault-section-title">APS排产影响</div>
+    ${tasks.length?`<table class="fault-impact-table"><thead><tr><th>任务</th><th>状态</th><th>计划时窗</th><th>预警</th></tr></thead><tbody>${tasks.map(task=>`<tr><td>${esc(task.task_no)}</td><td>${esc(task.status)}</td><td>${formatDateTime(task.start_at)} 至 ${formatDateTime(task.end_at)}</td><td>${esc(task.warning_text||"-")}</td></tr>`).join("")}</tbody></table>`:'<div style="color:#909399;padding:10px 0">当前未识别到受影响的已排任务。</div>'}
+    <div class="fault-section-title">处理边界</div>
+    <div class="equipment-readonly-note">设备故障、保养、维修和恢复状态不在 APS 页面直接修改。当前页面读取 PostgreSQL 模拟快照；后续 ERP/MES 对接完成后，后端同步接口会替换为真实取数。</div>`;
+  }
+
+  function openDrawer(row){
+    current=row;
+    q("faultDrawerTitle").textContent=`${row.source_no} · ${row.device_code}`;
+    q("faultDrawerSub").textContent=`${row.source}同步 · ${typeText[row.type]||row.type}`;
+    q("faultDrawerBody").innerHTML=detailHtml(row);
+    q("faultDrawerMask").classList.add("open");
+  }
+
+  function closeDrawer(){
+    q("faultDrawerMask").classList.remove("open");
+    current=null;
+  }
+
+  async function load(){
+    try{
+      const [rows,summary]=await Promise.all([
+        api("/xinlan/equipment/faults"),
+        api("/xinlan/equipment/faults/summary")
+      ]);
+      records=rows||[];
+      updateFilterOptions();
+      syncToMaster();
+      render(summary);
+    }catch(error){
+      toast(`设备状态加载失败：${error.message}`,true);
+    }
+  }
+
+  async function refreshFromBackend(url,button,loadingText,successText){
+    const original=button.textContent;
+    button.disabled=true;
+    button.textContent=loadingText;
+    try{
+      const result=await api(url,{method:"POST"});
+      records=result.records||[];
+      updateFilterOptions();
+      syncToMaster();
+      render(result.summary);
+      toast(`${successText}：当前 ${records.length} 条记录，影响任务 ${result.summary?.affected_task_count||0} 项`);
+    }catch(error){
+      toast(`${successText}失败：${error.message}`,true);
+    }finally{
+      button.disabled=false;
+      button.textContent=original;
+    }
+  }
+
+  root.addEventListener("click",async event=>{
+    const action=event.target.closest("[data-action]");
+    if(!action)return;
+    const row=records.find(item=>item.record_id===action.dataset.id);
+    if(!row)return;
+    if(action.dataset.action==="detail"){
+      try{
+        const detail=await api(`/xinlan/equipment/faults/${encodeURIComponent(row.record_id)}`);
+        openDrawer(detail);
+      }catch(error){
+        toast(`设备停机详情加载失败：${error.message}`,true);
+      }
+    }
+    if(action.dataset.action==="upstream"){
+      toast(`当前记录来自 ${row.source} 快照：${row.source_no}`);
+    }
+  });
+
+  ["faultSearchInput","faultWorkshopFilter","faultTypeFilter","faultStatusFilter","faultSourceFilter"].forEach(id=>{
+    q(id).addEventListener(id==="faultSearchInput"?"input":"change",renderCurrent);
+  });
+  q("faultResetFilter").addEventListener("click",()=>{
+    q("faultSearchInput").value="";
+    q("faultWorkshopFilter").value="";
+    q("faultTypeFilter").value="";
+    q("faultStatusFilter").value="";
+    q("faultSourceFilter").value="";
+    renderCurrent();
+  });
+  qa(".fault-subtab").forEach(button=>button.addEventListener("click",()=>{
+    qa(".fault-subtab").forEach(item=>item.classList.toggle("active",item===button));
+    qa(".fault-tab-pane").forEach(panel=>panel.classList.toggle("active",panel.dataset.faultPane===button.dataset.faultTab));
+  }));
+  q("faultDrawerClose").addEventListener("click",closeDrawer);
+  q("faultDrawerCloseBtn").addEventListener("click",closeDrawer);
+  q("faultDrawerMask").addEventListener("click",event=>{
+    if(event.target===q("faultDrawerMask"))closeDrawer();
+  });
+  q("faultOpenUpstreamBtn").addEventListener("click",()=>{
+    if(current)toast(`当前为 ${current.source} 快照记录：${current.source_no}`);
+  });
+  q("faultOpenPlanBtn").addEventListener("click",()=>{
+    closeDrawer();
+    window.XinlanModuleRegistry?.show?.("plan");
+    window.XinlanPlanAPI?.openWorkshop?.("overview");
+    toast("已返回联动排产总览");
+  });
+  q("faultExportBtn").addEventListener("click",()=>{
+    csv(
+      [["来源单号","来源","车间","设备","类型","状态","开始时间","预计/实际恢复","受影响任务","原因"],...records.map(row=>[row.source_no,row.source,row.workshop,`${row.device_code} ${row.device_name}`,typeText[row.type]||row.type,statusText[row.status]||row.status,formatDateTime(row.start_at),formatDateTime(row.actual_recover_at||row.expected_recover_at),row.affected_task_count,row.reason])],
+      "设备状态与停机记录.csv"
+    );
+    toast("已导出设备状态与停机记录");
+  });
+  q("repairRecordExportBtn").addEventListener("click",()=>{
+    const rows=records.filter(row=>row.status==="recovered");
+    csv(
+      [["来源单号","来源","设备","类型","开始时间","恢复时间","停机时长","原因"],...rows.map(row=>[row.source_no,row.source,`${row.device_code} ${row.device_name}`,typeText[row.type]||row.type,formatDateTime(row.start_at),formatDateTime(row.actual_recover_at||row.expected_recover_at),hoursBetween(row.start_at,row.actual_recover_at||row.expected_recover_at),row.reason])],
+      "历史设备停机记录.csv"
+    );
+    toast("已导出历史记录");
+  });
+  q("faultSyncBtn").addEventListener("click",()=>refreshFromBackend("/xinlan/equipment/faults/sync",q("faultSyncBtn"),"同步中...","设备状态快照同步完成"));
+  q("faultRecalculateBtn").addEventListener("click",()=>refreshFromBackend("/xinlan/equipment/faults/recalculate-impact",q("faultRecalculateBtn"),"校验中...","排产影响重新计算完成"));
+  window.addEventListener("xinlan:module-changed",event=>{
+    if(event.detail?.name==="equipment-fault")load();
+  });
+
+  function csv(rows,name){
+    const blob=new Blob(
+      ["\ufeff"+rows.map(row=>row.map(value=>`"${String(value??"").replaceAll('"','""')}"`).join(",")).join("\n")],
+      {type:"text/csv;charset=utf-8"}
+    );
+    const link=document.createElement("a");
+    link.href=URL.createObjectURL(blob);
+    link.download=name;
+    link.click();
+    URL.revokeObjectURL(link.href);
+  }
+
+  load();
 })();
