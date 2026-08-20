@@ -1,0 +1,96 @@
+from typing import Annotated
+
+from fastapi import APIRouter, Depends
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.api.v1.module_system.auth.schema import AuthSchema
+from app.common.response import ResponseSchema
+from app.core.dependencies import AuthPermission, db_getter
+from app.core.router_class import OperationLogRoute
+
+from .schema import ScheduleAdjustSchema, ScheduleConfirmSchema, ScheduleLockSchema, ScheduleQuery
+from .service import ScheduleService
+
+ScheduleRouter = APIRouter(
+    route_class=OperationLogRoute,
+    prefix="/schedules",
+    tags=["Xinlan计划排产"],
+)
+
+_QUERY = ["module_xinlan:schedule:query"]
+
+
+@ScheduleRouter.get("/overview", summary="查询联动排产总览")
+async def get_schedule_overview_controller(
+    db: Annotated[AsyncSession, Depends(db_getter)],
+    auth: Annotated[AuthSchema, Depends(AuthPermission(_QUERY))],
+) -> ResponseSchema[dict]:
+    return ResponseSchema(data=await ScheduleService.overview(db, auth.tenant_id), msg="联动排产总览查询成功")
+
+
+@ScheduleRouter.get("/plans", summary="查询排产方案")
+async def list_schedule_plans_controller(
+    query: Annotated[ScheduleQuery, Depends()],
+    db: Annotated[AsyncSession, Depends(db_getter)],
+    auth: Annotated[AuthSchema, Depends(AuthPermission(_QUERY))],
+) -> ResponseSchema[list[dict]]:
+    return ResponseSchema(
+        data=await ScheduleService.list_plans(db, auth.tenant_id, query.plan_id, query.status),
+        msg="排产方案查询成功",
+    )
+
+
+@ScheduleRouter.get("/tasks", summary="查询排产任务")
+async def list_schedule_tasks_controller(
+    query: Annotated[ScheduleQuery, Depends()],
+    db: Annotated[AsyncSession, Depends(db_getter)],
+    auth: Annotated[AuthSchema, Depends(AuthPermission(_QUERY))],
+) -> ResponseSchema[list[dict]]:
+    return ResponseSchema(
+        data=await ScheduleService.list_tasks(db, auth.tenant_id, query.plan_id, query.status),
+        msg="排产任务查询成功",
+    )
+
+
+@ScheduleRouter.post("/plans/{plan_id}/confirm", summary="确认排产方案")
+async def confirm_schedule_plan_controller(
+    plan_id: int,
+    data: ScheduleConfirmSchema,
+    db: Annotated[AsyncSession, Depends(db_getter)],
+    auth: Annotated[AuthSchema, Depends(AuthPermission(["module_xinlan:schedule:confirm"]))],
+) -> ResponseSchema[dict]:
+    result = await ScheduleService.confirm_plan(db, auth.tenant_id, plan_id, data, auth.user.id if auth.user else None)
+    return ResponseSchema(data=result, msg="排产方案确认成功")
+
+
+@ScheduleRouter.put("/tasks/{task_id}", summary="调整排产任务")
+async def adjust_schedule_task_controller(
+    task_id: int,
+    data: ScheduleAdjustSchema,
+    db: Annotated[AsyncSession, Depends(db_getter)],
+    auth: Annotated[AuthSchema, Depends(AuthPermission(["module_xinlan:schedule:adjust"]))],
+) -> ResponseSchema[dict]:
+    result = await ScheduleService.adjust_task(db, auth.tenant_id, task_id, data, auth.user.id if auth.user else None)
+    return ResponseSchema(data=result, msg="排产任务调整成功")
+
+
+@ScheduleRouter.post("/tasks/{task_id}/lock", summary="锁定排产任务")
+async def lock_schedule_task_controller(
+    task_id: int,
+    data: ScheduleLockSchema,
+    db: Annotated[AsyncSession, Depends(db_getter)],
+    auth: Annotated[AuthSchema, Depends(AuthPermission(["module_xinlan:schedule:lock"]))],
+) -> ResponseSchema[dict]:
+    result = await ScheduleService.lock_task(db, auth.tenant_id, task_id, data, auth.user.id if auth.user else None)
+    return ResponseSchema(data=result, msg="排产任务锁定成功")
+
+
+@ScheduleRouter.post("/tasks/{task_id}/unlock", summary="解锁排产任务")
+async def unlock_schedule_task_controller(
+    task_id: int,
+    data: ScheduleLockSchema,
+    db: Annotated[AsyncSession, Depends(db_getter)],
+    auth: Annotated[AuthSchema, Depends(AuthPermission(["module_xinlan:schedule:unlock"]))],
+) -> ResponseSchema[dict]:
+    result = await ScheduleService.unlock_task(db, auth.tenant_id, task_id, data, auth.user.id if auth.user else None)
+    return ResponseSchema(data=result, msg="排产任务解锁成功")

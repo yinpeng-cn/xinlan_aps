@@ -14207,6 +14207,10 @@
         ensureDispatchVersion: xinlanEnsureDispatchVersion,
         mesReadonly: xinlanMesReadonlyMode,
         selectedChainIds: () => [...wt],
+        // Backend adapter hooks: keep the prototype UI refreshable after a
+        // persisted plan action without exposing the module's internal state.
+        selectedTaskIds: () => [...M],
+        refresh: () => { ce(); we(); Pt(); Se(); },
       },
       confirmOrder: (orderNo) => {
         const row = O.find((item) => item.order === orderNo);

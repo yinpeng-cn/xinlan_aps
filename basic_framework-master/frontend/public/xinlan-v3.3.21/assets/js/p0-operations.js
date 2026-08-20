@@ -82,7 +82,28 @@
     return reedRoot;
   }
   function reedToast(text){const root=getReedRoot(),el=root?.getElementById("reedToast");if(!el)return;el.textContent=text;el.classList.add("show");setTimeout(()=>el.classList.remove("show"),1800)}
-  function reedRows(){return window.XinlanMasterData?.getReeds?.()||[]}
+  let apiReedRows=[];
+  function reedRows(){return apiReedRows.length?apiReedRows:(window.XinlanMasterData?.getReeds?.()||[])}
+  const resourceToken=()=>{
+    for(const storage of [window.localStorage,window.sessionStorage]){
+      const raw=storage.getItem('access_token');if(!raw)continue;
+      try{const value=JSON.parse(raw);if(typeof value==='string')return value;if(value?.access_token)return value.access_token}catch(_){ }
+      return raw;
+    }
+    return '';
+  };
+  async function resourceApi(path,options={}){
+    const response=await fetch(`/api/v1${path}`,{...options,credentials:'include',headers:{'Content-Type':'application/json',...(resourceToken()?{Authorization:`Bearer ${resourceToken()}`}:{}) ,...(options.headers||{})}});
+    const body=await response.json().catch(()=>({}));
+    if(!response.ok)throw new Error(body.detail||body.msg||`请求失败（${response.status}）`);
+    return body.data;
+  }
+  async function loadApiReeds(){
+    const rows=await resourceApi('/xinlan/reeds');
+    if(!Array.isArray(rows))return;
+    apiReedRows=rows.map(row=>({id:row.id,code:row.comb_code,spec:row.specification||row.comb_no||'未维护规格',width:row.width,location:row.location_code||'—',workshop:row.workshop_name||'共享工装库',status:row.status==='AVAILABLE'?'idle':row.status==='MAINTENANCE'?'maintenance':'inspection',inspectionStatus:'合格',useCount:0,maxUseCount:300}));
+    window.XinlanMasterData?.registerReeds(apiReedRows);renderReeds();
+  }
   function reedPlanSpec(plan){return String(plan?.techCardReedSpec||plan?.reedSpec||"").trim()}
   function reedIsOutsource(plan){return /外协|委外/.test([plan?.workshop,plan?.process,plan?.notes,plan?.source,plan?.supplier].filter(Boolean).join(" "))}
   function reedFormatDate(date){if(!(date instanceof Date)||Number.isNaN(date.getTime()))return "—";return `${date.getFullYear()}/${String(date.getMonth()+1).padStart(2,"0")}/${String(date.getDate()).padStart(2,"0")} ${String(date.getHours()).padStart(2,"0")}:${String(date.getMinutes()).padStart(2,"0")}`}
@@ -135,10 +156,11 @@
       root.querySelectorAll("[data-reed-tab]").forEach(btn=>btn.addEventListener("click",()=>{root.querySelectorAll("[data-reed-tab]").forEach(x=>x.classList.toggle("active",x===btn));root.querySelectorAll("[data-reed-pane]").forEach(x=>x.classList.toggle("active",x.dataset.reedPane===btn.dataset.reedTab))}));
       root.getElementById("reedSearch")?.addEventListener("input",renderReeds);
       const syncBtn=root.getElementById("reedSyncBtn"),exportBtn=root.getElementById("reedExportBtn");
-      if(syncBtn)syncBtn.onclick=()=>{const count=reedRows().length;Audit.log("同步钢筘规格库存","钢筘库存/设备数采",{module:"钢筘管理",detail:`同步${count}把库存并刷新数采在机状态`});reedToast(`已同步 ${count} 把钢筘库存`);renderReeds()};
+      if(syncBtn)syncBtn.onclick=async()=>{try{await loadApiReeds();const count=reedRows().length;Audit.log("同步钢筘规格库存","钢筘库存/设备数采",{module:"钢筘管理",detail:`从 PostgreSQL 同步${count}把库存并刷新数采在机状态`});reedToast(`已从后端同步 ${count} 把钢筘库存`);}catch(error){reedToast(`同步失败：${error.message}`)}};
       if(exportBtn)exportBtn.onclick=()=>{const out=reedStats();download(`钢筘规格库存_${new Date().toISOString().slice(0,10)}.csv`,["钢筘规格,库存总量,数采在机,当前空闲,正式计划预占,最近释放",...out.map(x=>[x.spec,x.total,x.inMachine,x.currentFree,x.lockedCount,x.nextRelease?reedFormatDate(x.nextRelease):"—"].map(v=>`"${String(v||"").replaceAll('"','""')}"`).join(","))].join("\n"));Audit.log("导出钢筘规格库存",`${out.length}个规格`,{module:"钢筘管理"})};
     }
     renderReeds();
+    loadApiReeds().catch(error=>reedToast(`后端钢筘数据加载失败：${error.message}`));
   }
   window.addEventListener("xinlan:master:reeds",renderReeds);
   window.addEventListener("xinlan:master:plan",renderReeds);

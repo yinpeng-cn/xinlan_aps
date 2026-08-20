@@ -167,12 +167,14 @@ def register_routers(app: FastAPI) -> None:
     from app.plugin.module_xinlan.customer.controller import CustomerRouter
     from app.plugin.module_xinlan.equipment.controller import EquipmentFaultRouter
     from app.plugin.module_xinlan.order.controller import SalesOrderRouter
-    from app.plugin.module_xinlan.yarn.controller import YarnRouter
     from app.plugin.module_xinlan.process_constraint.controller import (
         ProcessConstraintRouter,
     )
     from app.plugin.module_xinlan.process_operation.controller import OperationRouter
     from app.plugin.module_xinlan.process_route.controller import ProcessRouteRouter
+    from app.plugin.module_xinlan.resource.controller import ResourceRouter
+    from app.plugin.module_xinlan.schedule.controller import ScheduleRouter
+    from app.plugin.module_xinlan.yarn.controller import YarnRouter
     if settings.REDIS_ENABLE:
         limiter = Depends(RateLimiter(times=50, seconds=10))
         app.include_router(common_router, dependencies=[limiter])
@@ -185,6 +187,8 @@ def register_routers(app: FastAPI) -> None:
         app.include_router(ProcessRouteRouter, prefix="/xinlan", dependencies=[limiter])
         app.include_router(ProcessConstraintRouter, prefix="/xinlan", dependencies=[limiter])
         app.include_router(OperationRouter, prefix="/xinlan", dependencies=[limiter])
+        app.include_router(ResourceRouter, prefix="/xinlan", dependencies=[limiter])
+        app.include_router(ScheduleRouter, prefix="/xinlan", dependencies=[limiter])
 
     else:
         app.include_router(common_router)
@@ -197,6 +201,8 @@ def register_routers(app: FastAPI) -> None:
         app.include_router(ProcessRouteRouter, prefix="/xinlan")
         app.include_router(ProcessConstraintRouter, prefix="/xinlan")
         app.include_router(OperationRouter, prefix="/xinlan")
+        app.include_router(ResourceRouter, prefix="/xinlan")
+        app.include_router(ScheduleRouter, prefix="/xinlan")
 
 
 def register_files(app: FastAPI) -> None:

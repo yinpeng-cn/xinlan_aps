@@ -14,7 +14,7 @@
   };
 
   const TURNAROUND_HOURS = 2;
-  const beams = [
+  let beams = [
     {code:'JZ-230-0018',type:'2.3米轴型',workshop:'织造一车间',area:'织造一车间',universal:false,compatibleMachines:['W1-08','W1-10'],status:'使用中',machine:'W1-08',order:'MO2607018',batchNo:'PC-01',start:'2026/08/10 08:00',release:'2026/08/13 15:30',actualOffMachineAt:'—',nextPlan:'MO2607065 / PC-01',nextStart:'2026/08/14 08:00',nextRelease:'2026/08/18 18:00',usage:'218 天'},
     {code:'JZ-230-0032',type:'2.3米轴型',workshop:'织造一车间',area:'片染一车间',universal:true,compatibleMachines:['W1-08','W1-10','W2-07'],status:'染色中',machine:'—',order:'MO2607041',batchNo:'PC-02',start:'2026/08/12 08:00',release:'2026/08/17 18:00',actualOffMachineAt:'—',nextPlan:'MO2607041 / PC-02',nextStart:'2026/08/14 08:00',nextRelease:'2026/08/17 18:00',usage:'166 天'},
     {code:'JZ-230-0065',type:'2.3米轴型',workshop:'织造一车间',area:'织轴库A区',universal:false,compatibleMachines:['W1-08','W1-10'],status:'空轴',machine:'—',order:'—',batchNo:'—',start:'—',release:'—',actualOffMachineAt:'—',nextPlan:'MO2607072 / PC-05',nextStart:'2026/08/15 08:00',nextRelease:'2026/08/20 18:00',usage:'194 天'},
@@ -58,8 +58,34 @@
   });
   window.XinlanMasterData?.registerBeams(beams);
 
+  // 织轴台账以 PostgreSQL 为准；原型数组只作为接口暂时不可用时的展示兜底。
+  const beamToken=()=>{
+    for(const storage of [window.localStorage,window.sessionStorage]){
+      const raw=storage.getItem('access_token');if(!raw)continue;
+      try{const value=JSON.parse(raw);if(typeof value==='string')return value;if(value?.access_token)return value.access_token}catch(_){ }
+      return raw;
+    }
+    return '';
+  };
+  async function beamApi(path,options={}){
+    const response=await fetch(`/api/v1${path}`,{...options,credentials:'include',headers:{'Content-Type':'application/json',...(beamToken()?{Authorization:`Bearer ${beamToken()}`}:{}) ,...(options.headers||{})}});
+    const body=await response.json().catch(()=>({}));
+    if(!response.ok)throw new Error(body.detail||body.msg||`请求失败（${response.status}）`);
+    return body.data;
+  }
+  function mapBeamRow(row){
+    const statusMap={AVAILABLE:'空轴',OCCUPIED:'使用中',DYEING:'染色中',FULL:'满轴',MOUNTING:'上织机中',TURNAROUND:'了机待周转'};
+    return {id:row.id,code:row.beam_code,type:row.beam_type||row.specification||'未维护轴型',workshop:row.workshop_name||'未指定车间',area:row.location_code||'—',universal:false,compatibleMachines:[],status:statusMap[row.status]||row.status||'空轴',machine:'—',order:'—',batchNo:'—',start:'—',release:'—',actualOffMachineAt:'—',nextPlan:'—',nextStart:'—',nextRelease:'—',usage:'—',capacity:row.capacity,capacityUnit:row.capacity_unit,width:row.width,workshopId:row.workshop_id};
+  }
+  function backendBeamStatus(value){return ({'空轴':'AVAILABLE','染色中':'DYEING','满轴':'FULL','上织机中':'MOUNTING','使用中':'OCCUPIED','了机待周转':'TURNAROUND'})[value]||'AVAILABLE';}
+  async function loadBeams(){
+    try{const rows=await beamApi('/xinlan/beams');if(Array.isArray(rows)){beams=rows.map(mapBeamRow);beams.forEach(item=>{item.turnaroundHours=TURNAROUND_HOURS;});filteredBeams=[...beams];window.XinlanMasterData?.registerBeams(beams);renderBeams();showToast('已从后端加载织轴台账');}}
+    catch(error){showToast(`织轴接口加载失败：${error.message}`);}
+  }
+
   const statusClass = {'空轴':'idle','染色中':'dyeing','满轴':'full','上织机中':'mounting','使用中':'using','了机待周转':'turnaround'};
   let filteredBeams=[...beams];
+  let beamEditingId=null;
 
   function escapeHtml(v){return String(v??'').replace(/[&<>"']/g,s=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[s]));}
   function compactOrder(b){return b.order&&b.order!=='—'?`${b.order}${b.batchNo&&b.batchNo!=='—'?` / ${b.batchNo}`:''}`:'—';}
@@ -80,7 +106,7 @@
       <td>${escapeHtml(b.actualOffMachineAt&&b.actualOffMachineAt!=='—'?`实际 ${b.actualOffMachineAt}`:(b.release&&b.release!=='—'?`预计 ${b.release}`:'—'))}</td>
       <td>${nextText(b)}</td>
       <td title="${escapeHtml(compatText(b))}">${escapeHtml(compatText(b))}</td>
-      <td><div class="row-actions"><span class="row-action bind-link">调整计划</span><span class="row-action detail-link">详情</span></div></td>
+      <td><div class="row-actions"><span class="row-action bind-link">调整计划</span><span class="row-action detail-link">详情</span><span class="row-action edit-beam-link">编辑</span><span class="row-action delete-beam-link">删除</span></div></td>
     </tr>`).join('');
     document.getElementById('currentCount').textContent=`当前显示 ${filteredBeams.length} 条`;
   }
@@ -160,6 +186,8 @@
     const code=tr.dataset.code;
     if(e.target.closest('.detail-link')) openDrawer(code);
     if(e.target.closest('.bind-link')) openBind(code);
+    if(e.target.closest('.edit-beam-link')) openBeamEditor(code);
+    if(e.target.closest('.delete-beam-link')) deleteBeam(code);
   });
 
   function machineTypeForBeam(b){return b.type.replace('轴型','织机');}
@@ -192,6 +220,7 @@
   function openModal(id){document.getElementById('modalMask').classList.add('show');document.getElementById(id).classList.add('show');}
   function closeModals(){document.getElementById('modalMask').classList.remove('show');document.querySelectorAll('.modal').forEach(m=>m.classList.remove('show'));}
   document.getElementById('addBtn').addEventListener('click',()=>openModal('addModal'));
+  document.getElementById('addBtn').addEventListener('click',()=>{beamEditingId=null;document.getElementById('newCode').disabled=false;});
   document.querySelectorAll('[data-close-modal],[data-close-bind]').forEach(b=>b.addEventListener('click',closeModals));
   document.getElementById('modalMask').addEventListener('click',closeModals);
 
@@ -205,14 +234,24 @@
   }
   document.getElementById('bindFromDrawer').addEventListener('click',()=>{const code=document.getElementById('detailCode').textContent;closeDrawer();openBind(code);});
 
-  document.getElementById('saveNewBeam').addEventListener('click',()=>{
+  function openBeamEditor(code){
+    const item=beams.find(row=>row.code===code);if(!item)return;
+    beamEditingId=item.id;document.getElementById('newCode').value=item.code;document.getElementById('newCode').disabled=true;document.getElementById('newType').value=item.type;document.getElementById('newWorkshop').value=item.workshop;document.getElementById('newArea').value=item.area;document.getElementById('newStatus').value=item.status;openModal('addModal');
+  }
+  async function deleteBeam(code){
+    const item=beams.find(row=>row.code===code);if(!item||!confirm(`确认删除织轴 ${code} 吗？`))return;
+    try{await beamApi(`/xinlan/beams/${item.id}`,{method:'DELETE'});beams=beams.filter(row=>row.code!==code);filteredBeams=filteredBeams.filter(row=>row.code!==code);window.XinlanMasterData?.registerBeams(beams);renderBeams();showToast('织轴已删除');}catch(error){showToast(`删除失败：${error.message}`);}
+  }
+  document.getElementById('saveNewBeam').addEventListener('click',async()=>{
     const code=document.getElementById('newCode').value.trim();
     if(!code){showToast('请填写织轴编号');return;}
-    if(beams.some(b=>b.code===code)){showToast('织轴编号已存在');return;}
+    if(!beamEditingId&&beams.some(b=>b.code===code)){showToast('织轴编号已存在');return;}
     const type=document.getElementById('newType').value, workshop=document.getElementById('newWorkshop').value,
       allByType={'2.2米轴型':['W2-03','W2-05'],'2.3米轴型':['W1-08','W1-10','W2-07'],'2.5米轴型':['W1-12','W2-09']};
-    const item={code,type,workshop,area:document.getElementById('newArea').value,universal:document.getElementById('newUniversal').value==='1',compatibleMachines:allByType[type]||[],status:document.getElementById('newStatus').value,machine:'—',order:'—',batchNo:'—',start:'—',release:'—',actualOffMachineAt:'—',nextPlan:'—',nextStart:'—',nextRelease:'—',turnaroundHours:TURNAROUND_HOURS,usage:'0 天'};
-    beams.unshift(item);filteredBeams=[...beams];window.XinlanMasterData?.registerBeams(beams);renderBeams();closeModals();showToast('织轴已新增');
+    const workshopName=document.getElementById('newWorkshop').value;
+    const workshopId=beams.find(item=>item.workshop===workshopName&&item.workshopId)?.workshopId||null;
+    const payload={beam_code:code,beam_type:type,specification:type,capacity:null,capacity_unit:'M',width:null,workshop_id:workshopId,location_code:document.getElementById('newArea').value,status:backendBeamStatus(document.getElementById('newStatus').value)};
+    try{const row=await beamApi(beamEditingId?`/xinlan/beams/${beamEditingId}`:'/xinlan/beams',{method:beamEditingId?'PUT':'POST',body:JSON.stringify(payload)});const mapped=mapBeamRow(row);if(beamEditingId){beams=beams.map(item=>item.id===beamEditingId?mapped:item);}else{beams.unshift(mapped);}filteredBeams=[...beams];window.XinlanMasterData?.registerBeams(beams);renderBeams();closeModals();beamEditingId=null;document.getElementById('newCode').disabled=false;showToast('织轴已保存到后端');}catch(error){showToast(`织轴保存失败：${error.message}`);}
   });
 
   document.getElementById('confirmBind').addEventListener('click',()=>{
@@ -226,9 +265,9 @@
 
   const toast=document.getElementById('toast');let toastTimer;
   function showToast(text){document.getElementById('toastText').textContent=text;toast.classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>toast.classList.remove('show'),2200);}
-  document.getElementById('syncBtn').addEventListener('click',()=>{
+  document.getElementById('syncBtn').addEventListener('click',async()=>{
     const overlay=document.getElementById('syncOverlay');overlay.classList.add('show');
-    setTimeout(()=>{overlay.classList.remove('show');showToast('织轴编号、设备兼容、实际了机和执行状态同步完成');},900);
+    try{await loadBeams();overlay.classList.remove('show');showToast('织轴台账已从后端同步');}catch(error){overlay.classList.remove('show');showToast(`同步失败：${error.message}`);}
   });
   document.getElementById('exportBtn').addEventListener('click',()=>{
     const rows=[['织轴编号','轴型','绑定车间','通用属性','当前状态','当前织机','当前订单/批次','预计/实际了机','下一计划','下一计划开始','适配织机'],...filteredBeams.map(b=>[b.code,b.type,b.workshop,b.universal?'通用':'非通用',b.status,b.machine,compactOrder(b),b.actualOffMachineAt&&b.actualOffMachineAt!=='—'?b.actualOffMachineAt:b.release,b.nextPlan,b.nextStart,compatText(b)])];
@@ -243,4 +282,5 @@
 
   renderBeams();
   switchTab('ledger');
+  loadBeams();
 })();

@@ -15,6 +15,7 @@ class WorkshopModel(MappedBase):
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     tenant_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    tenant_name: Mapped[str | None] = mapped_column(String(64), nullable=True)
     workshop_code: Mapped[str] = mapped_column(String(64), nullable=False)
     workshop_name: Mapped[str] = mapped_column(String(128), nullable=False)
 
@@ -75,15 +76,22 @@ class ResourceCalendarModel(MappedBase):
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     tenant_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    tenant_name: Mapped[str | None] = mapped_column(String(64), nullable=True)
     resource_type: Mapped[str] = mapped_column(String(32), nullable=False)
     resource_code: Mapped[str] = mapped_column(String(64), nullable=False)
     calendar_type: Mapped[str] = mapped_column(String(32), nullable=False)
     start_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     end_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    shift_name: Mapped[str | None] = mapped_column(String(64), nullable=True)
     reason: Mapped[str | None] = mapped_column(String(512), nullable=True)
     source_system: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    source_version: Mapped[str | None] = mapped_column(String(64), nullable=True)
     status: Mapped[str] = mapped_column(String(32), nullable=False)
+    created_time: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     updated_time: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    updated_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    version: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
 
 class ScheduleTaskModel(MappedBase):
@@ -94,9 +102,21 @@ class ScheduleTaskModel(MappedBase):
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     tenant_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    tenant_name: Mapped[str | None] = mapped_column(String(64), nullable=True)
     task_no: Mapped[str] = mapped_column(String(64), nullable=False)
+    plan_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    batch_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    process_operation_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
     machine_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    beam_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     start_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     end_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     status: Mapped[str] = mapped_column(String(32), nullable=False)
+    lock_state: Mapped[str] = mapped_column(String(20), nullable=False)
+    sequence_no: Mapped[int] = mapped_column(Integer, nullable=False)
     warning_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_time: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    updated_time: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    updated_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    version: Mapped[int | None] = mapped_column(Integer, nullable=True)
