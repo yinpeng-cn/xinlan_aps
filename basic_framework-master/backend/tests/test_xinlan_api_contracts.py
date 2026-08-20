@@ -1,9 +1,17 @@
+import asyncio
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
 from fastapi.routing import APIRoute
 
 from app.plugin.module_xinlan.customer.controller import CustomerRouter
 from app.plugin.module_xinlan.process_route.controller import ProcessRouteRouter
 from app.plugin.module_xinlan.resource.controller import ResourceRouter
 from app.plugin.module_xinlan.schedule.controller import ScheduleRouter
+from app.plugin.module_xinlan.schedule.schema import ScheduleAdjustSchema
+from app.plugin.module_xinlan.schedule.service import ScheduleService
+from app.core.exceptions import CustomException
 from main import create_app
 
 
@@ -151,3 +159,49 @@ def test_xinlan_openapi_uses_unified_response_schema() -> None:
         schema_name = response_schema["$ref"].rsplit("/", maxsplit=1)[-1]
         schema_properties = openapi["components"]["schemas"][schema_name]["properties"]
         assert set(schema_properties) == expected_fields
+
+
+def test_schedule_adjust_rejects_invalid_final_window() -> None:
+    """只修改结束时间时，也必须校验与数据库中原开始时间的组合结果。"""
+
+    start_at = datetime.now(timezone.utc)
+    task = SimpleNamespace(
+        id=1,
+        tenant_id="1",
+        tenant_name="测试租户",
+        task_no="TASK-TEST-001",
+        plan_id=1,
+        batch_id=1,
+        process_operation_id=1,
+        machine_id=1,
+        beam_id=1,
+        start_at=start_at,
+        end_at=start_at + timedelta(hours=2),
+        status="SCHEDULED",
+        lock_state="UNLOCKED",
+        sequence_no=1,
+        warning_text=None,
+        version=1,
+    )
+    session = SimpleNamespace(
+        scalar=AsyncMock(return_value=task),
+        flush=AsyncMock(),
+        add=lambda _item: None,
+    )
+
+    data = ScheduleAdjustSchema(
+        end_at=start_at - timedelta(minutes=1),
+        reason="验证非法时间窗口",
+    )
+
+    async def run_adjustment() -> None:
+        await ScheduleService.adjust_task(session, "1", 1, data, None)
+
+    try:
+        asyncio.run(run_adjustment())
+    except CustomException as error:
+        assert error.status_code == 400
+    else:
+        raise AssertionError("非法排产时间窗口没有被拒绝")
+
+    session.flush.assert_not_awaited()

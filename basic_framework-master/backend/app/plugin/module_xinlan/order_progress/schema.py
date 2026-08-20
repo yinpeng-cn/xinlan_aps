@@ -1,0 +1,53 @@
+from datetime import date, datetime
+from decimal import Decimal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class OrderProgressStageSchema(BaseModel):
+    """订单穿透时展示的一道生产环节。"""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    stage: str
+    progress: Decimal = Field(ge=0, le=100)
+    status: str
+    planned_qty: Decimal = Field(ge=0)
+    completed_qty: Decimal = Field(ge=0)
+
+
+class OrderProgressOutSchema(BaseModel):
+    """订单进度列表和详情共用的返回结构。"""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    sales_order_id: int
+    order: str
+    production_order_id: int | None = None
+    mo: str | None = None
+    customer: str | None = None
+    product: str | None = None
+    qty: Decimal = Field(ge=0)
+    due: date
+    material: str
+    material_shortage_qty: Decimal = Field(ge=0)
+    material_received_qty: Decimal = Field(ge=0)
+    dye: Decimal = Field(ge=0, le=100)
+    weave: Decimal = Field(ge=0, le=100)
+    ship: Decimal = Field(ge=0)
+    progress: Decimal = Field(ge=0, le=100)
+    status: str
+    risk: str
+    risk_text: str
+    stage: str
+    source_note: str
+    stages: list[OrderProgressStageSchema] = Field(default_factory=list)
+    updated_at: datetime | None = None
+
+
+class OrderProgressQuerySchema(BaseModel):
+    """列表筛选条件。"""
+
+    sales_order_no: str | None = None
+    status: str | None = None
+    risk: str | None = None

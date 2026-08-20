@@ -259,6 +259,10 @@ class ScheduleService:
             task.start_at = data.start_at
         if data.end_at is not None:
             task.end_at = data.end_at
+        # The final time window may combine an existing value with a new request value.
+        # 因此不能只依赖 schema 中“同时传入两个时间”的校验。
+        if task.start_at is not None and task.end_at is not None and task.end_at <= task.start_at:
+            raise CustomException(msg="排产任务结束时间必须晚于开始时间", status_code=400)
         now = datetime.now(timezone.utc)
         task.updated_time = now
         task.version = (task.version or 0) + 1
