@@ -8,7 +8,15 @@ from app.common.response import ResponseSchema
 from app.core.dependencies import AuthPermission, db_getter
 from app.core.router_class import OperationLogRoute
 
-from .schema import ScheduleAdjustSchema, ScheduleConfirmSchema, ScheduleLockSchema, ScheduleQuery
+from .schema import (
+    ScheduleAdjustSchema,
+    ScheduleConfirmSchema,
+    ScheduleGenerateSchema,
+    ScheduleInsertAnalysisSchema,
+    ScheduleLockSchema,
+    MachineLoadQuery,
+    ScheduleQuery,
+)
 from .service import ScheduleService
 
 ScheduleRouter = APIRouter(
@@ -20,12 +28,51 @@ ScheduleRouter = APIRouter(
 _QUERY = ["module_xinlan:schedule:query"]
 
 
+@ScheduleRouter.post("/generate", summary="生成试排方案")
+async def generate_schedule_plan_controller(
+    data: ScheduleGenerateSchema,
+    db: Annotated[AsyncSession, Depends(db_getter)],
+    auth: Annotated[AuthSchema, Depends(AuthPermission(["module_xinlan:schedule:generate"]))],
+) -> ResponseSchema[dict]:
+    """从本地批次、工艺、设备和日历生成一份可追溯的试排方案。"""
+    result = await ScheduleService.generate_plan(
+        db, auth.tenant_id, data, auth.user.id if auth.user else None
+    )
+    return ResponseSchema(data=result, msg="试排方案生成成功")
+
+
 @ScheduleRouter.get("/overview", summary="查询联动排产总览")
 async def get_schedule_overview_controller(
     db: Annotated[AsyncSession, Depends(db_getter)],
     auth: Annotated[AuthSchema, Depends(AuthPermission(_QUERY))],
 ) -> ResponseSchema[dict]:
     return ResponseSchema(data=await ScheduleService.overview(db, auth.tenant_id), msg="联动排产总览查询成功")
+
+
+@ScheduleRouter.post("/insert-analysis", summary="插单分析")
+async def analyze_schedule_insert_controller(
+    data: ScheduleInsertAnalysisSchema,
+    db: Annotated[AsyncSession, Depends(db_getter)],
+    auth: Annotated[AuthSchema, Depends(AuthPermission(["module_xinlan:schedule:insert_analysis"]))],
+) -> ResponseSchema[dict]:
+    """冻结已锁计划后试算插单窗口；本接口不会创建或修改排产数据。"""
+    return ResponseSchema(
+        data=await ScheduleService.analyze_insert(db, auth.tenant_id, data),
+        msg="插单分析完成",
+    )
+
+
+@ScheduleRouter.get("/machine-load", summary="设备负荷")
+async def get_machine_load_controller(
+    query: Annotated[MachineLoadQuery, Depends()],
+    db: Annotated[AsyncSession, Depends(db_getter)],
+    auth: Annotated[AuthSchema, Depends(AuthPermission(["module_xinlan:schedule:load"]))],
+) -> ResponseSchema[list[dict]]:
+    """按时间窗口计算每台设备的计划工时、锁定工时和负荷率。"""
+    return ResponseSchema(
+        data=await ScheduleService.get_machine_load(db, auth.tenant_id, query.from_at, query.to_at),
+        msg="设备负荷查询成功",
+    )
 
 
 @ScheduleRouter.get("/plans", summary="查询排产方案")

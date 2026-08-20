@@ -609,7 +609,8 @@
       const nextExceptions={};
       const nextShutdowns=[];
       rows.forEach(row=>{
-        if(String(row.resource_type||'').toUpperCase()!=='WORKSHOP')return;
+        // 数据库既保存车间日历，也保存设备工作/保养日历；设备记录通过后端
+        // 返回的 workshop_name 归属到车间，不能在这里直接过滤掉 MACHINE。
         const workshop=row.workshop_name||row.resource_code||'未指定车间',start=calendarDate(row.start_at);
         const type=String(row.calendar_type||'WORK').toLowerCase(),label=row.reason||row.shift_name||typeLabel[type]||'特殊日历';
         if(type.includes('stop')||type.includes('shutdown'))nextShutdowns.push({id:row.id,workshop,start: String(row.start_at||'').replace('T',' ').slice(0,16),end:String(row.end_at||'').replace('T',' ').slice(0,16),shifts:row.shift_name||'全部班次',reason:row.reason||'计划停产',affected:0,status:row.status==='ACTIVE'?'待生效':'已结束'});
@@ -684,7 +685,19 @@
   $('quickBatchBtn').addEventListener('click',batchModal);document.querySelector('[data-open-shift]').addEventListener('click',()=>shiftModal());document.querySelector('[data-open-shutdown]').addEventListener('click',()=>shutdownModal());
   $('shiftTemplateBody').addEventListener('click',e=>{const edit=e.target.closest('[data-edit-shift]'),copy=e.target.closest('[data-copy-shift]');if(edit)shiftModal(edit.dataset.editShift);if(copy){const src=shiftTemplates.find(x=>x.id===copy.dataset.copyShift);if(src){shiftTemplates.push({...JSON.parse(JSON.stringify(src)),id:`${src.id}-COPY`,name:`${src.name}副本`});renderShifts();toast('已复制班次模板');}}});
   $('shutdownBody').addEventListener('click',async e=>{const edit=e.target.closest('[data-edit-stop]'),impact=e.target.closest('[data-impact-stop]'),remove=e.target.closest('[data-delete-stop]');if(edit)shutdownModal(edit.dataset.editStop);if(impact){const item=shutdownPlans.find(x=>x.id===impact.dataset.impactStop);openModal('受影响任务',item?.id||'', 'view',`<div class="xlwc-impact-list">${item?.affected?Array.from({length:item.affected},(_,i)=>`<div><b>${item.workshop==='织造车间'?'织造任务':'染色任务'} ${pad(i+1)}</b><span>正式排产时窗与停产计划相交，需重新计算或调整车间日历。</span></div>`).join(''):'<p>没有已排任务受影响。</p>'}</div>`);}if(remove){const id=remove.dataset.deleteStop;if(!confirm(`确认删除停产计划 ${id} 吗？`))return;try{if(Number(id))await calendarApi(`/xinlan/workshop-calendars/${id}`,{method:'DELETE'});shutdownPlans=shutdownPlans.filter(item=>String(item.id)!==String(id));renderShutdowns();toast('停产计划已删除');}catch(error){toast(`删除失败：${error.message}`,'warn')}}});
-  $('logTypeFilter').addEventListener('change',renderLogs);$('exportLogBtn').addEventListener('click',()=>toast('变更记录已导出'));$('calendarExportBtn').addEventListener('click',()=>toast(`${state.workshop}日历已导出`));
+  $('logTypeFilter').addEventListener('change',renderLogs);$('exportLogBtn').addEventListener('click',()=>toast('变更记录已导出'));$('calendarExportBtn').addEventListener('click',()=>{
+    const y=state.month.getFullYear(),m=state.month.getMonth();
+    const rows=[['车间','日期','日历状态','班次','备注']];
+    // 导出当前车间和当前月份，避免把页面外的其他车间数据混入文件。
+    for(let day=1;day<=new Date(y,m+1,0).getDate();day++){
+      const date=new Date(y,m,day),key=dateKey(date),info=currentExceptions()[key]||defaultDayInfo(date);
+      rows.push([state.workshop,key,info.label,info.shifts.join('；'),info.remark||'']);
+    }
+    const csv='\ufeff'+rows.map(row=>row.map(value=>`"${String(value??'').replace(/"/g,'""')}"`).join(',')).join('\n');
+    const blob=new Blob([csv],{type:'text/csv;charset=utf-8'}),link=document.createElement('a');
+    link.href=URL.createObjectURL(blob);link.download=`${state.workshop}_${y}-${String(m+1).padStart(2,'0')}_车间日历.csv`;link.click();URL.revokeObjectURL(link.href);
+    toast(`${state.workshop}日历已导出`);
+  });
   $('calendarSyncBtn').addEventListener('click',async()=>{try{const result=await calendarApi('/xinlan/workshop-calendars/sync',{method:'POST'});logs.unshift({time:new Date().toLocaleString('zh-CN',{hour12:false}),type:'同步',object:state.workshop,summary:`从 PostgreSQL 读取 ${result?.count||0} 条车间日历并同步至排产引擎`,user:'admin',result:'成功',trace:`TR-CAL-${Date.now().toString().slice(-4)}`});window.dispatchEvent(new CustomEvent('xinlan:calendar-synced',{detail:{workshop:state.workshop,source:'后端车间日历接口'}}));toast(`${state.workshop}日历已同步至排产引擎`);await loadCalendarData();}catch(error){toast(`同步失败：${error.message}`,'warn')}});
   $('calendarModalClose').addEventListener('click',closeModal);$('calendarModalCancel').addEventListener('click',closeModal);$('calendarModalMask').addEventListener('click',closeModal);
   $('calendarModalConfirm').addEventListener('click',async()=>{

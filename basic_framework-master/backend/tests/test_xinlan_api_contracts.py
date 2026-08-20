@@ -5,13 +5,13 @@ from unittest.mock import AsyncMock
 
 from fastapi.routing import APIRoute
 
+from app.core.exceptions import CustomException
 from app.plugin.module_xinlan.customer.controller import CustomerRouter
 from app.plugin.module_xinlan.process_route.controller import ProcessRouteRouter
 from app.plugin.module_xinlan.resource.controller import ResourceRouter
 from app.plugin.module_xinlan.schedule.controller import ScheduleRouter
 from app.plugin.module_xinlan.schedule.schema import ScheduleAdjustSchema
 from app.plugin.module_xinlan.schedule.service import ScheduleService
-from app.core.exceptions import CustomException
 from main import create_app
 
 
@@ -116,6 +116,9 @@ def test_xinlan_schedule_routes_require_expected_permissions() -> None:
         ("GET", "/schedules/overview"): "module_xinlan:schedule:query",
         ("GET", "/schedules/plans"): "module_xinlan:schedule:query",
         ("GET", "/schedules/tasks"): "module_xinlan:schedule:query",
+        ("POST", "/schedules/insert-analysis"): "module_xinlan:schedule:insert_analysis",
+        ("GET", "/schedules/machine-load"): "module_xinlan:schedule:load",
+        ("POST", "/schedules/generate"): "module_xinlan:schedule:generate",
         ("POST", "/schedules/plans/{plan_id}/confirm"): "module_xinlan:schedule:confirm",
         ("PUT", "/schedules/tasks/{task_id}"): "module_xinlan:schedule:adjust",
         ("POST", "/schedules/tasks/{task_id}/lock"): "module_xinlan:schedule:lock",
@@ -135,6 +138,14 @@ def test_xinlan_schedule_routes_require_expected_permissions() -> None:
         actual[(next(iter(route.methods)), route.path)] = auth[0].permissions[0]
 
     assert actual == expected
+
+
+def test_schedule_time_windows_overlap_only_when_they_cross() -> None:
+    """相邻任务可以连续衔接，交叉任务必须被资源校验拦住。"""
+
+    start_at = datetime(2026, 8, 20, 8, tzinfo=timezone.utc)
+    assert ScheduleService._overlaps(start_at, start_at + timedelta(hours=2), start_at + timedelta(hours=1), start_at + timedelta(hours=3))
+    assert not ScheduleService._overlaps(start_at, start_at + timedelta(hours=2), start_at + timedelta(hours=2), start_at + timedelta(hours=3))
 
 
 def test_xinlan_openapi_uses_unified_response_schema() -> None:

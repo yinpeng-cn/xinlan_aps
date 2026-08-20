@@ -5,7 +5,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.module_system.tenant.model import TenantModel
 from app.core.exceptions import CustomException
-from app.plugin.module_xinlan.equipment.model import ResourceCalendarModel, WorkshopModel
+from app.plugin.module_xinlan.equipment.model import (
+    MachineModel,
+    ResourceCalendarModel,
+    WorkshopModel,
+)
 
 from .model import BeamModel, CombModel
 from .schema import (
@@ -49,11 +53,29 @@ class ResourceService:
 
     @classmethod
     async def calendars(cls, session: AsyncSession, tenant_id: str, query: CalendarQuery) -> list[dict]:
-        statement = select(ResourceCalendarModel, WorkshopModel).outerjoin(
-            WorkshopModel,
-            and_(WorkshopModel.tenant_id == ResourceCalendarModel.tenant_id,
-                 WorkshopModel.workshop_code == ResourceCalendarModel.resource_code),
-        ).where(ResourceCalendarModel.tenant_id == tenant_id)
+        # 日历既可能直接绑定车间，也可能绑定设备；设备日历需要通过设备台账
+        # 反查所属车间，否则前端无法把 WEAVE-01 这类设备日历归到对应车间。
+        statement = (
+            select(ResourceCalendarModel, WorkshopModel)
+            .outerjoin(
+                MachineModel,
+                and_(
+                    MachineModel.tenant_id == ResourceCalendarModel.tenant_id,
+                    MachineModel.machine_code == ResourceCalendarModel.resource_code,
+                ),
+            )
+            .outerjoin(
+                WorkshopModel,
+                and_(
+                    WorkshopModel.tenant_id == ResourceCalendarModel.tenant_id,
+                    or_(
+                        WorkshopModel.workshop_code == ResourceCalendarModel.resource_code,
+                        WorkshopModel.id == MachineModel.workshop_id,
+                    ),
+                ),
+            )
+            .where(ResourceCalendarModel.tenant_id == tenant_id)
+        )
         if query.resource_code:
             statement = statement.where(ResourceCalendarModel.resource_code == query.resource_code)
         if query.calendar_type:
@@ -69,6 +91,19 @@ class ResourceService:
     async def create_calendar(cls, session: AsyncSession, tenant_id: str, data: CalendarCreate) -> dict:
         now = datetime.now(timezone.utc)
         values = data.model_dump()
+        if values["resource_type"] == "WORKSHOP":
+            # 前端展示车间名称，数据库保存稳定的车间编码，避免后续查询和排产关联失效。
+            workshop = await session.scalar(
+                select(WorkshopModel).where(
+                    WorkshopModel.tenant_id == tenant_id,
+                    or_(
+                        WorkshopModel.workshop_code == values["resource_code"],
+                        WorkshopModel.workshop_name == values["resource_code"],
+                    ),
+                )
+            )
+            if workshop is not None:
+                values["resource_code"] = workshop.workshop_code
         # 数据库要求结束时间非空；单点日历没有结束时间时，按开始时间落库。
         values["end_at"] = values["end_at"] or values["start_at"]
         row = ResourceCalendarModel(

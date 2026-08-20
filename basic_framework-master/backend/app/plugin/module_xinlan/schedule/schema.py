@@ -44,3 +44,30 @@ class ScheduleAdjustSchema(BaseModel):
         if self.start_at is not None and self.end_at is not None and self.end_at <= self.start_at:
             raise ValueError("结束时间必须晚于开始时间")
         return self
+
+
+class ScheduleInsertAnalysisSchema(BaseModel):
+    """插单试算参数；只计算建议，不会写入正式排产数据。"""
+
+    batch_id: int = Field(..., gt=0, description="待插入的生产批次 ID")
+    quantity: float | None = Field(default=None, gt=0, description="插单数量，默认使用批次数量")
+    earliest_start: datetime | None = Field(default=None, description="最早允许开工时间")
+    due_at: datetime | None = Field(default=None, description="要求完成时间")
+
+    @model_validator(mode="after")
+    def validate_due(self) -> "ScheduleInsertAnalysisSchema":
+        if self.earliest_start and self.due_at and self.due_at <= self.earliest_start:
+            raise ValueError("要求完成时间必须晚于最早开工时间")
+        return self
+
+
+class MachineLoadQuery:  # noqa: B903 - FastAPI 通过 Depends 收集查询参数
+    """设备负荷计算窗口，默认覆盖当前时刻之后 14 天。"""
+
+    def __init__(
+        self,
+        from_at: datetime | None = Query(default=None, description="统计开始时间"),
+        to_at: datetime | None = Query(default=None, description="统计结束时间"),
+    ) -> None:
+        self.from_at = from_at
+        self.to_at = to_at

@@ -124,6 +124,25 @@
   window.XinlanScheduleApi = {
     sync: syncOverview,
     overview: () => latestOverview,
+    // 原型先展示本地试算，再把同一次操作保存为可刷新读取的后端试排方案。
+    generate: (planName = "开发环境试排方案") =>
+      request("/xinlan/schedules/generate", {
+        method: "POST",
+        body: JSON.stringify({ plan_name: planName }),
+      }),
+    // 插单只做后端试算，不会创建方案、任务或资源锁定记录。
+    analyzeInsert: (data) =>
+      request("/xinlan/schedules/insert-analysis", {
+        method: "POST",
+        body: JSON.stringify(data),
+      }),
+    // 设备负荷由后端按任务、锁定占用和停机日历实时计算。
+    machineLoad: (params = {}) => {
+      const query = new URLSearchParams(
+        Object.entries(params).filter(([, value]) => value != null && value !== ""),
+      );
+      return request(`/xinlan/schedules/machine-load${query.size ? `?${query}` : ""}`);
+    },
     confirm: (planId, reason = "") =>
       request(`/xinlan/schedules/plans/${planId}/confirm`, {
         method: "POST",
@@ -171,11 +190,22 @@
     if (actionBound) return;
     actionBound = true;
 
-    // Run after the existing prototype handler so the visible UI stays in sync.
+    // 在原型处理完成后再同步后端，保留既有页面演示效果。
     document.addEventListener("click", (event) => {
-      const target = event.target.closest?.("#apsConfirmTrialBtn, #lockBtn, #unlockBtn, [data-confirm-current-trial]");
+      const target = event.target.closest?.("#autoScheduleBtn, #apsGenerateTrialBtn, #apsConfirmTrialBtn, #lockBtn, #unlockBtn, [data-confirm-current-trial]");
       if (!target) return;
       window.setTimeout(() => {
+        if (target.matches("#autoScheduleBtn, #apsGenerateTrialBtn")) {
+          runAction(
+            "generate",
+            async () => {
+              const plan = await window.XinlanScheduleApi.generate("页面执行排产计算");
+              showStatus(`后端已生成试排方案：${plan.plan_no}，${plan.tasks?.length || 0} 个任务`);
+            },
+            "后端试排方案已生成并同步",
+          );
+          return;
+        }
         const planId = latestOverview?.current_plan?.id;
         if (target.matches("#apsConfirmTrialBtn, [data-confirm-current-trial]")) {
           if (planId) runAction(`confirm:${planId}`, () => window.XinlanScheduleApi.confirm(planId, "页面正式排产确认"), "后端已确认排产方案");
