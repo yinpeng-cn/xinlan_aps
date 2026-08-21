@@ -109,6 +109,8 @@
       <td><div class="row-actions"><span class="row-action bind-link">调整计划</span><span class="row-action detail-link">详情</span><span class="row-action edit-beam-link">编辑</span><span class="row-action delete-beam-link">删除</span></div></td>
     </tr>`).join('');
     document.getElementById('currentCount').textContent=`当前显示 ${filteredBeams.length} 条`;
+    // 原型中的 928 是静态演示数字；真实页面以当前后端筛选结果为准。
+    const total=document.getElementById('beamTotalCount');if(total)total.textContent=filteredBeams.length;
   }
 
   function applyFilters(){

@@ -135,6 +135,10 @@ class YarnService:
         result: list[dict] = []
         for plan, material in rows:
             status = YarnCRUD.to_front_status(plan.status)
+            # 已发采购单且要求到货日已过，前端需要明确显示为逾期，
+            # 不能继续把它伪装成普通“采购中”。
+            if status == "ordered" and plan.required_at and plan.required_at < datetime.now(timezone.utc):
+                status = "overdue"
             qty = plan.suggested_purchase_qty or Decimal("0")
             unit_price = Decimal("20")
             result.append(

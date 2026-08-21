@@ -105,6 +105,8 @@
     return rows.sort((a,b)=>b.gap-a.gap||String(a.date).localeCompare(String(b.date)));
   }
   function refreshData(){orders=buildOrders();devices=buildDevices();workshops=buildWorkshops();shortages=buildShortages()}
+  // 插单接口要求数据库中的数字生产批次 ID。当前前端没有该主数据，保持为空，避免把订单号误传为批次 ID。
+  function defaultInsertBatchId(){return ""}
   function esc(v){return String(v??"").replace(/[&<>\"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]))}
   function toast(msg){const el=q("#bizToast");el.textContent=msg;el.classList.add("show");clearTimeout(el._t);el._t=setTimeout(()=>el.classList.remove("show"),2200)}
   function setActions(html){q("#bizActions").innerHTML=html}
@@ -112,6 +114,11 @@
   function closeDrawer(){q("#bizDrawerMask").classList.remove("open")}
   function pctClass(n){return n>=95?"danger":n>=85?"warn":"good"}
   function metric(label,value,note,cls=""){return `<div class="metric-card ${cls}"><div class="metric-label">${label}</div><div class="metric-value">${value}</div><div class="metric-note">${note}</div></div>`}
+  function formatDateTime(value){
+    if(!value)return "-";
+    const date=new Date(value);
+    return Number.isNaN(date.getTime())?String(value):date.toLocaleString("zh-CN",{year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",hour12:false});
+  }
   function render(mode){
     state.mode=mode;host.dataset.currentMode=mode;
     const [title,sub]=meta[mode]||meta.monitor;q("#bizTitle").textContent=title;q("#bizSubtitle").textContent=sub;
@@ -166,14 +173,19 @@
     try{
       const result=await window.XinlanScheduleApi.analyzeInsert({batch_id:batchId,quantity:quantity>0?quantity:undefined,earliest_start:new Date().toISOString(),due_at:due?`${due}T23:59:59Z`:undefined});
       const tone=result.status==="ON_TIME"?"good":result.status==="AT_RISK"?"warn":"danger";
-      q("#rushResult").innerHTML=`<div class="alert ${tone}"><span>${result.status}</span><div><b>${result.message||"后端插单分析完成"}</b><br/>批次 ${result.batch_no}，预计完成 ${result.final_end_at||"-"}，受影响任务 ${result.impacted_task_count} 条。</div></div><section class="panel"><div class="panel-head"><div class="panel-title">后端建议时间窗</div><span class="count">仅试算，未写入排产</span></div><div class="table-wrap"><table class="data-table"><thead><tr><th>工序</th><th>设备</th><th>开始</th><th>结束</th><th>影响任务</th><th>结果</th></tr></thead><tbody>${(result.steps||[]).map(step=>`<tr><td>${step.seq_no}</td><td>${step.machine_code||"-"}</td><td>${step.start_at||"-"}</td><td>${step.end_at||"-"}</td><td>${step.impacted_task_count||0}</td><td>${step.status}</td></tr>`).join("")}</tbody></table></div></section>`;
+      const steps=Array.isArray(result.steps)?result.steps:[];
+      const first=steps[0]||{}, last=steps.at(-1)||{};
+      const statusText=result.status==="ON_TIME"?"可以按期完成":result.status==="AT_RISK"?"存在交期风险":"暂不可行";
+      q("#rushResult").innerHTML=`<div class="alert ${tone}"><span>✓</span><div><b>${statusText}：</b>${result.message||"后端已完成插单试算"}。批次 ${result.batch_no||"-"} 的试算结果尚未写入正式排产。</div></div><div class="metric-grid">${metric("推荐开工",formatDateTime(first.start_at),first.machine_code?`首道工序建议使用 ${first.machine_code}`:"暂无可用设备",tone)}${metric("预计完工",formatDateTime(result.final_end_at),result.status==="ON_TIME"?"当前试算满足交期":"请关注交期或资源风险",tone)}${metric("受影响任务",`${Number(result.impacted_task_count||0)} 条`,`共试算 ${steps.length} 道工序`)}${metric("计划解锁","0 项","本次接口只读试算，不调整已锁计划","good")}</div><section class="panel"><div class="panel-head"><div><div class="panel-title">推荐插入方案</div><div class="panel-sub">后端按工艺顺序、设备任务、锁定占用和停机日历计算</div></div><span class="spacer"></span><span class="count">仅试算，未写入排产</span></div><div class="timeline">${steps.map(step=>`<div class="timeline-node"><b>工序 ${step.seq_no}</b><span>${formatDateTime(step.start_at)} ~ ${formatDateTime(step.end_at)}</span><span>${step.machine_code||"未分配设备"}</span></div>`).join("")||`<div class="empty">该批次没有可供试算的工艺步骤。</div>`}</div><div class="panel-head"><div><div class="panel-title">影响任务</div><div class="panel-sub">只统计与建议时间窗相交的现有任务，不会自动修改它们</div></div></div><div class="table-wrap"><table class="data-table"><thead><tr><th>工序</th><th>建议设备</th><th>建议开始</th><th>建议结束</th><th>受影响任务</th><th>试算结果</th></tr></thead><tbody>${steps.map(step=>`<tr><td>工序 ${step.seq_no}</td><td>${step.machine_code||"-"}</td><td>${formatDateTime(step.start_at)}</td><td>${formatDateTime(step.end_at)}</td><td>${Number(step.impacted_task_count||0)} 条</td><td><span class="status ${step.status==="ON_TIME"?"good":step.status==="AT_RISK"?"warn":"danger"}">${step.status||"-"}</span></td></tr>`).join("")}</tbody></table></div></section>`;
     }catch(error){toast(`插单分析失败：${error.message}`)}
   }
   async function backendMachineLoad(){
     try{
       const rows=await window.XinlanScheduleApi.machineLoad();
-      devices=rows.map(row=>{const old=devices.find(item=>String(item.code)===String(row.machine_code))||{};const load=Number(row.load_percent||0);return {...old,code:row.machine_code,load,available:Number(row.available_minutes||0)/60,occupied:Number(row.planned_minutes||0)/60,orders:Number(row.task_count||0),state:row.status==="AVAILABLE"?"运行":"停机",risk:["OVERLOAD","HIGH"].includes(row.risk_level)?"高负荷":row.risk_level==="STOPPED"?"停机":"可承接"}});
+      // 后端负荷数据是权威来源；主数据只补充后端未返回的原型展示字段。
+      devices=rows.map(row=>{const old=devices.find(item=>String(item.code)===String(row.machine_code))||{};const masterMachine=master().getMachine?.(row.machine_code)||{};const load=Number(row.load_percent||0);return {...old,code:row.machine_code,name:row.machine_name||masterMachine.name||row.machine_code,workshop:row.workshop_name||masterMachine.workshop||"未分配车间",type:row.machine_type||masterMachine.type||"未维护机型",load,available:Number(row.available_minutes||0)/60,occupied:Number(row.planned_minutes||0)/60,locked:Number(row.locked_minutes||0)/60,free:formatDateTime(row.earliest_available_at),orders:Number(row.task_count||0),state:row.status==="AVAILABLE"?"运行":"停机",risk:["OVERLOAD","HIGH"].includes(row.risk_level)?"高负荷":row.risk_level==="STOPPED"?"停机":"可承接",bars:Array(14).fill(load)};});
       const available=devices.reduce((sum,row)=>sum+row.available,0),occupied=devices.reduce((sum,row)=>sum+row.occupied,0);loadStats={...loadStats,available,occupied,avg:available?Math.round(occupied/available*100):0,high:devices.filter(row=>row.risk==="高负荷").length,stopped:devices.filter(row=>row.state==="停机").length};
+      workshops=buildWorkshops();
       if(state.mode==="load")renderLoad(true);toast("设备负荷已由后端重新计算");
     }catch(error){toast(`设备负荷查询失败：${error.message}`)}
   }

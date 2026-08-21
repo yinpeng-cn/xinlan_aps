@@ -14,6 +14,26 @@
     {code:"CUST-SZYJ",name:"苏州云锦",grade:"A",region:"江苏苏州",transportBuffer:3,maxEarlyDays:10,allowCrossOrderCombine:true,allowCrossCustomerCombine:false,quality:"家纺色牢度4级",source:"ERP",status:"active"},
     {code:"CUST-HANSUNG",name:"韩国 HANSUNG",grade:"S",region:"韩国",transportBuffer:7,maxEarlyDays:15,allowCrossOrderCombine:false,allowCrossCustomerCombine:false,quality:"出口验货标准",source:"ERP",status:"active"}
   ];
+  // 客户基础表暂未增加 APS 质量要求字段；这份规则只补足页面的排产展示，
+  // 仍允许用户在“编辑 APS 参数”中按客户实际情况修改并保存到浏览器。
+  const qualityByCode={
+    "CUS-001":"色差≤4级，成品需100%验布",
+    "CUS-002":"克重偏差±3%，幅宽按订单复核",
+    "CUS-003":"色牢度≥4级，首缸确认后量产",
+    "CUS-004":"外观A级，疵点须分级标注",
+    "CUS-005":"出口检验标准，包装前抽检",
+    "CUS-006":"家纺耐磨要求，批次可追溯",
+    "CUS-007":"色差≤4级，需保留留样",
+    "CUS-008":"手感与克重按样确认",
+    "CUS-009":"高等级面料，首件确认",
+    "CUS-010":"色牢度和缩水率按合同执行",
+    "CUS-011":"外观抽检，卷装标签完整",
+    "CUS-012":"幅宽偏差±1cm，成品检验",
+    "CUS-013":"白度和色差按样确认",
+    "CUS-014":"出口包装要求，批次追溯",
+    "CUS-015":"成品验布后方可入库",
+    "CUS-016":"色差≤4级，确保缸差稳定"
+  };
   function load(){
     try{
       const current=JSON.parse(localStorage.getItem(KEY)||"null");
@@ -52,7 +72,7 @@
       maxEarlyDays:previous?.maxEarlyDays ?? 10,
       allowCrossOrderCombine:previous?.allowCrossOrderCombine ?? false,
       allowCrossCustomerCombine:previous?.allowCrossCustomerCombine ?? false,
-      quality:previous?.quality ?? ""
+      quality:previous?.quality || qualityByCode[row.customer_code] || "待按合同维护"
     };
   }
   function customerPayload(value){

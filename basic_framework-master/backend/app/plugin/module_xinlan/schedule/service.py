@@ -11,6 +11,7 @@ from app.plugin.module_xinlan.equipment.model import (
     MachineModel,
     ResourceCalendarModel,
     ScheduleTaskModel,
+    WorkshopModel,
 )
 from app.plugin.module_xinlan.process_route.model import ProcessOperationModel
 
@@ -779,9 +780,14 @@ class ScheduleService:
         window_to = cls._as_utc(to_at, window_from + timedelta(days=14))
         if window_to <= window_from:
             raise CustomException(msg="设备负荷结束时间必须晚于开始时间", status_code=400)
-        machines = (
-            await session.scalars(
-                select(MachineModel)
+        machine_rows = (
+            await session.execute(
+                select(MachineModel, WorkshopModel)
+                .outerjoin(
+                    WorkshopModel,
+                    (WorkshopModel.id == MachineModel.workshop_id)
+                    & (WorkshopModel.tenant_id == MachineModel.tenant_id),
+                )
                 .where(MachineModel.tenant_id == tenant_id)
                 .order_by(MachineModel.priority_no, MachineModel.id)
             )
@@ -821,7 +827,7 @@ class ScheduleService:
         ).all()
         result = []
         total_window_minutes = max(1, int((window_to - window_from).total_seconds() // 60))
-        for machine in machines:
+        for machine, workshop in machine_rows:
             blocked = sum(
                 cls._window_minutes(calendar.start_at, calendar.end_at or window_to, window_from, window_to)
                 for calendar in calendars
@@ -839,12 +845,39 @@ class ScheduleService:
             )
             load_percent = round(planned / available * 100, 2) if available else (100.0 if planned else 0.0)
             risk = "STOPPED" if machine.status != "AVAILABLE" else "OVERLOAD" if load_percent > 100 else "HIGH" if load_percent >= 85 else "NORMAL"
+
+            # 页面需要展示一个可解释的时间点：取窗口内第一个没有任务或停机日历占用的时刻。
+            # 这不是“设备已经空闲”的承诺，只代表当前统计窗口内的最早可用候选时刻。
+            blocked_intervals = [
+                (task.start_at, task.end_at)
+                for task in machine_tasks
+                if task.start_at and task.end_at
+            ]
+            blocked_intervals.extend(
+                (calendar.start_at, calendar.end_at or window_to)
+                for calendar in calendars
+                if calendar.resource_code == machine.machine_code and calendar.start_at
+            )
+            cursor = window_from
+            for blocked_start, blocked_end in sorted(blocked_intervals, key=lambda item: item[0]):
+                start = max(blocked_start, window_from)
+                end = min(blocked_end, window_to)
+                if end <= window_from or start >= window_to:
+                    continue
+                if start > cursor:
+                    break
+                if end > cursor:
+                    cursor = end
+            earliest_available = min(cursor, window_to)
             result.append({
                 "machine_id": machine.id,
                 "machine_code": machine.machine_code,
                 "machine_name": machine.machine_name,
+                "workshop_name": workshop.workshop_name if workshop else None,
+                "machine_type": machine.machine_type or machine.machine_model,
                 "status": machine.status,
                 "window": {"from_at": window_from, "to_at": window_to},
+                "earliest_available_at": earliest_available,
                 "available_minutes": available,
                 "planned_minutes": planned,
                 "locked_minutes": locked,
