@@ -10,6 +10,7 @@ from app.plugin.module_xinlan.customer.controller import CustomerRouter
 from app.plugin.module_xinlan.process_route.controller import ProcessRouteRouter
 from app.plugin.module_xinlan.resource.controller import ResourceRouter
 from app.plugin.module_xinlan.schedule.controller import ScheduleRouter
+from app.plugin.module_xinlan.production_batch.controller import ProductionBatchRouter
 from app.plugin.module_xinlan.schedule.schema import ScheduleAdjustSchema
 from app.plugin.module_xinlan.schedule.service import ScheduleService
 from main import create_app
@@ -127,6 +128,29 @@ def test_xinlan_schedule_routes_require_expected_permissions() -> None:
 
     actual = {}
     for route in ScheduleRouter.routes:
+        if not isinstance(route, APIRoute):
+            continue
+        auth = [
+            dependency.call
+            for dependency in route.dependant.dependencies
+            if type(dependency.call).__name__ == "AuthPermission"
+        ]
+        assert len(auth) == 1
+        actual[(next(iter(route.methods)), route.path)] = auth[0].permissions[0]
+
+    assert actual == expected
+
+
+def test_production_batch_routes_require_schedule_permissions() -> None:
+    """生产批次确认沿用排产查询和确认权限，避免出现无保护写接口。"""
+
+    expected = {
+        ("GET", "/production-batches"): "module_xinlan:schedule:query",
+        ("GET", "/production-batches/{batch_id}"): "module_xinlan:schedule:query",
+        ("POST", "/production-batches/{batch_id}/confirm"): "module_xinlan:schedule:confirm",
+    }
+    actual = {}
+    for route in ProductionBatchRouter.routes:
         if not isinstance(route, APIRoute):
             continue
         auth = [

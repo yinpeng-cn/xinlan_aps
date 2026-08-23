@@ -168,6 +168,7 @@ def register_routers(app: FastAPI) -> None:
     from app.plugin.module_xinlan.equipment.controller import EquipmentFaultRouter
     from app.plugin.module_xinlan.order.controller import SalesOrderRouter
     from app.plugin.module_xinlan.order_progress.controller import OrderProgressRouter
+    from app.plugin.module_xinlan.production_batch.controller import ProductionBatchRouter
     from app.plugin.module_xinlan.process_constraint.controller import (
         ProcessConstraintRouter,
     )
@@ -185,6 +186,7 @@ def register_routers(app: FastAPI) -> None:
         app.include_router(EquipmentFaultRouter, prefix="/xinlan", dependencies=[limiter])
         app.include_router(SalesOrderRouter, prefix="/xinlan", dependencies=[limiter])
         app.include_router(OrderProgressRouter, prefix="/xinlan", dependencies=[limiter])
+        app.include_router(ProductionBatchRouter, prefix="/xinlan", dependencies=[limiter])
         app.include_router(YarnRouter, prefix="/xinlan", dependencies=[limiter])
         app.include_router(ProcessRouteRouter, prefix="/xinlan", dependencies=[limiter])
         app.include_router(ProcessConstraintRouter, prefix="/xinlan", dependencies=[limiter])
@@ -200,6 +202,7 @@ def register_routers(app: FastAPI) -> None:
         app.include_router(EquipmentFaultRouter, prefix="/xinlan")
         app.include_router(SalesOrderRouter, prefix="/xinlan")
         app.include_router(OrderProgressRouter, prefix="/xinlan")
+        app.include_router(ProductionBatchRouter, prefix="/xinlan")
         app.include_router(YarnRouter, prefix="/xinlan")
         app.include_router(ProcessRouteRouter, prefix="/xinlan")
         app.include_router(ProcessConstraintRouter, prefix="/xinlan")

@@ -8,6 +8,7 @@
 
 <script setup lang="ts">
 import { XinlanCustomerAPI, type XinlanCustomer } from "@/api/module_xinlan/customer";
+import { XinlanProductionBatchAPI, type XinlanProductionBatch } from "@/api/module_xinlan/productionBatch";
 
 defineOptions({ name: "XinlanPrototype" });
 
@@ -35,6 +36,12 @@ interface XinlanWindow extends Window {
     customers: {
       list: () => Promise<LegacyCustomer[]>;
       sync: (customers: LegacyCustomer[]) => Promise<void>;
+    };
+    productionBatches: {
+      list: (query?: { status?: string; production_order_no?: string }) => Promise<XinlanProductionBatch[]>;
+      detail: (id: number) => Promise<XinlanProductionBatch | null>;
+      confirm: (id: number, reason?: string) => Promise<{ batch: XinlanProductionBatch; next_step: string }>;
+      confirmForOrder: (productionOrderNo: string) => Promise<{ batch: XinlanProductionBatch; next_step: string }>;
     };
   };
 }
@@ -123,6 +130,27 @@ function installCustomerBridge() {
             }
           })
         );
+      },
+    },
+    productionBatches: {
+      async list(query = {}) {
+        const response = await XinlanProductionBatchAPI.list(query);
+        return response.data.data || [];
+      },
+      async detail(id) {
+        const response = await XinlanProductionBatchAPI.detail(id);
+        return response.data.data || null;
+      },
+      async confirm(id, reason) {
+        const response = await XinlanProductionBatchAPI.confirm(id, reason);
+        if (!response.data.data) throw new Error("生产批次确认没有返回结果");
+        return response.data.data;
+      },
+      async confirmForOrder(productionOrderNo) {
+        const batches = await this.list({ production_order_no: productionOrderNo });
+        const batch = batches.find((item) => item.status === "MATERIAL_WAIT") || batches[0];
+        if (!batch) throw new Error(`生产订单 ${productionOrderNo} 尚未关联数据库生产批次`);
+        return this.confirm(batch.id, "原型生产批次确认");
       },
     },
   };

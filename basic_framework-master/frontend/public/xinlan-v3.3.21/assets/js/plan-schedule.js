@@ -6030,7 +6030,15 @@
               ?.click());
         }),
       e("pendingBatchConfirmBtn") &&
-        (e("pendingBatchConfirmBtn").onclick = () => Ze(n)));
+        (e("pendingBatchConfirmBtn").onclick = async () => {
+          try {
+            // 先写入真实生产批次，成功后才更新原型页面状态，避免页面与数据库不一致。
+            await window.XinlanBackend?.productionBatches?.confirmForOrder(n.order);
+            Ze(n);
+          } catch (error) {
+            he(error instanceof Error ? error.message : "生产批次确认失败", "error");
+          }
+        }));
   }
   function $t(e) {
     const t = e.map((e) => O.find((t) => t.id === e)).filter(Boolean);

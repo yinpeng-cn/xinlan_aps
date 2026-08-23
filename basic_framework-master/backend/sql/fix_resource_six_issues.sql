@@ -130,6 +130,22 @@ FROM (VALUES
 ) AS v(shipment_no, purchase_order_no, material_code, quantity, received_qty, arrival_at, status)
 JOIN xinlan_material m ON m.tenant_id = '1' AND m.material_code = v.material_code;
 
+-- The stock-warning page predicts risk from future production reservations,
+-- rather than directly from purchase-plan shortage_qty.  Keep three small,
+-- readable scenarios so the page can demonstrate sufficient/tight/shortage.
+INSERT INTO xinlan_yarn_reservation (
+    tenant_id, material_id, production_order_no, product_name, yarn_usage,
+    reserved_qty, planned_use_at, status
+)
+SELECT '1', m.id, v.production_order_no, v.product_name, v.yarn_usage,
+       v.reserved_qty, now() + v.use_after, v.status
+FROM (VALUES
+    ('YS-001', 'MO-YARN-001', 'Mock sufficient order', 'BOTH', 400.0,  interval '2 days', 'LOCKED'),
+    ('YS-003', 'MO-YARN-003', 'Mock tight order',      'BOTH', 120.0,  interval '2 days', 'LOCKED'),
+    ('YS-008', 'MO-YARN-008', 'Mock shortage order',   'BOTH', 1700.0, interval '1 day',  'LOCKED')
+) AS v(material_code, production_order_no, product_name, yarn_usage, reserved_qty, use_after, status)
+JOIN xinlan_material m ON m.tenant_id = '1' AND m.material_code = v.material_code;
+
 COMMIT;
 
 -- Windows shells can use a legacy code page.  Keep the following corrective
@@ -138,35 +154,35 @@ COMMIT;
 BEGIN;
 
 UPDATE xinlan_beam
-SET beam_type = U&'\\7EC7\\8F74-' || lpad(id::text, 3, '0'),
+SET beam_type = U&'\7EC7\8F74-' || lpad(id::text, 3, '0'),
     specification = CASE
         WHEN beam_code IN ('BEAM-001', 'BEAM-002', 'BEAM-003')
-            THEN U&'2.3\\7C73 \\00B7 40S\\68C9\\7EB1 \\00B7 \\7EC7\\9020'
+            THEN U&'2.3\7C73 \00B7 40S\68C9\7EB1 \00B7 \7EC7\9020'
         WHEN beam_code IN ('BEAM-004', 'BEAM-005')
-            THEN U&'2.5\\7C73 \\00B7 32S\\68C9\\7EB1 \\00B7 \\7EC7\\9020'
-        ELSE U&'2.5\\7C73 \\00B7 C40S\\68C9\\7EB1 \\00B7 \\7EC7\\9020'
+            THEN U&'2.5\7C73 \00B7 32S\68C9\7EB1 \00B7 \7EC7\9020'
+        ELSE U&'2.5\7C73 \00B7 C40S\68C9\7EB1 \00B7 \7EC7\9020'
     END
 WHERE tenant_id = '1';
 
 UPDATE xinlan_comb
-SET comb_no = U&'\\94A2\\7B58-' || lpad(id::text, 3, '0'),
+SET comb_no = U&'\94A2\7B58-' || lpad(id::text, 3, '0'),
     specification = CASE id
-        WHEN 1 THEN U&'2.5\\7C73 \\00B7 133# \\00B7 2\\7A7F'
-        WHEN 2 THEN U&'2.5\\7C73 \\00B7 128# \\00B7 2\\7A7F'
-        WHEN 9 THEN U&'2.5\\7C73 \\00B7 130# \\00B7 2\\7A7F'
-        WHEN 10 THEN U&'2.5\\7C73 \\00B7 128# \\00B7 4\\7A7F'
-        WHEN 23 THEN U&'2.5\\7C73 \\00B7 80# \\00B7 2\\7A7F'
-        WHEN 24 THEN U&'2.5\\7C73 \\00B7 82# \\00B7 2\\7A7F'
-        WHEN 25 THEN U&'2.5\\7C73 \\00B7 84# \\00B7 2\\7A7F'
-        WHEN 26 THEN U&'2.5\\7C73 \\00B7 86# \\00B7 2\\7A7F'
-        WHEN 27 THEN U&'2.5\\7C73 \\00B7 88# \\00B7 2\\7A7F'
-        WHEN 28 THEN U&'2.5\\7C73 \\00B7 90# \\00B7 2\\7A7F'
-        WHEN 29 THEN U&'2.5\\7C73 \\00B7 92# \\00B7 4\\7A7F'
-        WHEN 30 THEN U&'2.5\\7C73 \\00B7 94# \\00B7 4\\7A7F'
-        WHEN 31 THEN U&'2.5\\7C73 \\00B7 96# \\00B7 4\\7A7F'
-        WHEN 32 THEN U&'2.5\\7C73 \\00B7 100# \\00B7 4\\7A7F'
-        WHEN 33 THEN U&'2.5\\7C73 \\00B7 68# \\00B7 4\\7A7F'
-        WHEN 34 THEN U&'2.5\\7C73 \\00B7 72# \\00B7 4\\7A7F'
+        WHEN 1 THEN U&'2.5\7C73 \00B7 133# \00B7 2\7A7F'
+        WHEN 2 THEN U&'2.5\7C73 \00B7 128# \00B7 2\7A7F'
+        WHEN 9 THEN U&'2.5\7C73 \00B7 130# \00B7 2\7A7F'
+        WHEN 10 THEN U&'2.5\7C73 \00B7 128# \00B7 4\7A7F'
+        WHEN 23 THEN U&'2.5\7C73 \00B7 80# \00B7 2\7A7F'
+        WHEN 24 THEN U&'2.5\7C73 \00B7 82# \00B7 2\7A7F'
+        WHEN 25 THEN U&'2.5\7C73 \00B7 84# \00B7 2\7A7F'
+        WHEN 26 THEN U&'2.5\7C73 \00B7 86# \00B7 2\7A7F'
+        WHEN 27 THEN U&'2.5\7C73 \00B7 88# \00B7 2\7A7F'
+        WHEN 28 THEN U&'2.5\7C73 \00B7 90# \00B7 2\7A7F'
+        WHEN 29 THEN U&'2.5\7C73 \00B7 92# \00B7 4\7A7F'
+        WHEN 30 THEN U&'2.5\7C73 \00B7 94# \00B7 4\7A7F'
+        WHEN 31 THEN U&'2.5\7C73 \00B7 96# \00B7 4\7A7F'
+        WHEN 32 THEN U&'2.5\7C73 \00B7 100# \00B7 4\7A7F'
+        WHEN 33 THEN U&'2.5\7C73 \00B7 68# \00B7 4\7A7F'
+        WHEN 34 THEN U&'2.5\7C73 \00B7 72# \00B7 4\7A7F'
         ELSE specification
     END
 WHERE tenant_id = '1';
