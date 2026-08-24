@@ -41,7 +41,13 @@ interface XinlanWindow extends Window {
       list: (query?: { status?: string; production_order_no?: string }) => Promise<XinlanProductionBatch[]>;
       detail: (id: number) => Promise<XinlanProductionBatch | null>;
       confirm: (id: number, reason?: string) => Promise<{ batch: XinlanProductionBatch; next_step: string }>;
+      confirmOrder: (productionOrderNo: string, reason?: string) => Promise<Record<string, unknown>>;
       confirmForOrder: (productionOrderNo: string) => Promise<{ batch: XinlanProductionBatch; next_step: string }>;
+      context: (productionOrderNo: string) => Promise<unknown>;
+      sync: () => Promise<unknown>;
+      confirmSplitMerge: (productionOrderNo: string, reason?: string) => Promise<unknown>;
+      generateSplitMergeProposals: (productionOrderNo: string) => Promise<unknown>;
+      generateScheduleChain: (productionOrderNo: string, planName?: string, reason?: string) => Promise<unknown>;
     };
   };
 }
@@ -146,11 +152,36 @@ function installCustomerBridge() {
         if (!response.data.data) throw new Error("生产批次确认没有返回结果");
         return response.data.data;
       },
+      async confirmOrder(productionOrderNo, reason) {
+        const response = await XinlanProductionBatchAPI.confirmForOrder(productionOrderNo, reason);
+        if (!response.data.data) throw new Error("生产订单批次确认没有返回结果");
+        return response.data.data;
+      },
       async confirmForOrder(productionOrderNo) {
         const batches = await this.list({ production_order_no: productionOrderNo });
         const batch = batches.find((item) => item.status === "MATERIAL_WAIT") || batches[0];
         if (!batch) throw new Error(`生产订单 ${productionOrderNo} 尚未关联数据库生产批次`);
         return this.confirm(batch.id, "原型生产批次确认");
+      },
+      async context(productionOrderNo) {
+        const response = await XinlanProductionBatchAPI.context(productionOrderNo);
+        return response.data.data;
+      },
+      async sync() {
+        const response = await XinlanProductionBatchAPI.sync();
+        return response.data.data;
+      },
+      async confirmSplitMerge(productionOrderNo, reason) {
+        const response = await XinlanProductionBatchAPI.confirmSplitMerge(productionOrderNo, reason);
+        return response.data.data;
+      },
+      async generateSplitMergeProposals(productionOrderNo) {
+        const response = await XinlanProductionBatchAPI.generateSplitMergeProposals(productionOrderNo);
+        return response.data.data;
+      },
+      async generateScheduleChain(productionOrderNo, planName, reason) {
+        const response = await XinlanProductionBatchAPI.generateScheduleChain(productionOrderNo, planName, reason);
+        return response.data.data;
       },
     },
   };

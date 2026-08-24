@@ -42,3 +42,16 @@ class ProductionBatchConfirmSchema(BaseModel):
     """确认批次时记录操作说明；数据库当前没有单独的确认备注字段。"""
 
     reason: str | None = Field(default=None, max_length=512)
+
+
+class ProductionBatchSyncSchema(BaseModel):
+    """本地同步请求；没有外部 ERP/PLM 地址时只重新读取本地业务数据。"""
+
+    source_system: str = Field(default="LOCAL_DATABASE", max_length=32)
+
+
+class ProductionBatchPlanSchema(BaseModel):
+    """确认拆合缸后生成试排链路所需的计划信息。"""
+
+    plan_name: str = Field(default="生产批次确认后试排方案", min_length=1, max_length=128)
+    reason: str | None = Field(default=None, max_length=512)

@@ -8,7 +8,12 @@ from app.common.response import ResponseSchema
 from app.core.dependencies import AuthPermission, db_getter
 from app.core.router_class import OperationLogRoute
 
-from .schema import ProductionBatchConfirmSchema, ProductionBatchQuery
+from .schema import (
+    ProductionBatchConfirmSchema,
+    ProductionBatchPlanSchema,
+    ProductionBatchQuery,
+    ProductionBatchSyncSchema,
+)
 from .service import ProductionBatchService
 
 
@@ -30,6 +35,90 @@ async def list_production_batches_controller(
             db, auth.tenant_id, query.status, query.production_order_no
         ),
         msg="生产批次查询成功",
+    )
+
+
+@ProductionBatchRouter.get("/by-order/{production_order_no}/context", summary="查询生产订单批次上下文")
+async def get_production_order_context_controller(
+    production_order_no: str,
+    db: Annotated[AsyncSession, Depends(db_getter)],
+    auth: Annotated[AuthSchema, Depends(AuthPermission(["module_xinlan:schedule:query"]))],
+) -> ResponseSchema[dict | None]:
+    return ResponseSchema(
+        data=await ProductionBatchService.get_order_context(db, auth.tenant_id, production_order_no),
+        msg="生产订单批次上下文查询成功",
+    )
+
+
+@ProductionBatchRouter.post("/by-order/{production_order_no}/confirm", summary="确认生产订单全部待确认批次")
+async def confirm_production_order_controller(
+    production_order_no: str,
+    data: ProductionBatchConfirmSchema,
+    db: Annotated[AsyncSession, Depends(db_getter)],
+    auth: Annotated[AuthSchema, Depends(AuthPermission(["module_xinlan:schedule:confirm"]))],
+) -> ResponseSchema[dict]:
+    return ResponseSchema(
+        data=await ProductionBatchService.confirm_order(
+            db, auth.tenant_id, production_order_no, data, auth.user.id if auth.user else None
+        ),
+        msg="生产订单批次确认成功",
+    )
+
+
+@ProductionBatchRouter.post("/sync", summary="同步生产订单")
+async def sync_production_orders_controller(
+    data: ProductionBatchSyncSchema,
+    db: Annotated[AsyncSession, Depends(db_getter)],
+    auth: Annotated[AuthSchema, Depends(AuthPermission(["module_xinlan:schedule:query"]))],
+) -> ResponseSchema[dict]:
+    return ResponseSchema(
+        data=await ProductionBatchService.sync_orders(db, auth.tenant_id, data.source_system),
+        msg="生产订单同步成功",
+    )
+
+
+@ProductionBatchRouter.post("/by-order/{production_order_no}/confirm-split-merge", summary="确认拆合缸方案")
+async def confirm_split_merge_controller(
+    production_order_no: str,
+    data: ProductionBatchConfirmSchema,
+    db: Annotated[AsyncSession, Depends(db_getter)],
+    auth: Annotated[AuthSchema, Depends(AuthPermission(["module_xinlan:schedule:confirm"]))],
+) -> ResponseSchema[dict]:
+    return ResponseSchema(
+        data=await ProductionBatchService.confirm_split_merge(
+            db, auth.tenant_id, production_order_no, data, auth.user.id if auth.user else None
+        ),
+        msg="拆合缸方案确认成功",
+    )
+
+
+@ProductionBatchRouter.post("/by-order/{production_order_no}/generate-split-merge-proposals", summary="生成拆合缸建议")
+async def generate_split_merge_proposals_controller(
+    production_order_no: str,
+    db: Annotated[AsyncSession, Depends(db_getter)],
+    auth: Annotated[AuthSchema, Depends(AuthPermission(["module_xinlan:schedule:generate"]))],
+) -> ResponseSchema[dict]:
+    """生成可审阅建议；不确认批次，也不直接生成排产任务。"""
+    return ResponseSchema(
+        data=await ProductionBatchService.generate_split_merge_proposals(
+            db, auth.tenant_id, production_order_no, auth.user.id if auth.user else None
+        ),
+        msg="拆合缸建议生成成功",
+    )
+
+
+@ProductionBatchRouter.post("/by-order/{production_order_no}/generate-schedule-chain", summary="确认方案并生成排产链路")
+async def generate_schedule_chain_controller(
+    production_order_no: str,
+    data: ProductionBatchPlanSchema,
+    db: Annotated[AsyncSession, Depends(db_getter)],
+    auth: Annotated[AuthSchema, Depends(AuthPermission(["module_xinlan:schedule:generate"]))],
+) -> ResponseSchema[dict]:
+    return ResponseSchema(
+        data=await ProductionBatchService.generate_schedule_chain(
+            db, auth.tenant_id, production_order_no, data, auth.user.id if auth.user else None
+        ),
+        msg="排产链路生成成功",
     )
 
 

@@ -1,4 +1,4 @@
-!(function () {
+!(async function () {
   const e = (e) => document.getElementById(e),
     t = 864e5,
     a = (() => { const d = new Date(); d.setHours(0, 0, 0, 0); return d; })();
@@ -1387,6 +1387,180 @@
   // V3.3.21：染色任务织轴需求统一改为“历史实际用轴”口径。
   // 匹配维度：同品种 + 同原纱规格；样本：全部有效历史。
   // 每条历史先算单轴米数 = 历史染色米数 / 实际使用空轴数，再对全部匹配历史取算术平均；本次需求向上取整。
+  /**
+   * 从后端加载生产批次页面的真实订单上下文。
+   * 原型静态数据仍保留为接口不可用时的兜底，但成功加载后会被数据库数据替换。
+   */
+  async function xinlanLoadBackendProductionOrders() {
+    const bridge = window.XinlanBackend?.productionBatches;
+    if (!bridge?.list || !bridge?.context) return false;
+
+    const batchRows = await bridge.list();
+    const orderNumbers = [...new Set(
+      (batchRows || []).map((row) => String(row.production_order_no || "").trim()).filter(Boolean),
+    )];
+    if (!orderNumbers.length) return false;
+
+    const contexts = await Promise.all(orderNumbers.map(async (orderNo) => {
+      try {
+        return await bridge.context(orderNo);
+      } catch (error) {
+        console.warn(`生产订单 ${orderNo} 上下文加载失败`, error);
+        return null;
+      }
+    }));
+    const normalizeDate = (value) => String(value || "").slice(0, 10).replaceAll("/", "-");
+    const numberValue = (value) => Number(value || 0);
+    const statusText = (rows) => {
+      const statuses = new Set((rows || []).map((row) => row.status));
+      // 原型导航的待确认计数只识别 pending；后端 MATERIAL_WAIT 对应这个业务状态。
+      if (statuses.has("MATERIAL_WAIT")) return "pending";
+      if (statuses.has("READY")) return "ready";
+      if (statuses.has("SCHEDULED")) return "scheduled";
+      if (statuses.has("COMPLETED")) return "completed";
+      return "pending";
+    };
+
+    const backendOrders = contexts.filter(Boolean).map((context, index) => {
+      const order = context.production_order || {};
+      const sales = context.sales_order || {};
+      const customer = context.customer || {};
+      const product = context.product || {};
+      const detail = context.order_detail || {};
+      const processCard = context.process_card || {};
+      const processBinding = context.process_binding || {};
+      const scheduling = context.scheduling_parameters || {};
+      const resources = Array.isArray(context.resource_candidates) ? context.resource_candidates : [];
+      const operations = Array.isArray(processCard.operations) ? processCard.operations : [];
+      const route = operations
+        .slice()
+        .sort((left, right) => numberValue(left.seq_no) - numberValue(right.seq_no))
+        .map((operation) => operation.operation_name || operation.operation_code || operation.resource_type)
+        .filter(Boolean);
+      const batches = Array.isArray(context.batches) ? context.batches : [];
+      const productionQty = numberValue(order.quantity || batches.reduce((sum, row) => sum + numberValue(row.quantity), 0));
+      const batchCapacity = Math.max(1, ...batches.map((row) => numberValue(row.quantity)), productionQty);
+      const confirmedQty = batches
+        .filter((row) => ["READY", "SCHEDULED", "COMPLETED"].includes(row.status))
+        .reduce((sum, row) => sum + numberValue(row.quantity), 0);
+      const spec = String(product.specification || "").trim();
+      const routeNames = route.length ? route : [String(processCard.route_code || "工艺路线待维护")];
+      const workshopHint = [...new Set(resources.map((resource) => String(resource.workshop_name || "").trim()).filter(Boolean))].join(" / ") || "未维护候选车间";
+      const dyeResources = resources.filter((resource) => String(resource.operation_name || "").includes("染"));
+      const weaveResources = resources.filter((resource) => String(resource.operation_name || "").includes("织"));
+      const dyeLine = dyeResources.map((resource) => resource.machine_name || resource.resource_code).filter(Boolean).join(" / ");
+      const loomCodes = weaveResources.map((resource) => resource.machine_code || resource.resource_code).filter(Boolean).join(" / ");
+
+      return {
+        id: `DB-${order.id || context.production_order_id || index + 1}`,
+        order: String(context.production_order_no || order.production_order_no || ""),
+        sales: String(sales.sales_order_no || ""),
+        customer: String(customer.customer_name || customer.customer_code || ""),
+        product: String(product.product_name || product.product_code || ""),
+        productCode: String(product.product_code || ""),
+        spec,
+        color: String(detail.color_code || product.default_color || ""),
+        qty: Math.max(0, productionQty - confirmedQty),
+        productionOrderQty: productionQty,
+        due: normalizeDate(sales.promised_date),
+        route: routeNames,
+        processType: routeNames.join(" -> "),
+        priority: numberValue(sales.priority_level),
+        workshopHint,
+        status: statusText(batches),
+        orderDetail: {
+          orderDate: normalizeDate(sales.order_date),
+          releaseDate: normalizeDate(order.confirmed_at),
+          orderQty: numberValue(detail.sales_order_quantity || productionQty),
+          completedQty: batches.filter((row) => row.status === "COMPLETED").reduce((sum, row) => sum + numberValue(row.quantity), 0),
+          scheduledQty: confirmedQty,
+          unit: String(detail.quantity_unit || order.quantity_unit || "米"),
+          salesperson: String(sales.salesperson_name || "待维护"),
+          deliveryMode: String(sales.delivery_mode || "待维护"),
+          customerNote: "",
+        },
+        techCard: {
+          cardNo: String(processCard.route_code || ""),
+          version: String(processCard.route_version || ""),
+          status: String(processCard.route_status || ""),
+          techOwner: String(processBinding.technical_owner_name || "待维护"),
+          bindAt: processBinding.bound_at ? String(processBinding.bound_at).replace("T", " ").slice(0, 16) : "待维护",
+          processCode: String(processCard.route_code || ""),
+          processName: String(processCard.route_code || ""),
+          isFixedProcess: false,
+          processType: "生产订单已绑定路线",
+          processJudgeBasis: "生产订单关联的工艺路线",
+          // 非固定工艺没有预先指定具体资源，正式排产时再由资源能力和日历计算。
+          candidateDyeLines: dyeLine || "待维护候选染色设备",
+          candidateLoomCodes: loomCodes || "待维护候选织机",
+          route: routeNames,
+          warpYarn: String(scheduling.warp_material_name || scheduling.warp_material_code || spec.split("/")[0]?.trim() || "待维护"),
+          weftYarn: String(scheduling.weft_material_name || scheduling.weft_material_code || "待维护"),
+          warpDensity: String(scheduling.warp_density || "待维护"),
+          weftDensity: String(scheduling.weft_density || "待维护"),
+          dyeMode: String(scheduling.dye_mode || "待维护"),
+          colorStandard: String(scheduling.color_standard || "待维护"),
+          dyeLine: dyeLine || "待维护候选染色设备",
+          beamType: String(scheduling.beam_specification || scheduling.beam_code || "待维护"),
+          beamRule: "按生产订单数量及实际批次数量计算",
+          fixedDyeWorkshop: workshopHint,
+          fixedRouteScope: "非固定工艺",
+          fixedRoutePolicy: "排产时根据资源能力、日历与交期自动推荐资源。",
+          // 数据库没有单独的原型“单批参考容量”字段，临时以该订单真实批次最大数量作为展示口径。
+          beamCapacity: batchCapacity,
+          beamHistoryBaselineMeters: 0,
+          reedSpec: String(scheduling.comb_specification || scheduling.comb_code || "待维护"),
+          loomType: String(scheduling.preferred_loom_type || "待维护"),
+          fixedLoomType: String(scheduling.preferred_loom_type || "待维护"),
+          loomSpeed: "",
+          finishedWidth: product.standard_width ? `${product.standard_width}${product.width_unit || ""}` : "",
+          gramWeight: "",
+          shrinkage: "",
+          prepTime: scheduling.preparation_minutes ? `${scheduling.preparation_minutes} 分钟` : "待维护",
+          quality: String(scheduling.quality_requirement || "待维护"),
+          notes: String(scheduling.remark || `数据来源：生产订单 ${String(context.production_order_no || "")} 及其关联工艺路线`),
+        },
+        // 保留真实批次号、数量、状态；后续批次表优先显示这组数据。
+        dbBatches: batches,
+        splitProposals: Array.isArray(context.split_proposals) ? context.split_proposals : [],
+        mergeProposals: Array.isArray(context.merge_proposals) ? context.merge_proposals : [],
+        batchHistory: Array.isArray(context.history) ? context.history : [],
+        poolBatches: [],
+        tailBatches: [],
+        schemeHistory: [],
+        batchDecision: null,
+        lockedQtyTotal: confirmedQty,
+        unplannedQty: Math.max(0, productionQty - confirmedQty),
+      };
+    });
+
+    if (!backendOrders.length) return false;
+    O.splice(0, O.length, ...backendOrders);
+    // 初次加载和点击“同步”共用这段初始化，确保详情页读取的是刚拉取的数据库批次。
+    O.forEach((order) => {
+      order.batchConfirmed = !order.dbBatches.some(
+        (batch) => batch.status === "MATERIAL_WAIT",
+      );
+      order.batchDecision = tt(order);
+      dt(order);
+    });
+    return true;
+  }
+
+  // 生产批次状态由后端维护；原型页面只负责展示，避免重新计算后产生不一致的状态文案。
+  function xinlanBatchStatusText(status) {
+    return {
+      MATERIAL_WAIT: "待备料",
+      READY: "已备料",
+      SCHEDULED: "已排产",
+      COMPLETED: "已完成",
+    }[status] || String(status || "状态待维护");
+  }
+
+  await xinlanLoadBackendProductionOrders().catch((error) => {
+    console.warn("生产批次页面加载数据库数据失败，继续使用原型兜底数据", error);
+  });
+
   const xinlanBeamUsageHistory = [];
   (() => {
     const seen = new Set();
@@ -4831,6 +5005,45 @@
     );
   }
   function tt(e, t) {
+    const databaseBatches = Array.isArray(e.dbBatches) ? e.dbBatches : [];
+    // 已有关联批次时，优先使用数据库中的批次号、数量和状态。
+    // 只有没有后端数据的原型订单才继续执行下面的本地拆批计算。
+    if (databaseBatches.length) {
+      const batches = databaseBatches.map((batch) => ({
+        no: String(batch.batch_no || "-"),
+        qty: Math.max(0, Number(batch.quantity || 0)),
+        kind: "database",
+        status: String(batch.status || ""),
+        source: "database",
+      }));
+      const hasMaterialWait = batches.some((batch) => batch.status === "MATERIAL_WAIT");
+      const totalQty = batches.reduce((sum, batch) => sum + batch.qty, 0);
+      const capacity = Math.max(1, ...batches.map((batch) => batch.qty));
+      return {
+        confirmed: !hasMaterialWait,
+        confirmedBy: "数据库状态",
+        confirmedAt: "",
+        round: 1,
+        rawBefore: e.productionOrderQty || totalQty,
+        batches,
+        capacity,
+        scheduleQty: totalQty,
+        mergePlanningThreshold: 5000,
+        tailQty: 0,
+        allCandidates: [],
+        candidates: [],
+        recommendedOption: "database",
+        recommendedCandidate: null,
+        selectedOption: "database",
+        selectedCandidate: null,
+        selectionSource: "database",
+        candidateVersion: 1,
+        candidateCodeMap: {},
+        nextCandidateCodeSeq: 0,
+        recommendationStale: false,
+        databaseBacked: true,
+      };
+    }
     const a = (e.schemeHistory?.length || 0) + 1,
       s = e.batchDecision?.round === a ? e.batchDecision : null,
       i = e.batchCapacityOverride || e.techCard.beamCapacity,
@@ -4967,7 +5180,26 @@
   }
   function ot(e) {
     const t = e.batchDecision,
-      a = t.batches.find((e) => "tail" === e.kind),
+      databaseBacked = !!t.databaseBacked;
+    if (databaseBacked) {
+      const rows = t.batches
+        .map(
+          (batch, index) =>
+            `<tr><td>${index + 1}</td><td>${F(batch.no)}</td><td style="text-align:right"><b>${batch.qty.toLocaleString()} 米</b></td><td><span class="batch-kind">数据库批次</span></td><td>${xinlanBatchStatusText(batch.status)}</td><td>后端生产批次状态</td><td class="batch-operation-cell">-</td></tr>`,
+        )
+        .join("");
+      const proposalRows = Array.isArray(e.splitProposals) ? e.splitProposals : [];
+      const suggestion = proposalRows.length
+        ? proposalRows
+            .map((proposal) => `<tr><td>${F(proposal.proposal_no || "-")}</td><td>${Number(proposal.split_seq || 0)}</td><td style="text-align:right"><b>${Number(proposal.quantity || 0).toLocaleString()} 米</b></td><td>${F(proposal.status || "PROPOSED")}</td><td>${F(proposal.risk_level || "-")}</td></tr>`)
+            .join("")
+        : '<tr><td colspan="5" class="empty-cell">尚未生成建议。生成后只写入建议记录，不会改变现有生产批次。</td></tr>';
+      const action = proposalRows.length
+        ? '<div class="review-section-tip">拆分建议已由后端按实际批次与产品资源上限生成</div>'
+        : '<button class="batch-header-action" type="button" data-generate-split-proposal>生成拆合缸建议</button>';
+      return `<section class="review-section batch-suggestion-section"><div class="review-section-head"><div class="review-section-title">数据库生产批次</div><div class="review-section-tip">批次号、数量和状态来自后端数据库</div></div><div class="batch-decision-summary"><div class="batch-summary-item batch-summary-output group-start"><div class="batch-summary-label">生产订单数量</div><div class="batch-summary-value">${Number(e.productionOrderQty || 0).toLocaleString()} 米</div></div><div class="batch-summary-item batch-summary-output"><div class="batch-summary-label">数据库批次数</div><div class="batch-summary-value">${t.batches.length} 批</div></div><div class="batch-summary-item batch-summary-output group-end"><div class="batch-summary-label">批次合计数量</div><div class="batch-summary-value">${t.scheduleQty.toLocaleString()} 米</div></div></div></section><div class="batch-table-wrap"><table class="batch-table"><thead><tr><th>序号</th><th>生产批次</th><th>批次数量</th><th>数据来源</th><th>批次状态</th><th>说明</th><th class="batch-operation-cell">操作</th></tr></thead><tbody>${rows}</tbody></table></div><section class="review-section batch-suggestion-section"><div class="review-section-head"><div class="review-section-title">系统拆合缸建议</div>${action}</div><div class="batch-table-wrap"><table class="batch-table"><thead><tr><th>建议编号</th><th>拆分序号</th><th>建议数量</th><th>建议状态</th><th>风险等级</th></tr></thead><tbody>${suggestion}</tbody></table></div></section>`;
+    }
+    const a = t.batches.find((e) => "tail" === e.kind),
       s =
         t.scheduleQty <= 0 &&
         t.batches.length > 0 &&
@@ -5294,14 +5526,23 @@
             e.productionOrderQty - e.lockedQtyTotal - it(e),
           )));
     ((e.qty = e.unplannedQty),
-      (e.batchConfirmed = !1),
+      // 数据库批次中仍有待备料状态时，保留为待确认；其余状态视为已确认。
+      (e.batchConfirmed = Array.isArray(e.dbBatches) && e.dbBatches.length
+        ? !e.dbBatches.some((batch) => batch.status === "MATERIAL_WAIT")
+        : !1),
       (e.batchConfirmedBy = ""),
       (e.batchConfirmedAt = ""),
       (e.batchDecision = tt(e)),
       dt(e));
   }),
     O.forEach((e, t) => {
-      ((e.batchDecision = null), (e.batchDecision = tt(e)), dt(e));
+      ((e.batchDecision = null),
+        (e.batchDecision = tt(e)),
+        Array.isArray(e.dbBatches) && e.dbBatches.length &&
+          (e.batchConfirmed = !e.dbBatches.some(
+            (batch) => batch.status === "MATERIAL_WAIT",
+          )),
+        dt(e));
     }));
   const lt = {
     高密弹力斜纹布: "FAB-26001",
@@ -5863,6 +6104,19 @@
       t
         .querySelector("[data-recalculate-candidates]")
         ?.addEventListener("click", () => ct(n)),
+      t
+        .querySelector("[data-generate-split-proposal]")
+        ?.addEventListener("click", async () => {
+          try {
+            await window.XinlanBackend?.productionBatches?.generateSplitMergeProposals(n.order);
+            await xinlanLoadBackendProductionOrders();
+            l = null;
+            ce();
+            he("拆合缸建议已生成，请重新打开订单查看", "success");
+          } catch (error) {
+            he(error instanceof Error ? error.message : "拆合缸建议生成失败", "error");
+          }
+        }),
       t.querySelectorAll("[data-remove-batch-index]").forEach((e) =>
         e.addEventListener("click", () =>
           (function (e, t) {
@@ -6033,7 +6287,17 @@
         (e("pendingBatchConfirmBtn").onclick = async () => {
           try {
             // 先写入真实生产批次，成功后才更新原型页面状态，避免页面与数据库不一致。
-            await window.XinlanBackend?.productionBatches?.confirmForOrder(n.order);
+            // 订单级确认一次处理全部待确认批次，随后生成后端可追溯的排产链路。
+            await window.XinlanBackend?.productionBatches?.confirmSplitMerge(n.order, "原型页面确认拆合缸方案");
+            await window.XinlanBackend?.productionBatches?.confirmOrder(n.order, "原型页面确认生产批次");
+            await window.XinlanBackend?.productionBatches?.generateScheduleChain(n.order, `生产订单 ${n.order} 排产链路`, "生产批次确认后生成排产链路");
+            // 数据库批次不在浏览器内伪造确认结果，确认成功后重新读取后端最新状态。
+            if (n.batchDecision?.databaseBacked) {
+              await xinlanLoadBackendProductionOrders();
+              l = null;
+              ce();
+              return;
+            }
             Ze(n);
           } catch (error) {
             he(error instanceof Error ? error.message : "生产批次确认失败", "error");
@@ -8635,8 +8899,18 @@
         e("onlyRiskBtn").classList.toggle("primary", f),
         Pt());
     }),
-    e("syncBtn").addEventListener("click", function () {
-      ((r = "pending"), ce(), (P = "2026/07/13 15:42:08"));
+    e("syncBtn").addEventListener("click", async function () {
+      let syncResult;
+      try {
+        // 当前没有 ERP/PLM 接口资料，先读取后端开发数据库的真实订单和批次数量。
+        syncResult = await window.XinlanBackend?.productionBatches?.sync();
+        // 同步接口当前执行本地数据库重载，成功后立即刷新页面订单，避免继续显示旧原型数据。
+        await xinlanLoadBackendProductionOrders();
+      } catch (error) {
+        he(error instanceof Error ? error.message : "生产订单同步失败", "error");
+        return;
+      }
+      ((r = "pending"), ce(), (P = new Date().toLocaleString("zh-CN", { hour12: false })));
       const t = B.map((e, t) => {
           const a = O.find((t) => t.order === e.order),
             s = a?.techCard;
@@ -8657,6 +8931,15 @@
         "关闭",
       ),
         e("modalBox").classList.add("sync-wide"),
+        (() => {
+          // 原型保留了分类表格，但摘要数字必须以接口返回的真实数量为准。
+          const values = e("modalBox").querySelectorAll(".sync-summary-value");
+          if (values[0]) values[0].textContent = String(syncResult?.order_count ?? 0);
+          if (values[1]) values[1].textContent = String(syncResult?.batch_count ?? 0);
+          if (values[2]) values[2].textContent = "未接入 ERP/PLM";
+          if (values[3]) values[3].textContent = "本地重载";
+          if (values[4]) values[4].textContent = "0";
+        })(),
         (e("modalCancel").style.display = "none"),
         document.querySelectorAll("[data-sync-tab]").forEach((e) =>
           e.addEventListener("click", () => {

@@ -29,6 +29,23 @@ export interface ProductionBatchQuery {
   production_order_no?: string;
 }
 
+export interface ProductionBatchContext {
+  production_order_no: string;
+  production_order_id: number;
+  production_order?: Record<string, unknown> | null;
+  sales_order?: Record<string, unknown> | null;
+  customer?: Record<string, unknown> | null;
+  product?: Record<string, unknown> | null;
+  order_detail?: Record<string, unknown> | null;
+  process_card?: Record<string, unknown> | null;
+  batches: XinlanProductionBatch[];
+  split_proposals: Record<string, unknown>[];
+  merge_proposals: Record<string, unknown>[];
+  tail_batches: XinlanProductionBatch[];
+  quantity_summary: Record<string, unknown>;
+  history: Record<string, unknown>[];
+}
+
 export const XinlanProductionBatchAPI = {
   list(query: ProductionBatchQuery = {}) {
     return request<ApiResponse<XinlanProductionBatch[]>>({
@@ -50,6 +67,52 @@ export const XinlanProductionBatchAPI = {
       url: `${API_PATH}/${id}/confirm`,
       method: "post",
       data: { reason },
+    });
+  },
+
+  confirmForOrder(productionOrderNo: string, reason?: string) {
+    return request<ApiResponse<Record<string, unknown>>>({
+      url: `${API_PATH}/by-order/${encodeURIComponent(productionOrderNo)}/confirm`,
+      method: "post",
+      data: { reason },
+    });
+  },
+
+  context(productionOrderNo: string) {
+    return request<ApiResponse<ProductionBatchContext>>({
+      url: `${API_PATH}/by-order/${encodeURIComponent(productionOrderNo)}/context`,
+      method: "get",
+    });
+  },
+
+  sync(source_system = "LOCAL_DATABASE") {
+    return request<ApiResponse<Record<string, unknown>>>({
+      url: `${API_PATH}/sync`,
+      method: "post",
+      data: { source_system },
+    });
+  },
+
+  confirmSplitMerge(productionOrderNo: string, reason?: string) {
+    return request<ApiResponse<ProductionBatchContext>>({
+      url: `${API_PATH}/by-order/${encodeURIComponent(productionOrderNo)}/confirm-split-merge`,
+      method: "post",
+      data: { reason },
+    });
+  },
+
+  generateSplitMergeProposals(productionOrderNo: string) {
+    return request<ApiResponse<ProductionBatchContext>>({
+      url: `${API_PATH}/by-order/${encodeURIComponent(productionOrderNo)}/generate-split-merge-proposals`,
+      method: "post",
+    });
+  },
+
+  generateScheduleChain(productionOrderNo: string, plan_name?: string, reason?: string) {
+    return request<ApiResponse<Record<string, unknown>>>({
+      url: `${API_PATH}/by-order/${encodeURIComponent(productionOrderNo)}/generate-schedule-chain`,
+      method: "post",
+      data: { plan_name, reason },
     });
   },
 };

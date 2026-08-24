@@ -261,6 +261,7 @@ class ProcessPrecedenceOutSchema(BaseModel):
     successor_operation_id: int
     successor_operation_code: str
     successor_operation_name: str
+    precedence_type: str = Field(pattern="^(FS|SS|FF|SF)$")
     min_lag_minutes: int
     max_lag_minutes: int | None = None
     created_time: datetime
@@ -275,6 +276,11 @@ class ProcessPrecedenceCreateSchema(BaseModel):
 
     predecessor_operation_id: int = Field(..., description="前置工序字典 ID")
     successor_operation_id: int = Field(..., description="后置工序字典 ID")
+    precedence_type: str = Field(
+        default="FS",
+        pattern="^(FS|SS|FF|SF)$",
+        description="Dependency type: FS, SS, FF, or SF",
+    )
     min_lag_minutes: int = Field(
         default=0,
         ge=0,
@@ -297,6 +303,11 @@ class ProcessPrecedenceUpdateSchema(BaseModel):
     successor_operation_id: int | None = Field(
         default=None,
         description="后置工序字典 ID",
+    )
+    precedence_type: str | None = Field(
+        default=None,
+        pattern="^(FS|SS|FF|SF)$",
+        description="Dependency type: FS, SS, FF, or SF",
     )
     min_lag_minutes: int | None = Field(
         default=None,

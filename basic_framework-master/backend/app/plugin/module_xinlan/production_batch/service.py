@@ -1,11 +1,15 @@
 from datetime import datetime, timezone
+from decimal import Decimal
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import CustomException
 
-from .schema import ProductionBatchConfirmSchema
+from app.plugin.module_xinlan.schedule.schema import ScheduleGenerateSchema
+from app.plugin.module_xinlan.schedule.service import ScheduleService
+
+from .schema import ProductionBatchConfirmSchema, ProductionBatchPlanSchema
 
 
 _BATCH_SELECT = text(
@@ -79,6 +83,541 @@ class ProductionBatchService:
         )
         row = result.mappings().first()
         return _as_dict(row) if row else None
+
+    @staticmethod
+    async def get_order_context(
+        session: AsyncSession, tenant_id: str, production_order_no: str
+    ) -> dict | None:
+        """返回生产批次确认页面需要的真实批次、建议和历史数据。"""
+        batches_result = await session.execute(
+            text(str(_BATCH_SELECT) + " AND po.production_order_no = :production_order_no ORDER BY b.id"),
+            {"tenant_id": tenant_id, "production_order_no": production_order_no},
+        )
+        batches = [_as_dict(row) for row in batches_result.mappings().all()]
+        if not batches:
+            return None
+
+        order_id = batches[0]["production_order_id"]
+        route_id = batches[0]["route_id"]
+        split_result = await session.execute(
+            text(
+                """
+                SELECT p.id, p.proposal_no, p.total_quantity, p.split_count,
+                       p.score, p.risk_level, p.status, p.confirmed_reason,
+                       i.split_seq, i.quantity, i.expected_finish_at, i.status AS item_status
+                FROM public.xinlan_split_proposal p
+                LEFT JOIN public.xinlan_split_proposal_item i
+                  ON i.tenant_id = p.tenant_id AND i.split_proposal_id = p.id
+                WHERE p.tenant_id = :tenant_id AND p.production_order_id = :order_id
+                ORDER BY p.id, i.split_seq
+                """
+            ),
+            {"tenant_id": tenant_id, "order_id": order_id},
+        )
+        split_rows = [_as_dict(row) for row in split_result.mappings().all()]
+
+        merge_result = await session.execute(
+            text(
+                """
+                SELECT p.id, p.proposal_no, p.total_quantity, p.score, p.risk_level, p.status,
+                       i.production_order_id AS member_production_order_id, i.quantity AS member_quantity
+                FROM public.xinlan_merge_proposal p
+                JOIN public.xinlan_merge_proposal_item i
+                  ON i.tenant_id = p.tenant_id AND i.merge_proposal_id = p.id
+                WHERE p.tenant_id = :tenant_id
+                  AND EXISTS (
+                      SELECT 1 FROM public.xinlan_merge_proposal_item current_item
+                      WHERE current_item.tenant_id = p.tenant_id
+                        AND current_item.merge_proposal_id = p.id
+                        AND current_item.production_order_id = :order_id
+                  )
+                ORDER BY p.id, i.production_order_id
+                """
+            ),
+            {"tenant_id": tenant_id, "order_id": order_id},
+        )
+        merge_rows = [_as_dict(row) for row in merge_result.mappings().all()]
+
+        history_result = await session.execute(
+            text(
+                """
+                SELECT 'LOCK_EVENT' AS history_type, event_no AS history_no,
+                       action AS action_type, reason_text, operated_by, operated_at
+                FROM public.xinlan_schedule_lock_event
+                WHERE tenant_id = :tenant_id AND batch_id IN (
+                    SELECT id FROM public.xinlan_production_batch
+                    WHERE tenant_id = :tenant_id AND production_order_id = :order_id
+                )
+                UNION ALL
+                SELECT 'CHANGE_AUDIT' AS history_type, id::text AS history_no,
+                       change_type AS action_type, reason_text, operated_by, operated_at
+                FROM public.xinlan_schedule_change_audit
+                WHERE tenant_id = :tenant_id AND task_id IN (
+                    SELECT t.id FROM public.xinlan_schedule_task t
+                    JOIN public.xinlan_production_batch b
+                      ON b.tenant_id = t.tenant_id AND b.id = t.batch_id
+                    WHERE t.tenant_id = :tenant_id AND b.production_order_id = :order_id
+                )
+                ORDER BY operated_at DESC
+                """
+            ),
+            {"tenant_id": tenant_id, "order_id": order_id},
+        )
+        order_result = await session.execute(
+            text(
+                """
+                SELECT po.id, po.production_order_no, po.quantity, po.quantity_unit,
+                       po.status, po.confirmed_by, po.confirmed_at,
+                       so.sales_order_no, so.order_date, so.promised_date, so.priority_level,
+                       so.salesperson_name, so.delivery_mode,
+                       sol.id AS sales_order_line_id, sol.line_no, sol.product_id,
+                       sol.color_code, sol.quantity AS sales_order_quantity,
+                       c.customer_code, c.customer_name,
+                       p.product_code, p.product_name, p.specification,
+                       p.default_color, p.standard_width, p.width_unit,
+                       r.route_code, r.route_version, r.status AS route_status
+                FROM public.xinlan_production_order po
+                LEFT JOIN public.xinlan_sales_order_line sol
+                  ON sol.tenant_id = po.tenant_id AND sol.id = po.sales_order_line_id
+                LEFT JOIN public.xinlan_sales_order so
+                  ON so.tenant_id = sol.tenant_id AND so.id = sol.sales_order_id
+                LEFT JOIN public.xinlan_customer c
+                  ON c.tenant_id = so.tenant_id AND c.id = so.customer_id
+                LEFT JOIN public.xinlan_product p
+                  ON p.tenant_id = sol.tenant_id AND p.id = sol.product_id
+                LEFT JOIN public.xinlan_process_route r
+                  ON r.tenant_id = po.tenant_id AND r.id = :route_id
+                WHERE po.tenant_id = :tenant_id AND po.id = :order_id
+                """
+            ),
+            {"tenant_id": tenant_id, "order_id": order_id, "route_id": batches[0]["route_id"]},
+        )
+        order_row = order_result.mappings().first()
+
+        # 生产订单绑定的是实际生效路线；没有绑定时，才退回当前批次上的路线信息。
+        binding_result = await session.execute(
+            text(
+                """
+                SELECT route_id, route_version, technical_owner_name, bound_at, status, remark
+                FROM public.xinlan_production_order_process_binding
+                WHERE tenant_id = :tenant_id AND production_order_id = :order_id AND status = 'ACTIVE'
+                ORDER BY bound_at DESC, id DESC
+                LIMIT 1
+                """
+            ),
+            {"tenant_id": tenant_id, "order_id": order_id},
+        )
+        process_binding = binding_result.mappings().first()
+
+        # 技术参数保存为产品和路线的组合，避免把某个产品的参数误用于另一条工艺路线。
+        parameter_result = await session.execute(
+            text(
+                """
+                SELECT p.warp_density, p.weft_density, p.dye_mode, p.color_standard,
+                       p.preferred_loom_type, p.preparation_minutes, p.quality_requirement,
+                       warp.material_code AS warp_material_code, warp.material_name AS warp_material_name,
+                       weft.material_code AS weft_material_code, weft.material_name AS weft_material_name,
+                       beam.beam_code, beam.specification AS beam_specification,
+                       comb.comb_code, comb.specification AS comb_specification
+                FROM public.xinlan_product_scheduling_parameter p
+                LEFT JOIN public.xinlan_material warp
+                  ON warp.tenant_id = p.tenant_id AND warp.id = p.warp_material_id
+                LEFT JOIN public.xinlan_material weft
+                  ON weft.tenant_id = p.tenant_id AND weft.id = p.weft_material_id
+                LEFT JOIN public.xinlan_beam beam
+                  ON beam.tenant_id = p.tenant_id AND beam.id = p.beam_id
+                LEFT JOIN public.xinlan_comb comb
+                  ON comb.tenant_id = p.tenant_id AND comb.id = p.comb_id
+                WHERE p.tenant_id = :tenant_id AND p.product_id = :product_id
+                  AND p.route_id = :route_id AND p.status = 'ACTIVE'
+                ORDER BY p.effective_from DESC, p.id DESC
+                LIMIT 1
+                """
+            ),
+            {
+                "tenant_id": tenant_id,
+                "product_id": order_row["product_id"] if order_row else None,
+                "route_id": route_id,
+            },
+        )
+        scheduling_parameters = parameter_result.mappings().first()
+
+        # 候选资源来自产品-工序-设备映射，再由设备所属车间反查车间名称。
+        resource_result = await session.execute(
+            text(
+                """
+                SELECT m.operation_id, m.resource_type, m.resource_code, m.mapping_type,
+                       m.min_batch_qty, m.max_batch_qty, op.operation_code, op.operation_name,
+                       machine.id AS machine_id, machine.machine_name, machine.machine_type,
+                       machine.machine_model, machine.status AS machine_status,
+                       workshop.id AS workshop_id, workshop.workshop_code, workshop.workshop_name
+                FROM public.xinlan_product_resource_mapping m
+                LEFT JOIN public.xinlan_operation op
+                  ON op.tenant_id = m.tenant_id AND op.id = m.operation_id
+                LEFT JOIN public.xinlan_machine machine
+                  ON machine.tenant_id = m.tenant_id AND machine.machine_code = m.resource_code
+                LEFT JOIN public.xinlan_workshop workshop
+                  ON workshop.tenant_id = machine.tenant_id AND workshop.id = machine.workshop_id
+                WHERE m.tenant_id = :tenant_id AND m.product_id = :product_id AND m.status = 'ACTIVE'
+                ORDER BY m.operation_id, m.id
+                """
+            ),
+            {"tenant_id": tenant_id, "product_id": order_row["product_id"] if order_row else None},
+        )
+        resource_candidates = [_as_dict(row) for row in resource_result.mappings().all()]
+
+        # 一个订单可能同时出现在草稿和已确认计划中，页面优先显示已确认计划汇总。
+        task_result = await session.execute(
+            text(
+                """
+                SELECT plan.plan_no, plan.plan_name, plan.status AS plan_status,
+                       COUNT(task.id) AS task_count,
+                       MIN(task.start_at) AS first_start_at, MAX(task.end_at) AS last_end_at
+                FROM public.xinlan_schedule_plan plan
+                JOIN public.xinlan_schedule_task task
+                  ON task.tenant_id = plan.tenant_id AND task.plan_id = plan.id
+                JOIN public.xinlan_production_batch batch
+                  ON batch.tenant_id = task.tenant_id AND batch.id = task.batch_id
+                WHERE plan.tenant_id = :tenant_id AND batch.production_order_id = :order_id
+                GROUP BY plan.id, plan.plan_no, plan.plan_name, plan.status, plan.generated_at
+                ORDER BY CASE WHEN plan.status = 'CONFIRMED' THEN 0 ELSE 1 END,
+                         plan.generated_at DESC, plan.id DESC
+                """
+            ),
+            {"tenant_id": tenant_id, "order_id": order_id},
+        )
+        task_plan_summary = [_as_dict(row) for row in task_result.mappings().all()]
+
+        # 工艺卡由当前生产批次使用的路线和工序组成，页面不再依赖原型内置的模拟工艺。
+        operation_result = await session.execute(
+            text(
+                """
+                SELECT o.id AS operation_id, o.seq_no, op.operation_code,
+                       op.operation_name, o.duration_mode,
+                       o.standard_qty, o.quantity_unit, o.standard_minutes,
+                       o.setup_minutes, o.changeover_minutes, o.min_transfer_minutes,
+                       o.resource_type, o.can_outsource, o.status
+                FROM public.xinlan_process_operation o
+                -- 工序编码和名称存储在工艺字典表，步骤表只保存 operation_id。
+                LEFT JOIN public.xinlan_operation op
+                  ON op.tenant_id = o.tenant_id AND op.id = o.operation_id
+                WHERE o.tenant_id = :tenant_id AND o.route_id = :route_id
+                ORDER BY o.seq_no, o.id
+                """
+            ),
+            {"tenant_id": tenant_id, "route_id": route_id},
+        )
+        operations = [_as_dict(row) for row in operation_result.mappings().all()]
+
+        tail_batches = [
+            row for row in batches
+            if row["quantity"] is not None and row["quantity"] < Decimal("500")
+        ]
+        quantity_summary = {
+            "order_quantity": order_row["quantity"] if order_row else None,
+            "batch_quantity": sum((row["quantity"] for row in batches), Decimal("0")),
+            "batch_count": len(batches),
+            "material_shortage_qty": sum(
+                (row["material_shortage_qty"] for row in batches), Decimal("0")
+            ),
+            "confirmed_batch_count": sum(row["status"] in ("READY", "SCHEDULED") for row in batches),
+            "pending_batch_count": sum(row["status"] == "MATERIAL_WAIT" for row in batches),
+        }
+
+        return {
+            "production_order_no": production_order_no,
+            "production_order_id": order_id,
+            "production_order": _as_dict(order_row) if order_row else None,
+            "sales_order": {
+                key: order_row[key]
+                for key in (
+                    "sales_order_no", "order_date", "promised_date", "priority_level",
+                    "salesperson_name", "delivery_mode",
+                )
+            } if order_row else None,
+            "customer": {
+                key: order_row[key] for key in ("customer_code", "customer_name")
+            } if order_row else None,
+            "product": {
+                key: order_row[key]
+                for key in ("product_id", "product_code", "product_name", "specification", "default_color", "standard_width", "width_unit")
+            } if order_row else None,
+            "order_detail": {
+                key: order_row[key]
+                for key in ("sales_order_line_id", "line_no", "color_code", "sales_order_quantity", "quantity_unit")
+            } if order_row else None,
+            "process_card": {
+                "route_id": route_id,
+                "route_code": order_row["route_code"] if order_row else None,
+                "route_version": order_row["route_version"] if order_row else None,
+                "route_status": order_row["route_status"] if order_row else None,
+                "operations": operations,
+            },
+            "process_binding": _as_dict(process_binding) if process_binding else None,
+            "scheduling_parameters": _as_dict(scheduling_parameters) if scheduling_parameters else None,
+            "resource_candidates": resource_candidates,
+            "task_plan_summary": task_plan_summary,
+            "batches": batches,
+            "split_proposals": split_rows,
+            "merge_proposals": merge_rows,
+            "tail_batches": tail_batches,
+            "quantity_summary": quantity_summary,
+            "history": [_as_dict(row) for row in history_result.mappings().all()],
+        }
+
+    @classmethod
+    async def generate_split_merge_proposals(
+        cls, session: AsyncSession, tenant_id: str, production_order_no: str, user_id: int | None,
+    ) -> dict:
+        """按产品资源映射的批量上限生成可审阅的拆分建议，重复调用不重复落库。"""
+        context = await cls.get_order_context(session, tenant_id, production_order_no)
+        if context is None:
+            raise CustomException(msg="生产订单不存在", status_code=404)
+
+        order = context["production_order"] or {}
+        product = context["product"] or {}
+        proposal_no = f"SPLIT-{production_order_no}-AUTO"
+        existing = await session.execute(
+            text(
+                """
+                SELECT id FROM public.xinlan_split_proposal
+                WHERE tenant_id = :tenant_id AND proposal_no = :proposal_no
+                LIMIT 1
+                """
+            ),
+            {"tenant_id": tenant_id, "proposal_no": proposal_no},
+        )
+        if existing.scalar_one_or_none() is not None:
+            return await cls.get_order_context(session, tenant_id, production_order_no)
+
+        capacity_result = await session.execute(
+            text(
+                """
+                SELECT MIN(max_batch_qty) AS max_batch_qty
+                FROM public.xinlan_product_resource_mapping
+                WHERE tenant_id = :tenant_id AND product_id = :product_id
+                  AND status = 'ACTIVE' AND max_batch_qty > 0
+                """
+            ),
+            {"tenant_id": tenant_id, "product_id": product.get("product_id")},
+        )
+        max_batch_qty = capacity_result.scalar_one_or_none()
+        if max_batch_qty is None:
+            raise CustomException(msg="产品未维护有效的单批上限，不能生成拆分建议", status_code=400)
+
+        total_quantity = Decimal(str(order.get("quantity") or 0))
+        if total_quantity <= 0:
+            raise CustomException(msg="生产订单数量无效，不能生成拆分建议", status_code=400)
+
+        # 已有批次本身是当前订单的实际拆分结果时，优先将其原样作为建议明细。
+        batch_rows = context["batches"]
+        batch_total = sum((Decimal(str(row["quantity"] or 0)) for row in batch_rows), Decimal("0"))
+        if batch_rows and batch_total == total_quantity and all(
+            Decimal(str(row["quantity"] or 0)) <= max_batch_qty for row in batch_rows
+        ):
+            quantities = [Decimal(str(row["quantity"])) for row in batch_rows]
+        else:
+            quantities = []
+            remaining = total_quantity
+            while remaining > 0:
+                quantity = min(remaining, Decimal(str(max_batch_qty)))
+                quantities.append(quantity)
+                remaining -= quantity
+
+        proposal_result = await session.execute(
+            text(
+                """
+                INSERT INTO public.xinlan_split_proposal (
+                    tenant_id, tenant_name, proposal_no, production_order_id,
+                    total_quantity, split_count, score, risk_level, status, created_id
+                ) VALUES (
+                    :tenant_id, :tenant_name, :proposal_no, :production_order_id,
+                    :total_quantity, :split_count, 100, :risk_level, 'PROPOSED', :created_id
+                )
+                RETURNING id
+                """
+            ),
+            {
+                "tenant_id": tenant_id,
+                "tenant_name": order.get("tenant_name") or "默认租户",
+                "proposal_no": proposal_no,
+                "production_order_id": context["production_order_id"],
+                "total_quantity": total_quantity,
+                "split_count": len(quantities),
+                "risk_level": "LOW" if len(quantities) == 1 else "MEDIUM",
+                "created_id": user_id,
+            },
+        )
+        proposal_id = proposal_result.scalar_one()
+        for sequence, quantity in enumerate(quantities, start=1):
+            await session.execute(
+                text(
+                    """
+                    INSERT INTO public.xinlan_split_proposal_item (
+                        tenant_id, tenant_name, split_proposal_id, split_seq, quantity, status, created_id
+                    ) VALUES (:tenant_id, :tenant_name, :proposal_id, :split_seq, :quantity, 'PROPOSED', :created_id)
+                    """
+                ),
+                {
+                    "tenant_id": tenant_id,
+                    "tenant_name": order.get("tenant_name") or "默认租户",
+                    "proposal_id": proposal_id,
+                    "split_seq": sequence,
+                    "quantity": quantity,
+                    "created_id": user_id,
+                },
+            )
+        await session.flush()
+        return await cls.get_order_context(session, tenant_id, production_order_no)
+
+    @staticmethod
+    async def sync_orders(session: AsyncSession, tenant_id: str, source_system: str) -> dict:
+        """当前没有 ERP/PLM 对接资料，先执行本地订单重载并返回真实数量。"""
+        result = await session.execute(
+            text(
+                """
+                SELECT COUNT(DISTINCT po.id) AS order_count, COUNT(b.id) AS batch_count
+                FROM public.xinlan_production_order po
+                LEFT JOIN public.xinlan_production_batch b
+                  ON b.tenant_id = po.tenant_id AND b.production_order_id = po.id
+                WHERE po.tenant_id = :tenant_id
+                """
+            ),
+            {"tenant_id": tenant_id},
+        )
+        row = result.mappings().one()
+        return {
+            "mode": "LOCAL_DATABASE",
+            "source_system": source_system,
+            "order_count": row["order_count"],
+            "batch_count": row["batch_count"],
+            "external_sync_pending": True,
+            "message": "当前未配置 ERP/PLM 接口，本次同步为本地数据库重载。",
+        }
+
+    @classmethod
+    async def confirm_split_merge(
+        cls, session: AsyncSession, tenant_id: str, production_order_no: str,
+        data: ProductionBatchConfirmSchema, user_id: int | None,
+    ) -> dict:
+        """确认当前订单关联的拆分/合缸建议，保留建议记录并更新订单状态。"""
+        context = await cls.get_order_context(session, tenant_id, production_order_no)
+        if context is None:
+            raise CustomException(msg="生产订单不存在", status_code=404)
+        now = datetime.now(timezone.utc)
+        await session.execute(
+            text(
+                """
+                UPDATE public.xinlan_split_proposal
+                SET status = 'CONFIRMED', confirmed_reason = :reason
+                WHERE tenant_id = :tenant_id AND production_order_id = :order_id
+                  AND status IN ('PROPOSED', 'DRAFT')
+                """
+            ),
+            {"tenant_id": tenant_id, "order_id": context["production_order_id"], "reason": data.reason},
+        )
+        await session.execute(
+            text(
+                """
+                UPDATE public.xinlan_merge_proposal
+                SET status = 'CONFIRMED', confirmed_reason = :reason
+                WHERE tenant_id = :tenant_id AND id IN (
+                    SELECT DISTINCT merge_proposal_id
+                    FROM public.xinlan_merge_proposal_item
+                    WHERE tenant_id = :tenant_id AND production_order_id = :order_id
+                ) AND status IN ('PROPOSED', 'DRAFT')
+                """
+            ),
+            {"tenant_id": tenant_id, "order_id": context["production_order_id"], "reason": data.reason},
+        )
+        await session.execute(
+            text(
+                """
+                UPDATE public.xinlan_production_order
+                SET status = CASE WHEN status = 'DRAFT' THEN 'CONFIRMED' ELSE status END,
+                    confirmed_by = :user_id, confirmed_at = :now,
+                    updated_id = :user_id, updated_time = :now,
+                    version = COALESCE(version, 0) + 1
+                WHERE tenant_id = :tenant_id AND id = :order_id
+                """
+            ),
+            {"tenant_id": tenant_id, "order_id": context["production_order_id"], "user_id": user_id, "now": now},
+        )
+        await session.flush()
+        return await cls.get_order_context(session, tenant_id, production_order_no)
+
+    @classmethod
+    async def generate_schedule_chain(
+        cls, session: AsyncSession, tenant_id: str, production_order_no: str,
+        data: ProductionBatchPlanSchema, user_id: int | None,
+    ) -> dict:
+        """复用现有排产服务生成可追溯试排方案，并返回该订单最新上下文。"""
+        context = await cls.get_order_context(session, tenant_id, production_order_no)
+        if context is None:
+            raise CustomException(msg="生产订单不存在", status_code=404)
+        pending = [row for row in context["batches"] if row["status"] == "MATERIAL_WAIT"]
+        if pending:
+            raise CustomException(msg="仍有待齐套批次，不能生成排产链路", status_code=400)
+        plan = await ScheduleService.generate_plan(
+            session,
+            tenant_id,
+            ScheduleGenerateSchema(plan_name=data.plan_name),
+            user_id,
+        )
+        return {
+            "production_order_no": production_order_no,
+            "plan": plan,
+            "context": await cls.get_order_context(session, tenant_id, production_order_no),
+        }
+
+    @classmethod
+    async def confirm_order(
+        cls,
+        session: AsyncSession,
+        tenant_id: str,
+        production_order_no: str,
+        data: ProductionBatchConfirmSchema,
+        user_id: int | None,
+    ) -> dict:
+        """一次性确认同一生产订单下所有待备料批次，避免页面只确认一条。"""
+        context = await cls.get_order_context(session, tenant_id, production_order_no)
+        if context is None:
+            raise CustomException(msg="生产订单不存在", status_code=404)
+        pending = [row for row in context["batches"] if row["status"] == "MATERIAL_WAIT"]
+        if not pending:
+            raise CustomException(msg="当前生产订单没有待确认批次", status_code=400)
+        blocked = [row for row in pending if row["material_shortage_qty"] > 0]
+        if blocked:
+            raise CustomException(msg="当前生产订单仍存在物料缺口，备料完成后才能确认", status_code=400)
+
+        result = await session.execute(
+            text(
+                """
+                UPDATE public.xinlan_production_batch
+                SET status = 'READY', updated_time = :updated_time,
+                    updated_id = :updated_id, version = COALESCE(version, 0) + 1
+                WHERE tenant_id = :tenant_id AND production_order_id = :production_order_id
+                  AND status = 'MATERIAL_WAIT'
+                RETURNING id
+                """
+            ),
+            {
+                "tenant_id": tenant_id,
+                "production_order_id": context["production_order_id"],
+                "updated_time": datetime.now(timezone.utc),
+                "updated_id": user_id,
+            },
+        )
+        confirmed_ids = list(result.scalars().all())
+        if not confirmed_ids:
+            raise CustomException(msg="批次状态已变化，请刷新后重试", status_code=409)
+        await session.flush()
+        return {
+            "production_order_no": production_order_no,
+            "confirmed_batch_ids": confirmed_ids,
+            "reason": data.reason,
+            "context": await cls.get_order_context(session, tenant_id, production_order_no),
+        }
 
     @classmethod
     async def confirm_batch(

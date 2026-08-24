@@ -286,6 +286,7 @@ class ProcessPrecedenceService:
             "successor_operation_id": model.successor_operation_id,
             "successor_operation_code": successor.operation_code,
             "successor_operation_name": successor.operation_name,
+            "precedence_type": model.precedence_type,
             "min_lag_minutes": model.min_lag_minutes,
             "max_lag_minutes": model.max_lag_minutes,
             "created_time": model.created_time,

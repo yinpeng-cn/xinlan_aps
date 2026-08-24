@@ -326,6 +326,12 @@ class ProcessOperationPrecedenceModel(MappedBase):
         BigInteger,
         nullable=False,
     )
+    # Four scheduling dependencies: FS, SS, FF and SF.
+    precedence_type: Mapped[str] = mapped_column(
+        String(2),
+        nullable=False,
+        default="FS",
+    )
     min_lag_minutes: Mapped[int] = mapped_column(Integer, nullable=False)
     max_lag_minutes: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_time: Mapped[datetime] = mapped_column(

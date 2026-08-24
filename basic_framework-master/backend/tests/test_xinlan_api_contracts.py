@@ -4,10 +4,12 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 from fastapi.routing import APIRoute
+from pydantic import ValidationError
 
 from app.core.exceptions import CustomException
 from app.plugin.module_xinlan.customer.controller import CustomerRouter
 from app.plugin.module_xinlan.process_route.controller import ProcessRouteRouter
+from app.plugin.module_xinlan.process_route.schema import ProcessPrecedenceCreateSchema
 from app.plugin.module_xinlan.resource.controller import ResourceRouter
 from app.plugin.module_xinlan.schedule.controller import ScheduleRouter
 from app.plugin.module_xinlan.production_batch.controller import ProductionBatchRouter
@@ -147,7 +149,13 @@ def test_production_batch_routes_require_schedule_permissions() -> None:
     expected = {
         ("GET", "/production-batches"): "module_xinlan:schedule:query",
         ("GET", "/production-batches/{batch_id}"): "module_xinlan:schedule:query",
-        ("POST", "/production-batches/{batch_id}/confirm"): "module_xinlan:schedule:confirm",
+        ("GET", "/production-batches/by-order/{production_order_no}/context"): "module_xinlan:schedule:query",
+            ("POST", "/production-batches/by-order/{production_order_no}/confirm"): "module_xinlan:schedule:confirm",
+            ("POST", "/production-batches/sync"): "module_xinlan:schedule:query",
+            ("POST", "/production-batches/by-order/{production_order_no}/confirm-split-merge"): "module_xinlan:schedule:confirm",
+            ("POST", "/production-batches/by-order/{production_order_no}/generate-split-merge-proposals"): "module_xinlan:schedule:generate",
+            ("POST", "/production-batches/by-order/{production_order_no}/generate-schedule-chain"): "module_xinlan:schedule:generate",
+            ("POST", "/production-batches/{batch_id}/confirm"): "module_xinlan:schedule:confirm",
     }
     actual = {}
     for route in ProductionBatchRouter.routes:
@@ -240,3 +248,24 @@ def test_schedule_adjust_rejects_invalid_final_window() -> None:
         raise AssertionError("非法排产时间窗口没有被拒绝")
 
     session.flush.assert_not_awaited()
+
+
+def test_process_precedence_type_defaults_and_rejects_unknown_values() -> None:
+    """The API accepts only the four dependency types understood by scheduling."""
+
+    valid = ProcessPrecedenceCreateSchema(
+        predecessor_operation_id=13,
+        successor_operation_id=14,
+    )
+    assert valid.precedence_type == "FS"
+
+    try:
+        ProcessPrecedenceCreateSchema(
+            predecessor_operation_id=13,
+            successor_operation_id=14,
+            precedence_type="XX",
+        )
+    except ValidationError:
+        pass
+    else:
+        raise AssertionError("Unknown precedence types must be rejected")
