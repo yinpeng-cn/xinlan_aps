@@ -94,8 +94,27 @@ async def list_schedule_tasks_controller(
     auth: Annotated[AuthSchema, Depends(AuthPermission(_QUERY))],
 ) -> ResponseSchema[list[dict]]:
     return ResponseSchema(
-        data=await ScheduleService.list_tasks(db, auth.tenant_id, query.plan_id, query.status),
+        data=await ScheduleService.list_tasks(
+            db,
+            auth.tenant_id,
+            query.plan_id,
+            query.status,
+            query.workshop,
+        ),
         msg="排产任务查询成功",
+    )
+
+
+@ScheduleRouter.get("/tasks/{task_id}/dye-resources", summary="查询染色任务资源详情")
+async def get_dye_task_resources_controller(
+    task_id: int,
+    db: Annotated[AsyncSession, Depends(db_getter)],
+    auth: Annotated[AuthSchema, Depends(AuthPermission(_QUERY))],
+) -> ResponseSchema[dict]:
+    """读取染色任务详情页需要的真实纱线、织轴和下游任务数据。"""
+    return ResponseSchema(
+        data=await ScheduleService.get_dye_resources(db, auth.tenant_id, task_id),
+        msg="染色任务资源详情查询成功",
     )
 
 

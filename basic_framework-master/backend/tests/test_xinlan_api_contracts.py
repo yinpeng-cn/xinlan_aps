@@ -10,9 +10,9 @@ from app.core.exceptions import CustomException
 from app.plugin.module_xinlan.customer.controller import CustomerRouter
 from app.plugin.module_xinlan.process_route.controller import ProcessRouteRouter
 from app.plugin.module_xinlan.process_route.schema import ProcessPrecedenceCreateSchema
+from app.plugin.module_xinlan.production_batch.controller import ProductionBatchRouter
 from app.plugin.module_xinlan.resource.controller import ResourceRouter
 from app.plugin.module_xinlan.schedule.controller import ScheduleRouter
-from app.plugin.module_xinlan.production_batch.controller import ProductionBatchRouter
 from app.plugin.module_xinlan.schedule.schema import ScheduleAdjustSchema
 from app.plugin.module_xinlan.schedule.service import ScheduleService
 from main import create_app
@@ -119,6 +119,7 @@ def test_xinlan_schedule_routes_require_expected_permissions() -> None:
         ("GET", "/schedules/overview"): "module_xinlan:schedule:query",
         ("GET", "/schedules/plans"): "module_xinlan:schedule:query",
         ("GET", "/schedules/tasks"): "module_xinlan:schedule:query",
+        ("GET", "/schedules/tasks/{task_id}/dye-resources"): "module_xinlan:schedule:query",
         ("POST", "/schedules/insert-analysis"): "module_xinlan:schedule:insert_analysis",
         ("GET", "/schedules/machine-load"): "module_xinlan:schedule:load",
         ("POST", "/schedules/generate"): "module_xinlan:schedule:generate",
@@ -178,6 +179,193 @@ def test_schedule_time_windows_overlap_only_when_they_cross() -> None:
     start_at = datetime(2026, 8, 20, 8, tzinfo=timezone.utc)
     assert ScheduleService._overlaps(start_at, start_at + timedelta(hours=2), start_at + timedelta(hours=1), start_at + timedelta(hours=3))
     assert not ScheduleService._overlaps(start_at, start_at + timedelta(hours=2), start_at + timedelta(hours=2), start_at + timedelta(hours=3))
+
+
+def test_schedule_resource_mapping_rejects_wrong_machine() -> None:
+    """试排必须使用产品工序映射的设备，不能把工序排到任意可用设备。"""
+
+    operation = SimpleNamespace(operation_id=2, resource_type="MACHINE")
+    dye_machine = SimpleNamespace(machine_code="DYE-01")
+    weaving_machine = SimpleNamespace(machine_code="WEAVE-01")
+    mapping = SimpleNamespace(resource_type="MACHINE", resource_code="DYE-01", status="ACTIVE")
+
+    assert ScheduleService._machine_matches_operation(dye_machine, operation, [mapping])
+    assert not ScheduleService._machine_matches_operation(weaving_machine, operation, [mapping])
+
+
+def test_schedule_precedence_applies_finish_to_start_lag() -> None:
+    """后置工序的最早开始时间必须晚于前置工序结束时间和最小滞后。"""
+
+    start_at = datetime(2026, 8, 20, 8, tzinfo=timezone.utc)
+    predecessor = SimpleNamespace(
+        start_at=start_at,
+        end_at=start_at + timedelta(hours=2),
+    )
+    operation = SimpleNamespace(operation_id=2)
+    relation = SimpleNamespace(
+        predecessor_operation_id=1,
+        successor_operation_id=2,
+        precedence_type="FS",
+        min_lag_minutes=30,
+    )
+
+    earliest = ScheduleService._dependency_earliest(
+        operation,
+        {1: predecessor},
+        [relation],
+        start_at,
+        60,
+    )
+
+    assert earliest == start_at + timedelta(hours=2, minutes=30)
+
+
+def test_schedule_support_resource_reservation_detects_overlap() -> None:
+    """织轴、钢筘和物料预占也必须遵守时间窗冲突规则。"""
+
+    start_at = datetime(2026, 8, 20, 8, tzinfo=timezone.utc)
+    reservation = SimpleNamespace(
+        resource_type="BEAM",
+        resource_code="BEAM-001",
+        task_id=10,
+        reserved_from=start_at,
+        reserved_to=start_at + timedelta(hours=2),
+    )
+
+    assert ScheduleService._has_reservation_conflict(
+        "BEAM",
+        "BEAM-001",
+        start_at + timedelta(minutes=30),
+        start_at + timedelta(hours=3),
+        [reservation],
+    )
+    assert not ScheduleService._has_reservation_conflict(
+        "BEAM",
+        "BEAM-001",
+        start_at + timedelta(hours=2),
+        start_at + timedelta(hours=3),
+        [reservation],
+    )
+
+
+def test_schedule_reservation_specs_deduplicate_machine_and_support_resources() -> None:
+    """确认和锁定使用同一资源清单，不能为同一资源写入重复预占。"""
+
+    machine = SimpleNamespace(machine_code="WEAVE-01")
+
+    assert ScheduleService._reservation_specs(
+        machine,
+        [
+            ("BEAM", "BEAM-001"),
+            ("COMB", "COMB-001"),
+            ("MATERIAL", "YARN-001"),
+            ("BEAM", "BEAM-001"),
+            ("MACHINE", "WEAVE-01"),
+        ],
+    ) == [
+        ("MACHINE", "WEAVE-01"),
+        ("BEAM", "BEAM-001"),
+        ("COMB", "COMB-001"),
+        ("MATERIAL", "YARN-001"),
+    ]
+
+
+def test_schedule_resource_conflict_ignores_the_current_task_reservation() -> None:
+    """已确认任务锁定或调整时，不能把自己的设备预占判为冲突。"""
+
+    start_at = datetime(2026, 8, 20, 8, tzinfo=timezone.utc)
+    machine = SimpleNamespace(id=1, machine_code="WEAVE-01")
+    reservation = SimpleNamespace(
+        task_id=10,
+        resource_code="WEAVE-01",
+        reserved_from=start_at,
+        reserved_to=start_at + timedelta(hours=2),
+    )
+
+    assert not ScheduleService._has_resource_conflict(
+        machine,
+        start_at,
+        start_at + timedelta(hours=2),
+        [],
+        [reservation],
+        [],
+        exclude_task_id=10,
+    )
+
+
+def test_schedule_reservation_sync_creates_updates_and_releases_duplicates() -> None:
+    """资源同步要补齐缺项、更新时间窗，并避免同任务重复 HELD 记录。"""
+
+    class Session:
+        def __init__(self) -> None:
+            self.added = []
+
+        def add(self, item) -> None:
+            self.added.append(item)
+
+    start_at = datetime(2026, 8, 20, 8, tzinfo=timezone.utc)
+    task = SimpleNamespace(
+        id=10,
+        start_at=start_at,
+        end_at=start_at + timedelta(hours=2),
+    )
+    existing_machine = SimpleNamespace(
+        task_id=10,
+        resource_type="MACHINE",
+        resource_code="WEAVE-01",
+        reserved_from=start_at - timedelta(hours=1),
+        reserved_to=start_at,
+        status="HELD",
+    )
+    duplicate_machine = SimpleNamespace(
+        task_id=10,
+        resource_type="MACHINE",
+        resource_code="WEAVE-01",
+        reserved_from=start_at - timedelta(hours=1),
+        reserved_to=start_at,
+        status="HELD",
+    )
+    obsolete_beam = SimpleNamespace(
+        task_id=10,
+        resource_type="BEAM",
+        resource_code="BEAM-OLD",
+        reserved_from=start_at,
+        reserved_to=start_at + timedelta(hours=2),
+        status="HELD",
+    )
+    session = Session()
+
+    ScheduleService._sync_task_reservations(
+        session,
+        "1",
+        task,
+        [("MACHINE", "WEAVE-01"), ("BEAM", "BEAM-001"), ("COMB", "COMB-001")],
+        [existing_machine, duplicate_machine, obsolete_beam],
+    )
+
+    assert existing_machine.reserved_from == start_at
+    assert existing_machine.reserved_to == start_at + timedelta(hours=2)
+    assert duplicate_machine.status == "RELEASED"
+    assert obsolete_beam.status == "RELEASED"
+    assert {
+        (reservation.resource_type, reservation.resource_code)
+        for reservation in session.added
+    } == {("BEAM", "BEAM-001"), ("COMB", "COMB-001")}
+
+
+def test_schedule_workshop_query_normalizes_supported_values() -> None:
+    """车间页面可以用中文参数，服务层统一使用稳定的内部分类。"""
+
+    assert ScheduleService._workshop_kind("织造") == "weaving"
+    assert ScheduleService._workshop_kind("dye") == "dye"
+    assert ScheduleService._workshop_kind(None) is None
+
+    try:
+        ScheduleService._workshop_kind("后整理")
+    except CustomException as error:
+        assert error.status_code == 422
+    else:
+        raise AssertionError("未知车间参数必须被拒绝")
 
 
 def test_xinlan_openapi_uses_unified_response_schema() -> None:

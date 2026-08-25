@@ -6,6 +6,9 @@
   const statusId = "scheduleBackendStatus";
   let latestOverview = null;
   let backendTasks = [];
+  let latestWorkshopTasks = [];
+  let overviewRequest = null;
+  const workshopRequests = new Map();
   let actionBound = false;
   const inFlightActions = new Set();
 
@@ -58,28 +61,17 @@
 
   function applyBackendOverview(overview) {
     backendTasks = overview?.current_plan?.tasks || [];
-    const plans = localPlans();
-
-    // The prototype and database use different IDs. Until ERP/MES mapping is
-    // available, task order is the explicit, deterministic bridge contract.
-    backendTasks.forEach((task, index) => {
-      const plan = plans[index];
-      if (!plan) return;
-      plan.backendTaskId = task.id;
-      plan.backendPlanId = task.plan_id;
-      plan.backendStatus = task.status;
-      plan.backendLockState = task.lock_state;
-      if (task.start_at) plan.start = String(task.start_at).slice(0, 10).replaceAll("-", "/");
-      if (task.machine_id != null) plan.backendMachineId = task.machine_id;
-      if (task.lock_state === "LOCKED") plan.status = "locked";
-    });
-
+    // 页面任务不能按数组顺序覆盖原型对象；真实任务由车间接口补齐后再统一映射。
     const taskCount = backendTasks.length;
-    ["overviewTabCount", "weavingTabCount", "dyeTabCount"].forEach((id) => {
-      const node = document.getElementById(id);
-      if (node) node.textContent = String(taskCount);
-    });
-    refreshPage();
+    const node = document.getElementById("overviewTabCount");
+    if (node) node.textContent = String(taskCount);
+  }
+
+  function queryString(params = {}) {
+    const query = new URLSearchParams(
+      Object.entries(params).filter(([, value]) => value != null && value !== ""),
+    );
+    return query.size ? `?${query}` : "";
   }
 
   async function request(path, options = {}) {
@@ -100,7 +92,9 @@
   }
 
   async function syncOverview() {
-    try {
+    if (overviewRequest) return overviewRequest;
+    overviewRequest = (async () => {
+      try {
       latestOverview = await request("/xinlan/schedules/overview");
       applyBackendOverview(latestOverview);
       const current = latestOverview?.current_plan;
@@ -114,16 +108,61 @@
           detail: latestOverview,
         }),
       );
+      // 总览和两个车间页都必须使用同一批数据库任务，不能只取原型里的数量。
+      await Promise.all([syncWorkshop("织造"), syncWorkshop("染色")]);
       return latestOverview;
-    } catch (error) {
-      showStatus(`后端排产数据加载失败：${error.message}`, true);
-      return null;
-    }
+      } catch (error) {
+        showStatus(`后端排产数据加载失败：${error.message}`, true);
+        return null;
+      } finally {
+        overviewRequest = null;
+      }
+    })();
+    return overviewRequest;
+  }
+
+  async function syncWorkshop(workshop) {
+    if (!workshop) return [];
+    if (workshopRequests.has(workshop)) return workshopRequests.get(workshop);
+    const requestPromise = (async () => {
+      try {
+      latestWorkshopTasks = await request("/xinlan/schedules/tasks" + queryString({ workshop }));
+      if (workshop === "染色" && latestWorkshopTasks.length) {
+        // 染色详情页的纱线、织轴和下游关系必须来自后端，不能继续使用原型计算值。
+        latestWorkshopTasks = await Promise.all(
+          latestWorkshopTasks.map(async (task) => {
+            try {
+              const dyeResources = await request(`/xinlan/schedules/tasks/${task.id}/dye-resources`);
+              return { ...task, dye_resources: dyeResources };
+            } catch (error) {
+              return {
+                ...task,
+                dye_resources_error: error.message || "染色资源详情加载失败",
+              };
+            }
+          }),
+        );
+      }
+      window.dispatchEvent(new CustomEvent("xinlan:schedule-workshop-loaded", {
+        detail: { workshop, tasks: latestWorkshopTasks },
+      }));
+      return latestWorkshopTasks;
+      } catch (error) {
+        showStatus(`${workshop}车间排产数据加载失败：${error.message}`, true);
+        return [];
+      } finally {
+        workshopRequests.delete(workshop);
+      }
+    })();
+    workshopRequests.set(workshop, requestPromise);
+    return requestPromise;
   }
 
   window.XinlanScheduleApi = {
     sync: syncOverview,
     overview: () => latestOverview,
+    workshopTasks: () => latestWorkshopTasks,
+    syncWorkshop,
     // 原型先展示本地试算，再把同一次操作保存为可刷新读取的后端试排方案。
     generate: (planName = "开发环境试排方案") =>
       request("/xinlan/schedules/generate", {
@@ -138,11 +177,11 @@
       }),
     // 设备负荷由后端按任务、锁定占用和停机日历实时计算。
     machineLoad: (params = {}) => {
-      const query = new URLSearchParams(
-        Object.entries(params).filter(([, value]) => value != null && value !== ""),
-      );
-      return request(`/xinlan/schedules/machine-load${query.size ? `?${query}` : ""}`);
+      return request(`/xinlan/schedules/machine-load${queryString(params)}`);
     },
+    // 车间页独立读取真实任务，不能再沿用总览接口的任务顺序桥接。
+    tasks: (params = {}) => request(`/xinlan/schedules/tasks${queryString(params)}`),
+    dyeResources: (taskId) => request(`/xinlan/schedules/tasks/${taskId}/dye-resources`),
     confirm: (planId, reason = "") =>
       request(`/xinlan/schedules/plans/${planId}/confirm`, {
         method: "POST",
@@ -244,11 +283,20 @@
   }
 
   document.getElementById("syncBtn")?.addEventListener("click", () => {
-    window.setTimeout(syncOverview, 0);
+    syncOverview();
   });
   bindBackendActions();
   window.addEventListener("xinlan:module-changed", (event) => {
-    if (event.detail?.name === "plan") syncOverview();
+    if (event.detail?.name === "plan") {
+      syncOverview();
+      const mode = event.detail?.mode;
+      if (mode === "weaving" || mode === "dye") syncWorkshop(mode === "weaving" ? "织造" : "染色");
+    }
+  });
+  // The workshop submenu is handled inside the prototype, so it emits its
+  // own event instead of relying on the outer module navigation mode.
+  window.addEventListener("xinlan:schedule-workshop-requested", (event) => {
+    syncWorkshop(event.detail?.workshop);
   });
   window.setTimeout(syncOverview, 800);
 })();

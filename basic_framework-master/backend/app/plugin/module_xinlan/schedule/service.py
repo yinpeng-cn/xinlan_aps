@@ -1,6 +1,7 @@
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from math import ceil
+from types import SimpleNamespace
 from uuid import uuid4
 
 from sqlalchemy import select, text
@@ -13,7 +14,11 @@ from app.plugin.module_xinlan.equipment.model import (
     ScheduleTaskModel,
     WorkshopModel,
 )
-from app.plugin.module_xinlan.process_route.model import ProcessOperationModel
+from app.plugin.module_xinlan.process_route.model import (
+    ProcessOperationModel,
+    ProcessOperationPrecedenceModel,
+    ProductResourceMappingModel,
+)
 
 from .model import (
     ScheduleChangeAuditModel,
@@ -73,6 +78,258 @@ class ScheduleService:
         work_count = max(1, ceil(quantity / standard_qty))
         return max(1, (operation.setup_minutes or 0) + (operation.changeover_minutes or 0) + work_count * (operation.standard_minutes or 0))
 
+    @staticmethod
+    def _machine_matches_operation(
+        machine: MachineModel,
+        operation: ProcessOperationModel,
+        mappings: list[ProductResourceMappingModel],
+    ) -> bool:
+        """按产品-工序资源映射筛选设备，避免工序被排到错误类型的设备。"""
+        if mappings:
+            return any(
+                mapping.resource_type == operation.resource_type
+                and mapping.resource_code == machine.machine_code
+                and mapping.status == "ACTIVE"
+                for mapping in mappings
+            )
+        # 没有映射时不猜测设备能力；调用方会把它作为数据维护告警返回。
+        return False
+
+    @staticmethod
+    def _has_reservation_conflict(
+        resource_type: str,
+        resource_code: str,
+        start_at: datetime,
+        end_at: datetime,
+        reservations: list[ScheduleResourceReservationModel],
+        exclude_task_id: int | None = None,
+    ) -> bool:
+        """检查织轴、钢筘和物料等非设备资源的时间占用。"""
+        return any(
+            reservation.resource_type == resource_type
+            and reservation.resource_code == resource_code
+            and reservation.task_id != exclude_task_id
+            and ScheduleService._overlaps(
+                start_at,
+                end_at,
+                reservation.reserved_from,
+                reservation.reserved_to,
+            )
+            for reservation in reservations
+        )
+
+    @staticmethod
+    def _reservation_specs(
+        machine: MachineModel,
+        support_resources: list[tuple[str, str]],
+    ) -> list[tuple[str, str]]:
+        """返回任务应占用的全部资源，并消除同一任务内的重复资源。"""
+        specs: list[tuple[str, str]] = [("MACHINE", machine.machine_code)]
+        specs.extend(support_resources)
+        return list(dict.fromkeys(specs))
+
+    @staticmethod
+    async def _lock_reservation_resources(
+        session: AsyncSession,
+        tenant_id: str,
+        specs: list[tuple[str, str]],
+    ) -> None:
+        """对资源键取得事务级锁，避免并发确认抢占同一资源时间窗。"""
+        for resource_type, resource_code in sorted(set(specs)):
+            await session.execute(
+                text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
+                {"lock_key": f"xinlan-reservation:{tenant_id}:{resource_type}:{resource_code}"},
+            )
+
+    @staticmethod
+    def _sync_task_reservations(
+        session: AsyncSession,
+        tenant_id: str,
+        task: ScheduleTaskModel,
+        specs: list[tuple[str, str]],
+        reservations: list[ScheduleResourceReservationModel],
+    ) -> None:
+        """使任务的 HELD 预占与当前资源和时间窗一致，避免重复写入。"""
+        desired = set(specs)
+        existing = [
+            reservation
+            for reservation in reservations
+            if reservation.task_id == task.id and reservation.status == "HELD"
+        ]
+        by_spec: dict[tuple[str, str], ScheduleResourceReservationModel] = {}
+        for reservation in existing:
+            key = (reservation.resource_type, reservation.resource_code)
+            if key in by_spec:
+                reservation.status = "RELEASED"
+                continue
+            by_spec[key] = reservation
+
+        for resource_type, resource_code in desired:
+            reservation = by_spec.pop((resource_type, resource_code), None)
+            if reservation is None:
+                session.add(
+                    ScheduleResourceReservationModel(
+                        tenant_id=tenant_id,
+                        task_id=task.id,
+                        resource_type=resource_type,
+                        resource_code=resource_code,
+                        reserved_from=task.start_at,
+                        reserved_to=task.end_at,
+                        status="HELD",
+                    )
+                )
+            else:
+                reservation.reserved_from = task.start_at
+                reservation.reserved_to = task.end_at
+
+        for obsolete in by_spec.values():
+            obsolete.status = "RELEASED"
+
+    @classmethod
+    async def _task_support_resources(
+        cls,
+        session: AsyncSession,
+        tenant_id: str,
+        task: ScheduleTaskModel,
+        machine: MachineModel,
+    ) -> list[tuple[str, str]]:
+        """读取任务对应的织轴、钢筘和纱线资源，并校验主数据和库存。
+
+        试排阶段只读取这些资源；确认或锁定阶段才把返回的资源写入预占表。
+        当前本地模型以织造设备作为织轴、钢筘和纱线的使用边界，染色等
+        非织造设备不强行关联织造专用资源。
+        """
+        machine_text = " ".join(
+            str(value or "") for value in (machine.machine_code, machine.machine_type, machine.machine_name)
+        ).upper()
+        if not any(marker in machine_text for marker in ("WEAVE", "织", "LOOM", "WARP", "DRAW")):
+            if any(marker in machine_text for marker in ("DYE", "染", "DYEING")):
+                # 染色任务不消耗织造专用钢筘，但锁定时仍必须占用真实纱线。
+                # 由于当前本地表没有逐项染色 BOM 定额，只校验物料存在且有可用量，
+                # 不把无法确认的需求量伪装成精确的库存覆盖率。
+                dye_context = await cls.get_dye_resources(session, tenant_id, task.id)
+                dye_resources: list[tuple[str, str]] = []
+                for yarn in dye_context["yarns"]:
+                    if not yarn["material_code"]:
+                        raise CustomException(msg=f"任务 {task.task_no} 缺少染色纱线物料，不能锁定", status_code=400)
+                    if Decimal(str(yarn["net_available_qty"] or 0)) <= 0:
+                        raise CustomException(
+                            msg=f"任务 {task.task_no} 的纱线 {yarn['material_code']} 没有可用库存，不能锁定",
+                            status_code=400,
+                        )
+                    dye_resources.append(("MATERIAL", yarn["material_code"]))
+                if not dye_resources:
+                    raise CustomException(msg=f"任务 {task.task_no} 未配置染色纱线物料，不能锁定", status_code=400)
+                return dye_resources
+            return []
+
+        row = (
+            await session.execute(
+                text(
+                    """
+                    SELECT p.beam_id, p.comb_id,
+                           p.warp_material_id, p.weft_material_id,
+                           beam.beam_code, beam.status AS beam_status,
+                           comb.comb_code, comb.status AS comb_status,
+                           warp.material_code AS warp_code,
+                           weft.material_code AS weft_code,
+                           COALESCE((
+                               SELECT SUM(i.on_hand_qty)
+                               FROM public.xinlan_inventory_lot i
+                               WHERE i.tenant_id = p.tenant_id
+                                 AND i.material_id = p.warp_material_id
+                                 AND COALESCE(i.quality_status, 'QUALIFIED') IN ('QUALIFIED', '合格')
+                                 AND COALESCE(i.status, 'ACTIVE') = 'ACTIVE'
+                           ), 0) AS warp_available_qty,
+                           COALESCE((
+                               SELECT SUM(i.on_hand_qty)
+                               FROM public.xinlan_inventory_lot i
+                               WHERE i.tenant_id = p.tenant_id
+                                 AND i.material_id = p.weft_material_id
+                                 AND COALESCE(i.quality_status, 'QUALIFIED') IN ('QUALIFIED', '合格')
+                                 AND COALESCE(i.status, 'ACTIVE') = 'ACTIVE'
+                           ), 0) AS weft_available_qty
+                    FROM public.xinlan_schedule_task task
+                    JOIN public.xinlan_production_batch batch
+                      ON batch.tenant_id = task.tenant_id AND batch.id = task.batch_id
+                    JOIN public.xinlan_production_order production_order
+                      ON production_order.tenant_id = batch.tenant_id
+                     AND production_order.id = batch.production_order_id
+                    JOIN public.xinlan_sales_order_line line
+                      ON line.tenant_id = production_order.tenant_id
+                     AND line.id = production_order.sales_order_line_id
+                    LEFT JOIN public.xinlan_product_scheduling_parameter p
+                      ON p.tenant_id = batch.tenant_id
+                     AND p.product_id = line.product_id
+                     AND p.route_id = batch.route_id
+                     AND p.status = 'ACTIVE'
+                    LEFT JOIN public.xinlan_beam beam
+                      ON beam.tenant_id = p.tenant_id AND beam.id = p.beam_id
+                    LEFT JOIN public.xinlan_comb comb
+                      ON comb.tenant_id = p.tenant_id AND comb.id = p.comb_id
+                    LEFT JOIN public.xinlan_material warp
+                      ON warp.tenant_id = p.tenant_id AND warp.id = p.warp_material_id
+                    LEFT JOIN public.xinlan_material weft
+                      ON weft.tenant_id = p.tenant_id AND weft.id = p.weft_material_id
+                    WHERE task.tenant_id = :tenant_id AND task.id = :task_id
+                    ORDER BY p.effective_from DESC NULLS LAST, p.id DESC NULLS LAST
+                    LIMIT 1
+                    """
+                ),
+                {"tenant_id": tenant_id, "task_id": task.id},
+            )
+        ).mappings().first()
+        if row is None or row["beam_id"] is None or row["comb_id"] is None:
+            raise CustomException(msg=f"任务 {task.task_no} 缺少织轴或钢筘排产参数，不能锁定", status_code=400)
+        if row["beam_status"] not in {"AVAILABLE", "READY", "空闲", "可用"}:
+            raise CustomException(msg=f"任务 {task.task_no} 的织轴不可用，不能锁定", status_code=400)
+        if row["comb_status"] not in {"AVAILABLE", "READY", "空闲", "可用"}:
+            raise CustomException(msg=f"任务 {task.task_no} 的钢筘不可用，不能锁定", status_code=400)
+
+        resources = [("BEAM", row["beam_code"]), ("COMB", row["comb_code"])]
+        for code, available_qty in (
+            (row["warp_code"], row["warp_available_qty"]),
+            (row["weft_code"], row["weft_available_qty"]),
+        ):
+            if code is None:
+                raise CustomException(msg=f"任务 {task.task_no} 缺少经纬纱线物料，不能锁定", status_code=400)
+            if Decimal(str(available_qty or 0)) <= 0:
+                raise CustomException(msg=f"任务 {task.task_no} 的纱线 {code} 没有合格库存，不能锁定", status_code=400)
+            resources.append(("MATERIAL", code))
+        return resources
+
+    @staticmethod
+    def _dependency_earliest(
+        operation: ProcessOperationModel,
+        operation_tasks: dict[int, ScheduleTaskModel],
+        precedences: list[ProcessOperationPrecedenceModel],
+        fallback: datetime,
+        duration_minutes: int,
+    ) -> datetime:
+        """把工序前后置关系转换为当前工序的最早开始时间。
+
+        目前排产按工序依次生成，因此 FS 是主路径；同时支持数据库中定义的
+        SS、FF、SF 最小滞后，避免只按 seq_no 排序而忽略显式约束。
+        """
+        earliest = fallback
+        for relation in precedences:
+            if relation.successor_operation_id != operation.operation_id:
+                continue
+            predecessor = operation_tasks.get(relation.predecessor_operation_id)
+            if predecessor is None:
+                continue
+            lag = timedelta(minutes=relation.min_lag_minutes or 0)
+            if relation.precedence_type == "SS":
+                candidate = predecessor.start_at + lag
+            elif relation.precedence_type == "FF":
+                candidate = predecessor.end_at + lag - timedelta(minutes=duration_minutes)
+            elif relation.precedence_type == "SF":
+                candidate = predecessor.start_at + lag - timedelta(minutes=duration_minutes)
+            else:
+                candidate = predecessor.end_at + lag
+            earliest = max(earliest, candidate)
+        return earliest
+
     @classmethod
     def _has_resource_conflict(
         cls,
@@ -89,7 +346,11 @@ class ScheduleService:
             if task.id != exclude_task_id and task.machine_id == machine.id and cls._overlaps(start_at, end_at, task.start_at, task.end_at):
                 return True
         for reservation in reservations:
-            if reservation.resource_code == machine.machine_code and cls._overlaps(start_at, end_at, reservation.reserved_from, reservation.reserved_to):
+            if (
+                reservation.task_id != exclude_task_id
+                and reservation.resource_code == machine.machine_code
+                and cls._overlaps(start_at, end_at, reservation.reserved_from, reservation.reserved_to)
+            ):
                 return True
         for calendar in calendars:
             if calendar.resource_code == machine.machine_code and cls._overlaps(start_at, end_at, calendar.start_at, calendar.end_at or datetime.max.replace(tzinfo=timezone.utc)):
@@ -195,18 +456,382 @@ class ScheduleService:
         tenant_id: str,
         plan_id: int | None = None,
         status: str | None = None,
+        workshop: str | None = None,
     ) -> list[dict]:
-        statement = select(ScheduleTaskModel).where(ScheduleTaskModel.tenant_id == tenant_id)
+        workshop_kind = cls._workshop_kind(workshop)
+        if workshop_kind is None:
+            statement = select(ScheduleTaskModel).where(ScheduleTaskModel.tenant_id == tenant_id)
+            if plan_id is not None:
+                statement = statement.where(ScheduleTaskModel.plan_id == plan_id)
+            if status:
+                statement = statement.where(ScheduleTaskModel.status == status)
+            tasks = (
+                await session.scalars(
+                    statement.order_by(ScheduleTaskModel.start_at, ScheduleTaskModel.sequence_no)
+                )
+            ).all()
+            return [cls._task_out(task) for task in tasks]
+
+        # 车间执行页以任务实际分配的设备为准；未分配设备时才用工序名称兜底。
+        # 这样可避免历史试排中“工序名称”和设备所属车间不一致时显示到错误页面。
+        # PostgreSQL cannot infer the type of a NULL bind parameter used only
+        # in ``:param IS NULL``. Build optional filters only when requested.
+        filters = ["st.tenant_id = :tenant_id"]
+        params: dict[str, object] = {"tenant_id": tenant_id}
         if plan_id is not None:
-            statement = statement.where(ScheduleTaskModel.plan_id == plan_id)
+            filters.append("st.plan_id = :plan_id")
+            params["plan_id"] = plan_id
         if status:
-            statement = statement.where(ScheduleTaskModel.status == status)
-        tasks = (
-            await session.scalars(
-                statement.order_by(ScheduleTaskModel.start_at, ScheduleTaskModel.sequence_no)
+            filters.append("st.status = :status")
+            params["status"] = status
+
+        rows = (
+            await session.execute(
+                text(
+                    f"""
+                    SELECT
+                        st.id, st.task_no, st.plan_id, st.batch_id,
+                        st.process_operation_id, st.machine_id, st.beam_id,
+                        st.start_at, st.end_at, st.status, st.lock_state,
+                        st.sequence_no, st.warning_text,
+                        pb.batch_no, pb.quantity AS batch_quantity,
+                        pord.production_order_no, pord.quantity AS production_quantity,
+                        so.sales_order_no, so.promised_date,
+                        so.salesperson_name,
+                        c.customer_name,
+                        sol.line_no, sol.color_code,
+                        p.product_code, p.product_name, p.specification,
+                        route.route_code, route.route_version,
+                        op.operation_code, op.operation_name, op.operation_category,
+                        machine.machine_code, machine.machine_name,
+                        machine.machine_type, machine.machine_model,
+                        machine.status AS machine_status, machine.batch_capacity,
+                        workshop.workshop_code, workshop.workshop_name,
+                        CASE
+                            WHEN machine.machine_code ILIKE 'WEAVE%%'
+                              OR workshop.workshop_code ILIKE 'WEAVE%%' THEN 'weaving'
+                            WHEN machine.machine_code ILIKE 'DYE%%'
+                              OR workshop.workshop_code ILIKE 'DYE%%' THEN 'dye'
+                            WHEN st.machine_id IS NULL AND op.operation_name ILIKE '%%织造%%' THEN 'weaving'
+                            WHEN st.machine_id IS NULL AND (
+                                op.operation_name ILIKE '%%染色%%'
+                                OR op.operation_name ILIKE '%%片染%%'
+                                OR op.operation_name ILIKE '%%束染%%'
+                            ) THEN 'dye'
+                            ELSE 'other'
+                        END AS workshop_kind
+                    FROM public.xinlan_schedule_task AS st
+                    LEFT JOIN public.xinlan_process_operation AS process_operation
+                      ON process_operation.id = st.process_operation_id
+                    LEFT JOIN public.xinlan_operation AS op
+                      ON op.id = process_operation.operation_id
+                    LEFT JOIN public.xinlan_machine AS machine
+                      ON machine.id = st.machine_id
+                    LEFT JOIN public.xinlan_workshop AS workshop
+                      ON workshop.id = machine.workshop_id
+                    LEFT JOIN public.xinlan_production_batch AS pb
+                      ON pb.id = st.batch_id
+                    LEFT JOIN public.xinlan_production_order AS pord
+                      ON pord.id = pb.production_order_id
+                    LEFT JOIN public.xinlan_sales_order_line AS sol
+                      ON sol.tenant_id = pord.tenant_id AND sol.id = pord.sales_order_line_id
+                    LEFT JOIN public.xinlan_sales_order AS so
+                      ON so.tenant_id = sol.tenant_id AND so.id = sol.sales_order_id
+                    LEFT JOIN public.xinlan_customer AS c
+                      ON c.tenant_id = so.tenant_id AND c.id = so.customer_id
+                    LEFT JOIN public.xinlan_product AS p
+                      ON p.tenant_id = sol.tenant_id AND p.id = sol.product_id
+                    LEFT JOIN public.xinlan_process_route AS route
+                      ON route.tenant_id = pb.tenant_id AND route.id = pb.route_id
+                    WHERE {' AND '.join(filters)}
+                    ORDER BY st.start_at, st.sequence_no, st.id
+                    """
+                ),
+                params,
             )
-        ).all()
-        return [cls._task_out(task) for task in tasks]
+        ).mappings().all()
+        return [dict(row) for row in rows if row["workshop_kind"] == workshop_kind]
+
+    @classmethod
+    async def get_dye_resources(
+        cls,
+        session: AsyncSession,
+        tenant_id: str,
+        task_id: int,
+    ) -> dict:
+        """读取染色任务的真实资源上下文。
+
+        染色详情页需要同时展示纱线、织轴和下游织造关系。这里集中读取
+        已有业务表，并明确标记数据库尚未提供的需求定额，避免前端再生成
+        看似真实的演示编码或库存数量。
+        """
+        context = (
+            await session.execute(
+                text(
+                    """
+                    SELECT st.id AS task_id, st.task_no, st.batch_id,
+                           st.start_at, st.end_at,
+                           pb.batch_no, pb.quantity AS batch_quantity,
+                           pb.production_order_id, pb.route_id,
+                           po.production_order_no,
+                           sol.product_id,
+                           p.product_name, p.specification,
+                           route.route_code, route.route_version,
+                           op.operation_code, op.operation_name,
+                           param.dye_mode,
+                           param.warp_material_id, param.weft_material_id,
+                           param.beam_id,
+                           param.preparation_minutes,
+                           param.quality_requirement
+                    FROM public.xinlan_schedule_task st
+                    JOIN public.xinlan_production_batch pb
+                      ON pb.tenant_id = st.tenant_id AND pb.id = st.batch_id
+                    JOIN public.xinlan_production_order po
+                      ON po.tenant_id = pb.tenant_id AND po.id = pb.production_order_id
+                    LEFT JOIN public.xinlan_sales_order_line sol
+                      ON sol.tenant_id = po.tenant_id AND sol.id = po.sales_order_line_id
+                    LEFT JOIN public.xinlan_product p
+                      ON p.tenant_id = sol.tenant_id AND p.id = sol.product_id
+                    LEFT JOIN public.xinlan_process_route route
+                      ON route.tenant_id = pb.tenant_id AND route.id = pb.route_id
+                    LEFT JOIN public.xinlan_process_operation process_operation
+                      ON process_operation.tenant_id = pb.tenant_id
+                     AND process_operation.id = st.process_operation_id
+                    LEFT JOIN public.xinlan_operation op
+                      ON op.tenant_id = process_operation.tenant_id
+                     AND op.id = process_operation.operation_id
+                    LEFT JOIN public.xinlan_product_scheduling_parameter param
+                      ON param.tenant_id = pb.tenant_id
+                     AND param.product_id = sol.product_id
+                     AND param.route_id = pb.route_id
+                     AND param.status = 'ACTIVE'
+                    WHERE st.tenant_id = :tenant_id AND st.id = :task_id
+                    ORDER BY param.effective_from DESC NULLS LAST, param.id DESC
+                    LIMIT 1
+                    """
+                ),
+                {"tenant_id": tenant_id, "task_id": task_id},
+            )
+        ).mappings().first()
+        if context is None:
+            raise CustomException(msg="未找到染色排产任务", status_code=404)
+
+        material_ids = [
+            material_id
+            for material_id in (context["warp_material_id"], context["weft_material_id"])
+            if material_id is not None
+        ]
+        # 同一物料可能同时承担经纱和纬纱角色，详情中只展示一次并合并角色。
+        material_roles: dict[int, list[str]] = {}
+        if context["warp_material_id"] is not None:
+            material_roles.setdefault(context["warp_material_id"], []).append("经纱")
+        if context["weft_material_id"] is not None:
+            material_roles.setdefault(context["weft_material_id"], []).append("纬纱")
+
+        yarns: list[dict] = []
+        for material_id in material_ids:
+            material = (
+                await session.execute(
+                    text(
+                        """
+                        SELECT id, material_code, material_name, specification,
+                               quantity_unit, material_type, status
+                        FROM public.xinlan_material
+                        WHERE tenant_id = :tenant_id AND id = :material_id
+                        LIMIT 1
+                        """
+                    ),
+                    {"tenant_id": tenant_id, "material_id": material_id},
+                )
+            ).mappings().first()
+            if material is None:
+                continue
+
+            stock = (
+                await session.execute(
+                    text(
+                        """
+                        SELECT COALESCE(SUM(on_hand_qty), 0) AS quantity
+                        FROM public.xinlan_inventory_lot
+                        WHERE tenant_id = :tenant_id AND material_id = :material_id
+                          AND COALESCE(quality_status, 'QUALIFIED') IN ('QUALIFIED', '合格')
+                          AND COALESCE(status, 'ACTIVE') = 'ACTIVE'
+                        """
+                    ),
+                    {"tenant_id": tenant_id, "material_id": material_id},
+                )
+            ).mappings().one()["quantity"]
+            leftover = (
+                await session.execute(
+                    text(
+                        """
+                        SELECT COALESCE(SUM(quantity), 0) AS quantity
+                        FROM public.xinlan_leftover_yarn_lot
+                        WHERE tenant_id = :tenant_id AND material_id = :material_id
+                          AND COALESCE(quality_level, 'QUALIFIED') IN ('QUALIFIED', '合格')
+                          AND COALESCE(status, 'ACTIVE') = 'ACTIVE'
+                        """
+                    ),
+                    {"tenant_id": tenant_id, "material_id": material_id},
+                )
+            ).mappings().one()["quantity"]
+            inbound = (
+                await session.execute(
+                    text(
+                        """
+                        SELECT COALESCE(SUM(GREATEST(quantity - COALESCE(actual_received_qty, 0), 0)), 0) AS quantity
+                        FROM public.xinlan_in_transit_stock
+                        WHERE tenant_id = :tenant_id AND material_id = :material_id
+                          AND expected_arrival_at <= COALESCE(:start_at, now())
+                          AND COALESCE(status, 'IN_TRANSIT') NOT IN
+                              ('CANCELLED', 'CANCELED', '已取消', 'COMPLETED', '已完成')
+                        """
+                    ),
+                    {"tenant_id": tenant_id, "material_id": material_id, "start_at": context["start_at"]},
+                )
+            ).mappings().one()["quantity"]
+            reserved = (
+                await session.execute(
+                    text(
+                        """
+                        SELECT COALESCE(SUM(reserved_qty), 0) AS quantity
+                        FROM public.xinlan_yarn_reservation
+                        WHERE tenant_id = :tenant_id AND material_id = :material_id
+                          AND planned_use_at <= COALESCE(:start_at, now())
+                          AND COALESCE(status, 'ACTIVE') IN ('ACTIVE', 'HELD', 'RESERVED', '已预占')
+                        """
+                    ),
+                    {"tenant_id": tenant_id, "material_id": material_id, "start_at": context["start_at"]},
+                )
+            ).mappings().one()["quantity"]
+            net = Decimal(str(stock or 0)) + Decimal(str(leftover or 0)) + Decimal(str(inbound or 0)) - Decimal(str(reserved or 0))
+            yarns.append(
+                {
+                    "material_id": material_id,
+                    "material_code": material["material_code"],
+                    "material_name": material["material_name"],
+                    "specification": material["specification"],
+                    "quantity_unit": material["quantity_unit"] or "kg",
+                    "roles": material_roles.get(material_id, []),
+                    # 当前数据库没有染色批次的逐项 BOM 定额，不能擅自按比例推算。
+                    "required_qty": None,
+                    "requirement_known": False,
+                    "stock_qty": stock or 0,
+                    "leftover_qty": leftover or 0,
+                    "inbound_qty": inbound or 0,
+                    "reserved_qty": reserved or 0,
+                    "net_available_qty": net,
+                    "shortage_qty": None,
+                    "coverage_rate": None,
+                    "data_status": "需求定额未提供",
+                }
+            )
+
+        beam = None
+        if context["beam_id"] is not None:
+            beam = (
+                await session.execute(
+                    text(
+                        """
+                        SELECT beam_code, beam_type, specification, capacity,
+                               capacity_unit, status, location_code
+                        FROM public.xinlan_beam
+                        WHERE tenant_id = :tenant_id AND id = :beam_id
+                        LIMIT 1
+                        """
+                    ),
+                    {"tenant_id": tenant_id, "beam_id": context["beam_id"]},
+                )
+            ).mappings().first()
+
+        downstream = (
+            await session.execute(
+                text(
+                    """
+                    SELECT st.id, st.task_no, st.start_at, st.end_at,
+                           st.status, st.lock_state, machine.machine_code,
+                           machine.machine_name, op.operation_name
+                    FROM public.xinlan_schedule_task st
+                    JOIN public.xinlan_production_batch pb
+                      ON pb.tenant_id = st.tenant_id AND pb.id = st.batch_id
+                    LEFT JOIN public.xinlan_process_operation process_operation
+                      ON process_operation.tenant_id = st.tenant_id
+                     AND process_operation.id = st.process_operation_id
+                    LEFT JOIN public.xinlan_operation op
+                      ON op.tenant_id = process_operation.tenant_id
+                     AND op.id = process_operation.operation_id
+                    LEFT JOIN public.xinlan_machine machine
+                      ON machine.tenant_id = st.tenant_id AND machine.id = st.machine_id
+                    WHERE st.tenant_id = :tenant_id
+                      AND pb.production_order_id = :production_order_id
+                      AND (
+                          machine.machine_code ILIKE 'WEAVE%%'
+                          OR op.operation_name ILIKE '%%织造%%'
+                      )
+                    ORDER BY st.start_at, st.sequence_no, st.id
+                    """
+                ),
+                {"tenant_id": tenant_id, "production_order_id": context["production_order_id"]},
+            )
+        ).mappings().all()
+
+        total_available = sum((Decimal(str(item["net_available_qty"] or 0)) for item in yarns), Decimal(0))
+        return {
+            "source": "DATABASE",
+            "task_id": context["task_id"],
+            "task_no": context["task_no"],
+            "batch_no": context["batch_no"],
+            "process": {
+                "operation_code": context["operation_code"],
+                "operation_name": context["operation_name"],
+                "route_code": context["route_code"],
+                "route_version": context["route_version"],
+                "dye_mode": context["dye_mode"],
+                "preparation_minutes": context["preparation_minutes"],
+                "quality_requirement": context["quality_requirement"],
+            },
+            "yarns": yarns,
+            "totals": {
+                "required_qty": None,
+                "stock_qty": sum((Decimal(str(item["stock_qty"] or 0)) for item in yarns), Decimal(0)),
+                "leftover_qty": sum((Decimal(str(item["leftover_qty"] or 0)) for item in yarns), Decimal(0)),
+                "inbound_qty": sum((Decimal(str(item["inbound_qty"] or 0)) for item in yarns), Decimal(0)),
+                "reserved_qty": sum((Decimal(str(item["reserved_qty"] or 0)) for item in yarns), Decimal(0)),
+                "net_available_qty": total_available,
+                "shortage_qty": None,
+                "requirement_known": False,
+            },
+            "beam_output": {
+                "required_qty": 1 if beam else 0,
+                "beam_code": beam["beam_code"] if beam else None,
+                "beam_type": beam["beam_type"] if beam else None,
+                "specification": beam["specification"] if beam else None,
+                "status": beam["status"] if beam else "数据库未提供织轴",
+                "capacity": beam["capacity"] if beam else None,
+                "capacity_unit": beam["capacity_unit"] if beam else None,
+                "location_code": beam["location_code"] if beam else None,
+            },
+            "downstream": {
+                "tasks": [dict(row) for row in downstream],
+                "count": len(downstream),
+            },
+        }
+
+    @staticmethod
+    def _workshop_kind(workshop: str | None) -> str | None:
+        """把接口中文参数规范为内部的稳定车间分类。"""
+        if not workshop:
+            return None
+        normalized = workshop.strip().lower()
+        aliases = {
+            "织造": "weaving",
+            "weaving": "weaving",
+            "染色": "dye",
+            "dye": "dye",
+        }
+        if normalized not in aliases:
+            raise CustomException(msg="workshop 仅支持：织造、染色", status_code=422)
+        return aliases[normalized]
 
     @classmethod
     async def overview(cls, session: AsyncSession, tenant_id: str) -> dict:
@@ -257,12 +882,17 @@ class ScheduleService:
             await session.execute(
                 text(
                     """
-                    SELECT id, tenant_name, batch_no, route_id, quantity, material_ready_at
-                    FROM public.xinlan_production_batch
-                    WHERE tenant_id = :tenant_id
-                      AND status IN ('READY', 'SCHEDULED')
-                      AND material_ready_at IS NOT NULL
-                    ORDER BY material_ready_at, id
+                    SELECT b.id, b.tenant_name, b.batch_no, b.route_id, b.quantity,
+                           b.material_ready_at, sol.product_id
+                    FROM public.xinlan_production_batch AS b
+                    JOIN public.xinlan_production_order AS po
+                      ON po.tenant_id = b.tenant_id AND po.id = b.production_order_id
+                    JOIN public.xinlan_sales_order_line AS sol
+                      ON sol.tenant_id = po.tenant_id AND sol.id = po.sales_order_line_id
+                    WHERE b.tenant_id = :tenant_id
+                      AND b.status IN ('READY', 'SCHEDULED')
+                      AND b.material_ready_at IS NOT NULL
+                    ORDER BY b.material_ready_at, b.id
                     """
                 ),
                 {"tenant_id": tenant_id},
@@ -294,7 +924,6 @@ class ScheduleService:
                 select(ScheduleResourceReservationModel).where(
                     ScheduleResourceReservationModel.tenant_id == tenant_id,
                     ScheduleResourceReservationModel.status == "HELD",
-                    ScheduleResourceReservationModel.resource_type == "MACHINE",
                 )
             )
         ).all()
@@ -304,6 +933,21 @@ class ScheduleService:
                     ResourceCalendarModel.tenant_id == tenant_id,
                     ResourceCalendarModel.resource_type == "MACHINE",
                     ResourceCalendarModel.calendar_type.in_(("MAINTENANCE", "STOP", "HOLIDAY")),
+                )
+            )
+        ).all()
+        mappings = (
+            await session.scalars(
+                select(ProductResourceMappingModel).where(
+                    ProductResourceMappingModel.tenant_id == tenant_id,
+                    ProductResourceMappingModel.status == "ACTIVE",
+                )
+            )
+        ).all()
+        precedence_rows = (
+            await session.scalars(
+                select(ProcessOperationPrecedenceModel).where(
+                    ProcessOperationPrecedenceModel.tenant_id == tenant_id,
                 )
             )
         ).all()
@@ -359,10 +1003,40 @@ class ScheduleService:
                 warnings.append(f"批次 {batch['batch_no']} 没有启用工艺步骤")
                 continue
             earliest = batch["material_ready_at"]
+            operation_tasks: dict[int, ScheduleTaskModel] = {}
             for operation in operations:
                 duration = cls._operation_minutes(operation, Decimal(str(batch["quantity"])))
+                operation_precedence = [
+                    relation
+                    for relation in precedence_rows
+                    if relation.route_id == batch["route_id"]
+                ]
+                earliest = cls._dependency_earliest(
+                    operation,
+                    operation_tasks,
+                    operation_precedence,
+                    earliest,
+                    duration,
+                )
+                operation_mappings = [
+                    mapping
+                    for mapping in mappings
+                    if mapping.product_id == batch["product_id"]
+                    and mapping.operation_id == operation.operation_id
+                ]
+                eligible_machines = [
+                    machine
+                    for machine in machines
+                    if cls._machine_matches_operation(machine, operation, operation_mappings)
+                ]
+                if not eligible_machines:
+                    warnings.append(
+                        f"批次 {batch['batch_no']} 的工序 {operation.seq_no} "
+                        "没有产品-工序设备映射，未生成任务"
+                    )
+                    break
                 candidates = []
-                for machine in machines:
+                for machine in eligible_machines:
                     window = cls._find_available_window(machine, earliest, duration, task_windows + generated_tasks, reservations, calendars)
                     if window:
                         candidates.append((window[0], machine.priority_no or 999999, machine, window))
@@ -391,6 +1065,7 @@ class ScheduleService:
                 )
                 session.add(task)
                 generated_tasks.append(task)
+                operation_tasks[operation.operation_id] = task
                 earliest = end_at + timedelta(minutes=operation.min_transfer_minutes or 0)
         if not generated_tasks:
             raise CustomException(msg="没有生成任务：请检查批次工艺和设备数据", status_code=400)
@@ -419,22 +1094,169 @@ class ScheduleService:
         data: ScheduleConfirmSchema,
         operator_id: int | None,
     ) -> dict:
-        plan = await cls._get_plan(session, tenant_id, plan_id)
+        plan = await session.scalar(
+            select(SchedulePlanModel)
+            .where(
+                SchedulePlanModel.id == plan_id,
+                SchedulePlanModel.tenant_id == tenant_id,
+            )
+            .with_for_update()
+        )
+        if plan is None:
+            raise CustomException(msg="排产方案不存在", status_code=404)
         if plan.status not in {"DRAFT", "TRIAL"}:
             raise CustomException(msg="当前排产方案不能重复确认", status_code=400)
-        task_count = await session.scalar(
-            select(ScheduleTaskModel.id)
-            .where(ScheduleTaskModel.tenant_id == tenant_id, ScheduleTaskModel.plan_id == plan_id)
-            .limit(1)
-        )
-        if task_count is None:
+        tasks = (
+            await session.scalars(
+                select(ScheduleTaskModel)
+                .where(
+                    ScheduleTaskModel.tenant_id == tenant_id,
+                    ScheduleTaskModel.plan_id == plan_id,
+                )
+                .order_by(ScheduleTaskModel.start_at, ScheduleTaskModel.sequence_no, ScheduleTaskModel.id)
+            )
+        ).all()
+        if not tasks:
             raise CustomException(msg="排产方案没有任务，不能确认", status_code=400)
+
+        machines = {
+            machine.id: machine
+            for machine in (
+                await session.scalars(
+                    select(MachineModel).where(MachineModel.tenant_id == tenant_id)
+                )
+            ).all()
+        }
+        operation_ids = {task.process_operation_id for task in tasks}
+        operations = {
+            operation.id: operation
+            for operation in (
+                await session.scalars(
+                    select(ProcessOperationModel).where(
+                        ProcessOperationModel.tenant_id == tenant_id,
+                        ProcessOperationModel.id.in_(operation_ids),
+                    )
+                )
+            ).all()
+        }
+        batch_products = (
+            await session.execute(
+                text(
+                    """
+                    SELECT b.id AS batch_id, sol.product_id
+                    FROM public.xinlan_production_batch AS b
+                    JOIN public.xinlan_production_order AS po
+                      ON po.tenant_id = b.tenant_id AND po.id = b.production_order_id
+                    JOIN public.xinlan_sales_order_line AS sol
+                      ON sol.tenant_id = po.tenant_id AND sol.id = po.sales_order_line_id
+                    WHERE b.tenant_id = :tenant_id
+                    """
+                ),
+                {"tenant_id": tenant_id},
+            )
+        ).mappings().all()
+        product_by_batch = {row["batch_id"]: row["product_id"] for row in batch_products}
+        mappings = (
+            await session.scalars(
+                select(ProductResourceMappingModel).where(
+                    ProductResourceMappingModel.tenant_id == tenant_id,
+                    ProductResourceMappingModel.status == "ACTIVE",
+                )
+            )
+        ).all()
+        calendars = (
+            await session.scalars(
+                select(ResourceCalendarModel).where(
+                    ResourceCalendarModel.tenant_id == tenant_id,
+                    ResourceCalendarModel.resource_type == "MACHINE",
+                    ResourceCalendarModel.calendar_type.in_(("MAINTENANCE", "STOP", "HOLIDAY")),
+                )
+            )
+        ).all()
+        task_specs: dict[int, list[tuple[str, str]]] = {}
+        for task in tasks:
+            if task.start_at is None or task.end_at is None or task.end_at <= task.start_at:
+                raise CustomException(msg=f"任务 {task.task_no} 的时间窗无效，不能确认", status_code=400)
+            machine = machines.get(task.machine_id)
+            operation = operations.get(task.process_operation_id)
+            product_id = product_by_batch.get(task.batch_id)
+            if machine is None or machine.status != "AVAILABLE":
+                raise CustomException(msg=f"任务 {task.task_no} 的设备不可用，不能确认", status_code=400)
+            if operation is None or product_id is None:
+                raise CustomException(msg=f"任务 {task.task_no} 缺少工艺或产品关联，不能确认", status_code=400)
+            operation_mappings = [
+                mapping
+                for mapping in mappings
+                if mapping.product_id == product_id
+                and mapping.operation_id == operation.operation_id
+            ]
+            if not cls._machine_matches_operation(machine, operation, operation_mappings):
+                raise CustomException(
+                    msg=f"任务 {task.task_no} 的设备不符合产品工序资源映射，不能确认",
+                    status_code=400,
+                )
+            support_resources = await cls._task_support_resources(session, tenant_id, task, machine)
+            task_specs[task.id] = cls._reservation_specs(machine, support_resources)
+
+        await cls._lock_reservation_resources(
+            session,
+            tenant_id,
+            [spec for specs in task_specs.values() for spec in specs],
+        )
+        reservations = (
+            await session.scalars(
+                select(ScheduleResourceReservationModel).where(
+                    ScheduleResourceReservationModel.tenant_id == tenant_id,
+                    ScheduleResourceReservationModel.status == "HELD",
+                )
+            )
+        ).all()
+        pending_reservations: list[SimpleNamespace] = []
+        for task in tasks:
+            machine = machines[task.machine_id]
+            for resource_type, resource_code in task_specs[task.id]:
+                if cls._has_reservation_conflict(
+                    resource_type,
+                    resource_code,
+                    task.start_at,
+                    task.end_at,
+                    reservations + pending_reservations,
+                    task.id,
+                ):
+                    raise CustomException(
+                        msg=f"任务 {task.task_no} 的{resource_type}资源 {resource_code} 已被占用，不能确认",
+                        status_code=400,
+                    )
+            if cls._has_resource_conflict(machine, task.start_at, task.end_at, tasks, reservations, calendars, task.id):
+                raise CustomException(msg=f"任务 {task.task_no} 存在设备时间窗冲突或停机，不能确认", status_code=400)
+            pending_reservations.extend(
+                SimpleNamespace(
+                    task_id=task.id,
+                    resource_type=resource_type,
+                    resource_code=resource_code,
+                    reserved_from=task.start_at,
+                    reserved_to=task.end_at,
+                )
+                for resource_type, resource_code in task_specs[task.id]
+            )
+        for task in tasks:
+            cls._sync_task_reservations(
+                session,
+                tenant_id,
+                task,
+                task_specs[task.id],
+                reservations,
+            )
         now = datetime.now(timezone.utc)
         plan.status = "CONFIRMED"
         plan.confirmed_at = now
         plan.confirmed_by = operator_id
         plan.updated_time = now
         plan.version = (plan.version or 0) + 1
+        plan.summary = {
+            **(plan.summary or {}),
+            "resource_reservation": "CONFIRMED plan holds machine and support resources",
+        }
         await session.flush()
         return await cls._plan_out(session, plan)
 
@@ -458,12 +1280,12 @@ class ScheduleService:
                 select(ScheduleResourceReservationModel).where(
                     ScheduleResourceReservationModel.tenant_id == tenant_id,
                     ScheduleResourceReservationModel.status == "HELD",
-                    ScheduleResourceReservationModel.resource_type == "MACHINE",
                 )
             )
         ).all()
         machines = []
         calendars = []
+        support_resources: list[tuple[str, str]] = []
         if action == "LOCK":
             if task.machine_id is None:
                 raise CustomException(msg="任务未分配设备，不能锁定", status_code=400)
@@ -471,6 +1293,30 @@ class ScheduleService:
             if machine is None or machine.status != "AVAILABLE":
                 raise CustomException(msg="任务设备不可用，不能锁定", status_code=400)
             machines = [machine]
+            support_resources = await cls._task_support_resources(session, tenant_id, task, machine)
+            reservation_specs = cls._reservation_specs(machine, support_resources)
+            await cls._lock_reservation_resources(session, tenant_id, reservation_specs)
+            reservations = (
+                await session.scalars(
+                    select(ScheduleResourceReservationModel).where(
+                        ScheduleResourceReservationModel.tenant_id == tenant_id,
+                        ScheduleResourceReservationModel.status == "HELD",
+                    )
+                )
+            ).all()
+            for resource_type, resource_code in support_resources:
+                if cls._has_reservation_conflict(
+                    resource_type,
+                    resource_code,
+                    task.start_at,
+                    task.end_at,
+                    reservations,
+                    task.id,
+                ):
+                    raise CustomException(
+                        msg=f"资源 {resource_code} 已被其他任务占用，不能锁定",
+                        status_code=400,
+                    )
             calendars = (
                 await session.scalars(
                     select(ResourceCalendarModel).where(
@@ -490,6 +1336,15 @@ class ScheduleService:
             ).all()
             if cls._has_resource_conflict(machine, task.start_at, task.end_at, locked_tasks, reservations, calendars, task.id):
                 raise CustomException(msg="设备时间窗存在锁定占用或停机冲突，不能锁定", status_code=400)
+        else:
+            reservations = (
+                await session.scalars(
+                    select(ScheduleResourceReservationModel).where(
+                        ScheduleResourceReservationModel.tenant_id == tenant_id,
+                        ScheduleResourceReservationModel.status == "HELD",
+                    )
+                )
+            ).all()
         now = datetime.now(timezone.utc)
         event = ScheduleLockEventModel(
             tenant_id=tenant_id,
@@ -508,23 +1363,21 @@ class ScheduleService:
         await session.flush()
         if action == "LOCK":
             machine = machines[0]
-            session.add(
-                ScheduleResourceReservationModel(
-                    tenant_id=tenant_id,
-                    task_id=task.id,
-                    resource_type="MACHINE",
-                    resource_code=machine.machine_code,
-                    reserved_from=task.start_at,
-                    reserved_to=task.end_at,
-                    status="HELD",
-                )
+            cls._sync_task_reservations(
+                session,
+                tenant_id,
+                task,
+                cls._reservation_specs(machine, support_resources),
+                reservations,
             )
             task.lock_state = "LOCKED"
         else:
             task.lock_state = "UNLOCKED"
-            for reservation in reservations:
-                if reservation.task_id == task.id:
-                    reservation.status = "RELEASED"
+            plan = await cls._get_plan(session, tenant_id, task.plan_id)
+            if plan.status != "CONFIRMED":
+                for reservation in reservations:
+                    if reservation.task_id == task.id:
+                        reservation.status = "RELEASED"
         task.updated_time = now
         task.version = (task.version or 0) + 1
         await session.flush()
@@ -566,6 +1419,9 @@ class ScheduleService:
         machine = await session.scalar(select(MachineModel).where(MachineModel.id == task.machine_id, MachineModel.tenant_id == tenant_id))
         if machine is None or machine.status != "AVAILABLE":
             raise CustomException(msg="目标设备不可用，不能调整", status_code=400)
+        support_resources = await cls._task_support_resources(session, tenant_id, task, machine)
+        reservation_specs = cls._reservation_specs(machine, support_resources)
+        await cls._lock_reservation_resources(session, tenant_id, reservation_specs)
         locked_tasks = (
             await session.scalars(
                 select(ScheduleTaskModel).where(
@@ -579,10 +1435,22 @@ class ScheduleService:
                 select(ScheduleResourceReservationModel).where(
                     ScheduleResourceReservationModel.tenant_id == tenant_id,
                     ScheduleResourceReservationModel.status == "HELD",
-                    ScheduleResourceReservationModel.resource_type == "MACHINE",
                 )
             )
         ).all()
+        for resource_type, resource_code in support_resources:
+            if cls._has_reservation_conflict(
+                resource_type,
+                resource_code,
+                task.start_at,
+                task.end_at,
+                reservations,
+                task.id,
+            ):
+                raise CustomException(
+                    msg=f"调整后的资源 {resource_code} 与其他任务冲突",
+                    status_code=400,
+                )
         calendars = (
             await session.scalars(
                 select(ResourceCalendarModel).where(
@@ -594,6 +1462,17 @@ class ScheduleService:
         ).all()
         if cls._has_resource_conflict(machine, task.start_at, task.end_at, locked_tasks, reservations, calendars, task.id):
             raise CustomException(msg="调整后的设备时间窗与锁定占用或停机日历冲突", status_code=400)
+        plan = await cls._get_plan(session, tenant_id, task.plan_id)
+        if plan.status == "CONFIRMED" or any(
+            reservation.task_id == task.id for reservation in reservations
+        ):
+            cls._sync_task_reservations(
+                session,
+                tenant_id,
+                task,
+                reservation_specs,
+                reservations,
+            )
         now = datetime.now(timezone.utc)
         task.updated_time = now
         task.version = (task.version or 0) + 1
@@ -644,9 +1523,14 @@ class ScheduleService:
             await session.execute(
                 text(
                     """
-                    SELECT id, tenant_name, batch_no, route_id, quantity, material_ready_at
-                    FROM public.xinlan_production_batch
-                    WHERE tenant_id = :tenant_id AND id = :batch_id
+                    SELECT b.id, b.tenant_name, b.batch_no, b.route_id, b.quantity,
+                           b.material_ready_at, sol.product_id
+                    FROM public.xinlan_production_batch AS b
+                    JOIN public.xinlan_production_order AS po
+                      ON po.tenant_id = b.tenant_id AND po.id = b.production_order_id
+                    JOIN public.xinlan_sales_order_line AS sol
+                      ON sol.tenant_id = po.tenant_id AND sol.id = po.sales_order_line_id
+                    WHERE b.tenant_id = :tenant_id AND b.id = :batch_id
                     """
                 ),
                 {"tenant_id": tenant_id, "batch_id": data.batch_id},
@@ -672,6 +1556,24 @@ class ScheduleService:
         ).all()
         if not operations:
             raise CustomException(msg="生产批次没有可用工艺步骤", status_code=400)
+
+        mappings = (
+            await session.scalars(
+                select(ProductResourceMappingModel).where(
+                    ProductResourceMappingModel.tenant_id == tenant_id,
+                    ProductResourceMappingModel.product_id == batch["product_id"],
+                    ProductResourceMappingModel.status == "ACTIVE",
+                )
+            )
+        ).all()
+        precedence_rows = (
+            await session.scalars(
+                select(ProcessOperationPrecedenceModel).where(
+                    ProcessOperationPrecedenceModel.tenant_id == tenant_id,
+                    ProcessOperationPrecedenceModel.route_id == batch["route_id"],
+                )
+            )
+        ).all()
 
         machines = (
             await session.scalars(
@@ -707,12 +1609,38 @@ class ScheduleService:
             )
         ).all()
         simulated: list[ScheduleTaskModel] = []
+        operation_tasks: dict[int, ScheduleTaskModel] = {}
         steps: list[dict] = []
         cursor = earliest
         for operation in operations:
             duration = cls._operation_minutes(operation, quantity)
+            cursor = cls._dependency_earliest(
+                operation,
+                operation_tasks,
+                precedence_rows,
+                cursor,
+                duration,
+            )
+            operation_mappings = [
+                mapping
+                for mapping in mappings
+                if mapping.operation_id == operation.operation_id
+            ]
+            eligible_machines = [
+                machine
+                for machine in machines
+                if cls._machine_matches_operation(machine, operation, operation_mappings)
+            ]
+            if not eligible_machines:
+                steps.append({
+                    "process_operation_id": operation.id,
+                    "seq_no": operation.seq_no,
+                    "status": "INFEASIBLE",
+                    "reason": "没有产品-工序设备映射，不能进行插单试算",
+                })
+                break
             candidates = []
-            for machine in machines:
+            for machine in eligible_machines:
                 window = cls._find_available_window(
                     machine, cursor, duration, task_windows + simulated, reservations, calendars
                 )
@@ -747,6 +1675,7 @@ class ScheduleService:
                 # 仅作为后续工序的内存占用窗口，不会加入 session。
                 type("SimulatedTask", (), {"id": -len(simulated) - 1, "machine_id": machine.id, "start_at": start_at, "end_at": end_at})()
             )
+            operation_tasks[operation.operation_id] = simulated[-1]
             cursor = end_at + timedelta(minutes=operation.min_transfer_minutes or 0)
 
         feasible = len(steps) == len(operations)

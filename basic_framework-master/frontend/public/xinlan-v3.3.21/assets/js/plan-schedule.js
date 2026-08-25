@@ -10,6 +10,10 @@
     c = "all",
     o = null,
     l = null;
+  // 左侧菜单数字统一使用后端业务统计，避免把“订单数、链路数、任务数”混为一谈。
+  let xinlanBackendOrderCount = null,
+    xinlanBackendPendingOrderCount = null;
+  const xinlanBackendWorkshopTaskCounts = { weaving: null, dye: null };
   const u = Object.create(null);
   let p = "",
     v = "text",
@@ -1432,6 +1436,10 @@
       const scheduling = context.scheduling_parameters || {};
       const resources = Array.isArray(context.resource_candidates) ? context.resource_candidates : [];
       const operations = Array.isArray(processCard.operations) ? processCard.operations : [];
+      // 部分路线（如整经-后整理-包装）本来就不经过染色或织造。
+      // 这类场景应明确标记为“不涉及”，不能误报为基础资料“待维护”。
+      const hasDyeOperation = operations.some((operation) => String(operation.operation_name || "").includes("染"));
+      const hasWeaveOperation = operations.some((operation) => String(operation.operation_name || "").includes("织"));
       const route = operations
         .slice()
         .sort((left, right) => numberValue(left.seq_no) - numberValue(right.seq_no))
@@ -1491,16 +1499,16 @@
           processType: "生产订单已绑定路线",
           processJudgeBasis: "生产订单关联的工艺路线",
           // 非固定工艺没有预先指定具体资源，正式排产时再由资源能力和日历计算。
-          candidateDyeLines: dyeLine || "待维护候选染色设备",
-          candidateLoomCodes: loomCodes || "待维护候选织机",
+          candidateDyeLines: dyeLine || (hasDyeOperation ? "待维护候选染色设备" : "本路线不涉及染色工序"),
+          candidateLoomCodes: loomCodes || (hasWeaveOperation ? "待维护候选织机" : "本路线不涉及织造工序"),
           route: routeNames,
           warpYarn: String(scheduling.warp_material_name || scheduling.warp_material_code || spec.split("/")[0]?.trim() || "待维护"),
           weftYarn: String(scheduling.weft_material_name || scheduling.weft_material_code || "待维护"),
           warpDensity: String(scheduling.warp_density || "待维护"),
           weftDensity: String(scheduling.weft_density || "待维护"),
-          dyeMode: String(scheduling.dye_mode || "待维护"),
+          dyeMode: String(scheduling.dye_mode || (hasDyeOperation ? "待维护" : "不涉及染色")),
           colorStandard: String(scheduling.color_standard || "待维护"),
-          dyeLine: dyeLine || "待维护候选染色设备",
+          dyeLine: dyeLine || (hasDyeOperation ? "待维护候选染色设备" : "本路线不涉及染色工序"),
           beamType: String(scheduling.beam_specification || scheduling.beam_code || "待维护"),
           beamRule: "按生产订单数量及实际批次数量计算",
           fixedDyeWorkshop: workshopHint,
@@ -1510,8 +1518,8 @@
           beamCapacity: batchCapacity,
           beamHistoryBaselineMeters: 0,
           reedSpec: String(scheduling.comb_specification || scheduling.comb_code || "待维护"),
-          loomType: String(scheduling.preferred_loom_type || "待维护"),
-          fixedLoomType: String(scheduling.preferred_loom_type || "待维护"),
+          loomType: String(scheduling.preferred_loom_type || (hasWeaveOperation ? "待维护" : "不涉及织造")),
+          fixedLoomType: String(scheduling.preferred_loom_type || (hasWeaveOperation ? "待维护" : "不涉及织造")),
           loomSpeed: "",
           finishedWidth: product.standard_width ? `${product.standard_width}${product.width_unit || ""}` : "",
           gramWeight: "",
@@ -1536,6 +1544,8 @@
 
     if (!backendOrders.length) return false;
     O.splice(0, O.length, ...backendOrders);
+    xinlanBackendOrderCount = backendOrders.length;
+    xinlanBackendPendingOrderCount = backendOrders.filter((order) => order.status === "pending").length;
     // 初次加载和点击“同步”共用这段初始化，确保详情页读取的是刚拉取的数据库批次。
     O.forEach((order) => {
       order.batchConfirmed = !order.dbBatches.some(
@@ -2212,6 +2222,65 @@
     return Math.max(0, Math.round(Number(e) || 0));
   }
   function X(e) {
+    const backend = e.dyeResources;
+    if (backend?.source === "DATABASE" && e.process !== "织造") {
+      const totals = backend.totals || {};
+      const items = (backend.yarns || []).map((item) => {
+        const required = Number(item.required_qty);
+        const known = item.requirement_known === true && Number.isFinite(required);
+        const stock = Number(item.stock_qty || 0);
+        const leftover = Number(item.leftover_qty || 0);
+        const inbound = Number(item.inbound_qty || 0);
+        const reserved = Number(item.reserved_qty || 0);
+        const net = Number(item.net_available_qty || 0);
+        const shortage = known ? Math.max(0, required - net) : 0;
+        const coverage = known && required > 0 ? Math.min(100, Math.round((net / required) * 100)) : 0;
+        return {
+          code: item.material_code || "数据库物料编码未提供",
+          name: item.material_name || "数据库物料名称未提供",
+          spec: item.specification || item.roles?.join("、") || "数据库规格未提供",
+          source: "数据库纱线物料 / 库存 / 预占",
+          required,
+          requirementKnown: known,
+          stock,
+          leftover,
+          inbound,
+          reserved,
+          net,
+          shortage,
+          coverage,
+          status: known ? (shortage ? "库存不足" : "已齐套") : "需求定额未提供",
+          statusClass: known ? (shortage ? (coverage >= 80 ? "warn" : "bad") : "ok") : "warn",
+          arrival: "数据库到货时间未提供",
+        };
+      });
+      const requiredKnown = totals.requirement_known === true;
+      const totalRequired = requiredKnown ? Number(totals.required_qty || 0) : 0;
+      const net = Number(totals.net_available_qty || 0);
+      const shortage = requiredKnown ? Math.max(0, Number(totals.shortage_qty || 0)) : 0;
+      const calculatedRate = requiredKnown && totalRequired > 0
+        ? Math.min(100, Math.round((Math.min(totalRequired, net) / totalRequired) * 100))
+        : 0;
+      return {
+        items,
+        totals: {
+          required: totalRequired,
+          stock: Number(totals.stock_qty || 0),
+          leftover: Number(totals.leftover_qty || 0),
+          inbound: Number(totals.inbound_qty || 0),
+          reserved: Number(totals.reserved_qty || 0),
+          net,
+          shortage,
+        },
+        calculatedRate,
+        resultClass: requiredKnown ? (shortage === 0 ? "ok" : calculatedRate >= 80 ? "warn" : "bad") : "warn",
+        resultText: requiredKnown ? (shortage === 0 ? "全部齐套" : calculatedRate >= 80 ? "部分齐套" : "物料不齐套") : "需求定额待维护",
+        lockText: requiredKnown ? (shortage === 0 ? "排产供给满足" : "计划缺口已纳入预警") : "缺少逐项需求定额，暂不能判定齐套",
+        totalDemand: totalRequired,
+        baseDemand: totalRequired,
+        lossRate: "数据库未提供",
+      };
+    }
     const t = Number(String(e.id).match(/(\d+)(?:\D*)$/)?.[1] || 1),
       s = Math.max(
         180,
@@ -2822,6 +2891,13 @@
         ce(),
         void we()
       );
+    if (t === "weaving" || t === "dye") {
+      window.dispatchEvent(
+        new CustomEvent("xinlan:schedule-workshop-requested", {
+          detail: { workshop: t === "weaving" ? "织造" : "染色" },
+        }),
+      );
+    }
     const c = "dye" === t;
     if (
       ((e("pageTitle").textContent = c ? "染色车间排产" : "织造车间排产"),
@@ -2936,6 +3012,23 @@
     return windows.length ? windows.join("；") : "染色任务时窗待生成";
   }
   function ue(e) {
+    const backend = e.dyeResources?.beam_output;
+    if (backend && e.process !== "织造") {
+      const qty = Math.max(0, Number(backend.required_qty || 0));
+      const code = backend.beam_code ? [backend.beam_code] : [];
+      const hasBeam = Boolean(backend.beam_code);
+      return {
+        chain: ne(e),
+        qty,
+        type: backend.beam_type || "数据库织轴规格未提供",
+        finish: e.start ? `${K(e).replaceAll("-", "/")} 18:00` : "待排产",
+        need: e.dyeResources?.downstream?.count ? "按下游织造任务计划" : "数据库下游织造任务未提供",
+        codes: code,
+        resultClass: hasBeam ? "ok" : "warn",
+        resultText: hasBeam ? "数据库已配置织轴" : "数据库未提供织轴编号",
+        demand: { historyCount: 0, source: "数据库产品排程参数", formula: "数据库未提供逐根织轴产出定额" },
+      };
+    }
     const t = ne(e),
       demand = xinlanBeamDemandFromHistory({ order: e.order, product: e.product, spec: e.spec, qty: e.qty }),
       a = xinlanIsExecutionFactPlan(e) && Number(e.beamOutputQty) > 0 ? Number(e.beamOutputQty) : Math.max(1, Number(demand.qty || 0)),
@@ -2963,7 +3056,7 @@
   }
   function pe(e) {
     const t = ue(e);
-    return `<div class="resource-explain"><div class="resource-explain-head"><div><div class="resource-explain-title">织轴产出与交接说明</div><div class="resource-explain-sub">本页说明染色任务需要预占哪些具体空轴编号，并跟踪这些织轴从染色、满轴、上织机、使用中直至了机周转后的完整状态。</div></div><span class="resource-result-tag ${t.resultClass}">${t.resultText}</span></div><div class="resource-step-grid"><div class="resource-step"><div class="resource-step-head"><span class="resource-step-no">1</span>下游需求</div><div class="resource-kv"><span>织轴需求单</span><b>${t.chain?.beamDemandId || e.beamDemandId || "待生成"}</b><span>来源织造任务</span><b>${t.chain ? xinlanChainWeaveIds(t.chain).join("、") : (Array.isArray(e.downstreamIds) ? e.downstreamIds.join("、") : e.downstreamId) || "待关联"}</b><span>需求数量</span><b>${t.qty} 轴</b><span>历史样本</span><b>${t.demand?.historyCount || 0} 条 · ${F(t.demand?.source || "—")}</b><span>最晚到位</span><b>${t.need}</b></div></div><div class="resource-step"><div class="resource-step-head"><span class="resource-step-no">2</span>产出方案</div><div class="resource-kv"><span>轴型</span><b>${t.type} · ${V(t.type)}</b><span>批次数量</span><b>${e.qty.toLocaleString()} 米</b><span>历史单轴均值</span><b>${t.demand?.avgMetersPerBeam ? Math.round(t.demand.avgMetersPerBeam).toLocaleString() + " 米/轴" : "待导入"}</b><span>预计完工</span><b>${t.finish}</b></div></div><div class="resource-step"><div class="resource-step-head"><span class="resource-step-no">3</span>交接结论</div><div class="resource-kv"><span>空轴准备</span><b class="${"待分配" === e.beam ? "warn" : "ok"}">${"待分配" === e.beam ? "待确认" : "已预匹配"}</b><span>质检缓冲</span><b>8 小时</b><span>转运缓冲</span><b>4 小时</b><span>当前结论</span><b class="${t.resultClass}">${t.resultText}</b></div></div></div><div class="resource-table-wrap"><div class="resource-table-title">织轴编号预占与交接清单 <span class="resource-table-note">每根织轴均绑定来源染色批次和目标织造任务</span></div><table class="resource-detail-table"><thead><tr><th>序号</th><th>织轴编号</th><th>轴型</th><th>计划米数</th><th>预计完成</th><th>目标织造任务</th><th>交接状态</th></tr></thead><tbody>${t.codes.map((a, s) => `<tr><td>${s + 1}</td><td><span class="resource-code">${F(a)}</span></td><td>${t.type}</td><td>${Math.ceil(e.qty / t.qty).toLocaleString()} 米</td><td>${t.finish}</td><td>${t.chain ? xinlanChainWeaveIds(t.chain).join("、") : (Array.isArray(e.downstreamIds) ? e.downstreamIds.join("、") : e.downstreamId) || "待关联"}</td><td><span class="resource-candidate-status ${t.resultClass}">${"locked" === e.status ? "编号已锁定" : "计划预占"}</span></td></tr>`).join("")}</tbody></table></div><div class="resource-rule"><b>需求计算：</b>${F(t.demand?.formula || "缺少历史数据")}。匹配同品种 + 同原纱规格的全部有效历史，每条历史先计算“染色米数÷实际使用空轴数”，再取单轴米数均值。<br/><b>锁定规则：</b>正式排产前必须明确具体厂内空轴编号；外协染色、外协织造同样占用厂内织轴。外协织造按预计返厂时间持续占用，实际返厂后纠偏释放；外协染色后继续外协织造时沿用同一批织轴，不先释放重分配。</div></div>`;
+    return `<div class="resource-explain"><div class="resource-explain-head"><div><div class="resource-explain-title">织轴产出与交接说明</div><div class="resource-explain-sub">本页说明染色任务需要预占哪些具体空轴编号，并跟踪这些织轴从染色、满轴、上织机、使用中直至了机周转后的完整状态。</div></div><span class="resource-result-tag ${t.resultClass}">${t.resultText}</span></div><div class="resource-step-grid"><div class="resource-step"><div class="resource-step-head"><span class="resource-step-no">1</span>下游需求</div><div class="resource-kv"><span>织轴需求单</span><b>${t.chain?.beamDemandId || e.beamDemandId || "待生成"}</b><span>来源织造任务</span><b>${t.chain ? xinlanChainWeaveIds(t.chain).join("、") : (Array.isArray(e.downstreamIds) ? e.downstreamIds.join("、") : e.downstreamId) || "待关联"}</b><span>需求数量</span><b>${t.qty} 轴</b><span>历史样本</span><b>${t.demand?.historyCount || 0} 条 · ${F(t.demand?.source || "—")}</b><span>最晚到位</span><b>${t.need}</b></div></div><div class="resource-step"><div class="resource-step-head"><span class="resource-step-no">2</span>产出方案</div><div class="resource-kv"><span>轴型</span><b>${t.type} · ${V(t.type)}</b><span>批次数量</span><b>${e.qty.toLocaleString()} 米</b><span>历史单轴均值</span><b>${t.demand?.avgMetersPerBeam ? Math.round(t.demand.avgMetersPerBeam).toLocaleString() + " 米/轴" : "待导入"}</b><span>预计完工</span><b>${t.finish}</b></div></div><div class="resource-step"><div class="resource-step-head"><span class="resource-step-no">3</span>交接结论</div><div class="resource-kv"><span>空轴准备</span><b class="${"待分配" === e.beam ? "warn" : "ok"}">${"待分配" === e.beam ? "待确认" : "已预匹配"}</b><span>质检缓冲</span><b>8 小时</b><span>转运缓冲</span><b>4 小时</b><span>当前结论</span><b class="${t.resultClass}">${t.resultText}</b></div></div></div><div class="resource-table-wrap"><div class="resource-table-title">织轴编号预占与交接清单 <span class="resource-table-note">每根织轴均绑定来源染色批次和目标织造任务</span></div><table class="resource-detail-table"><thead><tr><th>序号</th><th>织轴编号</th><th>轴型</th><th>计划米数</th><th>预计完成</th><th>目标织造任务</th><th>交接状态</th></tr></thead><tbody>${t.codes.map((a, s) => `<tr><td>${s + 1}</td><td><span class="resource-code">${F(a)}</span></td><td>${t.type}</td><td>${Math.ceil(e.qty / Math.max(1, t.qty)).toLocaleString()} 米</td><td>${t.finish}</td><td>${t.chain ? xinlanChainWeaveIds(t.chain).join("、") : (Array.isArray(e.downstreamIds) ? e.downstreamIds.join("、") : e.downstreamId) || "待关联"}</td><td><span class="resource-candidate-status ${t.resultClass}">${"locked" === e.status ? "编号已锁定" : "计划预占"}</span></td></tr>`).join("")}</tbody></table></div><div class="resource-rule"><b>需求计算：</b>${F(t.demand?.formula || "缺少历史数据")}。匹配同品种 + 同原纱规格的全部有效历史，每条历史先计算“染色米数÷实际使用空轴数”，再取单轴米数均值。<br/><b>锁定规则：</b>正式排产前必须明确具体厂内空轴编号；外协染色、外协织造同样占用厂内织轴。外协织造按预计返厂时间持续占用，实际返厂后纠偏释放；外协染色后继续外协织造时沿用同一批织轴，不先释放重分配。</div></div>`;
   }
   // V3.2.89：织轴齐套只依据织轴本身的需求、轴型、数量、排产与交接时间判断。
   // 原纱库存/WMS待同步属于原纱供给口径，不得再传导成“织轴风险”。
@@ -3224,12 +3317,14 @@
       (e("alertRisk").textContent = c),
       e("poolRailCount") && (e("poolRailCount").textContent = l),
       e("poolRailRisk") && (e("poolRailRisk").textContent = c));
-    ((e("dyeTabCount").textContent = A.filter(
-        (plan) => "织造" !== plan.process && xinlanWorkshopVisiblePlan(plan),
-      ).length),
-      (e("weavingTabCount").textContent = A.filter(
-        (plan) => "织造" === plan.process && xinlanWorkshopVisiblePlan(plan),
-      ).length));
+    const dyeCount = xinlanBackendWorkshopTaskCounts.dye ?? A.filter(
+      (plan) => "织造" !== plan.process && xinlanWorkshopVisiblePlan(plan),
+    ).length;
+    const weavingCount = xinlanBackendWorkshopTaskCounts.weaving ?? A.filter(
+      (plan) => "织造" === plan.process && xinlanWorkshopVisiblePlan(plan),
+    ).length;
+    e("dyeTabCount").textContent = String(dyeCount);
+    e("weavingTabCount").textContent = String(weavingCount);
   }
   function Ce() {
     ye();
@@ -5598,7 +5693,7 @@
             e.due.localeCompare(t.due) || e.order.localeCompare(t.order),
         )),
       e("overviewStagePendingCount") &&
-        (e("overviewStagePendingCount").textContent = t.length),
+        (e("overviewStagePendingCount").textContent = xinlanBackendPendingOrderCount ?? t.length),
       e("pendingFilteredCount") &&
         (e("pendingFilteredCount").innerHTML = `当前 <b>${i.length}</b> 条`),
       l && !i.some((e) => e.id === l) && (l = null),
@@ -6822,9 +6917,9 @@
   function ce() {
     xinlanCloseDyeOverviewPopover();
     pt();
-    const t = O.filter((e) => "pending" === e.status).length;
+    const t = xinlanBackendPendingOrderCount ?? O.filter((e) => "pending" === e.status).length;
     ((e("overviewTabCount").textContent = E.length),
-      e("pendingTabCount") && (e("pendingTabCount").textContent = t),
+      e("pendingTabCount") && (e("pendingTabCount").textContent = xinlanBackendOrderCount ?? t),
       e("overviewStageLinkageCount") &&
         (e("overviewStageLinkageCount").textContent = E.length),
       e("overviewStagePendingCount") &&
@@ -14458,6 +14553,200 @@
     }),
     window.addEventListener("xinlan:customer-master-changed", () => {
       try { ce(); } catch (_) {}
+    }),
+    (function bindBackendScheduleData() {
+      const backendTasksById = new Map();
+      let backendRenderScheduled = false;
+
+      function backendTaskDate(value, fallbackHour = 8) {
+        return xinlanParseGanttDateTime(value, fallbackHour);
+      }
+
+      function alignGanttWindowToBackendTasks(plans) {
+        const dates = plans
+          .map((plan) => xinlanGanttStartDate(plan))
+          .filter((date) => date && !Number.isNaN(date.getTime()));
+        if (!dates.length) return;
+
+        const earliest = new Date(Math.min(...dates.map((date) => date.getTime())));
+        earliest.setHours(0, 0, 0, 0);
+        const currentEnd = W(s, i);
+        // 首次加载的真实任务不在当前窗口时，自动跳到真实任务所在周，
+        // 避免页面仍停留在今天而把数据库任务全部过滤掉。
+        if (earliest >= currentEnd || W(earliest, 1) < s) s = earliest;
+      }
+
+      function rebuildBackendMachines(tasks) {
+        const rows = new Map();
+        const workshopNames = { weaving: new Set(), dye: new Set() };
+        tasks.forEach((task) => {
+          const code = String(task.machine_code || "").trim();
+          const workshop = String(task.__workshop || "").trim() === "染色" ? "dye" : "weaving";
+          if (task.workshop_name) workshopNames[workshop].add(task.workshop_name);
+          if (!code) return;
+
+          const machineStatus = String(task.machine_status || "").toUpperCase();
+          const current = rows.get(code);
+          rows.set(code, {
+            id: code,
+            name: task.machine_name || code,
+            workshop: task.workshop_name || (workshop === "dye" ? "染色车间" : "织造车间"),
+            type: workshop === "weaving" ? "织机" : "染色线",
+            machineType: task.machine_type || "",
+            model: task.machine_model || "",
+            capacity: Number(task.batch_capacity || 0),
+            status: machineStatus === "FAULT" || machineStatus === "MAINTENANCE" ? "maintain" :
+              machineStatus === "RUNNING" || current?.status === "busy" ? "busy" : "normal",
+            resourceRole: "数据库设备台账",
+          });
+        });
+        if (!rows.size) return;
+
+        D.splice(0, D.length, ...rows.values());
+        // 详情、资源校验等逻辑优先从 MasterData 取设备，因此同步更新设备台账缓存。
+        window.XinlanMasterData?.registerMachines([...rows.values()]);
+
+        const names = [...workshopNames[d === "dye" ? "dye" : "weaving"]];
+        [e("poolWorkshop"), e("ganttWorkshop")].forEach((select) => {
+          if (!select || !names.length) return;
+          const previous = select.value;
+          select.innerHTML = '<option value="">全部车间</option>' + names.map((name) => `<option>${F(name)}</option>`).join("");
+          select.value = names.includes(previous) ? previous : "";
+        });
+      }
+
+      // 将后端任务转换为页面需要的最小展示对象。没有从数据库返回的字段明确标记，
+      // 不再继续使用原型中的客户、产品、订单号或织轴数据，避免把演示数据误当真实数据。
+      function mapBackendTask(task, workshop) {
+        const isWeaving = workshop === "织造";
+        const status = String(task.status || "").toUpperCase();
+        const startDate = backendTaskDate(task.start_at);
+        const endDate = backendTaskDate(task.end_at, 0);
+        // 页面内部统一使用 ISO 日期参与计算，渲染到界面时再转换为斜杠格式。
+        // 这里直接改成斜杠会让 j()/Z()/K() 无法解析后端任务日期并产生 NaN。
+        const start = task.start_at ? String(task.start_at).slice(0, 10) : "";
+        const end = task.end_at ? String(task.end_at).slice(0, 10) : "";
+        const exactHours = startDate && endDate ? Math.max(0.5, (endDate - startDate) / 36e5) : 24;
+        const duration = start && end ? Math.max(1, Z(end, start) + 1) : 1;
+        const quantity = Number(task.batch_quantity ?? task.production_quantity ?? 0) || 0;
+        return {
+          id: `DB-TASK-${task.id}`,
+          backendTaskId: task.id,
+          backendTaskNo: task.task_no || "数据库任务号未提供",
+          backendPlanId: task.plan_id,
+          source: "backend",
+          dyeResources: task.dye_resources || null,
+          dyeResourcesError: task.dye_resources_error || "",
+          order: task.production_order_no || task.task_no || "数据库生产订单号未提供",
+          sales: task.sales_order_no || "数据库销售订单号未提供",
+          customer: task.customer_name || "数据库客户未提供",
+          product: task.product_name || "数据库产品未提供",
+          spec: task.specification || "数据库规格未提供",
+          color: task.color_code || "数据库颜色未提供",
+          qty: quantity,
+          due: task.promised_date ? String(task.promised_date).slice(0, 10) : "数据库交期未提供",
+          workshop: task.workshop_name || (isWeaving ? "织造车间" : "染色车间"),
+          machine: task.machine_code || "数据库设备未分配",
+          ganttStartAt: task.start_at || "",
+          ganttEndAt: task.end_at || "",
+          ganttDurationHours: exactHours,
+          start,
+          duration,
+          status: task.lock_state === "LOCKED" ? "locked" :
+            status === "RUNNING" ? "running" :
+            ["COMPLETED", "DONE"].includes(status) ? "completed" : "scheduled",
+          material: 0,
+          beam: isWeaving ? "数据库织轴信息未提供" : "数据库织轴信息不适用",
+          reed: isWeaving ? "数据库钢筘信息未提供" : "数据库钢筘信息不适用",
+          priority: 0,
+          risk: Boolean(task.warning_text),
+          conflict: false,
+          process: isWeaving ? "织造" : (task.operation_name || "染色"),
+          split: task.batch_no || "数据库批次未提供",
+          batchNo: task.batch_no || "数据库批次未提供",
+          routeCode: task.route_code || "数据库工艺路线未提供",
+          operation: task.operation_name || "数据库工序未提供",
+          notes: task.warning_text || "数据库备注未提供",
+        };
+      }
+
+      function rebuildBackendSchedule(tasks) {
+        const mapped = tasks.map((task) => mapBackendTask(task, task.__workshop));
+        // 某个车间接口失败或暂无任务时，不清空已成功加载的另一个车间数据。
+        if (!mapped.length) return;
+
+        // 保留数组引用，兼容页面已有的筛选、甘特图和操作事件。
+        A.splice(0, A.length, ...mapped);
+        rebuildBackendMachines(tasks);
+        alignGanttWindowToBackendTasks(mapped);
+        const groups = new Map();
+        mapped.forEach((plan) => {
+          const key = `${plan.order}::${plan.batchNo}`;
+          const chain = groups.get(key) || {
+            id: `DB-LINK-${plan.order}-${plan.batchNo}`,
+            source: "backend",
+            order: plan.order,
+            sales: plan.sales,
+            customer: plan.customer,
+            product: plan.product,
+            color: plan.color,
+            spec: plan.spec,
+            qty: plan.qty,
+            due: plan.due,
+            batchNo: plan.batchNo,
+            dyeIds: [],
+            weaveIds: [],
+            beamDemandId: "数据库织轴需求未提供",
+            beamQty: 0,
+            beamNeedAt: "数据库到位时间未提供",
+            handover: "数据库交接时间未提供",
+            status: "normal",
+            buffer: null,
+          };
+          chain.qty = Math.max(Number(chain.qty) || 0, Number(plan.qty) || 0);
+          if (plan.process === "织造") chain.weaveIds.push(plan.id);
+          else chain.dyeIds.push(plan.id);
+          if (plan.risk) chain.status = "risk";
+          groups.set(key, chain);
+        });
+        E.splice(0, E.length, ...groups.values());
+      }
+
+      function applyWorkshopTasks(workshop, tasks) {
+        tasks.forEach((task) => {
+          backendTasksById.set(`${workshop}:${task.id}`, { ...task, __workshop: workshop });
+        });
+        rebuildBackendSchedule([...backendTasksById.values()]);
+        if (backendRenderScheduled) return;
+        backendRenderScheduled = true;
+        window.setTimeout(() => {
+          backendRenderScheduled = false;
+          try { ce(); we(); Ce(); Pt(); } catch (_) {}
+        }, 0);
+      }
+
+      window.addEventListener("xinlan:schedule-workshop-loaded", (event) => {
+        const tasks = Array.isArray(event.detail?.tasks) ? event.detail.tasks : [];
+        const workshop = event.detail?.workshop === "染色" ? "染色" : "织造";
+        applyWorkshopTasks(workshop, tasks);
+      });
+    })(),
+    window.addEventListener("xinlan:schedule-workshop-loaded", (event) => {
+      const tasks = Array.isArray(event.detail?.tasks) ? event.detail.tasks : [];
+      const workshop = event.detail?.workshop === "染色" ? "染色" : "织造";
+      const workshopKey = workshop === "染色" ? "dye" : "weaving";
+      xinlanBackendWorkshopTaskCounts[workshopKey] = tasks.length;
+      const countId = workshop === "染色" ? "dyeTabCount" : "weavingTabCount";
+      const countNode = e(countId);
+      if (countNode) countNode.textContent = String(tasks.length);
+
+      const subtitle = e("poolSubtitle");
+      if (subtitle && ["weaving", "dye"].includes(d)) {
+        subtitle.dataset.backendTaskCount = String(tasks.length);
+        subtitle.textContent = `后端真实任务 ${tasks.length} 条 · 当前页面展示已排产任务与资源状态`;
+      }
+      try { we(); } catch (_) {}
+      if (countNode) countNode.textContent = String(tasks.length);
     }),
     (window.XinlanDebug = {
       plans: A,
