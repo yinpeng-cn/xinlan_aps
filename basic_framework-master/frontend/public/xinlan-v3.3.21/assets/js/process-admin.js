@@ -133,19 +133,21 @@
   }
 
   function renderMappings(){
+    const machineStatusLabel=status=>({AVAILABLE:"可用",RUNNING:"运行中",FAULT:"故障",MAINTENANCE:"保养",STOPPED:"停机"}[String(status||"").toUpperCase()]||status||"未维护");
     const body=state.mappings.map(row=>`<tr>
       <td>${esc(row.operation_code)} · ${esc(row.operation_name)}</td>
-      <td><b>${esc(row.resource_code)}</b><div class="sub">${esc(row.resource_type)}</div></td>
+      <td><b>${esc(row.resource_code)}</b><div class="sub">${esc(row.machine_name||row.resource_type)}${row.workshop_name?` · ${esc(row.workshop_name)}`:""}</div></td>
       <td>${esc(row.mapping_type)}</td>
       <td>${Number(row.efficiency_factor||0).toFixed(2)}</td>
       <td>${row.min_batch_qty??"—"} / ${row.max_batch_qty??"—"}</td>
       <td><span class="tag ${row.status==="ACTIVE"?"active":"inactive"}">${row.status==="ACTIVE"?"启用":"停用"}</span></td>
+      <td><span class="tag ${row.resource_type!=="MACHINE"?"inactive":row.machine_status==="AVAILABLE"||row.machine_status==="RUNNING"?"active":"inactive"}">${row.resource_type!=="MACHINE"?"不适用":row.machine_exists?esc(machineStatusLabel(row.machine_status)):"设备台账不存在"}</span></td>
       <td><button class="process-admin-action" data-mapping-edit="${row.id}">编辑</button><button class="process-admin-action danger" data-mapping-delete="${row.id}">停用</button></td>
-    </tr>`).join("")||`<tr><td colspan="7" class="process-admin-empty">当前产品暂无设备能力映射</td></tr>`;
+    </tr>`).join("")||`<tr><td colspan="8" class="process-admin-empty">当前产品暂无设备能力映射</td></tr>`;
     $("processAdminContent").innerHTML=panelShell("产品设备能力映射",`
       <div class="process-admin-toolbar"><select id="processAdminProductSelect">${productOptions()}</select><span class="spacer"></span><button class="btn" id="processAdminMappingRefresh">刷新</button><button class="btn primary" id="processAdminMappingAdd">新增映射</button></div>
       <div class="process-admin-note">设备能力映射用于排程筛选候选设备；只有匹配工序、产品和资源编码的设备才能进入后续排产计算。</div>`,
-      `<div class="table-wrap"><table class="process-admin-table"><thead><tr><th>工序</th><th>设备资源</th><th>映射类型</th><th>效率系数</th><th>批量范围</th><th>状态</th><th>操作</th></tr></thead><tbody>${body}</tbody></table></div>`);
+      `<div class="table-wrap"><table class="process-admin-table"><thead><tr><th>工序</th><th>设备资源</th><th>映射类型</th><th>效率系数</th><th>批量范围</th><th>映射状态</th><th>设备实时状态</th><th>操作</th></tr></thead><tbody>${body}</tbody></table></div>`);
     $("processAdminProductSelect")?.addEventListener("change",event=>run(async()=>{state.productId=event.target.value;await loadMappings();renderMappings();}));
     $("processAdminMappingRefresh")?.addEventListener("click",()=>run(async()=>{await loadMappings();renderMappings();}));
     $("processAdminMappingAdd")?.addEventListener("click",()=>openMappingForm());

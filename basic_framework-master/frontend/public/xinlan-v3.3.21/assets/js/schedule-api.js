@@ -108,8 +108,9 @@
           detail: latestOverview,
         }),
       );
-      // 总览和两个车间页都必须使用同一批数据库任务，不能只取原型里的数量。
-      await Promise.all([syncWorkshop("织造"), syncWorkshop("染色")]);
+      // 总览和两个车间页都必须使用同一方案的数据库任务，不能混入其他方案。
+      const planId = current?.id;
+      await Promise.all([syncWorkshop("织造", planId), syncWorkshop("染色", planId)]);
       return latestOverview;
       } catch (error) {
         showStatus(`后端排产数据加载失败：${error.message}`, true);
@@ -121,12 +122,14 @@
     return overviewRequest;
   }
 
-  async function syncWorkshop(workshop) {
+  async function syncWorkshop(workshop, planId = latestOverview?.current_plan?.id) {
     if (!workshop) return [];
-    if (workshopRequests.has(workshop)) return workshopRequests.get(workshop);
+    // 同一车间切换方案后，旧请求不能复用，否则页面会显示上一个方案的任务。
+    const requestKey = `${planId || "current"}:${workshop}`;
+    if (workshopRequests.has(requestKey)) return workshopRequests.get(requestKey);
     const requestPromise = (async () => {
       try {
-      latestWorkshopTasks = await request("/xinlan/schedules/tasks" + queryString({ workshop }));
+      latestWorkshopTasks = await request("/xinlan/schedules/tasks" + queryString({ workshop, plan_id: planId }));
       if (workshop === "染色" && latestWorkshopTasks.length) {
         // 染色详情页的纱线、织轴和下游关系必须来自后端，不能继续使用原型计算值。
         latestWorkshopTasks = await Promise.all(
@@ -144,17 +147,17 @@
         );
       }
       window.dispatchEvent(new CustomEvent("xinlan:schedule-workshop-loaded", {
-        detail: { workshop, tasks: latestWorkshopTasks },
+        detail: { workshop, plan_id: planId, plan_no: latestOverview?.current_plan?.plan_no, tasks: latestWorkshopTasks },
       }));
       return latestWorkshopTasks;
       } catch (error) {
         showStatus(`${workshop}车间排产数据加载失败：${error.message}`, true);
         return [];
       } finally {
-        workshopRequests.delete(workshop);
+        workshopRequests.delete(requestKey);
       }
     })();
-    workshopRequests.set(workshop, requestPromise);
+    workshopRequests.set(requestKey, requestPromise);
     return requestPromise;
   }
 

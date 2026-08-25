@@ -14672,9 +14672,6 @@
 
       function rebuildBackendSchedule(tasks) {
         const mapped = tasks.map((task) => mapBackendTask(task, task.__workshop));
-        // 某个车间接口失败或暂无任务时，不清空已成功加载的另一个车间数据。
-        if (!mapped.length) return;
-
         // 保留数组引用，兼容页面已有的筛选、甘特图和操作事件。
         A.splice(0, A.length, ...mapped);
         rebuildBackendMachines(tasks);
@@ -14713,6 +14710,10 @@
       }
 
       function applyWorkshopTasks(workshop, tasks) {
+        // 同一车间重新同步时先移除旧方案任务，避免旧方案残留到当前方案页面。
+        for (const key of backendTasksById.keys()) {
+          if (key.startsWith(`${workshop}:`)) backendTasksById.delete(key);
+        }
         tasks.forEach((task) => {
           backendTasksById.set(`${workshop}:${task.id}`, { ...task, __workshop: workshop });
         });
@@ -14741,9 +14742,12 @@
       if (countNode) countNode.textContent = String(tasks.length);
 
       const subtitle = e("poolSubtitle");
-      if (subtitle && ["weaving", "dye"].includes(d)) {
+      // 两个车间请求会并行返回。只有当前打开的车间可以更新说明，
+      // 否则较慢的另一个请求会把本页任务数量覆盖掉。
+      if (subtitle && d === workshopKey) {
         subtitle.dataset.backendTaskCount = String(tasks.length);
-        subtitle.textContent = `后端真实任务 ${tasks.length} 条 · 当前页面展示已排产任务与资源状态`;
+        const planNo = event.detail?.plan_no || "当前方案";
+        subtitle.textContent = `${planNo} 当前方案任务 ${tasks.length} 条 · 当前页面展示已排产任务与资源状态`;
       }
       try { we(); } catch (_) {}
       if (countNode) countNode.textContent = String(tasks.length);

@@ -335,6 +335,11 @@ class ProductResourceMappingOutSchema(BaseModel):
     operation_name: str
     resource_type: str
     resource_code: str
+    machine_id: int | None = None
+    machine_name: str | None = None
+    machine_status: str | None = None
+    workshop_name: str | None = None
+    machine_exists: bool = False
     mapping_type: str
     efficiency_factor: float
     min_batch_qty: float | None = None

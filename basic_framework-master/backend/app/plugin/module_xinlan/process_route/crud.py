@@ -1,12 +1,13 @@
 from collections.abc import Sequence
 from datetime import datetime, timezone
 
-from sqlalchemy import select, text
+from sqlalchemy import and_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from app.api.v1.module_system.tenant.model import TenantModel
 from app.core.exceptions import CustomException
+from app.plugin.module_xinlan.equipment.model import MachineModel, WorkshopModel
 
 from .model import (
     OperationModel,
@@ -745,10 +746,32 @@ class ProductResourceMappingCRUD:
     @staticmethod
     def _list_statement(tenant_id: str, product_id: int):
         return (
-            select(ProductResourceMappingModel, OperationModel)
+            select(
+                ProductResourceMappingModel,
+                OperationModel,
+                MachineModel,
+                WorkshopModel,
+            )
             .join(
                 OperationModel,
                 OperationModel.id == ProductResourceMappingModel.operation_id,
+            )
+            # 设备映射允许存在非设备资源，因此使用外连接；不存在设备台账时，
+            # 接口仍返回映射本身，由前端明确提示而不是误显示为可用设备。
+            .outerjoin(
+                MachineModel,
+                and_(
+                    MachineModel.tenant_id == ProductResourceMappingModel.tenant_id,
+                    ProductResourceMappingModel.resource_type == "MACHINE",
+                    MachineModel.machine_code == ProductResourceMappingModel.resource_code,
+                ),
+            )
+            .outerjoin(
+                WorkshopModel,
+                and_(
+                    WorkshopModel.tenant_id == MachineModel.tenant_id,
+                    WorkshopModel.id == MachineModel.workshop_id,
+                ),
             )
             .where(
                 ProductResourceMappingModel.tenant_id == tenant_id,

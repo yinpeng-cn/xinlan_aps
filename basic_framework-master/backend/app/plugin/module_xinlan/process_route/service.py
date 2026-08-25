@@ -385,7 +385,7 @@ class ProductResourceMappingService:
 
     @staticmethod
     def _to_dict(row: tuple) -> dict:
-        model, operation = row
+        model, operation, machine, workshop = row
         data = {
             "id": model.id,
             "tenant_id": model.tenant_id,
@@ -396,6 +396,12 @@ class ProductResourceMappingService:
             "operation_name": operation.operation_name,
             "resource_type": model.resource_type,
             "resource_code": model.resource_code,
+            # 映射是否启用与设备当前是否可用是两件事，分别返回给前端展示。
+            "machine_id": machine.id if machine else None,
+            "machine_name": machine.machine_name if machine else None,
+            "machine_status": machine.status if machine else None,
+            "workshop_name": workshop.workshop_name if workshop else None,
+            "machine_exists": machine is not None,
             "mapping_type": model.mapping_type,
             "efficiency_factor": model.efficiency_factor,
             "min_batch_qty": model.min_batch_qty,
