@@ -114,6 +114,10 @@
       return latestOverview;
       } catch (error) {
         showStatus(`后端排产数据加载失败：${error.message}`, true);
+        // 请求失败时通知页面清空已映射任务，避免继续显示初始化的原型排产数据。
+        window.dispatchEvent(new CustomEvent("xinlan:schedule-backend-loaded", {
+          detail: null,
+        }));
         return null;
       } finally {
         overviewRequest = null;
@@ -152,6 +156,10 @@
       return latestWorkshopTasks;
       } catch (error) {
         showStatus(`${workshop}车间排产数据加载失败：${error.message}`, true);
+        // 失败也要发送空结果，让当前车间移除旧的数据库任务和原型任务。
+        window.dispatchEvent(new CustomEvent("xinlan:schedule-workshop-loaded", {
+          detail: { workshop, plan_id: planId, plan_no: latestOverview?.current_plan?.plan_no, tasks: [] },
+        }));
         return [];
       } finally {
         workshopRequests.delete(requestKey);

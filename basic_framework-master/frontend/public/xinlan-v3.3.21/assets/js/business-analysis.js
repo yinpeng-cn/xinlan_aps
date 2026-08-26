@@ -131,9 +131,16 @@
       if(!progressLoaded)loadProgress();
       return;
     }
-    refreshData();({monitor:renderMonitor,rush:renderRush,load:renderLoad}[mode]||renderMonitor)();
+    refreshData();
+    // 设备类页面等待后端返回真实主数据，避免先闪现原型中的虚构车间。
+    if(mode==="monitor"||mode==="load"){
+      devices=[];
+      workshops=[];
+    }
+    ({monitor:renderMonitor,rush:renderRush,load:renderLoad}[mode]||renderMonitor)();
     if(mode==="rush")loadRushBatches();
-    if(mode==="load")window.setTimeout(backendMachineLoad,0);
+    // 产线监控和设备负荷必须共用后端设备主数据，不能继续展示原型里的车间。
+    if(mode==="monitor"||mode==="load")window.setTimeout(backendMachineLoad,0);
   }
   function renderMonitor(){
     setActions(`<button class="btn" id="bizSync">同步运营数据</button><button class="btn" id="bizProgress">订单进度跟踪</button><button class="btn primary" id="bizOpenPlan">进入联动排产</button>`);
@@ -191,19 +198,26 @@
   }
   async function backendMachineLoad(){
     try{
-      const tasks=window.XinlanScheduleApi?.overview?.()?.current_plan?.tasks||[];
+      // 从业务分析页直接进入时，排产页可能尚未触发总览同步；
+      // 先同步一次，确保设备负荷使用当前数据库方案而不是未来14天的本地试算。
+      let overview=window.XinlanScheduleApi?.overview?.();
+      if(!overview?.current_plan&&window.XinlanScheduleApi?.sync) overview=await window.XinlanScheduleApi.sync();
+      const tasks=overview?.current_plan?.tasks||[];
       const starts=tasks.map(task=>task.start_at).filter(Boolean).sort();
       const ends=tasks.map(task=>task.end_at).filter(Boolean).sort();
       // 负荷和当前方案的甘特图使用相同任务时间窗；无当前方案任务才使用接口默认的未来 14 天。
-      const rows=await window.XinlanScheduleApi.machineLoad(starts.length&&ends.length?{from_at:starts[0],to_at:ends.at(-1)}:{});
+      const planId=overview?.current_plan?.id;
+      // 与车间甘特图使用同一方案和同一时间窗，避免历史试排任务抬高当前负荷。
+      const rows=await window.XinlanScheduleApi.machineLoad(starts.length&&ends.length?{plan_id:planId,from_at:starts[0],to_at:ends.at(-1)}:{plan_id:planId});
       // 后端负荷数据是权威来源；主数据只补充后端未返回的原型展示字段。
-      devices=rows.map(row=>{const old=devices.find(item=>String(item.code)===String(row.machine_code))||{};const masterMachine=master().getMachine?.(row.machine_code)||{};const load=Number(row.load_percent||0);return {...old,code:row.machine_code,name:row.machine_name||masterMachine.name||row.machine_code,workshop:row.workshop_name||masterMachine.workshop||"未分配车间",type:row.machine_type||masterMachine.type||"未维护机型",load,available:Number(row.available_minutes||0)/60,occupied:Number(row.planned_minutes||0)/60,locked:Number(row.locked_minutes||0)/60,free:formatDateTime(row.earliest_available_at),orders:Number(row.task_count||0),state:row.status==="AVAILABLE"?"运行":"停机",risk:["OVERLOAD","HIGH"].includes(row.risk_level)?"高负荷":row.risk_level==="STOPPED"?"停机":"可承接",bars:Array(14).fill(load)};});
+      // 这里的数据全部来自后端 machine-load 接口，不能用原型主数据补回不存在的车间。
+      devices=rows.map(row=>{const load=Number(row.load_percent||0);return {code:row.machine_code,name:row.machine_name||row.machine_code,workshop:row.workshop_name||"未分配车间",type:row.machine_type||"未维护机型",load,available:Number(row.available_minutes||0)/60,occupied:Number(row.planned_minutes||0)/60,locked:Number(row.locked_minutes||0)/60,free:formatDateTime(row.earliest_available_at),orders:Number(row.task_count||0),state:row.status==="AVAILABLE"?"运行":"停机",risk:["OVERLOAD","HIGH"].includes(row.risk_level)?"高负荷":row.risk_level==="STOPPED"?"停机":"可承接",bars:Array(14).fill(load)};});
       const windowInfo=rows[0]?.window;
       if(windowInfo?.from_at&&windowInfo?.to_at){const date=value=>String(value).slice(0,10).replaceAll("-","/");loadWindowLabel=`统计窗口 ${date(windowInfo.from_at)} 至 ${date(windowInfo.to_at)}`;}
       else loadWindowLabel=starts.length?"当前方案任务时间窗":"未来14天统计窗口";
       const available=devices.reduce((sum,row)=>sum+row.available,0),occupied=devices.reduce((sum,row)=>sum+row.occupied,0);loadStats={...loadStats,available,occupied,avg:available?Math.round(occupied/available*100):0,high:devices.filter(row=>row.risk==="高负荷").length,stopped:devices.filter(row=>row.state==="停机").length};
       workshops=buildWorkshops();
-      if(state.mode==="load")renderLoad(true);toast(starts.length?"设备负荷已按当前方案任务时间窗重新计算":"当前方案无任务，已按未来14天重新计算设备负荷");
+      if(state.mode==="load")renderLoad(true);else if(state.mode==="monitor")renderMonitor();toast(starts.length?"设备负荷已按当前方案任务时间窗重新计算":"当前方案无任务，已按未来14天重新计算设备负荷");
     }catch(error){toast(`设备负荷查询失败：${error.message}`)}
   }
   root.addEventListener("click",event=>{const target=event.target.closest?.("#rushAnalyze,#rushAnalyzeTop,#loadSync");if(!target)return;event.preventDefault();event.stopImmediatePropagation();if(target.id.startsWith("rush"))backendInsertAnalysis();else backendMachineLoad()},true);

@@ -62,12 +62,14 @@ class ScheduleInsertAnalysisSchema(BaseModel):
 
 
 class MachineLoadQuery:  # noqa: B903 - FastAPI 通过 Depends 收集查询参数
-    """设备负荷计算窗口，默认覆盖当前时刻之后 14 天。"""
+    """设备负荷计算条件，默认覆盖当前时刻之后 14 天。"""
 
     def __init__(
         self,
+        plan_id: int | None = Query(default=None, description="排产方案 ID；传入后只统计该方案任务"),
         from_at: datetime | None = Query(default=None, description="统计开始时间"),
         to_at: datetime | None = Query(default=None, description="统计结束时间"),
     ) -> None:
+        self.plan_id = plan_id
         self.from_at = from_at
         self.to_at = to_at

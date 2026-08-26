@@ -204,17 +204,24 @@ class ScheduleService:
         ).upper()
         if not any(marker in machine_text for marker in ("WEAVE", "织", "LOOM", "WARP", "DRAW")):
             if any(marker in machine_text for marker in ("DYE", "染", "DYEING")):
-                # 染色任务不消耗织造专用钢筘，但锁定时仍必须占用真实纱线。
-                # 由于当前本地表没有逐项染色 BOM 定额，只校验物料存在且有可用量，
-                # 不把无法确认的需求量伪装成精确的库存覆盖率。
+                # 染色任务不消耗织造专用钢筘，但锁定时仍必须校验本批次 BOM
+                # 计算出的实际纱线需求，不能只因存在少量库存就允许锁定。
                 dye_context = await cls.get_dye_resources(session, tenant_id, task.id)
                 dye_resources: list[tuple[str, str]] = []
                 for yarn in dye_context["yarns"]:
                     if not yarn["material_code"]:
                         raise CustomException(msg=f"任务 {task.task_no} 缺少染色纱线物料，不能锁定", status_code=400)
-                    if Decimal(str(yarn["net_available_qty"] or 0)) <= 0:
+                    if not yarn["requirement_known"]:
                         raise CustomException(
-                            msg=f"任务 {task.task_no} 的纱线 {yarn['material_code']} 没有可用库存，不能锁定",
+                            msg=f"任务 {task.task_no} 的纱线 {yarn['material_code']} 缺少有效 BOM 定额，不能锁定",
+                            status_code=400,
+                        )
+                    if Decimal(str(yarn["shortage_qty"] or 0)) > 0:
+                        raise CustomException(
+                            msg=(
+                                f"任务 {task.task_no} 的纱线 {yarn['material_code']} 缺口 "
+                                f"{yarn['shortage_qty']}{yarn['quantity_unit']}，不能锁定"
+                            ),
                             status_code=400,
                         )
                     dye_resources.append(("MATERIAL", yarn["material_code"]))
@@ -239,7 +246,7 @@ class ScheduleService:
                                WHERE i.tenant_id = p.tenant_id
                                  AND i.material_id = p.warp_material_id
                                  AND COALESCE(i.quality_status, 'QUALIFIED') IN ('QUALIFIED', '合格')
-                                 AND COALESCE(i.status, 'ACTIVE') = 'ACTIVE'
+                                 AND COALESCE(i.status, 'AVAILABLE') IN ('AVAILABLE', 'ACTIVE', '可用', '在库')
                            ), 0) AS warp_available_qty,
                            COALESCE((
                                SELECT SUM(i.on_hand_qty)
@@ -247,7 +254,7 @@ class ScheduleService:
                                WHERE i.tenant_id = p.tenant_id
                                  AND i.material_id = p.weft_material_id
                                  AND COALESCE(i.quality_status, 'QUALIFIED') IN ('QUALIFIED', '合格')
-                                 AND COALESCE(i.status, 'ACTIVE') = 'ACTIVE'
+                                 AND COALESCE(i.status, 'AVAILABLE') IN ('AVAILABLE', 'ACTIVE', '可用', '在库')
                            ), 0) AS weft_available_qty
                     FROM public.xinlan_schedule_task task
                     JOIN public.xinlan_production_batch batch
@@ -343,7 +350,10 @@ class ScheduleService:
     ) -> bool:
         """统一检查已锁任务、已占用资源和设备停机日历。"""
         for task in task_windows:
-            if task.id != exclude_task_id and task.machine_id == machine.id and cls._overlaps(start_at, end_at, task.start_at, task.end_at):
+            # 试排过程中，新任务尚未 flush 到数据库，id 为 None。只有调用方
+            # 明确传入真实任务 id 时，才可以跳过该任务本身的占用窗口。
+            is_current_task = exclude_task_id is not None and task.id == exclude_task_id
+            if not is_current_task and task.machine_id == machine.id and cls._overlaps(start_at, end_at, task.start_at, task.end_at):
                 return True
         for reservation in reservations:
             if (
@@ -561,9 +571,9 @@ class ScheduleService:
     ) -> dict:
         """读取染色任务的真实资源上下文。
 
-        染色详情页需要同时展示纱线、织轴和下游织造关系。这里集中读取
-        已有业务表，并明确标记数据库尚未提供的需求定额，避免前端再生成
-        看似真实的演示编码或库存数量。
+        染色详情页需要同时展示纱线、织轴和下游织造关系。纱线需求由当前
+        产品的有效 BOM 与批次数量计算，库存、在途和预占量均截止到本任务
+        开工时间，避免前端自行计算而出现不同口径。
         """
         context = (
             await session.execute(
@@ -616,11 +626,46 @@ class ScheduleService:
         if context is None:
             raise CustomException(msg="未找到染色排产任务", status_code=404)
 
-        material_ids = [
-            material_id
-            for material_id in (context["warp_material_id"], context["weft_material_id"])
-            if material_id is not None
-        ]
+        bom_requirements = (
+            await session.execute(
+                text(
+                    """
+                    SELECT bom.material_id,
+                           SUM(
+                               :batch_quantity
+                               / NULLIF(bom.base_quantity, 0)
+                               * bom.quantity_per
+                               * (1 + COALESCE(bom.loss_rate, 0))
+                           ) AS required_qty
+                    FROM public.xinlan_bom_item bom
+                    JOIN public.xinlan_material material
+                      ON material.tenant_id = bom.tenant_id AND material.id = bom.material_id
+                    WHERE bom.tenant_id = :tenant_id
+                      AND bom.product_id = :product_id
+                      AND COALESCE(bom.status, 'ACTIVE') = 'ACTIVE'
+                      AND (UPPER(COALESCE(material.material_type, '')) = 'YARN' OR material.material_type = '纱线')
+                    GROUP BY bom.material_id
+                    ORDER BY bom.material_id
+                    """
+                ),
+                {
+                    "tenant_id": tenant_id,
+                    "product_id": context["product_id"],
+                    "batch_quantity": Decimal(str(context["batch_quantity"] or 0)),
+                },
+            )
+        ).mappings().all()
+        required_by_material = {
+            row["material_id"]: Decimal(str(row["required_qty"] or 0)) for row in bom_requirements
+        }
+        # 没有有效纱线 BOM 时保留原有排产参数物料，以便页面明确提示缺少定额。
+        material_ids = list(required_by_material) or list(
+            dict.fromkeys(
+                material_id
+                for material_id in (context["warp_material_id"], context["weft_material_id"])
+                if material_id is not None
+            )
+        )
         # 同一物料可能同时承担经纱和纬纱角色，详情中只展示一次并合并角色。
         material_roles: dict[int, list[str]] = {}
         if context["warp_material_id"] is not None:
@@ -655,7 +700,7 @@ class ScheduleService:
                         FROM public.xinlan_inventory_lot
                         WHERE tenant_id = :tenant_id AND material_id = :material_id
                           AND COALESCE(quality_status, 'QUALIFIED') IN ('QUALIFIED', '合格')
-                          AND COALESCE(status, 'ACTIVE') = 'ACTIVE'
+                          AND COALESCE(status, 'AVAILABLE') IN ('AVAILABLE', 'ACTIVE', '可用', '在库')
                         """
                     ),
                     {"tenant_id": tenant_id, "material_id": material_id},
@@ -668,8 +713,8 @@ class ScheduleService:
                         SELECT COALESCE(SUM(quantity), 0) AS quantity
                         FROM public.xinlan_leftover_yarn_lot
                         WHERE tenant_id = :tenant_id AND material_id = :material_id
-                          AND COALESCE(quality_level, 'QUALIFIED') IN ('QUALIFIED', '合格')
-                          AND COALESCE(status, 'ACTIVE') = 'ACTIVE'
+                          AND COALESCE(quality_level, 'QUALIFIED') IN ('QUALIFIED', '合格', 'A')
+                          AND COALESCE(status, 'AVAILABLE') IN ('AVAILABLE', 'ACTIVE', '可用', '在库')
                         """
                     ),
                     {"tenant_id": tenant_id, "material_id": material_id},
@@ -698,13 +743,21 @@ class ScheduleService:
                         FROM public.xinlan_yarn_reservation
                         WHERE tenant_id = :tenant_id AND material_id = :material_id
                           AND planned_use_at <= COALESCE(:start_at, now())
-                          AND COALESCE(status, 'ACTIVE') IN ('ACTIVE', 'HELD', 'RESERVED', '已预占')
+                          AND COALESCE(status, 'ACTIVE') IN ('ACTIVE', 'HELD', 'RESERVED', 'LOCKED', '已预占', '已锁定')
                         """
                     ),
                     {"tenant_id": tenant_id, "material_id": material_id, "start_at": context["start_at"]},
                 )
             ).mappings().one()["quantity"]
             net = Decimal(str(stock or 0)) + Decimal(str(leftover or 0)) + Decimal(str(inbound or 0)) - Decimal(str(reserved or 0))
+            required_qty = required_by_material.get(material_id)
+            net = max(net, Decimal(0))
+            shortage_qty = max(Decimal(0), required_qty - net) if required_qty is not None else None
+            coverage_rate = (
+                min(Decimal(100), (net / required_qty) * Decimal(100))
+                if required_qty is not None and required_qty > 0
+                else None
+            )
             yarns.append(
                 {
                     "material_id": material_id,
@@ -713,17 +766,16 @@ class ScheduleService:
                     "specification": material["specification"],
                     "quantity_unit": material["quantity_unit"] or "kg",
                     "roles": material_roles.get(material_id, []),
-                    # 当前数据库没有染色批次的逐项 BOM 定额，不能擅自按比例推算。
-                    "required_qty": None,
-                    "requirement_known": False,
+                    "required_qty": required_qty,
+                    "requirement_known": required_qty is not None,
                     "stock_qty": stock or 0,
                     "leftover_qty": leftover or 0,
                     "inbound_qty": inbound or 0,
                     "reserved_qty": reserved or 0,
                     "net_available_qty": net,
-                    "shortage_qty": None,
-                    "coverage_rate": None,
-                    "data_status": "需求定额未提供",
+                    "shortage_qty": shortage_qty,
+                    "coverage_rate": coverage_rate,
+                    "data_status": "BOM 已计算" if required_qty is not None else "需求定额未提供",
                 }
             )
 
@@ -752,8 +804,6 @@ class ScheduleService:
                            st.status, st.lock_state, machine.machine_code,
                            machine.machine_name, op.operation_name
                     FROM public.xinlan_schedule_task st
-                    JOIN public.xinlan_production_batch pb
-                      ON pb.tenant_id = st.tenant_id AND pb.id = st.batch_id
                     LEFT JOIN public.xinlan_process_operation process_operation
                       ON process_operation.tenant_id = st.tenant_id
                      AND process_operation.id = st.process_operation_id
@@ -763,7 +813,7 @@ class ScheduleService:
                     LEFT JOIN public.xinlan_machine machine
                       ON machine.tenant_id = st.tenant_id AND machine.id = st.machine_id
                     WHERE st.tenant_id = :tenant_id
-                      AND pb.production_order_id = :production_order_id
+                      AND st.batch_id = :batch_id
                       AND (
                           machine.machine_code ILIKE 'WEAVE%%'
                           OR op.operation_name ILIKE '%%织造%%'
@@ -771,11 +821,35 @@ class ScheduleService:
                     ORDER BY st.start_at, st.sequence_no, st.id
                     """
                 ),
-                {"tenant_id": tenant_id, "production_order_id": context["production_order_id"]},
+                {"tenant_id": tenant_id, "batch_id": context["batch_id"]},
             )
         ).mappings().all()
 
         total_available = sum((Decimal(str(item["net_available_qty"] or 0)) for item in yarns), Decimal(0))
+        requirements_known = bool(yarns) and all(item["requirement_known"] for item in yarns)
+        total_required = sum(
+            (Decimal(str(item["required_qty"] or 0)) for item in yarns if item["requirement_known"]),
+            Decimal(0),
+        )
+        total_shortage = sum(
+            (Decimal(str(item["shortage_qty"] or 0)) for item in yarns if item["requirement_known"]),
+            Decimal(0),
+        )
+        covered_qty = total_required - total_shortage
+        coverage_rate = (
+            min(Decimal(100), (covered_qty / total_required) * Decimal(100))
+            if requirements_known and total_required > 0
+            else None
+        )
+        weave_starts = [row["start_at"] for row in downstream if row["start_at"] is not None]
+        weave_start_at = min(weave_starts) if weave_starts else None
+        preparation_minutes = int(context["preparation_minutes"] or 0)
+        handover_buffer_minutes = 60
+        beam_need_at = (
+            weave_start_at - timedelta(minutes=preparation_minutes + handover_buffer_minutes)
+            if weave_start_at is not None
+            else None
+        )
         return {
             "source": "DATABASE",
             "task_id": context["task_id"],
@@ -792,14 +866,15 @@ class ScheduleService:
             },
             "yarns": yarns,
             "totals": {
-                "required_qty": None,
+                "required_qty": total_required if requirements_known else None,
                 "stock_qty": sum((Decimal(str(item["stock_qty"] or 0)) for item in yarns), Decimal(0)),
                 "leftover_qty": sum((Decimal(str(item["leftover_qty"] or 0)) for item in yarns), Decimal(0)),
                 "inbound_qty": sum((Decimal(str(item["inbound_qty"] or 0)) for item in yarns), Decimal(0)),
                 "reserved_qty": sum((Decimal(str(item["reserved_qty"] or 0)) for item in yarns), Decimal(0)),
                 "net_available_qty": total_available,
-                "shortage_qty": None,
-                "requirement_known": False,
+                "shortage_qty": total_shortage if requirements_known else None,
+                "coverage_rate": coverage_rate,
+                "requirement_known": requirements_known,
             },
             "beam_output": {
                 "required_qty": 1 if beam else 0,
@@ -814,6 +889,11 @@ class ScheduleService:
             "downstream": {
                 "tasks": [dict(row) for row in downstream],
                 "count": len(downstream),
+                "weave_start_at": weave_start_at,
+                "preparation_minutes": preparation_minutes,
+                "handover_buffer_minutes": handover_buffer_minutes,
+                "beam_need_at": beam_need_at,
+                "data_status": "已按下游织造开工时间倒算" if beam_need_at else "待织造时窗确认",
             },
         }
 
@@ -1702,6 +1782,7 @@ class ScheduleService:
         tenant_id: str,
         from_at: datetime | None,
         to_at: datetime | None,
+        plan_id: int | None = None,
     ) -> list[dict]:
         """按查询窗口实时计算设备负荷，设备无任务时也返回 0%。"""
         now = datetime.now(timezone.utc)
@@ -1721,17 +1802,18 @@ class ScheduleService:
                 .order_by(MachineModel.priority_no, MachineModel.id)
             )
         ).all()
-        tasks = (
-            await session.scalars(
-                select(ScheduleTaskModel).where(
-                    ScheduleTaskModel.tenant_id == tenant_id,
-                    ScheduleTaskModel.machine_id.is_not(None),
-                    ScheduleTaskModel.status.not_in(("CANCELLED",)),
-                    ScheduleTaskModel.start_at < window_to,
-                    ScheduleTaskModel.end_at > window_from,
-                )
-            )
-        ).all()
+        task_statement = select(ScheduleTaskModel).where(
+            ScheduleTaskModel.tenant_id == tenant_id,
+            ScheduleTaskModel.machine_id.is_not(None),
+            ScheduleTaskModel.status.not_in(("CANCELLED",)),
+            ScheduleTaskModel.start_at < window_to,
+            ScheduleTaskModel.end_at > window_from,
+        )
+        # 前端查看某个排产方案时，负荷必须使用同一方案的任务集合。
+        # 未传 plan_id 时保留原有的跨方案资源总览语义。
+        if plan_id is not None:
+            task_statement = task_statement.where(ScheduleTaskModel.plan_id == plan_id)
+        tasks = (await session.scalars(task_statement)).all()
         reservations = (
             await session.scalars(
                 select(ScheduleResourceReservationModel).where(

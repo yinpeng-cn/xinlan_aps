@@ -9,12 +9,12 @@ from app.core.dependencies import AuthPermission, db_getter
 from app.core.router_class import OperationLogRoute
 
 from .schema import (
+    MachineLoadQuery,
     ScheduleAdjustSchema,
     ScheduleConfirmSchema,
     ScheduleGenerateSchema,
     ScheduleInsertAnalysisSchema,
     ScheduleLockSchema,
-    MachineLoadQuery,
     ScheduleQuery,
 )
 from .service import ScheduleService
@@ -70,7 +70,9 @@ async def get_machine_load_controller(
 ) -> ResponseSchema[list[dict]]:
     """按时间窗口计算每台设备的计划工时、锁定工时和负荷率。"""
     return ResponseSchema(
-        data=await ScheduleService.get_machine_load(db, auth.tenant_id, query.from_at, query.to_at),
+        data=await ScheduleService.get_machine_load(
+            db, auth.tenant_id, query.from_at, query.to_at, query.plan_id
+        ),
         msg="设备负荷查询成功",
     )
 

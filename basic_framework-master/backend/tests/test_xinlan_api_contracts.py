@@ -293,6 +293,28 @@ def test_schedule_resource_conflict_ignores_the_current_task_reservation() -> No
     )
 
 
+def test_schedule_resource_conflict_checks_unsaved_generated_task() -> None:
+    """试排中的新任务还没有数据库 id，也必须阻止同设备时窗重叠。"""
+
+    start_at = datetime(2026, 8, 20, 8, tzinfo=timezone.utc)
+    machine = SimpleNamespace(id=1, machine_code="WEAVE-01")
+    generated_task = SimpleNamespace(
+        id=None,
+        machine_id=1,
+        start_at=start_at,
+        end_at=start_at + timedelta(hours=2),
+    )
+
+    assert ScheduleService._has_resource_conflict(
+        machine,
+        start_at + timedelta(minutes=30),
+        start_at + timedelta(hours=3),
+        [generated_task],
+        [],
+        [],
+    )
+
+
 def test_schedule_reservation_sync_creates_updates_and_releases_duplicates() -> None:
     """资源同步要补齐缺项、更新时间窗，并避免同任务重复 HELD 记录。"""
 

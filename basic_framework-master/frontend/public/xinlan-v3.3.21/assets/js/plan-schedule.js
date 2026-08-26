@@ -987,7 +987,7 @@
       },
     ];
   let P = "2026/07/13 14:38:26";
-  const B = Array.from({ length: 18 }, (e, t) => ({
+  let B = Array.from({ length: 18 }, (e, t) => ({
       order: `MO2607${String(100 + t).padStart(3, "0")}`,
       product: [
         "高密弹力斜纹布",
@@ -1393,9 +1393,11 @@
   // 每条历史先算单轴米数 = 历史染色米数 / 实际使用空轴数，再对全部匹配历史取算术平均；本次需求向上取整。
   /**
    * 从后端加载生产批次页面的真实订单上下文。
-   * 原型静态数据仍保留为接口不可用时的兜底，但成功加载后会被数据库数据替换。
+   * 页面没有可用后端数据时保持空列表，避免把原型订单当成数据库订单。
    */
   async function xinlanLoadBackendProductionOrders() {
+    // 每次重载先清空旧数据，保证请求失败或数据库为空时不会残留演示订单。
+    O.splice(0, O.length);
     const bridge = window.XinlanBackend?.productionBatches;
     if (!bridge?.list || !bridge?.context) return false;
 
@@ -1568,8 +1570,19 @@
   }
 
   await xinlanLoadBackendProductionOrders().catch((error) => {
-    console.warn("生产批次页面加载数据库数据失败，继续使用原型兜底数据", error);
+    console.warn("生产批次页面加载数据库数据失败，当前无可展示的数据库订单", error);
   });
+  // 同步弹窗与生产批次列表使用同一份后端订单，未接入外部系统时不伪造变更和跳过记录。
+  B = O.map((order) => ({
+    order: order.order,
+    product: order.product,
+    qty: order.qty,
+    due: order.due || "数据库交期未提供",
+    route: order.route.join("→"),
+    status: order.status === "pending" ? "待建链" : "已存在",
+  }));
+  T.splice(0, T.length);
+  N.splice(0, N.length);
 
   const xinlanBeamUsageHistory = [];
   (() => {
@@ -2162,7 +2175,7 @@
     return (
       {
         unscheduled: "待排产",
-        scheduled: "待排产",
+        scheduled: "已排产",
         locked: "已排产",
         running: "生产中",
         completed: "已完成",
@@ -2233,8 +2246,10 @@
         const inbound = Number(item.inbound_qty || 0);
         const reserved = Number(item.reserved_qty || 0);
         const net = Number(item.net_available_qty || 0);
-        const shortage = known ? Math.max(0, required - net) : 0;
-        const coverage = known && required > 0 ? Math.min(100, Math.round((net / required) * 100)) : 0;
+        const shortage = known ? Number(item.shortage_qty ?? Math.max(0, required - net)) : 0;
+        const coverage = known && required > 0
+          ? Math.round(Number(item.coverage_rate ?? Math.min(100, (net / required) * 100)))
+          : 0;
         return {
           code: item.material_code || "数据库物料编码未提供",
           name: item.material_name || "数据库物料名称未提供",
@@ -2251,7 +2266,7 @@
           coverage,
           status: known ? (shortage ? "库存不足" : "已齐套") : "需求定额未提供",
           statusClass: known ? (shortage ? (coverage >= 80 ? "warn" : "bad") : "ok") : "warn",
-          arrival: "数据库到货时间未提供",
+          arrival: item.data_status || "数据库到货时间未提供",
         };
       });
       const requiredKnown = totals.requirement_known === true;
@@ -2259,7 +2274,7 @@
       const net = Number(totals.net_available_qty || 0);
       const shortage = requiredKnown ? Math.max(0, Number(totals.shortage_qty || 0)) : 0;
       const calculatedRate = requiredKnown && totalRequired > 0
-        ? Math.min(100, Math.round((Math.min(totalRequired, net) / totalRequired) * 100))
+        ? Math.round(Number(totals.coverage_rate ?? Math.min(100, ((totalRequired - shortage) / totalRequired) * 100)))
         : 0;
       return {
         items,
@@ -3022,7 +3037,9 @@
         qty,
         type: backend.beam_type || "数据库织轴规格未提供",
         finish: e.start ? `${K(e).replaceAll("-", "/")} 18:00` : "待排产",
-        need: e.dyeResources?.downstream?.count ? "按下游织造任务计划" : "数据库下游织造任务未提供",
+        need: e.dyeResources?.downstream?.beam_need_at
+          ? String(e.dyeResources.downstream.beam_need_at).replace("T", " ").replace(/\.\d+(Z|[+-]\d\d:\d\d)?$/, "")
+          : (e.dyeResources?.downstream?.data_status || "待织造时窗确认"),
         codes: code,
         resultClass: hasBeam ? "ok" : "warn",
         resultText: hasBeam ? "数据库已配置织轴" : "数据库未提供织轴编号",
@@ -3207,9 +3224,18 @@
     return e.start && j(K(e)) > j(e.due);
   }
   function $e(e) {
+    // 后端任务带有明确的 workshop_kind，优先使用它，避免仅凭工序名称误判车间。
+    if (e.source === "backend" && e.workshopKind) {
+      return d === "dye" ? e.workshopKind === "dye" : d !== "weaving" || e.workshopKind === "weaving";
+    }
     return "dye" === d
       ? "织造" !== e.process
       : "weaving" !== d || "织造" === e.process;
+  }
+  function xinlanPlanMatchesCurrentWorkshop(plan) {
+    if (!plan || d === "overview") return true;
+    if (plan.source === "backend" && plan.workshopKind) return plan.workshopKind === d;
+    return d === "dye" ? plan.process !== "织造" : plan.process === "织造";
   }
   function fe(e) {
     return "dye" === d
@@ -3260,6 +3286,9 @@
   }
   function xinlanWorkshopVisiblePlan(plan) {
     if (!plan || !plan.start || plan.status === "unscheduled") return false;
+    // 后端已经持久化的任务是当前方案的真实排程结果。它即使尚未锁定，
+    // 也应在车间页面展示，不能被原型页面的“正式下发”筛选条件过滤掉。
+    if (plan.source === "backend") return true;
     const chain = xinlanGanttChainForPlan(plan);
     const lifecycle = chain ? xinlanChainLifecycleState(chain) : "";
     const executionTask = ["running", "completed"].includes(plan.status) ||
@@ -3998,7 +4027,7 @@
     return E.find((chain) => xinlanChainWeaveIds(chain).includes(plan.id) || (chain.dyeIds || []).includes(plan.id)) || null;
   }
   function xinlanGanttVisiblePlan(plan) {
-    return xinlanWorkshopVisiblePlan(plan);
+    return xinlanPlanMatchesCurrentWorkshop(plan) && xinlanWorkshopVisiblePlan(plan);
   }
   function xinlanClearGanttFocus(resetWindow = false) {
     ganttFocusedTaskId = null;
@@ -9010,7 +9039,7 @@
           const a = O.find((t) => t.order === e.order),
             s = a?.techCard;
           return `<tr><td>${t + 1}</td><td><b style="color:#2f7bff">${e.order}</b></td><td>${F(e.product)}</td><td style="text-align:right">${e.qty.toLocaleString()} 米</td><td>${e.due}</td><td>${e.route}</td><td>${s ? `<div class="sync-tech-card">${s.cardNo}</div><div class="sync-tech-sub">${s.version} · ${s.processName} · ${s.isFixedProcess ? "固定工艺" : "非固定工艺"}</div>` : '<span style="color:#f56c6c">未绑定</span>'}</td><td><span class="sync-review-state">待批次处理</span></td><td>${a ? `<button class="sync-review-btn" data-sync-review-id="${a.id}">查看订单与工艺</button>` : "进入批次处理区"}</td></tr>`;
-        }).join(""),
+        }).join("") || '<tr><td colspan="9" class="sync-empty">暂无数据库生产订单</td></tr>',
         a = T.map(
           (e, t) =>
             `<tr><td>${t + 1}</td><td><b>${e.order}</b></td><td>${e.field}</td><td><span class="sync-change-old">${e.old}</span></td><td><span class="sync-change-new">${e.next}</span></td><td class="sync-impact">${e.impact}</td></tr>`,
@@ -9021,20 +9050,11 @@
         ).join("");
       (Je(
         "生产订单同步结果",
-        `<div class="sync-summary-grid"><div class="sync-summary-card"><div class="sync-summary-label">本次读取生产订单</div><div class="sync-summary-value blue">126</div></div><div class="sync-summary-card"><div class="sync-summary-label">新增待批次处理订单</div><div class="sync-summary-value green">18</div></div><div class="sync-summary-card"><div class="sync-summary-label">更新已有订单</div><div class="sync-summary-value orange">9</div></div><div class="sync-summary-card"><div class="sync-summary-label">无需更新</div><div class="sync-summary-value gray">91</div></div><div class="sync-summary-card"><div class="sync-summary-label">业务规则跳过</div><div class="sync-summary-value red">8</div></div></div><div class="sync-info-strip"><span><b>同步结果：</b>新增和变更订单已进入待批次处理区。确认系统拆缸/合缸建议后，可生成染色—织轴—织造排产链路。</span><span>完成时间：${P}</span></div><div class="sync-tabs"><button class="sync-tab active" data-sync-tab="new">新增订单 18</button><button class="sync-tab" data-sync-tab="updated">更新订单 9</button><button class="sync-tab" data-sync-tab="skipped">跳过订单 8</button></div><div class="sync-pane active" data-sync-pane="new"><div class="sync-table-wrap"><table class="sync-table" style="min-width:1120px"><thead><tr><th style="width:4%">序号</th><th style="width:11%">生产订单</th><th style="width:15%">产品</th><th style="width:10%">剩余未排</th><th style="width:10%">交期</th><th style="width:11%">工艺路线</th><th style="width:18%">技术部绑定工艺卡</th><th style="width:11%">处理状态</th><th>操作</th></tr></thead><tbody>${t}</tbody></table></div></div><div class="sync-pane" data-sync-pane="updated"><div class="sync-table-wrap"><table class="sync-table"><thead><tr><th style="width:6%">序号</th><th style="width:14%">生产订单</th><th style="width:14%">变更字段</th><th style="width:17%">原值</th><th style="width:17%">新值</th><th>对排产影响</th></tr></thead><tbody>${a}</tbody></table></div></div><div class="sync-pane" data-sync-pane="skipped"><div class="sync-table-wrap"><table class="sync-table"><thead><tr><th style="width:8%">序号</th><th style="width:20%">生产订单</th><th style="width:25%">跳过原因</th><th>处理结果</th></tr></thead><tbody>${s}</tbody></table></div></div>`,
+        `<div class="sync-summary-grid"><div class="sync-summary-card"><div class="sync-summary-label">本次读取生产订单</div><div class="sync-summary-value blue">${B.length}</div></div><div class="sync-summary-card"><div class="sync-summary-label">新增待批次处理订单</div><div class="sync-summary-value green">${B.filter((order) => order.status === "待建链").length}</div></div><div class="sync-summary-card"><div class="sync-summary-label">更新已有订单</div><div class="sync-summary-value orange">${T.length}</div></div><div class="sync-summary-card"><div class="sync-summary-label">无需更新</div><div class="sync-summary-value gray">0</div></div><div class="sync-summary-card"><div class="sync-summary-label">业务规则跳过</div><div class="sync-summary-value red">${N.length}</div></div></div><div class="sync-info-strip"><span><b>同步结果：</b>当前展示的是开发数据库中的生产订单；ERP/PLM 尚未接入，因此没有外部变更和跳过记录。</span><span>完成时间：${P}</span></div><div class="sync-tabs"><button class="sync-tab active" data-sync-tab="new">数据库订单 ${B.length}</button><button class="sync-tab" data-sync-tab="updated">外部变更 ${T.length}</button><button class="sync-tab" data-sync-tab="skipped">规则跳过 ${N.length}</button></div><div class="sync-pane active" data-sync-pane="new"><div class="sync-table-wrap"><table class="sync-table" style="min-width:1120px"><thead><tr><th style="width:4%">序号</th><th style="width:11%">生产订单</th><th style="width:15%">产品</th><th style="width:10%">剩余未排</th><th style="width:10%">交期</th><th style="width:11%">工艺路线</th><th style="width:18%">技术部绑定工艺卡</th><th style="width:11%">处理状态</th><th>操作</th></tr></thead><tbody>${t}</tbody></table></div></div><div class="sync-pane" data-sync-pane="updated"><div class="sync-table-wrap"><table class="sync-table"><thead><tr><th style="width:6%">序号</th><th style="width:14%">生产订单</th><th style="width:14%">变更字段</th><th style="width:17%">原值</th><th style="width:17%">新值</th><th>对排产影响</th></tr></thead><tbody>${a || '<tr><td colspan="6" class="sync-empty">暂无 ERP/PLM 变更记录</td></tr>'}</tbody></table></div></div><div class="sync-pane" data-sync-pane="skipped"><div class="sync-table-wrap"><table class="sync-table"><thead><tr><th style="width:8%">序号</th><th style="width:20%">生产订单</th><th style="width:25%">跳过原因</th><th>处理结果</th></tr></thead><tbody>${s || '<tr><td colspan="4" class="sync-empty">暂无外部同步跳过记录</td></tr>'}</tbody></table></div></div>`,
         () => !0,
         "关闭",
       ),
         e("modalBox").classList.add("sync-wide"),
-        (() => {
-          // 原型保留了分类表格，但摘要数字必须以接口返回的真实数量为准。
-          const values = e("modalBox").querySelectorAll(".sync-summary-value");
-          if (values[0]) values[0].textContent = String(syncResult?.order_count ?? 0);
-          if (values[1]) values[1].textContent = String(syncResult?.batch_count ?? 0);
-          if (values[2]) values[2].textContent = "未接入 ERP/PLM";
-          if (values[3]) values[3].textContent = "本地重载";
-          if (values[4]) values[4].textContent = "0";
-        })(),
         (e("modalCancel").style.display = "none"),
         document.querySelectorAll("[data-sync-tab]").forEach((e) =>
           e.addEventListener("click", () => {
@@ -14635,6 +14655,7 @@
           backendTaskNo: task.task_no || "数据库任务号未提供",
           backendPlanId: task.plan_id,
           source: "backend",
+          workshopKind: task.workshop_kind || (isWeaving ? "weaving" : "dye"),
           dyeResources: task.dye_resources || null,
           dyeResourcesError: task.dye_resources_error || "",
           order: task.production_order_no || task.task_no || "数据库生产订单号未提供",
@@ -14661,7 +14682,8 @@
           priority: 0,
           risk: Boolean(task.warning_text),
           conflict: false,
-          process: isWeaving ? "织造" : (task.operation_name || "染色"),
+          // 车间由后端 workshop_kind 确认，避免错误的工序名把染色任务显示成织造。
+          process: isWeaving ? "织造" : "染色",
           split: task.batch_no || "数据库批次未提供",
           batchNo: task.batch_no || "数据库批次未提供",
           routeCode: task.route_code || "数据库工艺路线未提供",
@@ -14708,6 +14730,16 @@
         });
         E.splice(0, E.length, ...groups.values());
       }
+
+      window.addEventListener("xinlan:schedule-backend-loaded", (event) => {
+        if (event.detail) return;
+        // 总览接口失败时，清空后端任务映射及页面数组，避免显示原型排产。
+        backendTasksById.clear();
+        A.splice(0, A.length);
+        E.splice(0, E.length);
+        D.splice(0, D.length);
+        try { ce(); we(); Ce(); Pt(); } catch (_) {}
+      });
 
       function applyWorkshopTasks(workshop, tasks) {
         // 同一车间重新同步时先移除旧方案任务，避免旧方案残留到当前方案页面。

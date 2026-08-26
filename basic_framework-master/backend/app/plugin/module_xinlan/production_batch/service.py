@@ -43,6 +43,9 @@ _BATCH_SELECT = text(
     ) material
       ON material.tenant_id = b.tenant_id AND material.batch_id = b.id
     WHERE b.tenant_id = :tenant_id
+      -- 已取消订单保留在数据库中作审计，但不属于当前可确认、可排产的批次。
+      AND po.status <> 'CANCELLED'
+      AND sol.status <> 'CANCELLED'
     """
 )
 
@@ -479,8 +482,15 @@ class ProductionBatchService:
                 SELECT COUNT(DISTINCT po.id) AS order_count, COUNT(b.id) AS batch_count
                 FROM public.xinlan_production_order po
                 LEFT JOIN public.xinlan_production_batch b
-                  ON b.tenant_id = po.tenant_id AND b.production_order_id = po.id
+                  ON b.tenant_id = po.tenant_id
+                 AND b.production_order_id = po.id
+                 AND b.status <> 'CANCELLED'
+                JOIN public.xinlan_sales_order_line sol
+                  ON sol.tenant_id = po.tenant_id
+                 AND sol.id = po.sales_order_line_id
                 WHERE po.tenant_id = :tenant_id
+                  AND po.status <> 'CANCELLED'
+                  AND sol.status <> 'CANCELLED'
                 """
             ),
             {"tenant_id": tenant_id},

@@ -586,7 +586,7 @@
     {time:'2026-07-27 09:12:35',type:'同步',object:'排产引擎',summary:'车间特殊日期同步完成，设备故障与保养时窗由设备管理叠加',user:'系统任务',result:'成功',trace:'TR-CAL-2690'}
   ];
 
-  // 车间日历优先从后端读取；接口不可用时保留原型内置数据，方便页面继续查看。
+  // 车间日历只展示后端数据；接口失败或返回空结果时显示空状态，避免误用原型数据。
   const calendarToken=()=>{
     for(const storage of [window.localStorage,window.sessionStorage]){
       const raw=storage.getItem('access_token');if(!raw)continue;
@@ -605,10 +605,9 @@
   async function loadCalendarData(){
     try{
       const rows=await calendarApi('/xinlan/workshop-calendars');
-      if(!Array.isArray(rows)||!rows.length)return;
       const nextExceptions={};
       const nextShutdowns=[];
-      rows.forEach(row=>{
+      (Array.isArray(rows)?rows:[]).forEach(row=>{
         // 数据库既保存车间日历，也保存设备工作/保养日历；设备记录通过后端
         // 返回的 workshop_name 归属到车间，不能在这里直接过滤掉 MACHINE。
         const workshop=row.workshop_name||row.resource_code||'未指定车间',start=calendarDate(row.start_at);
@@ -616,10 +615,15 @@
         if(type.includes('stop')||type.includes('shutdown'))nextShutdowns.push({id:row.id,workshop,start: String(row.start_at||'').replace('T',' ').slice(0,16),end:String(row.end_at||'').replace('T',' ').slice(0,16),shifts:row.shift_name||'全部班次',reason:row.reason||'计划停产',affected:0,status:row.status==='ACTIVE'?'待生效':'已结束'});
         nextExceptions[workshop]??={};nextExceptions[workshop][start]={type:type==='holiday'?'holiday':type==='stop'?'stop':'special',label,shifts:row.shift_name?[row.shift_name]:[],remark:row.reason||''};
       });
-      exceptions={...exceptions,...nextExceptions};
-      if(nextShutdowns.length)shutdownPlans=nextShutdowns;
+      exceptions=nextExceptions;
+      shutdownPlans=nextShutdowns;
       renderCurrent();
-    }catch(error){toast(`车间日历仍使用原型数据：${error.message}`,'warn')}
+    }catch(error){
+      exceptions={};
+      shutdownPlans=[];
+      renderCurrent();
+      toast(`车间日历数据库数据加载失败：${error.message}`,'warn');
+    }
   }
 
   let toastTimer=0;
