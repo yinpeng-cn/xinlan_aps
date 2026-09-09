@@ -3,3 +3,7 @@
 .env.*
 !.env.example
 !.env.*.example
+
+# Local package-manager cache and development runtime logs.
+.pnpm-store/
+**/.runlogs/

@@ -104,7 +104,8 @@
     if(event.key==="Enter"||event.key===" "){event.preventDefault();toggleYarnMenu()}
   });
   document.querySelectorAll(".plan-submenu-item").forEach(item=>item.addEventListener("click",()=>{
-    setActiveMenu(document.getElementById("planMenuParent"));show("plan");
+    setActiveMenu(document.getElementById("planMenuParent"));
+    if(currentName!=="plan")show("plan",item.dataset.workshopMode||"");
   }));
   window.XinlanModuleRegistry={
     getHost:name=>registry[name]||null,

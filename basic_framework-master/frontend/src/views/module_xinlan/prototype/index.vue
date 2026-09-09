@@ -1,5 +1,9 @@
 <template>
-  <div ref="legacyHost" class="xinlan-legacy-host">
+  <div class="xinlan-page-shell" :class="{ 'is-ready': legacyReady, 'has-error': loadError }">
+    <div ref="legacyHost" class="xinlan-legacy-host"></div>
+    <div v-if="!legacyReady && !loadError" class="xinlan-initial-loading">
+      正在读取鑫兰 APS 数据...
+    </div>
     <div v-if="loadError" class="xinlan-load-error">
       鑫兰原页面加载失败：{{ loadError }}
     </div>
@@ -9,6 +13,7 @@
 <script setup lang="ts">
 import { XinlanCustomerAPI, type XinlanCustomer } from "@/api/module_xinlan/customer";
 import { XinlanProductionBatchAPI, type XinlanProductionBatch } from "@/api/module_xinlan/productionBatch";
+import { XinlanScheduleAPI } from "@/api/module_xinlan/schedule";
 
 defineOptions({ name: "XinlanPrototype" });
 
@@ -49,13 +54,27 @@ interface XinlanWindow extends Window {
       generateSplitMergeProposals: (productionOrderNo: string) => Promise<unknown>;
       generateScheduleChain: (productionOrderNo: string, planName?: string, reason?: string) => Promise<unknown>;
     };
+    schedule: {
+      generate: (productionOrderNo: string, planName?: string) => Promise<Record<string, unknown>>;
+      confirm: (planId: number, reason?: string) => Promise<Record<string, unknown>>;
+    };
   };
 }
 
 const legacyHost = ref<HTMLDivElement>();
 const loadError = ref("");
+const legacyReady = ref(false);
 const injectedNodes: HTMLElement[] = [];
 let shouldSyncCustomerChanges = false;
+const initialDataSources = new Set(["customer", "order", "process", "production", "schedule"]);
+const initialDataReady = new Set<string>();
+
+function markInitialDataReady(event: Event) {
+  const source = (event as CustomEvent<{ source?: string }>).detail?.source;
+  if (!source || !initialDataSources.has(source)) return;
+  initialDataReady.add(source);
+  if (initialDataReady.size === initialDataSources.size) legacyReady.value = true;
+}
 
 /**
  * 原 V3.3.21 的客户页面字段比当前后端表更多。
@@ -181,7 +200,19 @@ function installCustomerBridge() {
       },
       async generateScheduleChain(productionOrderNo, planName, reason) {
         const response = await XinlanProductionBatchAPI.generateScheduleChain(productionOrderNo, planName, reason);
-        return response.data.data;
+        return response.data.data as unknown as Record<string, unknown>;
+      },
+    },
+    schedule: {
+      async generate(productionOrderNo: string, planName?: string) {
+        const response = await XinlanScheduleAPI.generate(productionOrderNo, planName);
+        if (!response.data.data) throw new Error("后端没有返回排产计算结果");
+        return response.data.data as unknown as Record<string, unknown>;
+      },
+      async confirm(planId: number, reason?: string) {
+        const response = await XinlanScheduleAPI.confirm(planId, reason);
+        if (!response.data.data) throw new Error("后端没有返回排产确认结果");
+        return response.data.data as unknown as Record<string, unknown>;
       },
     },
   };
@@ -241,6 +272,7 @@ async function mountLegacyPage() {
 
 onMounted(async () => {
   try {
+    window.addEventListener("xinlan:initial-data-ready", markInitialDataReady);
     installCustomerBridge();
     await mountLegacyPage();
   } catch (error) {
@@ -251,6 +283,7 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   // 避免离开后再进入页面时，同一次客户保存触发多次后端同步。
   window.removeEventListener("xinlan:customer-master-changed", syncCustomerChanges);
+  window.removeEventListener("xinlan:initial-data-ready", markInitialDataReady);
   shouldSyncCustomerChanges = false;
   delete (window as XinlanWindow).XinlanBackend;
   injectedNodes.forEach((node) => node.remove());
@@ -260,18 +293,34 @@ onBeforeUnmount(() => {
 </script>
 
 <style lang="scss">
-.xinlan-legacy-host {
+.xinlan-page-shell {
+  position: relative;
   width: 100%;
   height: 100vh;
   overflow: hidden;
 }
 
-.xinlan-load-error {
-  display: grid;
+.xinlan-legacy-host {
   width: 100%;
   height: 100%;
+}
+
+.xinlan-page-shell:not(.is-ready) .xinlan-legacy-host {
+  visibility: hidden;
+}
+
+.xinlan-initial-loading,
+.xinlan-load-error {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  display: grid;
   place-items: center;
-  color: #f56c6c;
   background: #f5f7fa;
+  color: #606266;
+}
+
+.xinlan-load-error {
+  color: #f56c6c;
 }
 </style>

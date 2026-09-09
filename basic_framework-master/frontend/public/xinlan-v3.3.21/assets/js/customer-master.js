@@ -136,7 +136,11 @@
       }
     }catch(error){
       console.error("客户主数据加载失败",error);
+      customers=[];
+      render();
       toast("客户主数据加载失败，请检查后端服务","error");
+    } finally {
+      window.dispatchEvent(new CustomEvent("xinlan:initial-data-ready", { detail: { source: "customer" } }));
     }
   }
   // 原按钮不再写回静态 defaults，而是重新读取当前租户的后端客户数据。

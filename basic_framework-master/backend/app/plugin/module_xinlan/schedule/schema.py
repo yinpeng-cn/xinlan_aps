@@ -23,6 +23,7 @@ class ScheduleGenerateSchema(BaseModel):
 
     plan_name: str = Field(default="开发环境试排方案", min_length=1, max_length=128)
     data_watermark: str | None = Field(default=None, max_length=64)
+    production_order_no: str | None = Field(default=None, max_length=64)
 
 
 class ScheduleConfirmSchema(BaseModel):

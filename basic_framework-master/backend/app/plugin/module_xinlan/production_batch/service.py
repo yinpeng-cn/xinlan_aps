@@ -123,16 +123,42 @@ class ProductionBatchService:
             text(
                 """
                 SELECT p.id, p.proposal_no, p.total_quantity, p.score, p.risk_level, p.status,
-                       i.production_order_id AS member_production_order_id, i.quantity AS member_quantity
+                       i.production_order_id AS member_production_order_id, i.quantity AS member_quantity,
+                       member_order.production_order_no AS member_production_order_no,
+                       member_batch.batch_no AS member_batch_no,
+                       EXISTS (
+                           SELECT 1 FROM public.xinlan_production_batch pending_batch
+                           WHERE pending_batch.tenant_id = i.tenant_id
+                             AND pending_batch.production_order_id = i.production_order_id
+                             AND pending_batch.status = 'MATERIAL_WAIT'
+                             AND pending_batch.quantity > 0
+                       ) AS member_has_pending_batch
                 FROM public.xinlan_merge_proposal p
                 JOIN public.xinlan_merge_proposal_item i
                   ON i.tenant_id = p.tenant_id AND i.merge_proposal_id = p.id
+                LEFT JOIN public.xinlan_production_order member_order
+                  ON member_order.tenant_id = i.tenant_id AND member_order.id = i.production_order_id
+                LEFT JOIN LATERAL (
+                    SELECT b.batch_no
+                    FROM public.xinlan_production_batch b
+                    WHERE b.tenant_id = i.tenant_id AND b.production_order_id = i.production_order_id
+                    ORDER BY CASE WHEN b.status = 'MATERIAL_WAIT' THEN 0 ELSE 1 END, b.id
+                    LIMIT 1
+                ) member_batch ON TRUE
                 WHERE p.tenant_id = :tenant_id
+                  AND p.status IN ('PROPOSED', 'DRAFT', 'ACCEPTED', 'CONFIRMED', 'PRECONFIRMED')
                   AND EXISTS (
                       SELECT 1 FROM public.xinlan_merge_proposal_item current_item
                       WHERE current_item.tenant_id = p.tenant_id
                         AND current_item.merge_proposal_id = p.id
                         AND current_item.production_order_id = :order_id
+                  )
+                  AND EXISTS (
+                      SELECT 1 FROM public.xinlan_production_batch pending_member_batch
+                      WHERE pending_member_batch.tenant_id = i.tenant_id
+                        AND pending_member_batch.production_order_id = i.production_order_id
+                        AND pending_member_batch.status = 'MATERIAL_WAIT'
+                        AND pending_member_batch.quantity > 0
                   )
                 ORDER BY p.id, i.production_order_id
                 """
@@ -311,6 +337,18 @@ class ProductionBatchService:
             {"tenant_id": tenant_id, "route_id": route_id},
         )
         operations = [_as_dict(row) for row in operation_result.mappings().all()]
+        capacity_result = await session.execute(
+            text(
+                """
+                SELECT MIN(max_batch_qty) AS max_batch_qty
+                FROM public.xinlan_product_resource_mapping
+                WHERE tenant_id = :tenant_id AND product_id = :product_id
+                  AND status = 'ACTIVE' AND max_batch_qty > 0
+                """
+            ),
+            {"tenant_id": tenant_id, "product_id": order_row["product_id"] if order_row else None},
+        )
+        max_batch_qty = capacity_result.scalar_one_or_none()
 
         tail_batches = [
             row for row in batches
@@ -356,6 +394,7 @@ class ProductionBatchService:
                 "route_status": order_row["route_status"] if order_row else None,
                 "operations": operations,
             },
+            "batch_capacity": max_batch_qty,
             "process_binding": _as_dict(process_binding) if process_binding else None,
             "scheduling_parameters": _as_dict(scheduling_parameters) if scheduling_parameters else None,
             "resource_candidates": resource_candidates,
@@ -510,7 +549,7 @@ class ProductionBatchService:
         cls, session: AsyncSession, tenant_id: str, production_order_no: str,
         data: ProductionBatchConfirmSchema, user_id: int | None,
     ) -> dict:
-        """确认当前订单关联的拆分/合缸建议，保留建议记录并更新订单状态。"""
+        """确认当前订单关联的拆分/合缸建议，并将无物料缺口批次置为可建链。"""
         context = await cls.get_order_context(session, tenant_id, production_order_no)
         if context is None:
             raise CustomException(msg="生产订单不存在", status_code=404)
@@ -530,7 +569,8 @@ class ProductionBatchService:
             text(
                 """
                 UPDATE public.xinlan_merge_proposal
-                SET status = 'CONFIRMED', confirmed_reason = :reason
+                -- 合缸方案表的状态约束使用 ACCEPTED 表示业务确认。
+                SET status = 'ACCEPTED', confirmed_reason = :reason
                 WHERE tenant_id = :tenant_id AND id IN (
                     SELECT DISTINCT merge_proposal_id
                     FROM public.xinlan_merge_proposal_item
@@ -553,6 +593,26 @@ class ProductionBatchService:
             ),
             {"tenant_id": tenant_id, "order_id": context["production_order_id"], "user_id": user_id, "now": now},
         )
+        # 高保真流程中，确认拆合缸后才允许生成链路；READY 仅表示批次已具备建链条件，
+        # 不代表已经排产或锁定。存在物料缺口的批次继续保持 MATERIAL_WAIT。
+        await session.execute(
+            text(
+                """
+                UPDATE public.xinlan_production_batch AS b
+                SET status = 'READY', material_ready_at = COALESCE(b.material_ready_at, :now),
+                    updated_id = :user_id, updated_time = :now,
+                    version = COALESCE(b.version, 0) + 1
+                WHERE b.tenant_id = :tenant_id AND b.production_order_id = :order_id
+                  AND b.status = 'MATERIAL_WAIT'
+                  AND COALESCE((
+                    SELECT SUM(GREATEST(i.shortage_qty - i.received_qty, 0))
+                    FROM public.xinlan_purchase_requirement i
+                    WHERE i.tenant_id = b.tenant_id AND i.batch_id = b.id
+                  ), 0) <= 0
+                """
+            ),
+            {"tenant_id": tenant_id, "order_id": context["production_order_id"], "user_id": user_id, "now": now},
+        )
         await session.flush()
         return await cls.get_order_context(session, tenant_id, production_order_no)
 
@@ -571,7 +631,7 @@ class ProductionBatchService:
         plan = await ScheduleService.generate_plan(
             session,
             tenant_id,
-            ScheduleGenerateSchema(plan_name=data.plan_name),
+            ScheduleGenerateSchema(plan_name=data.plan_name, production_order_no=production_order_no),
             user_id,
         )
         return {

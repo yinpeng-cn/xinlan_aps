@@ -356,10 +356,13 @@ async function startSync() {
     await loadProcessRoutesFromBackend();
   } catch (error) {
     console.error("加载后端工艺数据失败：", error);
+    md.registerProcessRoutes([]);
     updateNotice(
       `后端工艺数据加载失败：${error.message}`,
       "warn",
     );
+  } finally {
+    window.dispatchEvent(new CustomEvent("xinlan:initial-data-ready", { detail: { source: "process" } }));
   }
 
   ensureMetadata();

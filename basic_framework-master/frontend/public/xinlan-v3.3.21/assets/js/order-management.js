@@ -45,6 +45,7 @@
     $("orderNotice").textContent="正在从 PostgreSQL 查询订单数据……";
     try{rows=await api("/xinlan/orders")||[];$("orderNotice").textContent=`已从后端加载 ${rows.length} 条订单；订单数据不是浏览器本地模拟数据。`;render()}
     catch(error){$("orderNotice").textContent=`订单数据加载失败：${error.message}`;toast(error.message,"error")}
+    finally{window.dispatchEvent(new CustomEvent("xinlan:initial-data-ready",{detail:{source:"order"}}))}
   }
   async function save(){
     const payload={sales_order_no:$("orderNoInput").value.trim(),customer_id:Number($("orderCustomerInput").value),order_date:$("orderDateInput").value,promised_date:$("orderDueInput").value,priority_level:Number($("orderPriorityInput").value),status:$("orderStatusInput").value,source_system:"MANUAL",source_version:"V1",remark:$("orderRemarkInput").value.trim()||null};

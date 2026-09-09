@@ -7,6 +7,11 @@ from uuid import uuid4
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+try:
+    from ortools.sat.python import cp_model
+except ImportError:  # pragma: no cover - optional runtime fallback
+    cp_model = None
+
 from app.core.exceptions import CustomException
 from app.plugin.module_xinlan.equipment.model import (
     MachineModel,
@@ -14,6 +19,7 @@ from app.plugin.module_xinlan.equipment.model import (
     ScheduleTaskModel,
     WorkshopModel,
 )
+from app.plugin.module_xinlan.resource.model import BeamModel, CombModel
 from app.plugin.module_xinlan.process_route.model import (
     ProcessOperationModel,
     ProcessOperationPrecedenceModel,
@@ -105,6 +111,11 @@ class ScheduleService:
         exclude_task_id: int | None = None,
     ) -> bool:
         """检查织轴、钢筘和物料等非设备资源的时间占用。"""
+        # 物料是按数量供给，不是编号级互斥资源；同一纱线编码可以被多个
+        # 任务同时引用，数量/缺口由库存与采购保障校验负责，不能把编码本身
+        # 当成织轴一样的独占锁，否则同一批库存会导致整张方案无法确认。
+        if resource_type == "MATERIAL":
+            return False
         return any(
             reservation.resource_type == resource_type
             and reservation.resource_code == resource_code
@@ -192,6 +203,7 @@ class ScheduleService:
         tenant_id: str,
         task: ScheduleTaskModel,
         machine: MachineModel,
+        blocked_resource_codes: set[str] | None = None,
     ) -> list[tuple[str, str]]:
         """读取任务对应的织轴、钢筘和纱线资源，并校验主数据和库存。
 
@@ -288,12 +300,59 @@ class ScheduleService:
         ).mappings().first()
         if row is None or row["beam_id"] is None or row["comb_id"] is None:
             raise CustomException(msg=f"任务 {task.task_no} 缺少织轴或钢筘排产参数，不能锁定", status_code=400)
-        if row["beam_status"] not in {"AVAILABLE", "READY", "空闲", "可用"}:
-            raise CustomException(msg=f"任务 {task.task_no} 的织轴不可用，不能锁定", status_code=400)
-        if row["comb_status"] not in {"AVAILABLE", "READY", "空闲", "可用"}:
-            raise CustomException(msg=f"任务 {task.task_no} 的钢筘不可用，不能锁定", status_code=400)
 
-        resources = [("BEAM", row["beam_code"]), ("COMB", row["comb_code"])]
+        # 原型数据通常只有一条“推荐织轴/钢筘”参数，但一个方案可能包含多个
+        # 同时段织造任务。确认模拟方案时，从可用台账中选择未被本次方案占用的
+        # 具体编号，形成真正可落库的编号级资源闭环；首选参数仍保持最高优先级。
+        blocked = blocked_resource_codes or set()
+
+        async def choose_resource(resource_type: str, preferred_code: str | None) -> tuple[int | None, str | None]:
+            model = BeamModel if resource_type == "BEAM" else CombModel
+            code_column = model.beam_code if resource_type == "BEAM" else model.comb_code
+            candidates = await session.scalars(
+                select(model)
+                .where(
+                    model.tenant_id == tenant_id,
+                    model.status.in_(("AVAILABLE", "READY", "空闲", "可用")),
+                )
+                .order_by(model.id)
+            )
+            rows = list(candidates.all())
+            rows.sort(key=lambda item: (0 if getattr(item, code_column.key) == preferred_code else 1, item.id))
+            held = list(
+                (
+                    await session.scalars(
+                        select(ScheduleResourceReservationModel).where(
+                            ScheduleResourceReservationModel.tenant_id == tenant_id,
+                            ScheduleResourceReservationModel.resource_type == resource_type,
+                            ScheduleResourceReservationModel.status == "HELD",
+                        )
+                    )
+                ).all()
+            )
+            for candidate in rows:
+                code = getattr(candidate, code_column.key)
+                if code in blocked:
+                    continue
+                if not cls._has_reservation_conflict(
+                    resource_type,
+                    code,
+                    task.start_at,
+                    task.end_at,
+                    held,
+                    task.id,
+                ):
+                    return candidate.id, code
+            return None, None
+
+        beam_id, beam_code = await choose_resource("BEAM", row["beam_code"])
+        comb_id, comb_code = await choose_resource("COMB", row["comb_code"])
+        if not beam_code:
+            raise CustomException(msg=f"任务 {task.task_no} 的织轴在当前时窗无可用编号", status_code=400)
+        if not comb_code:
+            raise CustomException(msg=f"任务 {task.task_no} 的钢筘在当前时窗无可用编号", status_code=400)
+        task.beam_id = beam_id
+        resources = [("BEAM", beam_code), ("COMB", comb_code)]
         for code, available_qty in (
             (row["warp_code"], row["warp_available_qty"]),
             (row["weft_code"], row["weft_available_qty"]),
@@ -392,6 +451,147 @@ class ScheduleService:
             ]
             start_at = max(blockers) if blockers else start_at + timedelta(days=1)
         return None
+
+    @classmethod
+    def _solve_cp_sat(
+        cls,
+        batch_rows: list,
+        operations_by_route: dict[int, list[ProcessOperationModel]],
+        machines: list[MachineModel],
+        mappings: list[ProductResourceMappingModel],
+        task_windows: list[ScheduleTaskModel],
+        reservations: list[ScheduleResourceReservationModel],
+        calendars: list[ResourceCalendarModel],
+        now: datetime,
+        precedence_rows: list[ProcessOperationPrecedenceModel] | None = None,
+    ) -> dict[tuple[int, int], tuple[MachineModel, datetime, datetime]] | None:
+        """用 CP-SAT 做全局设备分配；返回 None 时由调用方使用顺序启发式。"""
+        if cp_model is None or not batch_rows:
+            return None
+        epoch = now.replace(second=0, microsecond=0)
+        horizon = 365 * 24 * 60
+        model = cp_model.CpModel()
+        machine_intervals: dict[int, list] = {machine.id: [] for machine in machines}
+        variables: dict[tuple[int, int], dict] = {}
+        operation_vars: dict[int, dict[int, dict]] = {}
+        lateness_vars = []
+
+        def minute(value: datetime) -> int:
+            return max(0, int((value - epoch).total_seconds() // 60))
+
+        for task in task_windows:
+            if task.machine_id not in machine_intervals or not task.start_at or not task.end_at:
+                continue
+            start = minute(task.start_at)
+            duration = max(1, minute(task.end_at) - start)
+            fixed = model.NewIntervalVar(start, duration, start + duration, f"locked_{task.id}")
+            machine_intervals[task.machine_id].append(fixed)
+        machine_ids_by_code = {machine.machine_code: machine.id for machine in machines}
+        for reservation in reservations:
+            machine_id = machine_ids_by_code.get(reservation.resource_code)
+            if machine_id is None or reservation.resource_type != "MACHINE":
+                continue
+            start = minute(reservation.reserved_from)
+            duration = max(1, minute(reservation.reserved_to) - start)
+            machine_intervals[machine_id].append(
+                model.NewIntervalVar(start, duration, start + duration, f"reservation_{reservation.id}")
+            )
+        for calendar in calendars:
+            if not calendar.end_at or not calendar.start_at:
+                continue
+            machine = next((item for item in machines if item.machine_code == calendar.resource_code), None)
+            if not machine:
+                continue
+            start = minute(calendar.start_at)
+            duration = max(1, minute(calendar.end_at) - start)
+            machine_intervals[machine.id].append(model.NewIntervalVar(start, duration, start + duration, f"stop_{calendar.id}"))
+
+        for batch in batch_rows:
+            operations = operations_by_route.get(batch["route_id"], [])
+            previous_end = None
+            operation_vars[batch["id"]] = {}
+            for operation in operations:
+                operation_mappings = [
+                    mapping
+                    for mapping in mappings
+                    if mapping.product_id == batch["product_id"]
+                    and mapping.operation_id == operation.operation_id
+                ]
+                eligible = [machine for machine in machines if cls._machine_matches_operation(machine, operation, operation_mappings)]
+                if not eligible:
+                    return None
+                duration = cls._operation_minutes(operation, Decimal(str(batch["quantity"])))
+                start = model.NewIntVar(0, horizon, f"start_{batch['id']}_{operation.id}")
+                end = model.NewIntVar(0, horizon, f"end_{batch['id']}_{operation.id}")
+                choices = []
+                for machine in eligible:
+                    selected = model.NewBoolVar(f"machine_{batch['id']}_{operation.id}_{machine.id}")
+                    interval = model.NewOptionalIntervalVar(start, duration, end, selected, f"interval_{batch['id']}_{operation.id}_{machine.id}")
+                    machine_intervals[machine.id].append(interval)
+                    choices.append((selected, machine))
+                model.AddExactlyOne(selected for selected, _ in choices)
+                if previous_end is not None:
+                    model.Add(start >= previous_end + int(operation.min_transfer_minutes or 0))
+                ready_at = batch["material_ready_at"]
+                if ready_at:
+                    model.Add(start >= minute(ready_at))
+                variables[(batch["id"], operation.id)] = {"start": start, "end": end, "choices": choices}
+                operation_vars[batch["id"]][operation.operation_id] = variables[(batch["id"], operation.id)]
+                previous_end = end
+
+            # 显式前后置关系也必须进入 CP-SAT；不能只在顺序启发式中校验。
+            for relation in precedence_rows or []:
+                if relation.route_id != batch["route_id"]:
+                    continue
+                predecessor = operation_vars[batch["id"]].get(relation.predecessor_operation_id)
+                successor = operation_vars[batch["id"]].get(relation.successor_operation_id)
+                if predecessor is None or successor is None:
+                    continue
+                lag = int(relation.min_lag_minutes or 0)
+                if relation.precedence_type == "SS":
+                    model.Add(successor["start"] >= predecessor["start"] + lag)
+                elif relation.precedence_type == "FF":
+                    model.Add(successor["end"] >= predecessor["end"] + lag)
+                elif relation.precedence_type == "SF":
+                    model.Add(successor["end"] >= predecessor["start"] + lag)
+                else:
+                    model.Add(successor["start"] >= predecessor["end"] + lag)
+
+            # 模拟排产先尽量保证交期，再在同等交期结果中缩短总工期。
+            if batch.get("due_at"):
+                due_minute = minute(batch["due_at"])
+                batch_ends = [
+                    operation_vars[batch["id"]][operation.operation_id]["end"]
+                    for operation in operations
+                    if operation.operation_id in operation_vars[batch["id"]]
+                ]
+                if batch_ends:
+                    late = model.NewIntVar(0, horizon, f"late_{batch['id']}")
+                    model.Add(late >= batch_ends[-1] - due_minute)
+                    lateness_vars.append(late)
+
+        for intervals in machine_intervals.values():
+            if intervals:
+                model.AddNoOverlap(intervals)
+        ends = [item["end"] for item in variables.values()]
+        if not ends:
+            return None
+        makespan = model.NewIntVar(0, horizon, "makespan")
+        model.AddMaxEquality(makespan, ends)
+        model.Minimize(makespan + sum(lateness_vars) * 1000)
+        solver = cp_model.CpSolver()
+        solver.parameters.max_time_in_seconds = 8.0
+        solver.parameters.num_search_workers = 8
+        status = solver.Solve(model)
+        if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+            return None
+        result = {}
+        for key, item in variables.items():
+            machine = next(machine for selected, machine in item["choices"] if solver.BooleanValue(selected))
+            start = epoch + timedelta(minutes=solver.Value(item["start"]))
+            end = epoch + timedelta(minutes=solver.Value(item["end"]))
+            result[key] = (machine, start, end)
+        return result
 
     @classmethod
     async def _plan_out(cls, session: AsyncSession, plan: SchedulePlanModel) -> dict:
@@ -512,6 +712,11 @@ class ScheduleService:
                         sol.line_no, sol.color_code,
                         p.product_code, p.product_name, p.specification,
                         route.route_code, route.route_version,
+                        param.beam_id AS parameter_beam_id,
+                        beam.beam_code AS parameter_beam_code,
+                        param.comb_id AS parameter_comb_id,
+                        comb.comb_code AS parameter_comb_code,
+                        comb.specification AS parameter_comb_specification,
                         op.operation_code, op.operation_name, op.operation_category,
                         machine.machine_code, machine.machine_name,
                         machine.machine_type, machine.machine_model,
@@ -553,6 +758,15 @@ class ScheduleService:
                       ON p.tenant_id = sol.tenant_id AND p.id = sol.product_id
                     LEFT JOIN public.xinlan_process_route AS route
                       ON route.tenant_id = pb.tenant_id AND route.id = pb.route_id
+                    LEFT JOIN public.xinlan_product_scheduling_parameter AS param
+                      ON param.tenant_id = sol.tenant_id
+                     AND param.product_id = sol.product_id
+                     AND param.route_id = pb.route_id
+                     AND param.status = 'ACTIVE'
+                    LEFT JOIN public.xinlan_beam AS beam
+                      ON beam.tenant_id = param.tenant_id AND beam.id = param.beam_id
+                    LEFT JOIN public.xinlan_comb AS comb
+                      ON comb.tenant_id = param.tenant_id AND comb.id = param.comb_id
                     WHERE {' AND '.join(filters)}
                     ORDER BY st.start_at, st.sequence_no, st.id
                     """
@@ -963,19 +1177,24 @@ class ScheduleService:
                 text(
                     """
                     SELECT b.id, b.tenant_name, b.batch_no, b.route_id, b.quantity,
-                           b.material_ready_at, sol.product_id
+                           b.material_ready_at, sol.product_id,
+                           so.promised_date::timestamptz AS due_at
                     FROM public.xinlan_production_batch AS b
                     JOIN public.xinlan_production_order AS po
                       ON po.tenant_id = b.tenant_id AND po.id = b.production_order_id
                     JOIN public.xinlan_sales_order_line AS sol
                       ON sol.tenant_id = po.tenant_id AND sol.id = po.sales_order_line_id
+                    JOIN public.xinlan_sales_order AS so
+                      ON so.tenant_id = sol.tenant_id AND so.id = sol.sales_order_id
                     WHERE b.tenant_id = :tenant_id
                       AND b.status IN ('READY', 'SCHEDULED')
                       AND b.material_ready_at IS NOT NULL
+                      AND (CAST(:production_order_no AS VARCHAR) IS NULL
+                           OR po.production_order_no = CAST(:production_order_no AS VARCHAR))
                     ORDER BY b.material_ready_at, b.id
                     """
                 ),
-                {"tenant_id": tenant_id},
+                {"tenant_id": tenant_id, "production_order_no": data.production_order_no},
             )
         ).mappings().all()
         if not batch_rows:
@@ -1031,7 +1250,29 @@ class ScheduleService:
                 )
             )
         ).all()
+        operations_by_route: dict[int, list[ProcessOperationModel]] = {}
+        for batch in batch_rows:
+            operations_by_route[batch["route_id"]] = (
+                await session.scalars(
+                    select(ProcessOperationModel).where(
+                        ProcessOperationModel.tenant_id == tenant_id,
+                        ProcessOperationModel.route_id == batch["route_id"],
+                        ProcessOperationModel.status == "ACTIVE",
+                    ).order_by(ProcessOperationModel.seq_no, ProcessOperationModel.id)
+                )
+            ).all()
         now = datetime.now(timezone.utc)
+        cp_solution = cls._solve_cp_sat(
+            batch_rows,
+            operations_by_route,
+            machines,
+            mappings,
+            task_windows,
+            reservations,
+            calendars,
+            now,
+            precedence_rows,
+        )
         tenant_name = batch_rows[0]["tenant_name"]
         snapshot = ScheduleSnapshotModel(
             tenant_id=tenant_id,
@@ -1054,7 +1295,7 @@ class ScheduleService:
             snapshot_id=snapshot.id,
             status="TRIAL",
             version=1,
-            solver_status="SEQUENTIAL_HEURISTIC",
+            solver_status="CP_SAT" if cp_solution else "SEQUENTIAL_HEURISTIC",
             generated_at=now,
             summary={},
             created_time=now,
@@ -1068,17 +1309,7 @@ class ScheduleService:
         generated_tasks: list[ScheduleTaskModel] = []
         warnings: list[str] = []
         for batch in batch_rows:
-            operations = (
-                await session.scalars(
-                    select(ProcessOperationModel)
-                    .where(
-                        ProcessOperationModel.tenant_id == tenant_id,
-                        ProcessOperationModel.route_id == batch["route_id"],
-                        ProcessOperationModel.status == "ACTIVE",
-                    )
-                    .order_by(ProcessOperationModel.seq_no, ProcessOperationModel.id)
-                )
-            ).all()
+            operations = operations_by_route.get(batch["route_id"], [])
             if not operations:
                 warnings.append(f"批次 {batch['batch_no']} 没有启用工艺步骤")
                 continue
@@ -1115,15 +1346,19 @@ class ScheduleService:
                         "没有产品-工序设备映射，未生成任务"
                     )
                     break
-                candidates = []
-                for machine in eligible_machines:
-                    window = cls._find_available_window(machine, earliest, duration, task_windows + generated_tasks, reservations, calendars)
-                    if window:
-                        candidates.append((window[0], machine.priority_no or 999999, machine, window))
-                if not candidates:
-                    warnings.append(f"批次 {batch['batch_no']} 的工序 {operation.seq_no} 没有可用设备时间窗")
-                    break
-                _, _, machine, (start_at, end_at) = min(candidates, key=lambda item: (item[0], item[1], item[2].id))
+                cp_assignment = cp_solution.get((batch["id"], operation.id)) if cp_solution else None
+                if cp_assignment:
+                    machine, start_at, end_at = cp_assignment
+                else:
+                    candidates = []
+                    for machine_candidate in eligible_machines:
+                        window = cls._find_available_window(machine_candidate, earliest, duration, task_windows + generated_tasks, reservations, calendars)
+                        if window:
+                            candidates.append((window[0], machine_candidate.priority_no or 999999, machine_candidate, window))
+                    if not candidates:
+                        warnings.append(f"批次 {batch['batch_no']} 的工序 {operation.seq_no} 没有可用设备时间窗")
+                        break
+                    _, _, machine, (start_at, end_at) = min(candidates, key=lambda item: (item[0], item[1], item[2].id))
                 task = ScheduleTaskModel(
                     tenant_id=tenant_id,
                     tenant_name=tenant_name,
@@ -1155,6 +1390,8 @@ class ScheduleService:
             "generated_task_count": len(generated_tasks),
             "warning_count": len(warnings),
             "warnings": warnings,
+            "algorithm": "CP-SAT" if cp_solution else "SEQUENTIAL_HEURISTIC",
+            "algorithm_fallback": bool(not cp_solution),
             "resource_reservation": "TRIAL does not reserve resources",
         }
         plan.objective_value = Decimal(str(total_minutes))
@@ -1254,6 +1491,7 @@ class ScheduleService:
             )
         ).all()
         task_specs: dict[int, list[tuple[str, str]]] = {}
+        planned_support_codes: set[str] = set()
         for task in tasks:
             if task.start_at is None or task.end_at is None or task.end_at <= task.start_at:
                 raise CustomException(msg=f"任务 {task.task_no} 的时间窗无效，不能确认", status_code=400)
@@ -1275,8 +1513,17 @@ class ScheduleService:
                     msg=f"任务 {task.task_no} 的设备不符合产品工序资源映射，不能确认",
                     status_code=400,
                 )
-            support_resources = await cls._task_support_resources(session, tenant_id, task, machine)
+            support_resources = await cls._task_support_resources(
+                session,
+                tenant_id,
+                task,
+                machine,
+                blocked_resource_codes=planned_support_codes,
+            )
             task_specs[task.id] = cls._reservation_specs(machine, support_resources)
+            planned_support_codes.update(
+                code for resource_type, code in support_resources if resource_type in {"BEAM", "COMB"}
+            )
 
         await cls._lock_reservation_resources(
             session,

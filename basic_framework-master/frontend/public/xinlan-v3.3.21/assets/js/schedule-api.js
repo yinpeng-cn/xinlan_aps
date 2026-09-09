@@ -8,6 +8,7 @@
   let backendTasks = [];
   let latestWorkshopTasks = [];
   let overviewRequest = null;
+  let latestOverviewAt = 0;
   const workshopRequests = new Map();
   let actionBound = false;
   const inFlightActions = new Set();
@@ -92,10 +93,12 @@
   }
 
   async function syncOverview() {
+    if (!overviewRequest && latestOverview && Date.now() - latestOverviewAt < 1500) return latestOverview;
     if (overviewRequest) return overviewRequest;
     overviewRequest = (async () => {
       try {
-      latestOverview = await request("/xinlan/schedules/overview");
+       latestOverview = await request("/xinlan/schedules/overview");
+       latestOverviewAt = Date.now();
       applyBackendOverview(latestOverview);
       const current = latestOverview?.current_plan;
       showStatus(
@@ -120,6 +123,7 @@
         }));
         return null;
       } finally {
+        window.dispatchEvent(new CustomEvent("xinlan:initial-data-ready", { detail: { source: "schedule" } }));
         overviewRequest = null;
       }
     })();
@@ -299,9 +303,12 @@
   bindBackendActions();
   window.addEventListener("xinlan:module-changed", (event) => {
     if (event.detail?.name === "plan") {
-      syncOverview();
       const mode = event.detail?.mode;
-      if (mode === "weaving" || mode === "dye") syncWorkshop(mode === "weaving" ? "织造" : "染色");
+      if (mode === "weaving" || mode === "dye") {
+        syncWorkshop(mode === "weaving" ? "织造" : "染色");
+      } else {
+        syncOverview();
+      }
     }
   });
   // The workshop submenu is handled inside the prototype, so it emits its

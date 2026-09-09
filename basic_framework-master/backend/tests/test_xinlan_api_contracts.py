@@ -293,6 +293,27 @@ def test_schedule_resource_conflict_ignores_the_current_task_reservation() -> No
     )
 
 
+def test_schedule_material_codes_are_not_exclusive_resources() -> None:
+    """同一纱线编码按数量供给，不应像织轴一样被时间窗互斥。"""
+
+    start_at = datetime(2026, 8, 20, 8, tzinfo=timezone.utc)
+    reservation = SimpleNamespace(
+        task_id=10,
+        resource_type="MATERIAL",
+        resource_code="YARN-001",
+        reserved_from=start_at,
+        reserved_to=start_at + timedelta(hours=2),
+    )
+
+    assert not ScheduleService._has_reservation_conflict(
+        "MATERIAL",
+        "YARN-001",
+        start_at + timedelta(minutes=30),
+        start_at + timedelta(hours=3),
+        [reservation],
+    )
+
+
 def test_schedule_resource_conflict_checks_unsaved_generated_task() -> None:
     """试排中的新任务还没有数据库 id，也必须阻止同设备时窗重叠。"""
 

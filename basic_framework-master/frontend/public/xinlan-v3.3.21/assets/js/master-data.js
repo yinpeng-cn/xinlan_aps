@@ -11,13 +11,16 @@
   };
   const orderMaterialMap={
     MO2607018:"YS-TC32S-014",MO2607023:"YS-TC32S-014",MO2607028:"YS-C60S-063",MO2607031:"YS-R40S-033",MO2607041:"YS-JC40S2-001",MO2607044:"YS-V30S-072",MO2607048:"YS-T300D-068",MO2607049:"YS-BAM40S-076",MO2607051:"YS-REC150D-097",MO2607053:"YS-NY70D-081",MO2607058:"YS-MOD40S-085",MO2607065:"YS-PVA20S-093",
-    MO2607072:"YS-C32D-101",MO2607075:"YS-JC40S-102",MO2607078:"YS-RC21S-103",MO2607080:"YS-OE16S-006",MO2607083:"YS-BAM40S-076",MO2607112:"YS-CO40S-112",MO2607118:"YS-JC50S-118",MO2607121:"YS-C21C16-121",MO2607124:"YS-C16S-124"
+    MO2607072:"YS-C32D-101",MO2607075:"YS-JC40S-102",MO2607078:"YS-RC21S-103",MO2607080:"YS-OE16S-006",MO2607083:"YS-BAM40S-076",MO2607112:"YS-CO40S-112",MO2607118:"YS-JC50S-118",MO2607121:"YS-C21C16-121",MO2607124:"YS-C16S-124",
+    // 数据库演示订单 MO-202608-003 的主纱对应 JC40S/2；前端物料主数据使用同规格编码。
+    "MO-202608-003":"YS-JC40S2-001"
   };
   const productRules=[
     [/再生棉工装布|再生棉/,"YS-RC21S-103"],[/高密弹力斜纹布|弹力斜纹/,"YS-C32D-101"],[/轻薄衬衫布|轻薄面料|衬衫布/,"YS-JC40S-102"],
     [/家纺平纹布.*象牙白|家纺平纹布/,"YS-BAM40S-076"],[/工装斜纹布|高密斜纹布/,"YS-TC32S-014"],[/箱包帆布|黑色/,"YS-OE16S-006"]
   ];
   const defaultReeds=[
+    {code:"REED-002",spec:"2.5米 · 128# · 2穿",reedNo:128,width:2500,dent:128,drawing:"2穿",location:"织造二车间",workshop:"织造二车间",status:"idle",inspectionStatus:"合格",useCount:0,maxUseCount:320,compatibleMachines:["W2-03","W2-07","W2-09"]},
     ...[216,219,224,231,238,245,252].map((n,i)=>({code:`TK-70-${n}`,spec:"2.3米 · 70# · 2穿",reedNo:70,width:2300,dent:70,drawing:"2穿",location:i<3?"织造一车间":i<5?"钢筘库A区":"织造共享区",workshop:i<3?"织造一车间":"共享工装库",status:"idle",inspectionStatus:"合格",useCount:38+i*7,maxUseCount:300,lastInspection:`2026/07/${String(2+i).padStart(2,"0")}`,compatibleMachines:["W1-08","W1-10","W1-12","W2-03","W2-07","W2-09"]})),
     {code:"TK-70-260",spec:"2.3米 · 70# · 2穿",reedNo:70,width:2300,dent:70,drawing:"2穿",location:"织造二车间",workshop:"织造二车间",status:"idle",inspectionStatus:"合格",useCount:86,maxUseCount:300,compatibleMachines:["W2-03","W2-07","W2-09"]},
     {code:"TK-70-268",spec:"2.3米 · 70# · 2穿",reedNo:70,width:2300,dent:70,drawing:"2穿",location:"工装维修区",workshop:"共享工装库",status:"maintenance",inspectionStatus:"维修中",useCount:242,maxUseCount:300,maintenanceReason:"边齿损伤",compatibleMachines:["W1-08","W1-10","W1-12","W2-03","W2-07","W2-09"]},

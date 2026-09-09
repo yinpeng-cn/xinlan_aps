@@ -319,6 +319,8 @@
 }
 .linkage-panel.readable .linkage-row{
   position:relative;
+  content-visibility:auto;
+  contain-intrinsic-size:134px;
   height:134px !important;
   min-height:134px !important;
   border:1px solid #dce2ec !important;
@@ -4078,6 +4080,12 @@ body[data-plan-mode="weaving"] .pool-panel .panel-head .pool-status-pills{
   border:1px solid #e6e9f0;
   border-radius:6px;
   background:#fff;
+}
+.linkage-panel.readable .overview-virtual-spacer{
+  display:block;
+  flex:0 0 auto;
+  width:100%;
+  pointer-events:none;
 }
 .conclusion-task-detail-grid > div.wide{grid-column:1/-1;}
 .conclusion-task-detail-grid span,
