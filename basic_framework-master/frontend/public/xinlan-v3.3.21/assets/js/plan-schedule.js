@@ -14,6 +14,7 @@
   let xinlanBackendOrderCount = null,
     xinlanBackendPendingOrderCount = null;
   const xinlanBackendWorkshopTaskCounts = { weaving: null, dye: null };
+  const xinlanBatchDraftSaveQueues = new Map();
   const u = Object.create(null);
   let p = "",
     v = "text",
@@ -1499,6 +1500,7 @@
         .map((operation) => operation.operation_name || operation.operation_code || operation.resource_type)
         .filter(Boolean);
       const batches = Array.isArray(context.batches) ? context.batches : [];
+      const productionOrderNo = String(context.production_order_no || order.production_order_no || "");
       const productionQty = numberValue(order.quantity || batches.reduce((sum, row) => sum + numberValue(row.quantity), 0));
       // 单批容量以产品资源映射中的 max_batch_qty 为准；数据库已有批次只是当前拆分结果，不能反向抬高上限。
       const configuredBatchCapacity = numberValue(context.batch_capacity);
@@ -1520,7 +1522,7 @@
 
       return {
         id: `DB-${order.id || context.production_order_id || index + 1}`,
-        order: String(context.production_order_no || order.production_order_no || ""),
+        order: productionOrderNo,
         sales: String(sales.sales_order_no || ""),
         customer: String(customer.customer_name || customer.customer_code || ""),
         product: String(product.product_name || product.product_code || ""),
@@ -1596,7 +1598,7 @@
         batchHistory: Array.isArray(context.history) ? context.history : [],
         poolBatches: [],
         tailBatches: [],
-        schemeHistory: [],
+        schemeHistory: Array.isArray(context.schedule_chain_history) ? context.schedule_chain_history : [],
         batchDecision: null,
         lockedQtyTotal: confirmedQty,
         unplannedQty: Math.max(0, productionQty - confirmedQty),
@@ -1620,6 +1622,73 @@
       dt(order);
     });
     return true;
+  }
+
+  function xinlanParseBatchDraftMeta(proposal) {
+    const raw = String(proposal?.confirmed_reason || "");
+    if (!raw.startsWith("DRAFT_META:")) return {};
+    try {
+      const parsed = JSON.parse(raw.slice("DRAFT_META:".length));
+      return parsed && typeof parsed === "object" ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+
+  function xinlanBatchDraftPayload(order) {
+    const decision = order?.batchDecision;
+    if (!decision || !Array.isArray(decision.batches)) return null;
+    const quantities = decision.batches
+      .filter((batch) => batch.kind !== "unplanned")
+      .map((batch) => Number(batch.qty))
+      .filter((quantity) => Number.isFinite(quantity) && quantity > 0);
+    if (!quantities.length) return null;
+    const candidate = decision.selectedOption === "merge"
+      ? decision.candidates?.[decision.selectedCandidate ?? -1]
+      : null;
+    return {
+      quantities,
+      capacity: Number(decision.capacity) > 0 ? Number(decision.capacity) : undefined,
+      round: Number(decision.round) > 0 ? Number(decision.round) : undefined,
+      selected_option: decision.selectedOption || decision.recommendedOption || undefined,
+      selected_candidate_code: candidate ? De(candidate) : null,
+      reason: "原型页面自动保存拆合缸草稿",
+    };
+  }
+
+  function xinlanQueueBatchDraftSave(order, options = {}) {
+    if (!order?.batchDecision?.databaseBacked) return Promise.resolve(true);
+    const bridge = window.XinlanBackend?.productionBatches;
+    if (!bridge?.saveSplitMergeDraft) return Promise.resolve(true);
+    const key = String(order.order || order.id);
+    const previous = xinlanBatchDraftSaveQueues.get(key) || Promise.resolve(true);
+    const next = previous
+      .catch(() => true)
+      .then(async () => {
+        const payload = xinlanBatchDraftPayload(order);
+        if (!payload) return true;
+        try {
+          const context = await bridge.saveSplitMergeDraft(order.order, payload);
+          if (context && Array.isArray(context.split_proposals)) {
+            order.splitProposals = context.split_proposals;
+          }
+          return true;
+        } catch (error) {
+          if (!options.silent) {
+            he(error instanceof Error ? error.message : "拆合缸草稿保存失败", "error");
+          }
+          if (options.rejectOnError) throw error;
+          return false;
+        }
+      });
+    let tracked;
+    tracked = next.finally(() => {
+      if (xinlanBatchDraftSaveQueues.get(key) === tracked) {
+        xinlanBatchDraftSaveQueues.delete(key);
+      }
+    });
+    xinlanBatchDraftSaveQueues.set(key, tracked);
+    return tracked;
   }
 
   // 生产批次状态由后端维护；原型页面只负责展示，避免重新计算后产生不一致的状态文案。
@@ -5203,51 +5272,61 @@
         (batch) => !confirmedStatuses.includes(String(batch.status || "").toUpperCase()),
       );
       const sourceBatches = pendingBatches;
-      const lastMaterialWaitIndex = sourceBatches.reduce(
-        (last, batch, index) => (batch.status === "MATERIAL_WAIT" ? index : last),
-        -1,
+      const scheduleQty = Math.max(
+        0,
+        Number(e.scheduleQtyOverride || e.unplannedQty || 0),
       );
-      let batches = sourceBatches.map((batch, index) => ({
-        no: String(batch.batch_no || "-"),
-        qty: Math.max(0, Number(batch.quantity || 0)),
-          kind: index === lastMaterialWaitIndex ? "tail" : "normal",
-        status: String(batch.status || ""),
-        source: "database",
-      }));
+      // 固定单批容量必须优先使用后端产品资源映射的配置值。
+      // 只有没有配置时，才允许用旧批次数量作为兼容回退，不能用旧批次反向抬高已配置上限。
+      const capacityOverride = Number(e.batchCapacityOverride || 0);
+      const configuredCapacity = Number(e.techCard.beamCapacity || 0);
+      const capacity = capacityOverride > 0
+        ? capacityOverride
+        : configuredCapacity > 0
+          ? configuredCapacity
+          : Math.max(1, ...sourceBatches.map((batch) => Number(batch.quantity || 0)), scheduleQty);
+
       // 拆分建议独立落库，刷新时优先恢复最新的已生成方案，避免只显示原始批次而误以为方案丢失。
       // 这里只恢复前端审阅草案，不改变批次状态、不锁定数量，也不生成排产链路。
       const splitRows = Array.isArray(e.splitProposals) ? e.splitProposals : [];
       const latestSplitProposal = splitRows.length
         ? splitRows.reduce((latest, row) => (!latest || Number(row.id || 0) > Number(latest.id || 0) ? row : latest), null)
         : null;
-      if (latestSplitProposal && sourceBatches.every((batch) => String(batch.status || "").toUpperCase() === "MATERIAL_WAIT")) {
-        const proposalItems = splitRows
+      const proposalItems = latestSplitProposal
+        ? splitRows
           .filter((row) => Number(row.id || 0) === Number(latestSplitProposal.id || 0) && Number(row.quantity || 0) > 0)
-          .sort((left, right) => Number(left.split_seq || 0) - Number(right.split_seq || 0));
-        if (proposalItems.length) {
-          batches = proposalItems.map((row, index) => ({
-            no: `拟PC-${String(index + 1).padStart(2, "0")}`,
-            qty: Math.max(0, Number(row.quantity || 0)),
-            kind: index === proposalItems.length - 1 && Number(row.quantity || 0) < Number(e.techCard.beamCapacity || 0) ? "tail" : "normal",
-            status: "DRAFT",
-            source: "split-proposal",
-            proposalNo: String(latestSplitProposal.proposal_no || ""),
-          }));
-        }
-      }
-      const hasMaterialWait = batches.some((batch) => batch.status === "MATERIAL_WAIT");
-      const scheduleQty = Math.max(
+          .sort((left, right) => Number(left.split_seq || 0) - Number(right.split_seq || 0))
+        : [];
+      const proposalTotal = proposalItems.reduce(
+        (total, row) => total + Math.max(0, Number(row.quantity || 0)),
         0,
-        Number(e.scheduleQtyOverride || e.unplannedQty || 0),
       );
-      // 手工修改单批容量后必须以该值为准，不能再被数据库中已有批次数量反向覆盖。
-      const capacityOverride = Number(e.batchCapacityOverride || 0);
-      const capacity = capacityOverride > 0
-        ? capacityOverride
-        : Math.max(1, Number(e.techCard.beamCapacity || 0), ...batches.map((batch) => batch.qty));
-      // 手工修改容量后，按当前排单量重新生成建议批次，避免继续显示数据库旧批次数量。
-      // 未修改容量时仍保留后端真实批次；这里只更新前端草案，不改写数据库。
-      if (capacityOverride > 0 && scheduleQty > 0) {
+      const calculatedQuantities = [];
+      let calculatedRemaining = scheduleQty;
+      while (calculatedRemaining > 0) {
+        const quantity = Math.min(capacity, calculatedRemaining);
+        calculatedQuantities.push(quantity);
+        calculatedRemaining -= quantity;
+      }
+      const proposalIsValid = proposalItems.length > 0
+        && Math.abs(proposalTotal - scheduleQty) < 0.001
+        && proposalItems.every((row) => Number(row.quantity || 0) <= capacity)
+        && proposalItems.length === calculatedQuantities.length
+        && proposalItems.every(
+          (row, index) => Math.abs(Number(row.quantity || 0) - calculatedQuantities[index]) < 0.001,
+        );
+      let batches;
+      if (proposalIsValid) {
+        batches = proposalItems.map((row, index) => ({
+          no: `拟PC-${String(index + 1).padStart(2, "0")}`,
+          qty: Math.max(0, Number(row.quantity || 0)),
+          kind: index === proposalItems.length - 1 && Number(row.quantity || 0) < capacity ? "tail" : "normal",
+          status: "DRAFT",
+          source: "split-proposal",
+          proposalNo: String(latestSplitProposal.proposal_no || ""),
+        }));
+      } else {
+        // 首次进入页面也必须按本次未排量重算，不能把数据库中的历史批次数量当成拆缸结果。
         let remaining = scheduleQty;
         let sequence = 1;
         batches = [];
@@ -5264,6 +5343,9 @@
           sequence += 1;
         }
       }
+      const hasMaterialWait = sourceBatches.some(
+        (batch) => String(batch.status || "").toUpperCase() === "MATERIAL_WAIT",
+      );
       const tail = batches.find((batch) => batch.kind === "tail");
       const proposalByNo = new Map();
       const proposals = (Array.isArray(e.mergeProposals) ? e.mergeProposals : [])
@@ -5299,7 +5381,7 @@
             : "pool"
         : "split";
       return {
-        confirmed: !hasMaterialWait && sourceBatches.length > 0,
+        confirmed: !hasMaterialWait && scheduleQty <= 0,
         confirmedBy: "数据库状态",
         confirmedAt: "",
         round: 1,
@@ -6189,7 +6271,7 @@
             ("Enter" === e.key && t.blur(),
               "Escape" === e.key && ((a = !0), bt()));
           }),
-            t.addEventListener("blur", () => {
+            t.addEventListener("blur", async () => {
               if (a || s) return;
               s = !0;
               const i = Math.round(Number(t.value));
@@ -6198,8 +6280,8 @@
                   he("单批参考容量请输入 1—50,000 米", "error"),
                   void bt()
                 );
-              i !== e
-                ? (function (e, t) {
+              if (i === e) return bt();
+              const changed = (function (e, t) {
                     if (e.batchConfirmed) return !1;
                     if (e.relatedPreconfirm)
                       return (
@@ -6231,13 +6313,13 @@
                       (e.batchDecision = tt(e, O.indexOf(e))),
                       0)
                     );
-                  })(n, i) &&
-                  (pt(),
-                  he(
-                    `单批参考容量已改为 ${i.toLocaleString()} 米，生产批次已重新计算`,
-                    "success",
-                  ))
-                : bt();
+                  })(n, i);
+              if (!changed) return;
+              pt();
+              he(
+                `单批参考容量已改为 ${i.toLocaleString()} 米，生产批次已重新计算`,
+                "success",
+              );
             }),
             t.focus(),
             t.select());

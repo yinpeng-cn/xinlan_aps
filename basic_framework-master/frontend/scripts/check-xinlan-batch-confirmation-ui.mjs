@@ -17,8 +17,23 @@ assert.doesNotMatch(
 );
 assert.match(
   source,
-  /kind: index === lastMaterialWaitIndex \? "tail" : "normal"/,
-  "待确认的最后一个数据库批次需要参与尾量处理",
+  /const configuredCapacity = Number\(e\.techCard\.beamCapacity \|\| 0\)/,
+  "固定单批容量应优先使用数据库配置值",
+);
+assert.match(
+  source,
+  /const proposalIsValid = proposalItems\.length > 0[\s\S]*?proposalItems\.every/,
+  "已有拆缸方案必须先校验总量和单批容量",
+);
+assert.match(
+  source,
+  /const calculatedQuantities = \[\][\s\S]*?Math\.min\(capacity, calculatedRemaining\)[\s\S]*?proposalItems\.length === calculatedQuantities\.length/,
+  "拆缸方案必须符合固定容量的前满后尾规则",
+);
+assert.match(
+  source,
+  /if \(proposalIsValid\) \{[\s\S]*?else \{[\s\S]*?while \(remaining > 0\)/,
+  "首次打开订单时，无效历史方案必须按未排数量重新拆缸",
 );
 assert.match(
   source,

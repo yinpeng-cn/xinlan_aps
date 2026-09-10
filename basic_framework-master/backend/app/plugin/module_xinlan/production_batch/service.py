@@ -1,5 +1,7 @@
+import json
 from datetime import datetime, timezone
 from decimal import Decimal
+import json
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -9,7 +11,11 @@ from app.core.exceptions import CustomException
 from app.plugin.module_xinlan.schedule.schema import ScheduleGenerateSchema
 from app.plugin.module_xinlan.schedule.service import ScheduleService
 
-from .schema import ProductionBatchConfirmSchema, ProductionBatchPlanSchema
+from .schema import (
+    ProductionBatchConfirmSchema,
+    ProductionBatchDraftSchema,
+    ProductionBatchPlanSchema,
+)
 
 
 _BATCH_SELECT = text(
@@ -299,9 +305,11 @@ class ProductionBatchService:
         task_result = await session.execute(
             text(
                 """
-                SELECT plan.plan_no, plan.plan_name, plan.status AS plan_status,
+                SELECT plan.id AS plan_id, plan.plan_no, plan.plan_name, plan.status AS plan_status,
+                       plan.created_id, plan.generated_at,
                        COUNT(task.id) AS task_count,
-                       MIN(task.start_at) AS first_start_at, MAX(task.end_at) AS last_end_at
+                       MIN(task.start_at) AS first_start_at, MAX(task.end_at) AS last_end_at,
+                       ARRAY_AGG(DISTINCT task.batch_id) AS batch_ids
                 FROM public.xinlan_schedule_plan plan
                 JOIN public.xinlan_schedule_task task
                   ON task.tenant_id = plan.tenant_id AND task.plan_id = plan.id
@@ -349,6 +357,44 @@ class ProductionBatchService:
             {"tenant_id": tenant_id, "product_id": order_row["product_id"] if order_row else None},
         )
         max_batch_qty = capacity_result.scalar_one_or_none()
+        schedule_chain_history = []
+        order_quantity = Decimal(str(order_row["quantity"] or 0)) if order_row else Decimal("0")
+        capacity_value = Decimal(str(max_batch_qty)) if max_batch_qty else Decimal("0")
+        for round_no, plan_row in enumerate(reversed(task_plan_summary), start=1):
+            batch_ids = {int(batch_id) for batch_id in (plan_row.get("batch_ids") or [])}
+            plan_batches = [row for row in batches if int(row["id"]) in batch_ids]
+            if not plan_batches:
+                continue
+            generated_quantity = sum(
+                (Decimal(str(row["quantity"] or 0)) for row in plan_batches),
+                Decimal("0"),
+            )
+            schedule_chain_history.append(
+                {
+                    "round": round_no,
+                    "id": plan_row["plan_no"],
+                    "status": "有效",
+                    "confirmedBy": f"用户 #{plan_row['created_id']}" if plan_row.get("created_id") else "系统",
+                    "confirmedAt": plan_row["generated_at"],
+                    "rawBefore": order_quantity,
+                    "requestedQty": generated_quantity,
+                    "lockedQty": generated_quantity,
+                    "unplannedAfter": max(order_quantity - generated_quantity, Decimal("0")),
+                    "poolAdded": Decimal("0"),
+                    "capacity": capacity_value,
+                    "selection": "split",
+                    "batches": [
+                        {
+                            "no": row["batch_no"],
+                            "qty": row["quantity"],
+                            "status": "已生成链路",
+                            "chainId": plan_row["plan_no"],
+                        }
+                        for row in plan_batches
+                    ],
+                    "events": [],
+                }
+            )
 
         tail_batches = [
             row for row in batches
@@ -399,6 +445,7 @@ class ProductionBatchService:
             "scheduling_parameters": _as_dict(scheduling_parameters) if scheduling_parameters else None,
             "resource_candidates": resource_candidates,
             "task_plan_summary": task_plan_summary,
+            "schedule_chain_history": schedule_chain_history,
             "batches": batches,
             "split_proposals": split_rows,
             "merge_proposals": merge_rows,
@@ -419,18 +466,30 @@ class ProductionBatchService:
         order = context["production_order"] or {}
         product = context["product"] or {}
         proposal_no = f"SPLIT-{production_order_no}-AUTO"
+        pending_batches = [
+            row
+            for row in context["batches"]
+            if row["status"] in ("MATERIAL_WAIT", "UNPLANNED")
+            and Decimal(str(row["quantity"] or 0)) > 0
+        ]
+        total_quantity = sum(
+            (Decimal(str(row["quantity"] or 0)) for row in pending_batches),
+            Decimal("0"),
+        )
+        if total_quantity <= 0:
+            raise CustomException(msg="当前生产订单没有待确认数量", status_code=400)
+
         existing = await session.execute(
             text(
                 """
-                SELECT id FROM public.xinlan_split_proposal
+                SELECT id, status FROM public.xinlan_split_proposal
                 WHERE tenant_id = :tenant_id AND proposal_no = :proposal_no
                 LIMIT 1
                 """
             ),
             {"tenant_id": tenant_id, "proposal_no": proposal_no},
         )
-        if existing.scalar_one_or_none() is not None:
-            return await cls.get_order_context(session, tenant_id, production_order_no)
+        existing_row = existing.mappings().first()
 
         capacity_result = await session.execute(
             text(
@@ -447,50 +506,77 @@ class ProductionBatchService:
         if max_batch_qty is None:
             raise CustomException(msg="产品未维护有效的单批上限，不能生成拆分建议", status_code=400)
 
-        total_quantity = Decimal(str(order.get("quantity") or 0))
-        if total_quantity <= 0:
-            raise CustomException(msg="生产订单数量无效，不能生成拆分建议", status_code=400)
+        # 固定容量拆分采用“前批尽量装满、最后保留尾量”的确定性规则。
+        # 不能把数据库中旧批次的偶数量重新当成拆缸建议，否则 1,800 / 1,200 会被错误显示为 900 + 900。
+        quantities: list[Decimal] = []
+        remaining = total_quantity
+        while remaining > 0:
+            quantity = min(remaining, Decimal(str(max_batch_qty)))
+            quantities.append(quantity)
+            remaining -= quantity
 
-        # 已有批次本身是当前订单的实际拆分结果时，优先将其原样作为建议明细。
-        batch_rows = context["batches"]
-        batch_total = sum((Decimal(str(row["quantity"] or 0)) for row in batch_rows), Decimal("0"))
-        if batch_rows and batch_total == total_quantity and all(
-            Decimal(str(row["quantity"] or 0)) <= max_batch_qty for row in batch_rows
-        ):
-            quantities = [Decimal(str(row["quantity"])) for row in batch_rows]
+        if existing_row is not None and existing_row["status"] not in ("PROPOSED", "DRAFT"):
+            return await cls.get_order_context(session, tenant_id, production_order_no)
+
+        if existing_row is None:
+            proposal_result = await session.execute(
+                text(
+                    """
+                    INSERT INTO public.xinlan_split_proposal (
+                        tenant_id, tenant_name, proposal_no, production_order_id,
+                        total_quantity, split_count, score, risk_level, status, created_id
+                    ) VALUES (
+                        :tenant_id, :tenant_name, :proposal_no, :production_order_id,
+                        :total_quantity, :split_count, 100, :risk_level, 'PROPOSED', :created_id
+                    )
+                    RETURNING id
+                    """
+                ),
+                {
+                    "tenant_id": tenant_id,
+                    "tenant_name": order.get("tenant_name") or "默认租户",
+                    "proposal_no": proposal_no,
+                    "production_order_id": context["production_order_id"],
+                    "total_quantity": total_quantity,
+                    "split_count": len(quantities),
+                    "risk_level": "LOW" if len(quantities) == 1 else "MEDIUM",
+                    "created_id": user_id,
+                },
+            )
+            proposal_id = proposal_result.scalar_one()
         else:
-            quantities = []
-            remaining = total_quantity
-            while remaining > 0:
-                quantity = min(remaining, Decimal(str(max_batch_qty)))
-                quantities.append(quantity)
-                remaining -= quantity
+            proposal_id = existing_row["id"]
+            await session.execute(
+                text(
+                    """
+                    UPDATE public.xinlan_split_proposal
+                    SET total_quantity = :total_quantity,
+                        split_count = :split_count,
+                        risk_level = :risk_level,
+                        status = 'PROPOSED',
+                        created_id = COALESCE(created_id, :created_id)
+                    WHERE tenant_id = :tenant_id AND id = :proposal_id
+                    """
+                ),
+                {
+                    "tenant_id": tenant_id,
+                    "proposal_id": proposal_id,
+                    "total_quantity": total_quantity,
+                    "split_count": len(quantities),
+                    "risk_level": "LOW" if len(quantities) == 1 else "MEDIUM",
+                    "created_id": user_id,
+                },
+            )
+            await session.execute(
+                text(
+                    """
+                    DELETE FROM public.xinlan_split_proposal_item
+                    WHERE tenant_id = :tenant_id AND split_proposal_id = :proposal_id
+                    """
+                ),
+                {"tenant_id": tenant_id, "proposal_id": proposal_id},
+            )
 
-        proposal_result = await session.execute(
-            text(
-                """
-                INSERT INTO public.xinlan_split_proposal (
-                    tenant_id, tenant_name, proposal_no, production_order_id,
-                    total_quantity, split_count, score, risk_level, status, created_id
-                ) VALUES (
-                    :tenant_id, :tenant_name, :proposal_no, :production_order_id,
-                    :total_quantity, :split_count, 100, :risk_level, 'PROPOSED', :created_id
-                )
-                RETURNING id
-                """
-            ),
-            {
-                "tenant_id": tenant_id,
-                "tenant_name": order.get("tenant_name") or "默认租户",
-                "proposal_no": proposal_no,
-                "production_order_id": context["production_order_id"],
-                "total_quantity": total_quantity,
-                "split_count": len(quantities),
-                "risk_level": "LOW" if len(quantities) == 1 else "MEDIUM",
-                "created_id": user_id,
-            },
-        )
-        proposal_id = proposal_result.scalar_one()
         for sequence, quantity in enumerate(quantities, start=1):
             await session.execute(
                 text(
@@ -498,6 +584,161 @@ class ProductionBatchService:
                     INSERT INTO public.xinlan_split_proposal_item (
                         tenant_id, tenant_name, split_proposal_id, split_seq, quantity, status, created_id
                     ) VALUES (:tenant_id, :tenant_name, :proposal_id, :split_seq, :quantity, 'PROPOSED', :created_id)
+                    """
+                ),
+                {
+                    "tenant_id": tenant_id,
+                    "tenant_name": order.get("tenant_name") or "默认租户",
+                    "proposal_id": proposal_id,
+                    "split_seq": sequence,
+                    "quantity": quantity,
+                    "created_id": user_id,
+                },
+            )
+        await session.flush()
+        return await cls.get_order_context(session, tenant_id, production_order_no)
+
+    @classmethod
+    async def save_split_merge_draft(
+        cls,
+        session: AsyncSession,
+        tenant_id: str,
+        production_order_no: str,
+        data: ProductionBatchDraftSchema,
+        user_id: int | None,
+    ) -> dict:
+        """保存当前拆合缸审阅结果，复用现有拆分方案及明细表。"""
+        context = await cls.get_order_context(session, tenant_id, production_order_no)
+        if context is None:
+            raise CustomException(msg="生产订单不存在", status_code=404)
+
+        quantities = [Decimal(str(quantity)) for quantity in data.quantities]
+        if any(quantity <= 0 for quantity in quantities):
+            raise CustomException(msg="拆缸数量必须全部大于 0", status_code=400)
+
+        order = context["production_order"] or {}
+        order_quantity = Decimal(str(order.get("quantity") or 0))
+        confirmed_statuses = {"READY", "SCHEDULED", "COMPLETED"}
+        confirmed_quantity = sum(
+            (
+                Decimal(str(row["quantity"] or 0))
+                for row in context["batches"]
+                if str(row["status"] or "").upper() in confirmed_statuses
+            ),
+            Decimal("0"),
+        )
+        available_quantity = max(Decimal("0"), order_quantity - confirmed_quantity)
+        total_quantity = sum(quantities, Decimal("0"))
+        if total_quantity > available_quantity:
+            raise CustomException(
+                msg=f"本次拆缸总量不能超过未排数量 {available_quantity.normalize()}",
+                status_code=400,
+            )
+        if data.capacity is not None and any(quantity > data.capacity for quantity in quantities):
+            raise CustomException(msg="拆缸数量不能超过当前单批容量", status_code=400)
+
+        draft_meta = {
+            "capacity": str(data.capacity) if data.capacity is not None else None,
+            "selected_option": data.selected_option,
+            "selected_candidate_code": data.selected_candidate_code,
+        }
+        # 现有表没有独立的草稿 JSON 字段，沿用已有确认说明字段保存草稿元数据；
+        # 草稿转确认时该字段会被正式确认原因覆盖。
+        draft_reason = f"DRAFT_META:{json.dumps(draft_meta, ensure_ascii=False, separators=(',', ':'))}"
+
+        existing_result = await session.execute(
+            text(
+                """
+                SELECT id
+                FROM public.xinlan_split_proposal
+                WHERE tenant_id = :tenant_id
+                  AND production_order_id = :production_order_id
+                  AND status = 'DRAFT'
+                ORDER BY id DESC
+                LIMIT 1
+                """
+            ),
+            {"tenant_id": tenant_id, "production_order_id": context["production_order_id"]},
+        )
+        proposal_id = existing_result.scalar_one_or_none()
+
+        if proposal_id is None:
+            next_id_result = await session.execute(
+                text("SELECT COALESCE(MAX(id), 0) + 1 FROM public.xinlan_split_proposal")
+            )
+            draft_proposal_no = f"SPLIT-DRAFT-{next_id_result.scalar_one()}"
+            proposal_result = await session.execute(
+                text(
+                    """
+                    INSERT INTO public.xinlan_split_proposal (
+                        tenant_id, tenant_name, proposal_no, production_order_id,
+                        total_quantity, split_count, score, risk_level, status,
+                        confirmed_reason, created_id
+                    ) VALUES (
+                        :tenant_id, :tenant_name, :proposal_no, :production_order_id,
+                        :total_quantity, :split_count, 100, :risk_level, 'DRAFT',
+                        :confirmed_reason, :created_id
+                    )
+                    RETURNING id
+                    """
+                ),
+                {
+                    "tenant_id": tenant_id,
+                    "tenant_name": order.get("tenant_name") or "默认租户",
+                    "draft_proposal_no": draft_proposal_no,
+                    "proposal_no": draft_proposal_no,
+                    "production_order_id": context["production_order_id"],
+                    "total_quantity": total_quantity,
+                    "split_count": len(quantities),
+                    "risk_level": "LOW" if len(quantities) == 1 else "MEDIUM",
+                    "confirmed_reason": draft_reason,
+                    "created_id": user_id,
+                },
+            )
+            proposal_id = proposal_result.scalar_one()
+        else:
+            await session.execute(
+                text(
+                    """
+                    UPDATE public.xinlan_split_proposal
+                    SET total_quantity = :total_quantity,
+                        split_count = :split_count,
+                        risk_level = :risk_level,
+                        status = 'DRAFT',
+                        confirmed_reason = :confirmed_reason
+                    WHERE tenant_id = :tenant_id AND id = :proposal_id
+                    """
+                ),
+                {
+                    "tenant_id": tenant_id,
+                    "proposal_id": proposal_id,
+                    "total_quantity": total_quantity,
+                    "split_count": len(quantities),
+                    "risk_level": "LOW" if len(quantities) == 1 else "MEDIUM",
+                    "confirmed_reason": draft_reason,
+                },
+            )
+
+        await session.execute(
+            text(
+                """
+                DELETE FROM public.xinlan_split_proposal_item
+                WHERE tenant_id = :tenant_id AND split_proposal_id = :proposal_id
+                """
+            ),
+            {"tenant_id": tenant_id, "proposal_id": proposal_id},
+        )
+        for sequence, quantity in enumerate(quantities, start=1):
+            await session.execute(
+                text(
+                    """
+                    INSERT INTO public.xinlan_split_proposal_item (
+                        tenant_id, tenant_name, split_proposal_id, split_seq,
+                        quantity, status, created_id
+                    ) VALUES (
+                        :tenant_id, :tenant_name, :proposal_id, :split_seq,
+                        :quantity, 'DRAFT', :created_id
+                    )
                     """
                 ),
                 {
@@ -621,19 +862,124 @@ class ProductionBatchService:
         cls, session: AsyncSession, tenant_id: str, production_order_no: str,
         data: ProductionBatchPlanSchema, user_id: int | None,
     ) -> dict:
-        """复用现有排产服务生成可追溯试排方案，并返回该订单最新上下文。"""
+        """生成并持久化订单排产链路，同时推进批次状态和审计历史。"""
         context = await cls.get_order_context(session, tenant_id, production_order_no)
         if context is None:
             raise CustomException(msg="生产订单不存在", status_code=404)
         pending = [row for row in context["batches"] if row["status"] == "MATERIAL_WAIT"]
         if pending:
-            raise CustomException(msg="仍有待齐套批次，不能生成排产链路", status_code=400)
+            pending_qty = sum((Decimal(str(row["quantity"] or 0)) for row in pending), Decimal("0"))
+            raise CustomException(
+                msg=f"仍有 {pending_qty:g} 米批次待齐套，不能生成排产链路",
+                status_code=400,
+            )
+
+        eligible_batches = [
+            row for row in context["batches"]
+            if row["status"] in ("READY", "SCHEDULED") and Decimal(str(row["quantity"] or 0)) > 0
+        ]
+        if not eligible_batches:
+            raise CustomException(msg="当前生产订单没有可生成链路的批次", status_code=400)
+
+        existing_plan = next(
+            (
+                row for row in context.get("task_plan_summary", [])
+                if row["plan_status"] in ("TRIAL", "CONFIRMED")
+                and {
+                    int(batch_id) for batch_id in (row.get("batch_ids") or [])
+                }.issuperset(int(batch["id"]) for batch in eligible_batches)
+            ),
+            None,
+        )
+        if existing_plan:
+            existing_plans = await ScheduleService.list_plans(
+                session, tenant_id, plan_id=int(existing_plan["plan_id"])
+            )
+            if existing_plans:
+                return {
+                    "production_order_no": production_order_no,
+                    "plan": existing_plans[0],
+                    "context": await cls.get_order_context(session, tenant_id, production_order_no),
+                }
+
         plan = await ScheduleService.generate_plan(
             session,
             tenant_id,
             ScheduleGenerateSchema(plan_name=data.plan_name, production_order_no=production_order_no),
             user_id,
         )
+        task_rows = plan.get("tasks") or []
+        task_batch_ids = {int(task["batch_id"]) for task in task_rows if task.get("batch_id") is not None}
+        eligible_batch_ids = {int(batch["id"]) for batch in eligible_batches}
+        missing_batch_ids = eligible_batch_ids - task_batch_ids
+        if missing_batch_ids:
+            missing_nos = [
+                row["batch_no"] for row in eligible_batches if int(row["id"]) in missing_batch_ids
+            ]
+            raise CustomException(
+                msg=f"批次 {', '.join(missing_nos)} 未生成完整工艺任务，排产链路未保存",
+                status_code=400,
+            )
+
+        now = datetime.now(timezone.utc)
+        await session.execute(
+            text(
+                """
+                UPDATE public.xinlan_production_batch
+                SET status = CASE WHEN status = 'COMPLETED' THEN status ELSE 'SCHEDULED' END,
+                    updated_time = :now,
+                    updated_id = :user_id,
+                    version = COALESCE(version, 0) + 1
+                WHERE tenant_id = :tenant_id
+                  AND id = ANY(CAST(:batch_ids AS BIGINT[]))
+                """
+            ),
+            {
+                "tenant_id": tenant_id,
+                "batch_ids": list(task_batch_ids),
+                "user_id": user_id,
+                "now": now,
+            },
+        )
+
+        for task in task_rows:
+            await session.execute(
+                text(
+                    """
+                    INSERT INTO public.xinlan_schedule_change_audit (
+                        tenant_id, tenant_name, plan_id, task_id, change_type,
+                        before_json, after_json, reason_text, operated_by,
+                        operated_at, created_time
+                    ) VALUES (
+                        :tenant_id, :tenant_name, :plan_id, :task_id, 'CHAIN_GENERATED',
+                        CAST(:before_json AS JSONB), CAST(:after_json AS JSONB),
+                        :reason_text, :operated_by, :operated_at, :created_time
+                    )
+                    """
+                ),
+                {
+                    "tenant_id": tenant_id,
+                    "tenant_name": context["batches"][0].get("tenant_name") or "默认租户",
+                    "plan_id": int(plan["id"]),
+                    "task_id": int(task["id"]),
+                    "before_json": json.dumps({"batch_status": "READY"}, ensure_ascii=False),
+                    "after_json": json.dumps(
+                        {
+                            "batch_status": "SCHEDULED",
+                            "plan_no": plan["plan_no"],
+                            "task_no": task["task_no"],
+                            "start_at": task["start_at"].isoformat() if task.get("start_at") else None,
+                            "end_at": task["end_at"].isoformat() if task.get("end_at") else None,
+                        },
+                        ensure_ascii=False,
+                    ),
+                    "reason_text": data.reason or "生产批次确认后生成排产链路",
+                    "operated_by": user_id,
+                    "operated_at": now,
+                    "created_time": now,
+                },
+            )
+        await session.flush()
         return {
             "production_order_no": production_order_no,
             "plan": plan,

@@ -46,6 +46,14 @@ export interface ProductionBatchContext {
   history: Record<string, unknown>[];
 }
 
+export interface ProductionBatchDraftPayload {
+  quantities: number[];
+  capacity?: number;
+  selected_option?: "split" | "merge" | "independent" | "pool" | "unplanned";
+  selected_candidate_code?: string | null;
+  reason?: string;
+}
+
 export const XinlanProductionBatchAPI = {
   list(query: ProductionBatchQuery = {}) {
     return request<ApiResponse<XinlanProductionBatch[]>>({
@@ -98,6 +106,14 @@ export const XinlanProductionBatchAPI = {
       url: `${API_PATH}/by-order/${encodeURIComponent(productionOrderNo)}/confirm-split-merge`,
       method: "post",
       data: { reason },
+    });
+  },
+
+  saveSplitMergeDraft(productionOrderNo: string, data: ProductionBatchDraftPayload) {
+    return request<ApiResponse<ProductionBatchContext>>({
+      url: `${API_PATH}/by-order/${encodeURIComponent(productionOrderNo)}/save-split-merge-draft`,
+      method: "post",
+      data,
     });
   },
 

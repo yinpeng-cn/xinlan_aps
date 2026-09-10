@@ -1,5 +1,6 @@
 from datetime import datetime
 from decimal import Decimal
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -41,6 +42,16 @@ class ProductionBatchOutSchema(BaseModel):
 class ProductionBatchConfirmSchema(BaseModel):
     """确认批次时记录操作说明；数据库当前没有单独的确认备注字段。"""
 
+    reason: str | None = Field(default=None, max_length=512)
+
+
+class ProductionBatchDraftSchema(BaseModel):
+    """保存拆合缸页面的可恢复草稿，落到现有拆分方案表。"""
+
+    quantities: list[Decimal] = Field(..., min_length=1, max_length=1000)
+    capacity: Decimal | None = Field(default=None, gt=0, le=50000)
+    selected_option: Literal["split", "merge", "independent", "pool", "unplanned"] | None = None
+    selected_candidate_code: str | None = Field(default=None, max_length=128)
     reason: str | None = Field(default=None, max_length=512)
 
 

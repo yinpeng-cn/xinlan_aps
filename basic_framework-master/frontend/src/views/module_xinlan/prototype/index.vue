@@ -51,6 +51,16 @@ interface XinlanWindow extends Window {
       context: (productionOrderNo: string) => Promise<unknown>;
       sync: () => Promise<unknown>;
       confirmSplitMerge: (productionOrderNo: string, reason?: string) => Promise<unknown>;
+      saveSplitMergeDraft: (
+        productionOrderNo: string,
+        data: {
+          quantities: number[];
+          capacity?: number;
+          selected_option?: "split" | "merge" | "independent" | "pool" | "unplanned";
+          selected_candidate_code?: string | null;
+          reason?: string;
+        },
+      ) => Promise<unknown>;
       generateSplitMergeProposals: (productionOrderNo: string) => Promise<unknown>;
       generateScheduleChain: (productionOrderNo: string, planName?: string, reason?: string) => Promise<unknown>;
     };
@@ -192,6 +202,11 @@ function installCustomerBridge() {
       },
       async confirmSplitMerge(productionOrderNo, reason) {
         const response = await XinlanProductionBatchAPI.confirmSplitMerge(productionOrderNo, reason);
+        return response.data.data;
+      },
+      async saveSplitMergeDraft(productionOrderNo, data) {
+        const response = await XinlanProductionBatchAPI.saveSplitMergeDraft(productionOrderNo, data);
+        if (!response.data.data) throw new Error("拆合缸草稿保存没有返回结果");
         return response.data.data;
       },
       async generateSplitMergeProposals(productionOrderNo) {
