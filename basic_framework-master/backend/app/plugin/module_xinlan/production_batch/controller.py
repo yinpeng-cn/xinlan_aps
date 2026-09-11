@@ -10,7 +10,6 @@ from app.core.router_class import OperationLogRoute
 
 from .schema import (
     ProductionBatchConfirmSchema,
-    ProductionBatchDraftSchema,
     ProductionBatchPlanSchema,
     ProductionBatchQuery,
     ProductionBatchSyncSchema,
@@ -90,21 +89,6 @@ async def confirm_split_merge_controller(
             db, auth.tenant_id, production_order_no, data, auth.user.id if auth.user else None
         ),
         msg="拆合缸方案确认成功",
-    )
-
-
-@ProductionBatchRouter.post("/by-order/{production_order_no}/save-split-merge-draft", summary="保存拆合缸草稿")
-async def save_split_merge_draft_controller(
-    production_order_no: str,
-    data: ProductionBatchDraftSchema,
-    db: Annotated[AsyncSession, Depends(db_getter)],
-    auth: Annotated[AuthSchema, Depends(AuthPermission(["module_xinlan:schedule:confirm"]))],
-) -> ResponseSchema[dict]:
-    return ResponseSchema(
-        data=await ProductionBatchService.save_split_merge_draft(
-            db, auth.tenant_id, production_order_no, data, auth.user.id if auth.user else None
-        ),
-        msg="拆合缸草稿保存成功",
     )
 
 
