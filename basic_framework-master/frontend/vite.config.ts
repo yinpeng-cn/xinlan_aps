@@ -1,4 +1,4 @@
-import vue from "@vitejs/plugin-vue";
+﻿import vue from "@vitejs/plugin-vue";
 import { type ConfigEnv, type UserConfig, loadEnv, defineConfig } from "vite";
 
 import AutoImport from "unplugin-auto-import/vite";
@@ -111,7 +111,6 @@ export default defineConfig(({ mode }: ConfigEnv): UserConfig => {
         "@vueuse/core",
         "@wangeditor-next/editor-for-vue",
         "codemirror-editor-vue3",
-        "default-passive-events",
         "exceljs",
         "path-to-regexp",
         "echarts/core",
