@@ -101,6 +101,14 @@ export const XinlanProductionBatchAPI = {
     });
   },
 
+  confirmAndGenerateScheduleChain(productionOrderNo: string, plan_name?: string, reason?: string) {
+    return request<ApiResponse<Record<string, unknown>>>({
+      url: `${API_PATH}/by-order/${encodeURIComponent(productionOrderNo)}/confirm-and-generate-schedule-chain`,
+      method: "post",
+      data: { plan_name, reason },
+    });
+  },
+
   generateSplitMergeProposals(productionOrderNo: string) {
     return request<ApiResponse<ProductionBatchContext>>({
       url: `${API_PATH}/by-order/${encodeURIComponent(productionOrderNo)}/generate-split-merge-proposals`,

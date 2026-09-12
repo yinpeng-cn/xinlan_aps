@@ -1,16 +1,16 @@
 (function(){
   "use strict";
   const defs={
-    "business-analysis":{host:"businessAnalysisHost",template:"business-analysisTemplate",styles:["assets/css/business-analysis.css"]},
+    "business-analysis":{host:"businessAnalysisHost",template:"business-analysisTemplate",styles:["assets/css/business-analysis.css","assets/css/hf-responsive-overrides.css"]},
     "warp-beam":{host:"warpBeamHost",template:"warp-beamTemplate",styles:["assets/css/warp-beam.css"]},
-    "reed-management":{host:"reedManagementHost",template:"reed-managementTemplate",styles:["assets/css/p0-operations.css"]},
-    "customer-master":{host:"customerMasterHost",template:"customer-masterTemplate",styles:["assets/css/customer-master.css"]},
-    "order-management":{host:"orderManagementHost",template:"order-managementTemplate",styles:["assets/css/order-management.css"]},
-    "process-data":{host:"processDataHost",template:"process-dataTemplate",styles:["assets/css/process-data.css","assets/css/process-admin.css"]},
+    "reed-management":{host:"reedManagementHost",template:"reed-managementTemplate",styles:["assets/css/p0-operations.css","assets/css/hf-responsive-overrides.css"]},
+    "customer-master":{host:"customerMasterHost",template:"customer-masterTemplate",styles:["assets/css/customer-master.css","assets/css/hf-responsive-overrides.css"]},
+    "order-management":{host:"orderManagementHost",template:"order-managementTemplate",styles:["assets/css/order-management.css","assets/css/hf-responsive-overrides.css"]},
+    "process-data":{host:"processDataHost",template:"process-dataTemplate",styles:["assets/css/process-data.css","assets/css/process-admin.css","assets/css/hf-responsive-overrides.css"]},
     "message-center":{host:"messageCenterHost",template:"message-centerTemplate",styles:["assets/css/message-center.css"]},
-    "equipment-fault":{host:"equipmentFaultHost",template:"equipment-faultTemplate",styles:["assets/css/equipment-fault.css"]},
+    "equipment-fault":{host:"equipmentFaultHost",template:"equipment-faultTemplate",styles:["assets/css/equipment-fault.css","assets/css/hf-responsive-overrides.css"]},
     "workshop-calendar":{host:"workshopCalendarHost",template:"workshop-calendarTemplate",styles:["assets/css/workshop-calendar.css"]},
-    "system-settings":{host:"systemSettingsHost",template:"system-settingsTemplate",styles:["assets/css/system-settings.css","assets/css/p0-governance.css","assets/css/p0-operations.css","assets/css/system-admin.css"]},
+    "system-settings":{host:"systemSettingsHost",template:"system-settingsTemplate",styles:["assets/css/system-settings.css","assets/css/p0-governance.css","assets/css/p0-operations.css","assets/css/system-admin.css","assets/css/hf-responsive-overrides.css"]},
     "yarn-purchase":{host:"yarnPurchaseHost",template:"yarn-purchaseTemplate",styles:["assets/css/yarn-inventory.css","assets/css/purchase-plan.css"]}
   };
   const registry={};

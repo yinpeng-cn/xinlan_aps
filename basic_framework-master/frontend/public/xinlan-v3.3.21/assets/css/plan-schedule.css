@@ -7774,6 +7774,7 @@ button.scheme-batch-more {
 .batch-result-outcome b.ok { color:#168865; }
 .batch-result-outcome b.warn { color:#b26a00; }
 .batch-result-outcome b.bad { color:#d94b4b; }
+.batch-result-outcome b.pending { color:#5361a8; }
 .batch-result-outcome .batch-result-final { background:#f5f7ff; border-color:#d9e0f5; }
 .batch-result-exception { margin-top:10px; padding:9px 11px; border:1px solid #f0caca; border-left:4px solid #f56c6c; border-radius:6px; background:#fff6f6; display:grid; grid-template-columns:86px minmax(0,1fr); gap:4px 10px; }
 .batch-result-exception b { color:#c45656; font-size:11px; }

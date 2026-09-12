@@ -176,10 +176,11 @@
 </div>
 </div>
 <div class="chain-filter-group" aria-label="生产状态筛选">
-<button class="chain-filter-btn active" data-chain-filter="all" type="button"><span>全部</span><b data-chain-filter-count="all">0</b></button>
-<button class="chain-filter-btn" data-chain-filter="pending" type="button"><span>待排产</span><b data-chain-filter-count="pending">0</b></button>
+<button class="chain-filter-btn" data-chain-filter="all" type="button"><span>全部</span><b data-chain-filter-count="all">0</b></button>
+<button class="chain-filter-btn active" data-chain-filter="pending" type="button"><span>未排</span><b data-chain-filter-count="pending">0</b></button>
 <button class="chain-filter-btn" data-chain-filter="formal" type="button"><span>已排产</span><b data-chain-filter-count="formal">0</b></button>
-<button class="chain-filter-btn" data-chain-filter="yarn" type="button"><span>备纱中</span><b data-chain-filter-count="yarn">0</b></button>
+<button class="chain-filter-btn" data-chain-filter="yarn" type="button"><span>备纱</span><b data-chain-filter-count="yarn">0</b></button>
+<button class="chain-filter-btn" data-chain-filter="warping" type="button"><span>整经</span><b data-chain-filter-count="warping">0</b></button>
 <button class="chain-filter-btn" data-chain-filter="running" type="button"><span>生产中</span><b data-chain-filter-count="running">0</b></button>
 <button class="chain-filter-btn" data-chain-filter="completed" type="button"><span>生产完成</span><b data-chain-filter-count="completed">0</b></button>
 </div>
@@ -214,7 +215,7 @@
                       生产订单
                     </div>
 <div>纱线需求</div>
-<div>染色任务</div>
+<div>前置任务</div>
 <div>织造资源需求与交接</div>
 <div>织造任务</div>
 <div>排产结论</div>
@@ -920,7 +921,7 @@
 <div class="panel-heading"><div class="panel-icon">◫</div><div><div class="panel-title">拆并缸规则</div><div class="panel-sub">用于计划锁定时生成拆缸建议，并为小批量订单推荐并缸方案。</div></div></div>
 <div class="section-card"><div class="section-head"><span class="section-title">拆缸参数</span></div><div class="section-body">
 <div class="setting-row"><div><div class="setting-name">染缸最大批量</div><div class="setting-help">单个染缸批次允许安排的最大生产数量。</div></div><div class="control"><input class="input number config-input" step="500" type="number" value="20000"/><span class="unit">米</span></div></div>
-<div class="setting-row"><div><div class="setting-name">拆缸建议自动生成</div><div class="setting-help">根据规格、颜色、设备、历史排产与单轴容量给出建议。</div></div><div class="control"><div class="switch on config-switch"></div><span class="switch-label">启用</span></div></div>
+<div class="setting-row"><div><div class="setting-name">拆缸建议自动生成</div><div class="setting-help">根据规格、颜色、设备与有效历史用轴数据给出建议。</div></div><div class="control"><div class="switch on config-switch"></div><span class="switch-label">启用</span></div></div>
 <div class="setting-row"><div><div class="setting-name">拆缸结果确认方式</div><div class="setting-help">建议保留人工确认与数量调整权限。</div></div><div class="control"><select class="select config-input"><option>人工确认后生效</option><option>自动生效</option><option>仅提示不落库</option></select></div></div>
 <div class="setting-row"><div><div class="setting-name">分批排产模式</div><div class="setting-help">常规订单分批进入排产，避免一次性占用过多织轴。</div></div><div class="control"><div class="radio-group"><label class="radio-item"><input checked="" name="batchMode" type="radio"/>常规分批</label><label class="radio-item"><input name="batchMode" type="radio"/>一次性排产</label></div></div></div>
 </div></div>
@@ -1440,7 +1441,7 @@
 <div class="panel-heading"><div class="panel-icon">◫</div><div><div class="panel-title">拆并缸规则</div><div class="panel-sub">用于计划锁定时生成拆缸建议，并为小批量订单推荐并缸方案。</div></div></div>
 <div class="section-card"><div class="section-head"><span class="section-title">拆缸参数</span></div><div class="section-body">
 <div class="setting-row"><div><div class="setting-name">染缸最大批量</div><div class="setting-help">单个染缸批次允许安排的最大生产数量。</div></div><div class="control"><input class="input number config-input" step="500" type="number" value="20000"/><span class="unit">米</span></div></div>
-<div class="setting-row"><div><div class="setting-name">拆缸建议自动生成</div><div class="setting-help">根据规格、颜色、设备、历史排产与单轴容量给出建议。</div></div><div class="control"><div class="switch on config-switch"></div><span class="switch-label">启用</span></div></div>
+<div class="setting-row"><div><div class="setting-name">拆缸建议自动生成</div><div class="setting-help">根据规格、颜色、设备与有效历史用轴数据给出建议。</div></div><div class="control"><div class="switch on config-switch"></div><span class="switch-label">启用</span></div></div>
 <div class="setting-row"><div><div class="setting-name">拆缸结果确认方式</div><div class="setting-help">建议保留人工确认与数量调整权限。</div></div><div class="control"><select class="select config-input"><option>人工确认后生效</option><option>自动生效</option><option>仅提示不落库</option></select></div></div>
 <div class="setting-row"><div><div class="setting-name">分批排产模式</div><div class="setting-help">常规订单分批进入排产，避免一次性占用过多织轴。</div></div><div class="control"><div class="radio-group"><label class="radio-item"><input checked="" name="batchMode" type="radio"/>常规分批</label><label class="radio-item"><input name="batchMode" type="radio"/>一次性排产</label></div></div></div>
 </div></div>

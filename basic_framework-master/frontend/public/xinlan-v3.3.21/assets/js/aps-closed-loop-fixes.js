@@ -322,7 +322,7 @@
       const branch=Array.isArray(chain.weaveBranches)?chain.weaveBranches.find(row=>row.weaveId===weave.id):null,
         type=resolveBeamType(chain,weave,branch),
         demand=window.XinlanBeamDemandBridge?.calculate?.({order:weave.order||chain.order,product:weave.product||branch?.product||chain.product,spec:weave.spec||chain.spec,qty:Number(branch?.qty??weave.qty??0)})||{},
-        beamCount=Math.max(1,Number(demand.qty||branch?.beamQty||weave.beamQty||(weaves.length===1?chain.beamQty:0)||1)),
+        beamCount=demand.ready?Number(demand.qty||0):0,
         spec=branch?.techCardReedSpec||chain.techCardReedSpec||weave.reedSpec||weave.reed||'',
         needAt=weave.beamNeedAt||chain.beamNeedAt||(weave.start?`${addDays(dateOnly(weave.start),-1)} 20:00`:''),
         reserveAt=defaultReserveAt||needAt,
@@ -405,6 +405,10 @@
       }
       if(stage==='lock'||stage==='dispatch'){
         const rc=allocation.get(id)||resourceCandidates(chain);
+        const beamDemandRows=(rc.branchRows||[]).filter(row=>!row.demand?.ready||Number(row.beamCount||0)<=0);
+        if(beamDemandRows.length){
+          issues.push({level:'bad',title:`${chain.order}/${id}织轴需求历史数据不足`,detail:'缺少同品种、同原纱规格有效历史数据，无法可靠计算需求轴数；请先导入并校验历史用轴数据，不得按默认单轴米数或固定基准继续锁定。'});
+        }
         if(rc.beams.length<rc.beamCount){
           const shortageRow=(rc.branchRows||[]).find(row=>(row.beamOptions||[]).length<row.beamCount)||(rc.branchRows||[])[0],needAt=shortageRow?.reserveAt||shortageRow?.needAt||chain.beamNeedAt||'—',sameType=(master()?.state?.beams||[]).filter(beam=>beam.type===shortageRow?.type),nearest=sameType.map(beam=>({beam,availability:beamAvailability(beam,needAt,chain.order,shortageRow?.weave?.machine,shortageRow?.targetWorkshop,shortageRow?.weave?.batchNo||chain.batchNo,shortageRow?.releaseAt)})).filter(row=>!row.availability.availableByNeed&&!row.availability.blockedStatus&&Number.isFinite(row.availability.expectedMs)).sort((a,b)=>a.availability.expectedMs-b.availability.expectedMs)[0];
           const nearestText=nearest?`；最近可用${nearest.beam.code}，预计${nearest.availability.expectedAt}可用${nearest.availability.lateHours?`，晚于需求${nearest.availability.lateHours}小时`:''}`:'；当前没有可确认且与目标织机兼容的后续释放织轴';

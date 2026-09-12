@@ -156,6 +156,7 @@ def test_production_batch_routes_require_schedule_permissions() -> None:
             ("POST", "/production-batches/by-order/{production_order_no}/confirm-split-merge"): "module_xinlan:schedule:confirm",
             ("POST", "/production-batches/by-order/{production_order_no}/generate-split-merge-proposals"): "module_xinlan:schedule:generate",
             ("POST", "/production-batches/by-order/{production_order_no}/generate-schedule-chain"): "module_xinlan:schedule:generate",
+            ("POST", "/production-batches/by-order/{production_order_no}/confirm-and-generate-schedule-chain"): "module_xinlan:schedule:confirm",
             ("POST", "/production-batches/{batch_id}/confirm"): "module_xinlan:schedule:confirm",
     }
     actual = {}

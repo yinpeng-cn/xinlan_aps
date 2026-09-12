@@ -70,6 +70,10 @@ class SalesOrderCRUD:
             statement = statement.where(SalesOrderModel.customer_id == customer_id)
         if status:
             statement = statement.where(SalesOrderModel.status == status.strip())
+        else:
+            # 取消订单保留在数据库用于审计，但不应混入默认业务工作台。
+            # 传入 status=CANCELLED 时仍可查询历史记录。
+            statement = statement.where(SalesOrderModel.status != "CANCELLED")
         statement = statement.order_by(
             SalesOrderModel.promised_date,
             SalesOrderModel.priority_level.desc(),

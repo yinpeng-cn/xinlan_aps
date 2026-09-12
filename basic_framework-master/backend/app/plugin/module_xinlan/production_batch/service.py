@@ -50,6 +50,19 @@ _BATCH_SELECT = text(
 )
 
 
+def _canonical_split_quantities(total_quantity: Decimal, max_batch_qty: Decimal) -> list[Decimal]:
+    """按当前产品单批上限生成容量优先的拆批结果。"""
+    if total_quantity <= 0 or max_batch_qty <= 0:
+        return []
+    quantities: list[Decimal] = []
+    remaining = total_quantity
+    while remaining > 0:
+        quantity = min(remaining, max_batch_qty)
+        quantities.append(quantity)
+        remaining -= quantity
+    return quantities
+
+
 def _as_dict(row) -> dict:
     return dict(row)
 
@@ -451,20 +464,9 @@ class ProductionBatchService:
         if total_quantity <= 0:
             raise CustomException(msg="生产订单数量无效，不能生成拆分建议", status_code=400)
 
-        # 已有批次本身是当前订单的实际拆分结果时，优先将其原样作为建议明细。
-        batch_rows = context["batches"]
-        batch_total = sum((Decimal(str(row["quantity"] or 0)) for row in batch_rows), Decimal("0"))
-        if batch_rows and batch_total == total_quantity and all(
-            Decimal(str(row["quantity"] or 0)) <= max_batch_qty for row in batch_rows
-        ):
-            quantities = [Decimal(str(row["quantity"])) for row in batch_rows]
-        else:
-            quantities = []
-            remaining = total_quantity
-            while remaining > 0:
-                quantity = min(remaining, Decimal(str(max_batch_qty)))
-                quantities.append(quantity)
-                remaining -= quantity
+        # 已有批次可能来自旧的默认拆分（例如 900+900）；生成新建议时必须
+        # 以当前订单量和产品单批上限重新计算，不能把旧批次数量当成算法结果。
+        quantities = _canonical_split_quantities(total_quantity, Decimal(str(max_batch_qty)))
 
         proposal_result = await session.execute(
             text(
@@ -554,6 +556,71 @@ class ProductionBatchService:
         if context is None:
             raise CustomException(msg="生产订单不存在", status_code=404)
         now = datetime.now(timezone.utc)
+        # 确认前重新校正尚未正式排产的批次，避免旧演示拆分（如 900+900）
+        # 在固定单批容量变化后继续被当作有效结果。已排产/已完成批次不参与调整。
+        open_batches = [
+            row for row in context["batches"]
+            if row["status"] in ("MATERIAL_WAIT", "READY")
+        ]
+        locked_quantity = sum(
+            (Decimal(str(row["quantity"] or 0)) for row in context["batches"] if row["status"] in ("SCHEDULED", "COMPLETED")),
+            Decimal("0"),
+        )
+        order_quantity = Decimal(str((context["production_order"] or {}).get("quantity") or 0))
+        batch_capacity = context.get("batch_capacity")
+        open_quantity = max(Decimal("0"), order_quantity - locked_quantity)
+        canonical_quantities = _canonical_split_quantities(
+            open_quantity,
+            Decimal(str(batch_capacity or 0)),
+        )
+        if open_batches and len(open_batches) == len(canonical_quantities):
+            for batch, quantity in zip(open_batches, canonical_quantities):
+                if Decimal(str(batch["quantity"] or 0)) == quantity:
+                    continue
+                await session.execute(
+                    text(
+                        """
+                        UPDATE public.xinlan_production_batch
+                        SET quantity = :quantity,
+                            updated_id = :user_id,
+                            updated_time = :now,
+                            version = COALESCE(version, 0) + 1
+                        WHERE tenant_id = :tenant_id AND id = :batch_id
+                        """
+                    ),
+                    {
+                        "tenant_id": tenant_id,
+                        "batch_id": batch["id"],
+                        "quantity": quantity,
+                        "user_id": user_id,
+                        "now": now,
+                    },
+                )
+            split_rows = context.get("split_proposals") or []
+            latest_split_id = max((int(row["id"]) for row in split_rows), default=None)
+            latest_split_items = sorted(
+                (row for row in split_rows if int(row["id"]) == latest_split_id),
+                key=lambda row: int(row["split_seq"] or 0),
+            ) if latest_split_id is not None else []
+            if len(latest_split_items) == len(canonical_quantities):
+                for item, quantity in zip(latest_split_items, canonical_quantities):
+                    await session.execute(
+                        text(
+                            """
+                            UPDATE public.xinlan_split_proposal_item
+                            SET quantity = :quantity
+                            WHERE tenant_id = :tenant_id
+                              AND split_proposal_id = :proposal_id
+                              AND split_seq = :split_seq
+                            """
+                        ),
+                        {
+                            "tenant_id": tenant_id,
+                            "proposal_id": latest_split_id,
+                            "split_seq": item["split_seq"],
+                            "quantity": quantity,
+                        },
+                    )
         await session.execute(
             text(
                 """
@@ -615,6 +682,27 @@ class ProductionBatchService:
         )
         await session.flush()
         return await cls.get_order_context(session, tenant_id, production_order_no)
+
+    @classmethod
+    async def confirm_and_generate_schedule_chain(
+        cls, session: AsyncSession, tenant_id: str, production_order_no: str,
+        data: ProductionBatchPlanSchema, user_id: int | None,
+    ) -> dict:
+        """在同一事务内确认拆合缸方案并生成联动排产链路。"""
+        await cls.confirm_split_merge(
+            session,
+            tenant_id,
+            production_order_no,
+            ProductionBatchConfirmSchema(reason=data.reason),
+            user_id,
+        )
+        return await cls.generate_schedule_chain(
+            session,
+            tenant_id,
+            production_order_no,
+            data,
+            user_id,
+        )
 
     @classmethod
     async def generate_schedule_chain(
