@@ -11,6 +11,7 @@ from app.plugin.module_xinlan.customer.controller import CustomerRouter
 from app.plugin.module_xinlan.process_route.controller import ProcessRouteRouter
 from app.plugin.module_xinlan.process_route.schema import ProcessPrecedenceCreateSchema
 from app.plugin.module_xinlan.production_batch.controller import ProductionBatchRouter
+from app.plugin.module_xinlan.production_batch.service import ProductionBatchService
 from app.plugin.module_xinlan.resource.controller import ResourceRouter
 from app.plugin.module_xinlan.schedule.controller import ScheduleRouter
 from app.plugin.module_xinlan.schedule.schema import ScheduleAdjustSchema
@@ -157,6 +158,7 @@ def test_production_batch_routes_require_schedule_permissions() -> None:
             ("POST", "/production-batches/by-order/{production_order_no}/generate-split-merge-proposals"): "module_xinlan:schedule:generate",
             ("POST", "/production-batches/by-order/{production_order_no}/generate-schedule-chain"): "module_xinlan:schedule:generate",
             ("POST", "/production-batches/by-order/{production_order_no}/confirm-and-generate-schedule-chain"): "module_xinlan:schedule:confirm",
+            ("POST", "/production-batches/by-order/{production_order_no}/recalculate-split-merge"): "module_xinlan:schedule:confirm",
             ("POST", "/production-batches/{batch_id}/confirm"): "module_xinlan:schedule:confirm",
     }
     actual = {}
@@ -172,6 +174,30 @@ def test_production_batch_routes_require_schedule_permissions() -> None:
         actual[(next(iter(route.methods)), route.path)] = auth[0].permissions[0]
 
     assert actual == expected
+
+
+def test_locked_order_ignores_cancelled_batch_history() -> None:
+    """已锁定判断只看当前有效批次，不能被历史取消批次误判为可确认。"""
+
+    assert ProductionBatchService._all_active_batches_locked(
+        {
+            "batches": [
+                {"status": "SCHEDULED"},
+                {"status": "CANCELLED"},
+            ]
+        }
+    )
+    assert not ProductionBatchService._all_active_batches_locked(
+        {
+            "batches": [
+                {"status": "READY"},
+                {"status": "CANCELLED"},
+            ]
+        }
+    )
+    assert not ProductionBatchService._all_active_batches_locked(
+        {"batches": [{"status": "CANCELLED"}]}
+    )
 
 
 def test_schedule_time_windows_overlap_only_when_they_cross() -> None:

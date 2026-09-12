@@ -652,6 +652,8 @@ class ScheduleService:
             statement = statement.where(SchedulePlanModel.id == plan_id)
         if status:
             statement = statement.where(SchedulePlanModel.status == status)
+        else:
+            statement = statement.where(SchedulePlanModel.status.not_in(("CANCELLED", "CANCELED")))
         plans = (
             await session.scalars(
                 statement.order_by(SchedulePlanModel.generated_at.desc(), SchedulePlanModel.id.desc())
@@ -1177,7 +1179,14 @@ class ScheduleService:
                 text(
                     """
                     SELECT b.id, b.tenant_name, b.batch_no, b.route_id, b.quantity,
-                           b.material_ready_at, sol.product_id,
+                           b.material_ready_at, b.status,
+                           COALESCE((
+                               SELECT SUM(GREATEST(req.shortage_qty - req.received_qty, 0))
+                               FROM public.xinlan_purchase_requirement AS req
+                               WHERE req.tenant_id = b.tenant_id
+                                 AND req.batch_id = b.id
+                           ), 0) AS material_shortage_qty,
+                           sol.product_id,
                            so.promised_date::timestamptz AS due_at
                     FROM public.xinlan_production_batch AS b
                     JOIN public.xinlan_production_order AS po
@@ -1187,8 +1196,7 @@ class ScheduleService:
                     JOIN public.xinlan_sales_order AS so
                       ON so.tenant_id = sol.tenant_id AND so.id = sol.sales_order_id
                     WHERE b.tenant_id = :tenant_id
-                      AND b.status IN ('READY', 'SCHEDULED')
-                      AND b.material_ready_at IS NOT NULL
+                      AND b.status IN ('MATERIAL_WAIT', 'READY', 'SCHEDULED')
                       AND (CAST(:production_order_no AS VARCHAR) IS NULL
                            OR po.production_order_no = CAST(:production_order_no AS VARCHAR))
                     ORDER BY b.material_ready_at, b.id
@@ -1198,7 +1206,7 @@ class ScheduleService:
             )
         ).mappings().all()
         if not batch_rows:
-            raise CustomException(msg="没有可试排的齐料生产批次", status_code=400)
+            raise CustomException(msg="没有可生成链路的生产批次", status_code=400)
 
         machines = (
             await session.scalars(
@@ -1281,7 +1289,13 @@ class ScheduleService:
             snapshot_at=now,
             data_watermark=data.data_watermark,
             status="READY",
-            source_summary={"ready_batch_count": len(batch_rows), "available_machine_count": len(machines)},
+            source_summary={
+                "candidate_batch_count": len(batch_rows),
+                "material_wait_batch_count": sum(
+                    row["status"] == "MATERIAL_WAIT" for row in batch_rows
+                ),
+                "available_machine_count": len(machines),
+            },
             created_time=now,
             created_id=operator_id,
         )
@@ -1309,11 +1323,20 @@ class ScheduleService:
         generated_tasks: list[ScheduleTaskModel] = []
         warnings: list[str] = []
         for batch in batch_rows:
+            if batch["status"] == "MATERIAL_WAIT":
+                shortage = Decimal(str(batch["material_shortage_qty"] or 0))
+                warnings.append(
+                    f"批次 {batch['batch_no']} 原纱尚未齐套"
+                    + (f"（当前缺口 {shortage}）" if shortage > 0 else "")
+                    + "，本次仅生成联动方案，正式排产/开工前必须完成齐套"
+                )
             operations = operations_by_route.get(batch["route_id"], [])
             if not operations:
                 warnings.append(f"批次 {batch['batch_no']} 没有启用工艺步骤")
                 continue
-            earliest = batch["material_ready_at"]
+            # MATERIAL_WAIT 批次允许先进入联动方案；没有实际齐套时间时，
+            # 试排只使用当前时间作为计算起点，正式锁定时再执行物料硬校验。
+            earliest = batch["material_ready_at"] or now
             operation_tasks: dict[int, ScheduleTaskModel] = {}
             for operation in operations:
                 duration = cls._operation_minutes(operation, Decimal(str(batch["quantity"])))

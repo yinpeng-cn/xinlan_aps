@@ -51,7 +51,15 @@ interface XinlanWindow extends Window {
       context: (productionOrderNo: string) => Promise<unknown>;
       sync: () => Promise<unknown>;
       confirmSplitMerge: (productionOrderNo: string, reason?: string) => Promise<unknown>;
-      confirmAndGenerateScheduleChain: (productionOrderNo: string, planName?: string, reason?: string) => Promise<unknown>;
+      confirmAndGenerateScheduleChain: (
+        productionOrderNo: string,
+        planName?: string,
+        reason?: string,
+        tailOption?: string,
+        batchCapacity?: number,
+        scheduleQty?: number,
+      ) => Promise<unknown>;
+      recalculateSplitMerge: (productionOrderNo: string, reason?: string) => Promise<unknown>;
       generateSplitMergeProposals: (productionOrderNo: string) => Promise<unknown>;
       generateScheduleChain: (productionOrderNo: string, planName?: string, reason?: string) => Promise<unknown>;
     };
@@ -195,8 +203,26 @@ function installCustomerBridge() {
         const response = await XinlanProductionBatchAPI.confirmSplitMerge(productionOrderNo, reason);
         return response.data.data;
       },
-      async confirmAndGenerateScheduleChain(productionOrderNo, planName, reason) {
-        const response = await XinlanProductionBatchAPI.confirmAndGenerateScheduleChain(productionOrderNo, planName, reason);
+      async confirmAndGenerateScheduleChain(
+        productionOrderNo,
+        planName,
+        reason,
+        tailOption,
+        batchCapacity,
+        scheduleQty,
+      ) {
+        const response = await XinlanProductionBatchAPI.confirmAndGenerateScheduleChain(
+          productionOrderNo,
+          planName,
+          reason,
+          tailOption,
+          batchCapacity,
+          scheduleQty,
+        );
+        return response.data.data;
+      },
+      async recalculateSplitMerge(productionOrderNo, reason) {
+        const response = await XinlanProductionBatchAPI.recalculateSplitMerge(productionOrderNo, reason);
         return response.data.data;
       },
       async generateSplitMergeProposals(productionOrderNo) {

@@ -63,9 +63,10 @@
   function applyBackendOverview(overview) {
     backendTasks = overview?.current_plan?.tasks || [];
     // 页面任务不能按数组顺序覆盖原型对象；真实任务由车间接口补齐后再统一映射。
-    const taskCount = backendTasks.length;
+    // 左侧“联动排产总览”按生产批次统计，不按染色/织造工序任务数统计。
+    const batchCount = new Set(backendTasks.map((task) => task.batch_id).filter(Boolean)).size;
     const node = document.getElementById("overviewTabCount");
-    if (node) node.textContent = String(taskCount);
+    if (node) node.textContent = String(batchCount);
   }
 
   function queryString(params = {}) {
@@ -92,8 +93,8 @@
     return body.data;
   }
 
-  async function syncOverview() {
-    if (!overviewRequest && latestOverview && Date.now() - latestOverviewAt < 1500) return latestOverview;
+  async function syncOverview(force = false) {
+    if (!force && !overviewRequest && latestOverview && Date.now() - latestOverviewAt < 1500) return latestOverview;
     if (overviewRequest) return overviewRequest;
     overviewRequest = (async () => {
       try {

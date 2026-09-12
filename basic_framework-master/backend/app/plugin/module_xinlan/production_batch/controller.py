@@ -137,6 +137,21 @@ async def confirm_and_generate_schedule_chain_controller(
     )
 
 
+@ProductionBatchRouter.post("/by-order/{production_order_no}/recalculate-split-merge", summary="重新计算拆合缸方案")
+async def recalculate_split_merge_controller(
+    production_order_no: str,
+    data: ProductionBatchConfirmSchema,
+    db: Annotated[AsyncSession, Depends(db_getter)],
+    auth: Annotated[AuthSchema, Depends(AuthPermission(["module_xinlan:schedule:confirm"]))],
+) -> ResponseSchema[dict]:
+    return ResponseSchema(
+        data=await ProductionBatchService.recalculate_split_merge(
+            db, auth.tenant_id, production_order_no, data, auth.user.id if auth.user else None
+        ),
+        msg="拆合缸方案已回滚，可重新计算",
+    )
+
+
 @ProductionBatchRouter.get("/{batch_id}", summary="查询生产批次详情")
 async def get_production_batch_controller(
     batch_id: int,

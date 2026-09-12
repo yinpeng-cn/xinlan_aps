@@ -42,6 +42,7 @@ export interface ProductionBatchContext {
   split_proposals: Record<string, unknown>[];
   merge_proposals: Record<string, unknown>[];
   tail_batches: XinlanProductionBatch[];
+  scheme_history?: Record<string, unknown>[];
   quantity_summary: Record<string, unknown>;
   history: Record<string, unknown>[];
 }
@@ -101,11 +102,26 @@ export const XinlanProductionBatchAPI = {
     });
   },
 
-  confirmAndGenerateScheduleChain(productionOrderNo: string, plan_name?: string, reason?: string) {
+  confirmAndGenerateScheduleChain(
+    productionOrderNo: string,
+    plan_name?: string,
+    reason?: string,
+    tail_option?: string,
+    batch_capacity?: number,
+    schedule_qty?: number,
+  ) {
     return request<ApiResponse<Record<string, unknown>>>({
       url: `${API_PATH}/by-order/${encodeURIComponent(productionOrderNo)}/confirm-and-generate-schedule-chain`,
       method: "post",
-      data: { plan_name, reason },
+      data: { plan_name, reason, tail_option, batch_capacity, schedule_qty },
+    });
+  },
+
+  recalculateSplitMerge(productionOrderNo: string, reason?: string) {
+    return request<ApiResponse<ProductionBatchContext>>({
+      url: `${API_PATH}/by-order/${encodeURIComponent(productionOrderNo)}/recalculate-split-merge`,
+      method: "post",
+      data: { reason },
     });
   },
 

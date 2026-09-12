@@ -5834,3 +5834,218 @@ body[data-plan-mode="weaving"] .pool-panel .panel-head .pool-status-pills{
 .gantt-review{display:flex;flex-direction:column;gap:12px}.gantt-review-summary{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:10px 12px;border-radius:7px;background:#f7f8ff;border:1px solid #e1e5f4}.gantt-review-summary b{font-size:13px;color:#303133}.gantt-review-summary span{font-size:10px;color:#7b8190;text-align:right}.gantt-review-section{border:1px solid #ebeef5;border-radius:7px;padding:10px;background:#fff}.gantt-review-title{font-size:12px;font-weight:750;color:#303133;margin-bottom:8px}.gantt-review-table-wrap{overflow:auto}.gantt-review table{width:100%;border-collapse:collapse;font-size:10px}.gantt-review th{padding:7px 8px;background:#fafbfc;color:#606266;text-align:left;border-bottom:1px solid #ebeef5}.gantt-review td{padding:8px;border-bottom:1px solid #f1f2f5;color:#303133;vertical-align:top}.gantt-review-sub{margin-top:3px;color:#909399;font-size:9px;line-height:14px}.risk-text{color:#d48806;font-weight:700}.gantt-review-alert{display:flex;flex-direction:column;gap:4px;padding:9px 11px;border-radius:7px;font-size:10px;line-height:16px}.gantt-review-alert b{font-size:11px}.gantt-review-alert.ok{background:#f1f9f5;color:#168865;border:1px solid #d7eee3}.gantt-review-alert.warn{background:#fff8e8;color:#9a6b05;border:1px solid #f4e1af}.gantt-review-alert.danger{background:#fff1f0;color:#cf4545;border:1px solid #f3ceca}.gantt-suggestion-row{display:flex;align-items:flex-start;gap:7px;padding:7px 8px;border-radius:6px;background:#fafbfe;border:1px solid #edf0f5;margin-top:5px;color:#606266;font-size:10px;line-height:16px;cursor:pointer}.gantt-suggestion-row:hover{border-color:#d7ddf0;background:#f7f8ff}.gantt-suggestion-row input{margin-top:2px}.gantt-impact-note{padding:6px 8px;margin-bottom:5px;border-left:3px solid #aeb6d8;background:#fafbfe;color:#606266;font-size:10px;line-height:16px}.gantt-impact-empty{padding:18px;text-align:center;color:#909399;font-size:11px;border:1px dashed #dfe3eb;border-radius:7px;background:#fafbfc}.gantt-review-footnote{margin-top:7px;color:#909399;font-size:9px;line-height:15px}
 .gantt-history-list{display:flex;flex-direction:column;gap:9px;max-height:62vh;overflow:auto}.gantt-history-card{border:1px solid #e7eaf0;border-radius:8px;padding:10px;background:#fff}.gantt-history-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}.gantt-history-head b{display:block;color:#303133;font-size:11px}.gantt-history-head span{display:block;margin-top:3px;color:#909399;font-size:9px}.gantt-history-head em{font-style:normal;padding:2px 7px;border-radius:10px;background:#eef2ff;color:#5361a8;font-size:9px;font-weight:700}.gantt-history-reason{margin-top:7px;padding:6px 8px;background:#fafbfc;border-radius:5px;color:#606266;font-size:10px}.gantt-history-change{display:grid;grid-template-columns:150px 1fr 44px 1fr;align-items:center;gap:6px;margin-top:6px;padding:6px 0;border-top:1px dashed #edf0f5;font-size:9px}.gantt-history-change b{color:#303133}.gantt-history-change span{color:#606266}.gantt-history-change i{font-style:normal;color:#909399;text-align:center}
 @media(max-width:1480px){.gantt-edit-active-actions{flex-wrap:wrap;justify-content:flex-end}.gantt-edit-actions{max-width:650px}.gantt-history-change{grid-template-columns:120px 1fr 36px 1fr}}
+
+/* ===== V3.3.50 联动排产总览高保真固定页面骨架 ===== */
+.linkage-panel.readable .linkage-panel-head{
+  height:56px;
+  min-height:56px;
+  padding:8px 14px;
+  gap:8px;
+  flex-wrap:nowrap;
+  overflow:visible;
+}
+.linkage-panel.readable .overview-order-adjust-btn,
+.linkage-panel.readable .overview-order-cancel-btn{
+  order:0;
+  flex:0 0 auto;
+  height:32px;
+  padding:0 12px;
+  border:1px solid #d7ddf4;
+  border-radius:6px;
+  background:#f7f8ff;
+  color:#5361a8;
+  font-size:11px;
+  cursor:pointer;
+  white-space:nowrap;
+}
+.linkage-panel.readable .overview-order-adjust-btn:hover,
+.linkage-panel.readable .overview-order-cancel-btn:hover{
+  border-color:#aeb9dc;
+  background:#eef1fb;
+}
+.linkage-panel.readable .overview-order-cancel-btn.hidden{display:none!important;}
+.linkage-panel.readable .overview-order-adjust-state{
+  order:0;
+  flex:0 0 auto;
+  height:32px;
+  display:inline-flex;
+  align-items:center;
+  padding:0 11px;
+  border-radius:6px;
+  background:#f5f6f8;
+  color:#8a93a3;
+  font-size:11px;
+  white-space:nowrap;
+}
+.linkage-panel.readable .overview-query-wrap{
+  order:1;
+  flex:1 1 520px;
+  min-width:330px;
+  max-width:none;
+}
+.linkage-panel.readable .chain-filter-group{
+  order:3;
+  flex:0 0 auto;
+  margin-left:0;
+}
+.linkage-panel.readable .chain-pending-stage-group{
+  order:4;
+  flex:0 0 auto;
+}
+.linkage-panel.readable .overview-risk-filter{
+  order:5;
+}
+.linkage-panel.readable .chain-select-current{
+  order:6;
+}
+.chain-pending-stage-group{
+  height:32px;
+  display:flex;
+  align-items:center;
+  gap:3px;
+  padding:3px 5px;
+  border:1px solid #e0e4ed;
+  border-radius:17px;
+  background:#fff;
+  white-space:nowrap;
+}
+.chain-pending-stage-caption{
+  padding:0 5px 0 3px;
+  color:#8a93a3;
+  font-size:10px;
+  white-space:nowrap;
+}
+.chain-pending-stage-btn{
+  height:26px;
+  display:inline-flex;
+  align-items:center;
+  gap:4px;
+  padding:0 8px;
+  border:0;
+  border-radius:13px;
+  background:transparent;
+  color:#667085;
+  font-size:10px;
+  cursor:pointer;
+  white-space:nowrap;
+}
+.chain-pending-stage-btn:hover,
+.chain-pending-stage-btn.active{
+  background:#f1f3f8;
+  color:#5361a8;
+}
+.chain-pending-stage-btn.active{font-weight:650;}
+.chain-pending-stage-btn>b{
+  min-width:14px;
+  color:#9aa2b1;
+  font-size:9px;
+  font-weight:600;
+  text-align:center;
+}
+.chain-pending-stage-btn.active>b{color:#6b78b5;}
+.linkage-panel.readable .linkage-table-head,
+.linkage-panel.readable .linkage-row{
+  grid-template-columns:
+    68px
+    minmax(190px,1.06fr)
+    minmax(230px,1.22fr)
+    minmax(180px,1fr)
+    minmax(180px,1fr)
+    minmax(220px,1.18fr)
+    minmax(180px,1fr)
+    minmax(180px,1fr)
+    106px;
+  min-width:1624px;
+}
+.linkage-panel.readable .linkage-table-head{
+  height:42px;
+  padding:0 12px;
+  font-size:12px;
+}
+.linkage-panel.readable .linkage-table-head>div{
+  min-width:0;
+  padding:0 10px;
+  white-space:nowrap;
+  overflow:hidden;
+  text-overflow:ellipsis;
+}
+.linkage-panel.readable .linkage-row{
+  min-height:154px;
+}
+.linkage-panel.readable .linkage-row>.linkage-seq,
+.linkage-panel.readable .linkage-row>.linkage-order,
+.linkage-panel.readable .linkage-row>.linkage-stage,
+.linkage-panel.readable .linkage-row>.linkage-due,
+.linkage-panel.readable .linkage-row>.linkage-actions{
+  min-width:0;
+  box-sizing:border-box;
+}
+.linkage-panel.readable .dye-task-overview-stage{
+  justify-content:flex-start;
+  overflow:hidden;
+  background:#fff;
+}
+.dye-task-overview-main{
+  min-width:0;
+  padding:10px;
+  color:#303133;
+  overflow:hidden;
+}
+.dye-task-overview-main>b{
+  display:block;
+  overflow:hidden;
+  color:#303133;
+  font-size:11px;
+  line-height:18px;
+  text-overflow:ellipsis;
+  white-space:nowrap;
+}
+.dye-task-overview-main .scheme-recommendation-list{
+  max-height:92px;
+  margin-top:7px;
+  overflow:hidden;
+}
+.dye-task-overview-main .scheme-recommendation-row{
+  display:flex;
+  align-items:center;
+  gap:6px;
+  min-width:0;
+  padding:4px 0;
+  border-bottom:1px dashed #eef1f5;
+  color:#7b8494;
+  font-size:10px;
+  line-height:15px;
+}
+.dye-task-overview-main .scheme-recommendation-row:last-child{border-bottom:0;}
+.dye-task-overview-main .scheme-recommendation-row>b{
+  flex:0 0 auto;
+  color:#5361a8;
+  font-weight:650;
+}
+.dye-task-overview-main .scheme-recommendation-row>span{
+  min-width:0;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap;
+}
+@media(max-width:1480px){
+  .linkage-panel.readable .linkage-panel-head{overflow-x:auto;scrollbar-width:thin;}
+  .linkage-panel.readable .overview-query-wrap{flex-basis:420px;min-width:300px;}
+}
+@media(max-width:900px){
+  .linkage-panel.readable .linkage-panel-head{
+    height:auto;
+    min-height:56px;
+    flex-wrap:wrap;
+    overflow:visible;
+  }
+  .linkage-panel.readable .overview-query-wrap{
+    order:1;
+    flex:1 0 100%;
+    min-width:100%;
+  }
+  .linkage-panel.readable .chain-filter-group,
+  .linkage-panel.readable .chain-pending-stage-group,
+  .linkage-panel.readable .overview-risk-filter,
+  .linkage-panel.readable .chain-select-current{margin-left:0;}
+}
