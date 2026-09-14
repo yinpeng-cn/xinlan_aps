@@ -931,6 +931,25 @@ class ProductionBatchService:
                 LEFT JOIN public.xinlan_split_proposal_item i
                   ON i.tenant_id = p.tenant_id AND i.split_proposal_id = p.id
                 WHERE p.tenant_id = :tenant_id AND p.production_order_id = :order_id
+                  -- 只有当前仍存在待备料批次，且建议总量与当前待备料数量
+                  -- 完全一致时，拆分建议才是当前方案；已确认、已排产或
+                  -- 数量已经变化的记录只保留在数据库中作历史，不能再次参与页面计算。
+                  AND p.status IN ('PROPOSED', 'DRAFT')
+                  AND EXISTS (
+                      SELECT 1
+                      FROM public.xinlan_production_batch current_batch
+                      WHERE current_batch.tenant_id = p.tenant_id
+                        AND current_batch.production_order_id = p.production_order_id
+                        AND current_batch.status = 'MATERIAL_WAIT'
+                        AND current_batch.quantity > 0
+                  )
+                  AND p.total_quantity = COALESCE((
+                      SELECT SUM(current_batch.quantity)
+                      FROM public.xinlan_production_batch current_batch
+                      WHERE current_batch.tenant_id = p.tenant_id
+                        AND current_batch.production_order_id = p.production_order_id
+                        AND current_batch.status = 'MATERIAL_WAIT'
+                  ), 0)
                 ORDER BY p.id, i.split_seq
                 """
             ),
@@ -1288,20 +1307,20 @@ class ProductionBatchService:
 
         order = context["production_order"] or {}
         product = context["product"] or {}
-        proposal_no = f"SPLIT-{production_order_no}-AUTO"
-        existing = await session.execute(
-            text(
-                """
-                SELECT id FROM public.xinlan_split_proposal
-                WHERE tenant_id = :tenant_id AND proposal_no = :proposal_no
-                LIMIT 1
-                """
+        pending_quantity = sum(
+            (
+                Decimal(str(row.get("quantity") or 0))
+                for row in context.get("batches", [])
+                if row.get("status") == "MATERIAL_WAIT"
+                and Decimal(str(row.get("quantity") or 0)) > 0
             ),
-            {"tenant_id": tenant_id, "proposal_no": proposal_no},
+            Decimal("0"),
         )
-        if existing.scalar_one_or_none() is not None:
-            return await cls.get_order_context(session, tenant_id, production_order_no)
-
+        if pending_quantity <= 0:
+            raise CustomException(
+                msg="当前没有待备料批次，不能生成拆分建议",
+                status_code=400,
+            )
         capacity_result = await session.execute(
             text(
                 """
@@ -1317,7 +1336,70 @@ class ProductionBatchService:
         if max_batch_qty is None:
             raise CustomException(msg="产品未维护有效的单批上限，不能生成拆分建议", status_code=400)
 
-        total_quantity = Decimal(str(order.get("quantity") or 0))
+        # 只复用与当前待备料批次数量完全一致的有效建议。固定方案号
+        # 不能作为有效性的依据，否则订单数量或批次状态变化后仍会复用
+        # 旧演示建议。
+        existing_current = await session.execute(
+            text(
+                """
+                SELECT id
+                FROM public.xinlan_split_proposal
+                WHERE tenant_id = :tenant_id
+                  AND production_order_id = :order_id
+                  AND status IN ('PROPOSED', 'DRAFT')
+                  AND total_quantity = :pending_quantity
+                LIMIT 1
+                """
+            ),
+            {
+                "tenant_id": tenant_id,
+                "order_id": context["production_order_id"],
+                "pending_quantity": pending_quantity,
+            },
+        )
+        if existing_current.scalar_one_or_none() is not None:
+            return await cls.get_order_context(session, tenant_id, production_order_no)
+
+        # 当前订单已有但已失配的草案不再参与计算；记录保留为数据审计。
+        await session.execute(
+            text(
+                """
+                UPDATE public.xinlan_split_proposal
+                SET status = 'REJECTED',
+                    confirmed_reason = COALESCE(
+                        confirmed_reason,
+                        '当前待备料数量或批次状态已变化，旧拆分建议失效'
+                    )
+                WHERE tenant_id = :tenant_id
+                  AND production_order_id = :order_id
+                  AND status IN ('PROPOSED', 'DRAFT')
+                """
+            ),
+            {
+                "tenant_id": tenant_id,
+                "order_id": context["production_order_id"],
+            },
+        )
+
+        proposal_no = f"SPLIT-{production_order_no}-AUTO"
+        existing_no = await session.execute(
+            text(
+                """
+                SELECT id
+                FROM public.xinlan_split_proposal
+                WHERE tenant_id = :tenant_id AND proposal_no = :proposal_no
+                LIMIT 1
+                """
+            ),
+            {"tenant_id": tenant_id, "proposal_no": proposal_no},
+        )
+        if existing_no.scalar_one_or_none() is not None:
+            proposal_no = (
+                f"SPLIT-{production_order_no}-R"
+                f"{datetime.now(timezone.utc):%Y%m%d%H%M%S%f}"
+            )
+
+        total_quantity = pending_quantity
         if total_quantity <= 0:
             raise CustomException(msg="生产订单数量无效，不能生成拆分建议", status_code=400)
 

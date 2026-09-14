@@ -82,10 +82,8 @@
 </header>
 <div class="module-head" id="planModuleHead">
 <div class="title-block">
-<div class="page-title" id="pageTitle">计划排产</div>
-<div class="page-subtitle" id="pageSubtitle">
-              以生产批次为最小排产与锁定单位，联动订单交期、物料齐套、机台、织轴和钢筘资源，支持拆缸、并缸、辅助排程、拖拽调整与异常解锁。
-            </div>
+<div class="page-title" id="pageTitle">联动排产总览</div>
+<div class="page-subtitle" id="pageSubtitle"></div>
 </div>
 <div class="head-spacer"></div>
 <div class="head-actions">
@@ -139,7 +137,7 @@
 <button aria-label="清除搜索" class="pending-search-clear" id="linkageSearchClear" title="清除搜索" type="button">×</button>
 </div>
 <button aria-expanded="false" class="overview-filter-trigger" id="linkageAdvancedFilterBtn" type="button">
-<span>筛选</span><b id="linkageAdvancedFilterCount">0</b><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m7 10 5 5 5-5"></path></svg>
+<span>筛选</span><b id="linkageAdvancedFilterCount" hidden>0</b><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m7 10 5 5 5-5"></path></svg>
 </button>
 <button class="overview-filter-reset" id="linkageResetFilters" type="button">重置</button>
 <div class="overview-filter-popover" id="linkageAdvancedFilterPopover">
@@ -179,10 +177,12 @@
 <button class="chain-filter-btn" data-chain-filter="all" type="button"><span>全部</span><b data-chain-filter-count="all">0</b></button>
 <button class="chain-filter-btn active" data-chain-filter="pending" type="button"><span>未排</span><b data-chain-filter-count="pending">0</b></button>
 <button class="chain-filter-btn" data-chain-filter="formal" type="button"><span>已排</span><b data-chain-filter-count="formal">0</b></button>
-<button class="chain-filter-btn" data-chain-filter="yarn" type="button"><span>备纱</span><b data-chain-filter-count="yarn">0</b></button>
-<button class="chain-filter-btn" data-chain-filter="warping" type="button"><span>整经</span><b data-chain-filter-count="warping">0</b></button>
-<button class="chain-filter-btn" data-chain-filter="running" type="button"><span>生产中</span><b data-chain-filter-count="running">0</b></button>
-<button class="chain-filter-btn" data-chain-filter="completed" type="button"><span>生产完成</span><b data-chain-filter-count="completed">0</b></button>
+</div>
+<div class="chain-pending-stage-group" id="linkagePendingStageGroup" aria-label="未排阶段筛选">
+<span class="chain-pending-stage-caption">未排细分</span>
+<button class="chain-pending-stage-btn active" data-pending-stage="all" type="button"><span>全部</span><b data-pending-stage-count="all">0</b></button>
+<button class="chain-pending-stage-btn" data-pending-stage="yarn" type="button"><span>备纱</span><b data-pending-stage-count="yarn">0</b></button>
+<button class="chain-pending-stage-btn" data-pending-stage="warping" type="button"><span>整经</span><b data-pending-stage-count="warping">0</b></button>
 </div>
 <div class="overview-risk-filter" id="linkageRiskFilter">
 <button class="overview-risk-trigger" id="linkageRiskFilterBtn" type="button" aria-expanded="false"><span>风险</span><b id="linkageRiskCount">0</b><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m7 10 5 5 5-5"></path></svg></button>
@@ -204,13 +204,16 @@
 <input id="selectCurrentChains" type="checkbox" disabled=""/>
 <span>全选当前结果</span>
 </label>
+<button class="overview-order-adjust-btn" id="overviewOrderAdjustBtn" type="button" aria-pressed="false">开始调整</button>
+<button class="overview-order-cancel-btn hidden" id="overviewOrderCancelBtn" type="button">取消调整</button>
+<span class="overview-order-adjust-state" id="overviewOrderAdjustState" aria-live="polite">当前为浏览模式</span>
 </div>
 <div class="overview-active-filter-tags" id="linkageActiveFilterTags" hidden>
 <span class="overview-active-filter-caption">筛选条件</span>
 <div class="overview-active-filter-tag-list" id="linkageActiveFilterTagList"></div>
 </div>
 <div class="linkage-table-head">
-<div class="linkage-seq-head">序号</div>
+<div class="linkage-seq-head" title="拖动整条链路调整序号">序号</div>
 <div>
                       生产订单
                     </div>
@@ -418,6 +421,22 @@
 <div class="drawer-foot">
 <button class="btn" id="drawerCancel">关闭</button><button class="btn primary" id="drawerPrimary">确认排产</button>
 </div>
+</aside>
+</div>
+<div class="drawer-mask" id="linkageAdjustDrawerMask">
+<aside aria-labelledby="linkageAdjustDrawerTitle" aria-modal="true" class="drawer" role="dialog">
+<header class="drawer-head">
+<div>
+<h2 class="drawer-title" id="linkageAdjustDrawerTitle"></h2>
+<p class="drawer-sub" id="linkageAdjustDrawerSub"></p>
+</div>
+<button aria-label="关闭调整链路窗口" class="drawer-close" id="linkageAdjustDrawerClose" type="button">×</button>
+</header>
+<main class="drawer-body" id="linkageAdjustDrawerBody"></main>
+<footer class="drawer-foot">
+<button class="btn" id="linkageAdjustDrawerCancel" type="button">取消</button>
+<button class="btn primary" id="linkageAdjustDrawerPrimary" type="button">保存调整</button>
+</footer>
 </aside>
 </div>
 <div class="modal-mask" id="modalMask">

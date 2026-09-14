@@ -8,6 +8,13 @@
     d = "overview",
     r = "linkage",
     c = "pending",
+    overviewPendingStage = "all",
+    overviewAdjustMode = !1,
+    overviewManualOrder = [],
+    overviewDraftOrder = [],
+    overviewOrderDirty = !1,
+    overviewOrderSaving = !1,
+    overviewDraggedSchemeId = "",
     o = null,
     l = null;
   // 左侧菜单数字统一使用后端业务统计，避免把“订单数、链路数、任务数”混为一谈。
@@ -24,11 +31,189 @@
     f = !1,
     g = null,
     y = null;
-  const OVERVIEW_VIRTUAL_ROW_HEIGHT = 146,
+  const OVERVIEW_VIRTUAL_ROW_HEIGHT = 164,
     OVERVIEW_VIRTUAL_OVERSCAN = 8;
   let overviewVirtualStart = 0,
     overviewVirtualEnd = 0,
     overviewVirtualRenderQueued = !1;
+
+  function xinlanSyncOverviewAdjustUi() {
+    const pane = e("linkageStagePane"),
+      adjustButton = e("overviewOrderAdjustBtn"),
+      cancelButton = e("overviewOrderCancelBtn"),
+      state = e("overviewOrderAdjustState");
+    pane?.classList.toggle("overview-adjust-mode", overviewAdjustMode);
+    if (adjustButton) {
+      adjustButton.textContent = overviewAdjustMode ? "保存顺序" : "开始调整";
+      adjustButton.setAttribute("aria-pressed", String(overviewAdjustMode));
+      adjustButton.disabled = overviewOrderSaving || (!overviewAdjustMode && c !== "pending");
+      adjustButton.title = overviewAdjustMode
+        ? "保存当前临时顺序并重新计算联动结果"
+        : c === "pending"
+          ? "进入未排订单顺序调整模式"
+          : "已排链路只能进入染色或织造甘特图调整";
+    }
+    if (cancelButton) {
+      cancelButton.classList.toggle("hidden", !overviewAdjustMode);
+      cancelButton.disabled = overviewOrderSaving;
+    }
+    if (state) {
+      state.textContent = overviewOrderSaving
+        ? "正在重新计算联动结果"
+        : overviewAdjustMode
+          ? overviewOrderDirty
+            ? "调整中：请保存顺序"
+            : "调整中：拖动订单后保存"
+          : "当前为浏览模式";
+    }
+  }
+
+  function xinlanOverviewActiveOrder() {
+    return overviewAdjustMode && overviewDraftOrder.length
+      ? overviewDraftOrder
+      : overviewManualOrder;
+  }
+
+  function xinlanOverviewOrderedSchemes(schemes) {
+    const rows = Array.isArray(schemes) ? [...schemes] : [];
+    const activeOrder = xinlanOverviewActiveOrder();
+    if (!activeOrder.length) return rows;
+    const rank = new Map(activeOrder.map((id, index) => [id, index]));
+    return rows.sort((left, right) => {
+      const leftRank = rank.get(left.id),
+        rightRank = rank.get(right.id);
+      if (leftRank == null && rightRank == null) return 0;
+      if (leftRank == null) return 1;
+      if (rightRank == null) return -1;
+      return leftRank - rightRank;
+    });
+  }
+
+  function xinlanClearOverviewDragState(list) {
+    list?.querySelectorAll(".overview-dragging, .overview-drop-target, .overview-drop-after").forEach((row) => {
+      row.classList.remove("overview-dragging", "overview-drop-target", "overview-drop-after");
+    });
+    overviewDraggedSchemeId = "";
+  }
+
+  function xinlanMoveOverviewScheme(sourceId, targetId, insertAfter) {
+    if (!overviewAdjustMode || c !== "pending" || overviewOrderSaving) return false;
+    const order = (overviewDraftOrder.length
+      ? [...overviewDraftOrder]
+      : xinlanOverviewOrderedSchemes(Gt()).map((scheme) => scheme.id)),
+      sourceIndex = order.indexOf(sourceId);
+    if (sourceIndex < 0 || sourceId === targetId) return false;
+    order.splice(sourceIndex, 1);
+    let targetIndex = order.indexOf(targetId);
+    if (targetIndex < 0) return false;
+    if (insertAfter) targetIndex += 1;
+    order.splice(targetIndex, 0, sourceId);
+    overviewDraftOrder = order;
+    overviewOrderDirty = true;
+    return true;
+  }
+
+  function xinlanBindOverviewOrderDrag(list) {
+    if (!list || !overviewAdjustMode || c !== "pending" || overviewOrderSaving) return;
+    list.querySelectorAll(".linkage-row[data-scheme-row]").forEach((row) => {
+      row.draggable = true;
+      row.addEventListener("dragstart", (event) => {
+        if (
+          !overviewAdjustMode ||
+          c !== "pending" ||
+          overviewOrderSaving ||
+          event.target?.closest?.("button, input, select, textarea, a, [data-scheme-node], [data-scheme-yarn-warning]")
+        ) {
+          event.preventDefault();
+          return;
+        }
+        overviewDraggedSchemeId = row.dataset.schemeRow || "";
+        row.classList.add("overview-dragging");
+        event.dataTransfer?.setData("text/plain", overviewDraggedSchemeId);
+        if (event.dataTransfer) event.dataTransfer.effectAllowed = "move";
+      });
+      row.addEventListener("dragover", (event) => {
+        if (!overviewAdjustMode || c !== "pending" || overviewOrderSaving || !overviewDraggedSchemeId || overviewDraggedSchemeId === row.dataset.schemeRow) return;
+        event.preventDefault();
+        const bounds = row.getBoundingClientRect(),
+          insertAfter = event.clientY > bounds.top + bounds.height / 2;
+        row.classList.add("overview-drop-target");
+        row.classList.toggle("overview-drop-after", insertAfter);
+        if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+      });
+      row.addEventListener("dragleave", (event) => {
+        if (!event.relatedTarget || !row.contains(event.relatedTarget)) {
+          row.classList.remove("overview-drop-target", "overview-drop-after");
+        }
+      });
+      row.addEventListener("drop", (event) => {
+        event.preventDefault();
+        const sourceId =
+          overviewDraggedSchemeId ||
+          (event.dataTransfer ? event.dataTransfer.getData("text/plain") : ""),
+          targetId = row.dataset.schemeRow || "",
+          bounds = row.getBoundingClientRect(),
+          insertAfter = event.clientY > bounds.top + bounds.height / 2;
+        const moved = xinlanMoveOverviewScheme(sourceId, targetId, insertAfter);
+        xinlanClearOverviewDragState(list);
+        if (!moved) return;
+        ce();
+        xinlanSyncOverviewAdjustUi();
+      });
+      row.addEventListener("dragend", () => xinlanClearOverviewDragState(list));
+    });
+  }
+
+  function xinlanBeginOverviewOrderAdjust() {
+    if (c !== "pending") {
+      he("已排链路只能进入染色或织造甘特图调整", "danger");
+      xinlanSyncOverviewAdjustUi();
+      return;
+    }
+    overviewAdjustMode = !0;
+    overviewDraftOrder = xinlanOverviewOrderedSchemes(Gt()).map((scheme) => scheme.id);
+    overviewOrderDirty = !1;
+    xinlanSyncOverviewAdjustUi();
+    ce();
+  }
+
+  function xinlanCancelOverviewOrderAdjust() {
+    overviewAdjustMode = !1;
+    overviewDraftOrder = [];
+    overviewOrderDirty = !1;
+    overviewDraggedSchemeId = "";
+    xinlanSyncOverviewAdjustUi();
+    ce();
+  }
+
+  function xinlanSaveOverviewOrder() {
+    if (!overviewAdjustMode || overviewOrderSaving) return;
+    if (!overviewOrderDirty) {
+      xinlanCancelOverviewOrderAdjust();
+      he("订单顺序未调整", "info");
+      return;
+    }
+    overviewOrderSaving = !0;
+    xinlanSyncOverviewAdjustUi();
+    const nextOrder = [...overviewDraftOrder];
+    overviewManualOrder = nextOrder;
+    overviewDraftOrder = [];
+    overviewOrderDirty = !1;
+    overviewAdjustMode = !1;
+    overviewOrderSaving = !1;
+    xinlanSyncOverviewAdjustUi();
+    ce();
+    xinlanRenderExecutionBar();
+    he("订单顺序已保存，联动结果已重新计算", "success");
+  }
+
+  function xinlanSyncOverviewPendingStageUi() {
+    const group = e("linkagePendingStageGroup");
+    group?.toggleAttribute("hidden", c !== "pending");
+    document
+      .querySelectorAll("[data-pending-stage]")
+      .forEach((node) => node.classList.toggle("active", node.dataset.pendingStage === overviewPendingStage));
+  }
 
   function xinlanOverviewVirtualWindow(count, list) {
     if (!count) return { start: 0, end: 0 };
@@ -52,7 +237,7 @@
     top.setAttribute("aria-hidden", "true");
     const bottom = document.createElement("div");
     bottom.className = "overview-virtual-spacer";
-    bottom.style.height = `${Math.max(0, (count - overviewVirtualEnd) * OVERVIEW_VIRTUAL_ROW_HEIGHT - 12)}px`;
+    bottom.style.height = `${Math.max(0, (count - overviewVirtualEnd) * OVERVIEW_VIRTUAL_ROW_HEIGHT - 10)}px`;
     bottom.setAttribute("aria-hidden", "true");
     list.prepend(top);
     list.append(bottom);
@@ -73,6 +258,18 @@
       },
       { passive: !0 },
     );
+  }
+  function xinlanBindOverviewLinkageActions(list) {
+    if (!list || list.dataset.overviewActionsBound === "1") return;
+    list.dataset.overviewActionsBound = "1";
+    list.addEventListener("click", (event) => {
+      const button = event.target?.closest?.("[data-scheme-adjust]");
+      if (!button || !list.contains(button)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (button.disabled) return;
+      xinlanOpenLinkageAdjustDrawer(button.dataset.schemeAdjust);
+    });
   }
   function k(e, t) {
     try {
@@ -3127,7 +3324,9 @@
   }
   function xinlanResetTaskDrawerPresentation() {
     const drawer = document.querySelector(".drawer");
-    drawer?.classList.remove("yarn-detail-drawer", "overview-detail-drawer", "conclusion-detail-drawer");
+    drawer?.classList.remove("yarn-detail-drawer", "overview-detail-drawer", "conclusion-detail-drawer", "overview-link-adjust-drawer");
+    e("linkageAdjustDrawerMask")?.classList.remove("open");
+    document.querySelector("#linkageAdjustDrawerMask .drawer")?.classList.remove("overview-link-adjust-drawer");
     const cancel = e("drawerCancel"), primary = e("drawerPrimary"), body = e("drawerBody");
     if (cancel) {
       cancel.style.display = "";
@@ -3153,6 +3352,7 @@
     if (!scheme) return false;
     xinlanResetTaskDrawerPresentation();
     e("drawerMask")?.classList.remove("open");
+    e("linkageAdjustDrawerMask")?.classList.remove("open");
     le(mode);
     o = { type: "scheme", schemeId: scheme.id, order: scheme.order };
     Pt();
@@ -5315,13 +5515,22 @@
         status: String(batch.status || ""),
         source: "database",
       }));
+      const manualScheduleQty = Number(e.scheduleQtyOverride || 0);
+      const scheduleQty = Math.max(
+        0,
+        manualScheduleQty > 0
+          ? manualScheduleQty
+          : Number(e.unplannedQty || 0),
+      );
       // 拆分建议独立落库，刷新时优先恢复最新的已生成方案，避免只显示原始批次而误以为方案丢失。
       // 这里只恢复前端审阅草案，不改变批次状态、不锁定数量，也不生成排产链路。
       const splitRows = Array.isArray(e.splitProposals) ? e.splitProposals : [];
       const latestSplitProposal = splitRows.length
         ? splitRows.reduce((latest, row) => (!latest || Number(row.id || 0) > Number(latest.id || 0) ? row : latest), null)
         : null;
-      if (latestSplitProposal && sourceBatches.length && sourceBatches.every((batch) => String(batch.status || "").toUpperCase() === "MATERIAL_WAIT")) {
+      // 未排数量为 0 时，拆分建议只是历史/演示记录，不能重新变成当前可编辑方案。
+      // 当前页面应展示数据库真实批次或空结果，避免出现“0 米却有拟批次”的矛盾。
+      if (scheduleQty > 0 && latestSplitProposal && sourceBatches.length && sourceBatches.every((batch) => String(batch.status || "").toUpperCase() === "MATERIAL_WAIT")) {
         const proposalItems = splitRows
           .filter((row) => Number(row.id || 0) === Number(latestSplitProposal.id || 0) && Number(row.quantity || 0) > 0)
           .sort((left, right) => Number(left.split_seq || 0) - Number(right.split_seq || 0));
@@ -5336,13 +5545,6 @@
           }));
         }
       }
-      const manualScheduleQty = Number(e.scheduleQtyOverride || 0);
-      const scheduleQty = Math.max(
-        0,
-        manualScheduleQty > 0
-          ? manualScheduleQty
-          : Number(e.unplannedQty || 0),
-      );
       // 手工修改单批容量后必须以该值为准，不能再被数据库中已有批次数量反向覆盖。
       const capacityOverride = Number(e.batchCapacityOverride || 0);
       const capacity = capacityOverride > 0
@@ -10557,18 +10759,58 @@
       window.xinlanSyncRiskFilterUI = syncFromHidden;
       syncFromHidden();
     })(),
-    document.querySelectorAll("[data-chain-filter]").forEach((e) =>
-      e.addEventListener("click", () => {
-        const nextFilter = e.dataset.chainFilter;
+    document.querySelectorAll("[data-chain-filter]").forEach((node) =>
+      node.addEventListener("click", () => {
+        const nextFilter = node.dataset.chainFilter;
         nextFilter !== c && wt.clear();
+        if (nextFilter !== "pending" && overviewAdjustMode) {
+          overviewAdjustMode = !1;
+          overviewDraftOrder = [];
+          overviewOrderDirty = !1;
+          xinlanClearOverviewDragState(e("linkageList"));
+        }
+        if (nextFilter !== "pending") {
+          overviewPendingStage = "all";
+          xinlanSyncOverviewPendingStageUi();
+        }
         ((c = nextFilter),
           document
             .querySelectorAll("[data-chain-filter]")
-            .forEach((t) => t.classList.toggle("active", t === e)),
+            .forEach((t) => t.classList.toggle("active", t === node)),
+          xinlanSyncOverviewAdjustUi(),
           ce(),
           xinlanRenderExecutionBar());
       }),
     ));
+  document.querySelectorAll("[data-pending-stage]").forEach((button) =>
+    button.addEventListener("click", () => {
+      const nextStage = button.dataset.pendingStage || "all";
+      nextStage !== overviewPendingStage && wt.clear();
+      if (c !== "pending") {
+        c = "pending";
+        document
+          .querySelectorAll("[data-chain-filter]")
+          .forEach((node) => node.classList.toggle("active", node.dataset.chainFilter === "pending"));
+      }
+      overviewPendingStage = nextStage;
+      xinlanSyncOverviewPendingStageUi();
+      xinlanSyncOverviewAdjustUi();
+      ce();
+      xinlanRenderExecutionBar();
+    }),
+  );
+  e("overviewOrderAdjustBtn")?.addEventListener("click", () => {
+    if (overviewAdjustMode) {
+      xinlanSaveOverviewOrder();
+    } else {
+      xinlanBeginOverviewOrderAdjust();
+    }
+  });
+  e("overviewOrderCancelBtn")?.addEventListener("click", () => {
+    xinlanCancelOverviewOrderAdjust();
+  });
+  xinlanSyncOverviewAdjustUi();
+  xinlanSyncOverviewPendingStageUi();
   e("selectCurrentChains")?.addEventListener("change", (event) => {
     const visibleSchemes = xinlanOverviewFilteredSchemes(Gt()),
       targets = xinlanOverviewSelectTargets(visibleSchemes);
@@ -12774,12 +13016,20 @@
         productionStatus = xinlanSchemeProductionStatus(scheme),
         statusMatched = options.ignoreStatus ||
           c === "all" ||
-          (c === "pending" ? ["pending", "blocked"].includes(productionStatus) : productionStatus === c),
+          (c === "pending"
+            ? ["pending", "blocked", "yarn", "warping"].includes(productionStatus)
+            : c === "formal"
+              ? ["formal", "running", "completed"].includes(productionStatus)
+              : productionStatus === c),
+        pendingStageMatched = options.ignorePendingStage ||
+          c !== "pending" ||
+          overviewPendingStage === "all" ||
+          productionStatus === overviewPendingStage,
         riskProfile = xinlanSchemeRiskProfile(scheme),
         typeMatched = !selectedRiskTypes.length || selectedRiskTypes.some((type) => riskProfile.types.includes(type)),
         levelMatched = !selectedRiskLevels.length || selectedRiskLevels.some((level) => riskProfile.levels.includes(level)),
         riskMatched = options.ignoreRisk || (typeMatched && levelMatched && (!selectedRiskTypes.length && !selectedRiskLevels.length || riskProfile.hasRisk));
-      return keywordMatched && orderMatched && contractMatched && productCodeMatched && salespersonMatched && dueMatched && dyeWindowMatched && weaveWindowMatched && workshopMatched && machineMatched && statusMatched && riskMatched;
+      return keywordMatched && orderMatched && contractMatched && productCodeMatched && salespersonMatched && dueMatched && dyeWindowMatched && weaveWindowMatched && workshopMatched && machineMatched && statusMatched && pendingStageMatched && riskMatched;
     });
   }
   function xinlanOverviewSelectTargets(schemes, filter = c) {
@@ -12816,15 +13066,25 @@
     e("linkageDispatchReadyCount") && (e("linkageDispatchReadyCount").textContent = String(dispatchReadyCount));
 
     // 状态数量跟随当前搜索、组合筛选和风险筛选，但不受当前状态按钮本身影响。
-    const statusScope = xinlanOverviewFilteredSchemes(Gt(), { ignoreStatus: true });
-    const statusCounts = { all: statusScope.length, pending: 0, formal: 0, yarn: 0, warping: 0, running: 0, completed: 0 };
+    const statusScope = xinlanOverviewFilteredSchemes(Gt(), { ignoreStatus: true, ignorePendingStage: true });
+    const statusCounts = { all: statusScope.length, pending: 0, formal: 0 };
+    const pendingStageCounts = { all: 0, yarn: 0, warping: 0 };
     statusScope.forEach((scheme) => {
       const state = xinlanSchemeProductionStatus(scheme);
-      const displayState = state === "blocked" ? "pending" : state;
-      if (Object.prototype.hasOwnProperty.call(statusCounts, displayState)) statusCounts[displayState] += 1;
+      if (["pending", "blocked", "yarn", "warping"].includes(state)) {
+        statusCounts.pending += 1;
+        pendingStageCounts.all += 1;
+        if (Object.prototype.hasOwnProperty.call(pendingStageCounts, state)) pendingStageCounts[state] += 1;
+      } else if (["formal", "running", "completed"].includes(state)) {
+        statusCounts.formal += 1;
+      }
     });
     Object.entries(statusCounts).forEach(([key, value]) => {
       const node = document.querySelector(`[data-chain-filter-count="${key}"]`);
+      if (node) node.textContent = String(value);
+    });
+    Object.entries(pendingStageCounts).forEach(([key, value]) => {
+      const node = document.querySelector(`[data-pending-stage-count="${key}"]`);
       if (node) node.textContent = String(value);
     });
     // 风险数量跟随当前生产状态和其他组合条件，不受已勾选风险类型/等级影响。
@@ -12842,7 +13102,7 @@
     checkbox.checked = !disabled && targets.length > 0 && selectedCount === targets.length;
     checkbox.indeterminate = !disabled && selectedCount > 0 && selectedCount < targets.length;
     label.classList.toggle("disabled", disabled);
-    const statusName = ({ pending: "未排", formal: "已排产", yarn: "备纱", warping: "整经", running: "生产中", completed: "生产完成" })[c] || "当前";
+    const statusName = ({ pending: "未排", formal: "已排", yarn: "备纱", warping: "整经", running: "生产中", completed: "生产完成" })[c] || "当前";
     label.title = disabled
         ? ["yarn", "warping", "running", "completed"].includes(c)
         ? `${statusName}状态为查看状态，不支持批量选择`
@@ -12870,10 +13130,11 @@
           selectable.has(chain.id) || wt.delete(chain.id);
         });
       })());
-    const i = xinlanOverviewFilteredSchemes(a);
+    const i = xinlanOverviewOrderedSchemes(xinlanOverviewFilteredSchemes(a));
     xinlanUpdateOverviewHeader(i);
     const linkageList = e("linkageList");
     xinlanBindOverviewVirtualScroll(linkageList);
+    xinlanBindOverviewLinkageActions(linkageList);
     const virtualWindow = xinlanOverviewVirtualWindow(i.length, linkageList || { clientHeight: 720, scrollTop: 0 });
     overviewVirtualStart = virtualWindow.start;
     overviewVirtualEnd = virtualWindow.end;
@@ -12883,6 +13144,11 @@
           .map((e, h) => {
             const t = Xt(e),
               a = zt(e),
+              productionStatus = xinlanSchemeProductionStatus(e),
+              canAdjustLink =
+                c === "pending" &&
+                ["pending", "blocked", "yarn", "warping"].includes(productionStatus) &&
+                !overviewOrderSaving,
               rowSelectableChains = xinlanOverviewSelectTargets([e], c),
               s = rowSelectableChains.length > 0 && rowSelectableChains.every((chain) => wt.has(chain.id)),
               i = rowSelectableChains.length > 0,
@@ -13035,15 +13301,15 @@
                     })
                     .join("")}</div><div class="merged-order-footer"><span>共享染色 ${mergedOrderTotalQty.toLocaleString()}米 · ${mergedOrderBatchCount || e.chains.length}个织造批次</span>${mergedOrderHiddenRows.length ? `<b title="${F(mergedOrderHiddenRows.map((member) => member.order).join("、"))}">另${mergedOrderHiddenRows.length}单</b>` : ""}</div></div>`
                 : `<div class="linkage-order-title-row"><div class="scheme-group-title"><span class="linkage-order-no">${e.order}</span></div><span class="linkage-order-card-due">${F(xinlanFormatOrderCardDate(e.due))}</span></div><span class="linkage-order-product">${F(e.product)} · ${F(e.color)} · ${e.qty.toLocaleString()}米</span><div class="linkage-order-meta-row"><span class="linkage-order-meta"><span class="linkage-sales-no">${F(e.sales)}</span>${e.customer && e.customer !== "—" ? ` · ${F(e.customer)}` : ""}</span></div>`;
-            return `<article class="linkage-row status-${t} ${a.className === "bad" || toolClass === "bad" || d.className === "bad" ? "chain-risk" : a.className === "warn" || toolClass === "warn" || d.className === "warn" ? "chain-warning" : "chain-ready"} ${o ? "generated" : ""} ${s ? "chain-selected" : ""} ${e.chains.some((chain) => $ === chain.id) ? "new-chain-flash" : ""}" data-chain-row="${l.id}" data-scheme-row="${e.id}">
-       <div class="linkage-seq" title="选择当前方案并查看链路排序序号"><input class="linkage-order-checkbox linkage-seq-checkbox" type="checkbox" data-scheme-select="${e.id}" ${s ? "checked" : ""} ${i ? `title="${rowSelectableChains.every((chain) => xinlanChainLifecycleState(chain) === "formal") ? "勾选已排产链路后可下发MES" : `勾选${rowSelectableChains.length}条可排产链路；硬阻断链路不会被选中`}"` : `disabled title="当前方案没有可操作链路；硬阻断链路不可选择"`}/><span class="linkage-seq-label">链路</span><b class="linkage-seq-number">${h + overviewVirtualStart + 1}</b></div><div class="linkage-order"><div class="linkage-order-main ${mergedOrderMembers.length > 1 ? "has-merged-orders" : ""}">${mergedOrderCard}${mergedOrderMembers.length > 1 ? "" : `<div class="scheme-batch-summary compact"><span class="scheme-batch-plain">${batchPreview || "待生成"}${batchMore}</span></div>`}</div></div>
+            return `<article class="linkage-row status-${t} ${a.className === "bad" || toolClass === "bad" || d.className === "bad" ? "chain-risk" : a.className === "warn" || toolClass === "warn" || d.className === "warn" ? "chain-warning" : "chain-ready"} ${o ? "generated" : ""} ${s ? "chain-selected" : ""} ${e.chains.some((chain) => $ === chain.id) ? "new-chain-flash" : ""}" data-chain-row="${l.id}" data-scheme-row="${e.id}" draggable="${overviewAdjustMode && c === "pending" && !overviewOrderSaving ? "true" : "false"}">
+       <div class="linkage-seq" title="${overviewAdjustMode && c === "pending" ? "拖动整条链路调整订单顺序" : "选择当前方案并查看链路排序序号"}"><input class="linkage-order-checkbox linkage-seq-checkbox" type="checkbox" data-scheme-select="${e.id}" ${s ? "checked" : ""} ${i ? `title="${rowSelectableChains.every((chain) => xinlanChainLifecycleState(chain) === "formal") ? "勾选已排产链路后可下发MES" : `勾选${rowSelectableChains.length}条可排产链路；硬阻断链路不会被选中`}"` : `disabled title="当前方案没有可操作链路；硬阻断链路不可选择"`}/><span class="linkage-order-drag-handle" aria-hidden="true">::</span><span class="linkage-seq-label">链路</span><b class="linkage-seq-number">${h + overviewVirtualStart + 1}</b></div><div class="linkage-order"><div class="linkage-order-main ${mergedOrderMembers.length > 1 ? "has-merged-orders" : ""}">${mergedOrderCard}${mergedOrderMembers.length > 1 ? "" : `<div class="scheme-batch-summary compact"><span class="scheme-batch-plain">${batchPreview || "待生成"}${batchMore}</span></div>`}</div></div>
       <div class="linkage-stage yarn-stage clickable ${yarnCompactReady ? "yarn-ready-compact" : ""}" data-scheme-node="yarn" data-scheme-id="${e.id}"><div class="linkage-stage-head"><span class="linkage-stage-title">方案原纱齐套</span><span class="linkage-status ${yarnDisplayClass}" title="备纱状态由后台数据回传，本页面仅展示">${F(yarnDisplayStatus)}</span></div><div class="overview-yarn-grid">${yarnGridHtml}</div><div class="overview-yarn-conclusion ${yarnDisplayClass}" title="${F(yarnInfo.conclusion)}">结论：${F(yarnInfo.conclusion)}</div><button class="overview-yarn-bridge" type="button" data-scheme-yarn-warning="${e.id}" title="进入纱线库存预警并定位当前方案最紧急的原纱需求"><span>${F(yarnInfo.footer)}</span><b class="${yarnInfo.action === "查看预占明细" ? "normal-weight" : ""}">${F(yarnInfo.action)} →</b></button></div>
       <div class="linkage-stage dye-overview-stage" data-dye-overview-expand="${e.id}" aria-expanded="false" title="点击向下并向右展开完整前置任务信息"><div class="linkage-stage-head"><span class="linkage-stage-title">前置任务</span><span class="linkage-status ${r.warp?.className || "scheduled"}" title="整经交接状态">${F(r.warp?.status || "待整经")}</span></div><div class="linkage-stage-main dye-overview-main">${r.html}</div><div class="overview-dye-inline-detail">${r.detailHtml}</div></div>
       <div class="linkage-stage dye-task-overview-stage"><div class="linkage-stage-head"><span class="linkage-stage-title">染色任务</span><span class="linkage-status ${n.all ? "locked" : o ? "generated" : "scheduled"}">${n.all ? "已排" : o ? "待排" : "待确认"}</span></div><div class="dye-task-overview-main"><b>${F(dyeTaskSummary.main)}</b>${dyeTaskSummary.subHtml}</div></div>
       <div class="linkage-stage resource-summary-stage"><div class="linkage-stage-head"><span class="linkage-stage-title">织造资源需求与交接</span><span class="linkage-status ${toolClass}">${toolStatus}</span></div>${resourceGroupHtml}</div>
       <div class="linkage-stage weave-overview-stage" data-weave-overview-expand="${e.id}" aria-expanded="false" title="点击向下并向右展开完整织造任务信息"><div class="linkage-stage-head"><span class="linkage-stage-title">织造任务</span><span class="linkage-status ${n.all ? "locked" : o ? "generated" : "scheduled"}">${n.all ? xinlanChainLifecycleText(e.chains[0]).title : o ? "待正式排产" : "待排产"}</span></div><div class="linkage-stage-main weave-overview-main">${weaveOverviewCard.html}</div><div class="overview-weave-inline-detail">${weaveOverviewCard.detailHtml}</div></div>
       <div class="linkage-due clickable" data-scheme-node="conclusion" data-scheme-id="${e.id}"><div class="linkage-step-badge" title="当前链路节点"><span>STEP ${step.no}</span><b>${F(step.label)}</b></div><div class="readiness-conclusion ${d.className}">${F(d.text)}</div><div class="linkage-due-sub ${d.className === "bad" ? "bad" : d.className === "warn" ? "warn" : ""}">${F(d.sub)}</div>${d.nextLabel ? `<div class="conclusion-next-step ${d.className}"><span>下一步</span><b>${F(d.nextLabel)}</b></div>` : ""}${e.chains.some((chain) => chain.ganttAdjustedAt) ? `<div class="linkage-due-sub gantt-writeback-note">已从甘特图回写 · ${F(e.chains.map((chain) => chain.ganttAdjustedAt).filter(Boolean).sort().slice(-1)[0])}</div>` : ""}<div class="linkage-due-sub conclusion-due-footer">方案交期 ${e.due.replaceAll("-", "/")}</div></div>
-      <div class="linkage-actions"><button class="linkage-action" data-scheme-go="weaving" data-scheme-id="${e.id}" ${o ? 'disabled aria-disabled="true" title="待排产方案尚未生成织造任务"' : 'title="定位本方案织造甘特图"'}>织造</button><button class="linkage-action" data-scheme-go="dye" data-scheme-id="${e.id}" ${o ? 'disabled aria-disabled="true" title="待排产方案尚未生成染色任务"' : 'title="定位本方案染色甘特图"'}>染色</button></div>
+      <div class="linkage-actions"><button class="linkage-action" data-scheme-adjust="${e.id}" ${canAdjustLink ? 'title="打开独立链路调整窗口"' : 'disabled aria-disabled="true" title="已排链路需进入染色或织造甘特图调整"'}>调整链路</button><button class="linkage-action" data-scheme-go="weaving" data-scheme-id="${e.id}" ${o ? 'disabled aria-disabled="true" title="待排产方案尚未生成织造任务"' : 'title="定位本方案织造甘特图"'}>织造</button><button class="linkage-action" data-scheme-go="dye" data-scheme-id="${e.id}" ${o ? 'disabled aria-disabled="true" title="待排产方案尚未生成染色任务"' : 'title="定位本方案染色甘特图"'}>染色</button></div>
     </article>`;
           })
           .join("")
@@ -13061,6 +13327,7 @@
           };
         },
       ),
+      xinlanBindOverviewOrderDrag(linkageList),
       document.querySelectorAll("[data-dye-overview-expand]").forEach(
         (card) =>
           (card.onclick = (event) => {
@@ -13119,6 +13386,96 @@
           $ = "";
         }, 3e3),
       se(r));
+  }
+  function xinlanOpenLinkageAdjustDrawer(schemeId) {
+    const scheme = Vt(schemeId);
+    const productionStatus = xinlanSchemeProductionStatus(scheme);
+    if (
+      !scheme ||
+      c !== "pending" ||
+      !["pending", "blocked", "yarn", "warping"].includes(productionStatus)
+    ) {
+      he("已排链路只能进入染色或织造甘特图调整", "danger");
+      return;
+    }
+    const firstChain = scheme.chains?.[0],
+      firstDye = firstChain?.dyeIds
+        ?.map((id) => A.find((plan) => plan.id === id))
+        .find(Boolean),
+      firstWeave = firstChain ? xinlanChainWeaves(firstChain)[0] : null,
+      saved = scheme.overviewAdjustmentDraft || {},
+      fieldValue = (key, fallback) => F(saved[key] || fallback),
+      readiness = xinlanSchemeFormalReadinessCheck(scheme),
+      issues = [...(readiness.blockers || []), ...(readiness.warnings || [])],
+      issueHtml = issues.length
+        ? `<div class="linkage-adjust-issues"><div class="linkage-adjust-section-title">当前前置检查</div><table><thead><tr><th>检查项</th><th>当前结果</th><th>处理方式</th></tr></thead><tbody>${issues
+            .map(
+              ({ chain, item }) =>
+                `<tr><td>${F(item.label || item.key || "前置条件")}</td><td class="${item.state === "bad" ? "bad" : "warn"}">${F(item.detail || item.message || "待处理")}</td><td>${F(item.state === "bad" ? "处理基础数据后重新校验" : "保存调整后在正式排产时复核")}</td></tr>`,
+            )
+            .join("")}</tbody></table></div>`
+        : `<div class="linkage-adjust-ready">当前没有前置阻断项；保存调整后仍需进入正式排产流程复核资源与时窗。</div>`;
+    const drawer = document.querySelector("#linkageAdjustDrawerMask .drawer"),
+      mask = e("linkageAdjustDrawerMask"),
+      title = e("linkageAdjustDrawerTitle"),
+      sub = e("linkageAdjustDrawerSub"),
+      body = e("linkageAdjustDrawerBody"),
+      cancel = e("linkageAdjustDrawerCancel"),
+      close = e("linkageAdjustDrawerClose"),
+      primary = e("linkageAdjustDrawerPrimary");
+    if (!drawer || !mask || !body) return;
+    drawer.classList.add("overview-link-adjust-drawer");
+    if (title) title.textContent = "调整链路";
+    if (sub) sub.textContent = `${scheme.order} · ${scheme.id} · 试排链路调整`;
+    if (cancel) {
+      cancel.textContent = "取消";
+      cancel.style.display = "";
+    }
+    if (primary) {
+      primary.textContent = "保存调整";
+      primary.className = "btn primary";
+      primary.style.display = "";
+      primary.disabled = false;
+      primary.onclick = () => xinlanCommitLinkageAdjustment(scheme.id);
+    }
+    body.innerHTML = `<div class="linkage-adjust-intro"><b>独立链路调整</b><span>仅保存当前方案的试排调整，正式排产前仍需重新校验；不会直接生成染色、织轴或织造正式任务。</span></div>
+      <div class="linkage-adjust-section"><div class="linkage-adjust-section-title">调整条件</div><div class="linkage-adjust-grid">
+        <label class="linkage-adjust-field"><span>染色线</span><input type="text" data-linkage-adjust-field="dyeLine" value="${fieldValue("dyeLine", firstDye?.machine || "正式排产后确定")}"/></label>
+        <label class="linkage-adjust-field"><span>染色车间</span><input type="text" data-linkage-adjust-field="dyeWorkshop" value="${fieldValue("dyeWorkshop", firstDye?.workshop || "正式排产后确定")}"/></label>
+        <label class="linkage-adjust-field"><span>织造车间</span><input type="text" data-linkage-adjust-field="weaveWorkshop" value="${fieldValue("weaveWorkshop", firstWeave?.workshop || "正式排产后确定")}"/></label>
+        <label class="linkage-adjust-field"><span>织机</span><input type="text" data-linkage-adjust-field="weaveMachine" value="${fieldValue("weaveMachine", firstWeave?.machine || "正式排产后确定")}"/></label>
+        <label class="linkage-adjust-field full"><span>计划开始</span><input type="text" data-linkage-adjust-field="startAt" value="${fieldValue("startAt", "正式排产后计算")}"/></label>
+      </div></div>
+      ${issueHtml}
+      <div class="linkage-adjust-note">调整成功后保留为试排状态；已下发 MES、生产中或已完成的链路不在本窗口修改。</div>`;
+    const closeDrawer = () => {
+      mask.classList.remove("open");
+      drawer.classList.remove("overview-link-adjust-drawer");
+    };
+    if (cancel) cancel.onclick = closeDrawer;
+    if (close) close.onclick = closeDrawer;
+    mask.onclick = (event) => {
+      if (event.target === mask) closeDrawer();
+    };
+    mask.classList.add("open");
+  }
+  function xinlanCommitLinkageAdjustment(schemeId) {
+    const scheme = Vt(schemeId);
+    if (!scheme) return;
+    const adjustment = {};
+    document.querySelectorAll("[data-linkage-adjust-field]").forEach((input) => {
+      adjustment[input.dataset.linkageAdjustField] = input.value.trim();
+    });
+    scheme.overviewAdjustmentDraft = adjustment;
+    (scheme.chains || []).forEach((chain) => {
+      chain.overviewAdjustmentDraft = { ...adjustment };
+    });
+    const mask = e("linkageAdjustDrawerMask"),
+      drawer = document.querySelector("#linkageAdjustDrawerMask .drawer");
+    mask?.classList.remove("open");
+    drawer?.classList.remove("overview-link-adjust-drawer");
+    ce();
+    he("链路调整已保存为试排调整，未形成正式排产", "success");
   }
   function sa(t, a = "relation") {
     const s = Vt(t);
