@@ -35,7 +35,12 @@
     OVERVIEW_VIRTUAL_OVERSCAN = 8;
   let overviewVirtualStart = 0,
     overviewVirtualEnd = 0,
-    overviewVirtualRenderQueued = !1;
+    overviewVirtualRenderQueued = !1,
+    overviewInlineAdjustSchemeId = "",
+    overviewInlineAdjustBefore = null,
+    overviewInlineAdjustDraft = null,
+    overviewInlineAdjustSubmitting = !1,
+    overviewOrderRecalculating = !1;
 
   function xinlanSyncOverviewAdjustUi() {
     const pane = e("linkageStagePane"),
@@ -268,7 +273,7 @@
       event.preventDefault();
       event.stopPropagation();
       if (button.disabled) return;
-      xinlanOpenLinkageAdjustDrawer(button.dataset.schemeAdjust);
+      xinlanOpenOverviewChainAdjustDialog(button.dataset.schemeAdjust);
     });
   }
   function k(e, t) {
@@ -3324,9 +3329,7 @@
   }
   function xinlanResetTaskDrawerPresentation() {
     const drawer = document.querySelector(".drawer");
-    drawer?.classList.remove("yarn-detail-drawer", "overview-detail-drawer", "conclusion-detail-drawer", "overview-link-adjust-drawer");
-    e("linkageAdjustDrawerMask")?.classList.remove("open");
-    document.querySelector("#linkageAdjustDrawerMask .drawer")?.classList.remove("overview-link-adjust-drawer");
+    drawer?.classList.remove("yarn-detail-drawer", "overview-detail-drawer", "conclusion-detail-drawer");
     const cancel = e("drawerCancel"), primary = e("drawerPrimary"), body = e("drawerBody");
     if (cancel) {
       cancel.style.display = "";
@@ -3352,7 +3355,6 @@
     if (!scheme) return false;
     xinlanResetTaskDrawerPresentation();
     e("drawerMask")?.classList.remove("open");
-    e("linkageAdjustDrawerMask")?.classList.remove("open");
     le(mode);
     o = { type: "scheme", schemeId: scheme.id, order: scheme.order };
     Pt();
@@ -5178,7 +5180,7 @@
       (e("drawerCancel").textContent = "关闭"));
   }
   function Je(t, a, s, i = "确定") {
-    (e("modalBox")?.classList.remove("sync-wide", "review-wide", "schedule-result-wide", "gantt-adjust-review-wide"),
+    (e("modalBox")?.classList.remove("sync-wide", "review-wide", "schedule-result-wide", "gantt-adjust-review-wide", "overview-chain-adjust-modal"),
       (e("modalTitle").textContent = t),
       (e("modalBody").innerHTML = a),
       (e("modalConfirm").textContent = i),
@@ -5189,7 +5191,7 @@
   }
   function Fe() {
     (e("modalMask").classList.remove("open"),
-      e("modalBox")?.classList.remove("sync-wide", "review-wide", "schedule-result-wide", "gantt-adjust-review-wide"),
+      e("modalBox")?.classList.remove("sync-wide", "review-wide", "schedule-result-wide", "gantt-adjust-review-wide", "overview-chain-adjust-modal"),
       (e("modalCancel").textContent = "取消"),
       (e("modalCancel").style.display = ""),
       (g = null));
@@ -13309,7 +13311,7 @@
       <div class="linkage-stage resource-summary-stage"><div class="linkage-stage-head"><span class="linkage-stage-title">织造资源需求与交接</span><span class="linkage-status ${toolClass}">${toolStatus}</span></div>${resourceGroupHtml}</div>
       <div class="linkage-stage weave-overview-stage" data-weave-overview-expand="${e.id}" aria-expanded="false" title="点击向下并向右展开完整织造任务信息"><div class="linkage-stage-head"><span class="linkage-stage-title">织造任务</span><span class="linkage-status ${n.all ? "locked" : o ? "generated" : "scheduled"}">${n.all ? xinlanChainLifecycleText(e.chains[0]).title : o ? "待正式排产" : "待排产"}</span></div><div class="linkage-stage-main weave-overview-main">${weaveOverviewCard.html}</div><div class="overview-weave-inline-detail">${weaveOverviewCard.detailHtml}</div></div>
       <div class="linkage-due clickable" data-scheme-node="conclusion" data-scheme-id="${e.id}"><div class="linkage-step-badge" title="当前链路节点"><span>STEP ${step.no}</span><b>${F(step.label)}</b></div><div class="readiness-conclusion ${d.className}">${F(d.text)}</div><div class="linkage-due-sub ${d.className === "bad" ? "bad" : d.className === "warn" ? "warn" : ""}">${F(d.sub)}</div>${d.nextLabel ? `<div class="conclusion-next-step ${d.className}"><span>下一步</span><b>${F(d.nextLabel)}</b></div>` : ""}${e.chains.some((chain) => chain.ganttAdjustedAt) ? `<div class="linkage-due-sub gantt-writeback-note">已从甘特图回写 · ${F(e.chains.map((chain) => chain.ganttAdjustedAt).filter(Boolean).sort().slice(-1)[0])}</div>` : ""}<div class="linkage-due-sub conclusion-due-footer">方案交期 ${e.due.replaceAll("-", "/")}</div></div>
-      <div class="linkage-actions"><button class="linkage-action" data-scheme-adjust="${e.id}" ${canAdjustLink ? 'title="打开独立链路调整窗口"' : 'disabled aria-disabled="true" title="已排链路需进入染色或织造甘特图调整"'}>调整链路</button><button class="linkage-action" data-scheme-go="weaving" data-scheme-id="${e.id}" ${o ? 'disabled aria-disabled="true" title="待排产方案尚未生成织造任务"' : 'title="定位本方案织造甘特图"'}>织造</button><button class="linkage-action" data-scheme-go="dye" data-scheme-id="${e.id}" ${o ? 'disabled aria-disabled="true" title="待排产方案尚未生成染色任务"' : 'title="定位本方案染色甘特图"'}>染色</button></div>
+       <div class="linkage-actions"><button class="linkage-action chain-adjust-action" data-scheme-adjust="${e.id}" ${canAdjustLink ? 'title="在未排或试排链路上调整染色线、车间、织机和开始时间"' : 'disabled aria-disabled="true" title="已排产、MES下发、生产中或已完成链路请进入甘特图调整"'}>调整链路</button><button class="linkage-action" data-scheme-go="weaving" data-scheme-id="${e.id}" ${o ? 'disabled aria-disabled="true" title="待排产方案尚未生成织造任务"' : 'title="定位本方案织造甘特图"'}>织造</button><button class="linkage-action" data-scheme-go="dye" data-scheme-id="${e.id}" ${o ? 'disabled aria-disabled="true" title="待排产方案尚未生成染色任务"' : 'title="定位本方案染色甘特图"'}>染色</button></div>
     </article>`;
           })
           .join("")
@@ -13387,95 +13389,155 @@
         }, 3e3),
       se(r));
   }
-  function xinlanOpenLinkageAdjustDrawer(schemeId) {
+  function xinlanOverviewCanDirectAdjust(scheme) {
+    const status = xinlanSchemeProductionStatus(scheme);
+    return Boolean(scheme && c === "pending" && ["pending", "blocked", "yarn", "warping"].includes(status) && !overviewOrderRecalculating);
+  }
+  function xinlanOverviewAdjustPlans(scheme) {
+    const rows = (scheme?.chains || []).flatMap((chain) => [
+      ...(chain.dyeIds || []).map((id) => A.find((plan) => plan.id === id)),
+      ...xinlanChainWeaves(chain),
+    ]).filter(Boolean);
+    return [...new Map(rows.map((plan) => [plan.id, plan])).values()];
+  }
+  function xinlanOverviewAdjustMachineOptions(plan, workshop = "") {
+    return D.filter((machine) => xinlanMachineCompatible(plan, machine))
+      .filter((machine) => !workshop || machine.workshop === workshop);
+  }
+  function xinlanOverviewRepairKind(item) {
+    const key = String(item?.key || ""), text = `${item?.label || ""} ${item?.status || ""} ${item?.detail || ""}`;
+    if (key === "reed" || /钢筘/.test(text)) return "reed";
+    if (key === "beam" || /织轴/.test(text)) return "beam";
+    if (key === "yarn" || /原纱|供应|物料/.test(text)) return "yarn";
+    if (key === "due" || /交期|延期|完工/.test(text)) return "due";
+    if (/染色资源|染色线|染色设备/.test(text)) return "dye";
+    if (/织造资源|织机|织造设备/.test(text)) return "weave";
+    return key || "resource";
+  }
+  function xinlanOverviewRepairIssues(scheme) {
+    return (scheme?.chains || []).flatMap((chain) => {
+      const result = xinlanChainFormalReadinessCheck(chain);
+      return result.checks.filter((item) => item.state !== "ok")
+        .map((item) => ({ chain, item, kind: xinlanOverviewRepairKind(item) }));
+    });
+  }
+  function xinlanOverviewRepairControlHtml(entry) {
+    const { chain, item, kind } = entry,
+      plan = xinlanOverviewAdjustPlans({ chains: [chain] }).find((row) => kind === "weave" ? row.process === "织造" : row.process !== "织造");
+    let control = `<span class="chain-inline-repair-static">保存后按当前任务重新校验</span>`;
+    if (kind === "reed" && plan && typeof xinlanReedRequirement === "function") {
+      const saved = overviewInlineAdjustDraft?.get(plan.id) || plan, current = saved.reedSpec || saved.manualReedSpec || xinlanReedRequirement(plan, chain).spec || "";
+      control = `<label class="chain-inline-repair-control"><span>钢筘规格</span><input value="${F(current)}" data-inline-repair-reed-spec="${F(plan.id)}"/></label>`;
+    } else if (kind === "beam" && plan) {
+      const saved = overviewInlineAdjustDraft?.get(plan.id) || plan;
+      control = `<label class="chain-inline-repair-control"><span>织轴编号</span><input value="${F(saved.beam || "")}" data-inline-repair-beam="${F(plan.id)}"/></label>`;
+    } else if (kind === "yarn") {
+      control = `<span class="chain-inline-repair-static">进入原纱库存/采购模块处理</span>`;
+    }
+    return `<div class="chain-inline-repair-item ${F(kind)}" data-inline-repair-item="${F(chain.id)}"><div class="chain-inline-repair-main"><b>${F(chain.batchNo || chain.id)} · ${F(item.label || "前置条件")}</b><span>${F(item.status || "待处理")}</span><small>${F(item.detail || "")}</small></div><div class="chain-inline-repair-action">${control}</div></div>`;
+  }
+  function xinlanOverviewAdjustEditorHtml(scheme, draft = null) {
+    const plans = xinlanOverviewAdjustPlans(scheme), rows = plans.map((plan) => {
+      const current = draft?.get(plan.id) || plan,
+        workshops = [...new Set(xinlanOverviewAdjustMachineOptions(plan).map((machine) => machine.workshop))],
+        selectedWorkshop = workshops.includes(current.workshop) ? current.workshop : "",
+        machines = xinlanOverviewAdjustMachineOptions(plan, selectedWorkshop),
+        selectedMachine = machines.some((machine) => machine.id === current.machine) ? current.machine : "",
+        rawStartValue = current.ganttStartAt || current.startAt || current.start || "",
+        startValue = /^\d{4}-\d{2}-\d{2}$/.test(String(rawStartValue)) ? `${rawStartValue}T00:00` : rawStartValue;
+      return `<div class="chain-inline-adjust-row" data-inline-adjust-row="${F(plan.id)}"><div class="chain-inline-adjust-task"><b>${F(plan.process || "生产")}任务</b><span>${F(plan.order || scheme.order)} · ${F(plan.batchNo || plan.split || plan.id)}</span></div><label><span>${plan.process === "织造" ? "织造车间" : "染色车间"}</span><select data-inline-adjust-workshop="${F(plan.id)}"><option value="">请选择</option>${workshops.map((workshop) => `<option value="${F(workshop)}" ${workshop === selectedWorkshop ? "selected" : ""}>${F(workshop)}</option>`).join("")}</select></label><label><span>${plan.process === "织造" ? "织机" : "染色线"}</span><select data-inline-adjust-machine="${F(plan.id)}"><option value="">请选择</option>${machines.map((machine) => `<option value="${F(machine.id)}" ${machine.id === selectedMachine ? "selected" : ""}>${F(machine.name || machine.id)} · ${F(machine.id)}</option>`).join("")}</select></label><label><span>开始时间</span><input type="datetime-local" data-inline-adjust-start="${F(plan.id)}" value="${F(String(startValue).replace(" ", "T").slice(0, 16))}"/></label></div>`;
+    }).join("");
+    const issues = xinlanOverviewRepairIssues(scheme);
+    return `<div class="chain-inline-adjust-panel" data-inline-adjust-panel="${F(scheme.id)}"><div class="chain-inline-adjust-head"><b>链路资源调整</b><span>保存为试排调整，任务字段与排产结论会一并重新校验。</span></div>${issues.length ? `<section class="chain-inline-repair-section"><div class="chain-inline-repair-head"><b>方案级排产结论待处理项</b><span>修复值随本次调整保存。</span></div>${issues.map(xinlanOverviewRepairControlHtml).join("")}</section>` : ""}<div class="chain-inline-adjust-list">${rows || '<div class="chain-inline-adjust-empty">当前方案尚未生成可调整的染色或织造任务。</div>'}</div><div class="chain-inline-adjust-foot"><input class="chain-inline-adjust-reason" data-inline-adjust-reason="${F(scheme.id)}" value="${F(draft?.reason || scheme.overviewAdjustmentDraft?.reason || "")}" placeholder="填写调整原因（必填）"/></div></div>`;
+  }
+  function xinlanOverviewDiscardInlineAdjust() {
+    if (overviewInlineAdjustBefore) overviewInlineAdjustBefore.forEach((snapshot, planId) => {
+      const plan = A.find((item) => item.id === planId);
+      if (plan) xinlanRestoreGanttState(plan, snapshot);
+    });
+    overviewInlineAdjustBefore = null;
+    overviewInlineAdjustDraft = null;
+    overviewInlineAdjustSchemeId = "";
+  }
+  function xinlanOpenOverviewChainAdjustDialog(schemeId, focusChainId = "") {
     const scheme = Vt(schemeId);
-    const productionStatus = xinlanSchemeProductionStatus(scheme);
-    if (
-      !scheme ||
-      c !== "pending" ||
-      !["pending", "blocked", "yarn", "warping"].includes(productionStatus)
-    ) {
-      he("已排链路只能进入染色或织造甘特图调整", "danger");
-      return;
-    }
-    const firstChain = scheme.chains?.[0],
-      firstDye = firstChain?.dyeIds
-        ?.map((id) => A.find((plan) => plan.id === id))
-        .find(Boolean),
-      firstWeave = firstChain ? xinlanChainWeaves(firstChain)[0] : null,
-      saved = scheme.overviewAdjustmentDraft || {},
-      fieldValue = (key, fallback) => F(saved[key] || fallback),
-      readiness = xinlanSchemeFormalReadinessCheck(scheme),
-      issues = [...(readiness.blockers || []), ...(readiness.warnings || [])],
-      issueHtml = issues.length
-        ? `<div class="linkage-adjust-issues"><div class="linkage-adjust-section-title">当前前置检查</div><table><thead><tr><th>检查项</th><th>当前结果</th><th>处理方式</th></tr></thead><tbody>${issues
-            .map(
-              ({ chain, item }) =>
-                `<tr><td>${F(item.label || item.key || "前置条件")}</td><td class="${item.state === "bad" ? "bad" : "warn"}">${F(item.detail || item.message || "待处理")}</td><td>${F(item.state === "bad" ? "处理基础数据后重新校验" : "保存调整后在正式排产时复核")}</td></tr>`,
-            )
-            .join("")}</tbody></table></div>`
-        : `<div class="linkage-adjust-ready">当前没有前置阻断项；保存调整后仍需进入正式排产流程复核资源与时窗。</div>`;
-    const drawer = document.querySelector("#linkageAdjustDrawerMask .drawer"),
-      mask = e("linkageAdjustDrawerMask"),
-      title = e("linkageAdjustDrawerTitle"),
-      sub = e("linkageAdjustDrawerSub"),
-      body = e("linkageAdjustDrawerBody"),
-      cancel = e("linkageAdjustDrawerCancel"),
-      close = e("linkageAdjustDrawerClose"),
-      primary = e("linkageAdjustDrawerPrimary");
-    if (!drawer || !mask || !body) return;
-    drawer.classList.add("overview-link-adjust-drawer");
-    if (title) title.textContent = "调整链路";
-    if (sub) sub.textContent = `${scheme.order} · ${scheme.id} · 试排链路调整`;
-    if (cancel) {
-      cancel.textContent = "取消";
-      cancel.style.display = "";
-    }
-    if (primary) {
-      primary.textContent = "保存调整";
-      primary.className = "btn primary";
-      primary.style.display = "";
-      primary.disabled = false;
-      primary.onclick = () => xinlanCommitLinkageAdjustment(scheme.id);
-    }
-    body.innerHTML = `<div class="linkage-adjust-intro"><b>独立链路调整</b><span>仅保存当前方案的试排调整，正式排产前仍需重新校验；不会直接生成染色、织轴或织造正式任务。</span></div>
-      <div class="linkage-adjust-section"><div class="linkage-adjust-section-title">调整条件</div><div class="linkage-adjust-grid">
-        <label class="linkage-adjust-field"><span>染色线</span><input type="text" data-linkage-adjust-field="dyeLine" value="${fieldValue("dyeLine", firstDye?.machine || "正式排产后确定")}"/></label>
-        <label class="linkage-adjust-field"><span>染色车间</span><input type="text" data-linkage-adjust-field="dyeWorkshop" value="${fieldValue("dyeWorkshop", firstDye?.workshop || "正式排产后确定")}"/></label>
-        <label class="linkage-adjust-field"><span>织造车间</span><input type="text" data-linkage-adjust-field="weaveWorkshop" value="${fieldValue("weaveWorkshop", firstWeave?.workshop || "正式排产后确定")}"/></label>
-        <label class="linkage-adjust-field"><span>织机</span><input type="text" data-linkage-adjust-field="weaveMachine" value="${fieldValue("weaveMachine", firstWeave?.machine || "正式排产后确定")}"/></label>
-        <label class="linkage-adjust-field full"><span>计划开始</span><input type="text" data-linkage-adjust-field="startAt" value="${fieldValue("startAt", "正式排产后计算")}"/></label>
-      </div></div>
-      ${issueHtml}
-      <div class="linkage-adjust-note">调整成功后保留为试排状态；已下发 MES、生产中或已完成的链路不在本窗口修改。</div>`;
-    const closeDrawer = () => {
-      mask.classList.remove("open");
-      drawer.classList.remove("overview-link-adjust-drawer");
-    };
-    if (cancel) cancel.onclick = closeDrawer;
-    if (close) close.onclick = closeDrawer;
-    mask.onclick = (event) => {
-      if (event.target === mask) closeDrawer();
-    };
-    mask.classList.add("open");
+    if (!scheme || c !== "pending" || !xinlanOverviewCanDirectAdjust(scheme)) return void he("已排产、生产中或已完成链路请进入甘特图调整", "danger");
+    const plans = xinlanOverviewAdjustPlans(scheme), saved = scheme.overviewAdjustmentDraft || {}, savedPlans = saved.plans || {};
+    overviewInlineAdjustSchemeId = schemeId;
+    overviewInlineAdjustBefore = new Map(plans.map((plan) => [plan.id, xinlanGanttSnapshot(plan)]));
+    overviewInlineAdjustDraft = new Map(plans.map((plan) => [plan.id, { ...plan, ...(savedPlans[plan.id] || {}) }]));
+    Je(`调整链路 · ${scheme.order}`, xinlanOverviewAdjustEditorHtml(scheme, { get: (id) => overviewInlineAdjustDraft.get(id), reason: saved.reason || "" }), () => { xinlanOverviewSaveInlineAdjust(schemeId); return false; }, "保存链路调整");
+    e("modalBox")?.classList.add("overview-chain-adjust-modal");
+    e("modalCancel").onclick = () => { xinlanOverviewDiscardInlineAdjust(); Fe(); ce(); };
+    e("modalClose").onclick = e("modalCancel").onclick;
+    e("modalMask").onclick = (event) => { if (event.target === e("modalMask")) e("modalCancel").click(); };
+    document.querySelectorAll("[data-inline-adjust-workshop]").forEach((select) => {
+      select.onchange = () => {
+        const plan = A.find((item) => item.id === select.dataset.inlineAdjustWorkshop), machineSelect = document.querySelector(`[data-inline-adjust-machine="${select.dataset.inlineAdjustWorkshop}"]`);
+        if (!plan || !machineSelect) return;
+        const machines = xinlanOverviewAdjustMachineOptions(plan, select.value);
+        machineSelect.innerHTML = `<option value="">请选择</option>${machines.map((machine) => `<option value="${F(machine.id)}">${F(machine.name || machine.id)} · ${F(machine.id)}</option>`).join("")}`;
+        const draft = overviewInlineAdjustDraft?.get(plan.id);
+        if (draft) { draft.workshop = select.value; draft.machine = ""; }
+      };
+    });
+    if (focusChainId) document.querySelector(`[data-inline-repair-item="${focusChainId}"]`)?.scrollIntoView({ block: "center" });
+  }
+  function xinlanOverviewMarkTrialDraft(scheme, changed, at) {
+    scheme.stage = "trialScheduled";
+    scheme.trialScheduled = true;
+    scheme.linkedScheduled = false;
+    scheme.planConfirmed = false;
+    scheme.softReserved = true;
+    scheme.trialScheduledAt = at;
+    (scheme.chains || []).forEach((chain) => { chain.stage = "trialScheduled"; chain.trialScheduled = true; chain.linkedScheduled = false; chain.planConfirmed = false; });
+    changed.forEach((plan) => { plan.status = "scheduled"; plan.taskStage = "trialScheduled"; plan.softReserved = true; plan.hardReserved = false; plan.linkedScheduleRunId = ""; plan.planVersionNo = ""; });
+  }
+  function xinlanEnsureOverviewOrderRecalcMask() {
+    let mask = e("overviewOrderRecalcMask");
+    if (mask) return mask;
+    mask = document.createElement("div"); mask.id = "overviewOrderRecalcMask"; mask.className = "overview-order-recalc-mask"; mask.tabIndex = -1;
+    mask.innerHTML = '<section class="overview-order-recalc-dialog"><div class="overview-order-recalc-head"><i class="overview-order-recalc-spinner"></i><span>正在重新校验排产链路</span></div><p id="overviewOrderRecalcMessage">正在重新校验原纱、资源和交期，请稍候。</p><div class="overview-order-recalc-progress"><i id="overviewOrderRecalcProgress"></i></div><div class="overview-order-recalc-foot"><span>系统正在处理，暂不能进行其他操作</span><b id="overviewOrderRecalcPercent">0%</b></div></section>';
+    document.body.appendChild(mask); return mask;
+  }
+  function xinlanRunOverviewOrderRecalculation(changed) {
+    const mask = xinlanEnsureOverviewOrderRecalcMask(), message = e("overviewOrderRecalcMessage"), progress = e("overviewOrderRecalcProgress"), percent = e("overviewOrderRecalcPercent");
+    overviewOrderRecalculating = true; document.body.classList.add("overview-order-recalculating"); mask.classList.add("open"); mask.focus(); xinlanSyncOverviewAdjustUi();
+    const steps = [["正在重新分配原纱需求与占用", () => we()], ["正在重新校验染色、织轴和钢筘资源", () => ce()], ["正在重新校验织机时窗与交期风险", () => ce()], ["正在刷新联动排产结论和操作状态", () => { ce(); xinlanRenderExecutionBar(); }]];
+    return new Promise((resolve) => { let index = 0; const next = () => { if (index >= steps.length) { overviewOrderRecalculating = false; document.body.classList.remove("overview-order-recalculating"); mask.classList.remove("open"); xinlanSyncOverviewAdjustUi(); resolve(); return; } const step = steps[index++]; if (message) message.textContent = step[0]; if (progress) progress.style.width = `${Math.round(index / steps.length * 100)}%`; if (percent) percent.textContent = `${Math.round(index / steps.length * 100)}%`; step[1](); setTimeout(next, 110); }; requestAnimationFrame(next); });
+  }
+  function xinlanOverviewShowAdjustIssues(schemeId, issues) {
+    Je(`链路调整校验未通过 · ${Vt(schemeId)?.order || schemeId}`, `<div class="chain-adjust-conflict-summary"><b>发现${issues.length}项冲突</b><span>${issues.map((issue) => F(issue)).join("；")}</span></div>`, () => true, "知道了");
+    e("modalCancel").style.display = "none";
+  }
+  function xinlanOverviewSaveInlineAdjust(schemeId) {
+    const scheme = Vt(schemeId), panel = document.querySelector(`[data-inline-adjust-panel="${schemeId}"]`);
+    if (!scheme || !panel) return false;
+    const reason = String(panel.querySelector("[data-inline-adjust-reason]")?.value || "").trim();
+    if (!reason) return void he("请填写链路调整原因", "danger");
+    const plans = xinlanOverviewAdjustPlans(scheme), before = overviewInlineAdjustBefore || new Map(plans.map((plan) => [plan.id, xinlanGanttSnapshot(plan)])), changed = [], drafts = {};
+    plans.forEach((plan) => {
+      const workshop = panel.querySelector(`[data-inline-adjust-workshop="${plan.id}"]`)?.value || plan.workshop || "", machine = panel.querySelector(`[data-inline-adjust-machine="${plan.id}"]`)?.value || plan.machine || "", startValue = panel.querySelector(`[data-inline-adjust-start="${plan.id}"]`)?.value || "", reedSpec = panel.querySelector(`[data-inline-repair-reed-spec="${plan.id}"]`)?.value || "", beam = panel.querySelector(`[data-inline-repair-beam="${plan.id}"]`)?.value || "";
+      if (machine && !xinlanMachineCompatible(plan, me(machine))) return;
+      plan.workshop = workshop; plan.machine = machine; if (reedSpec) plan.manualReedSpec = reedSpec; if (beam) plan.beam = beam;
+      if (startValue) { const start = new Date(startValue); if (!Number.isNaN(start.getTime())) { plan.start = `${start.getFullYear()}-${String(start.getMonth() + 1).padStart(2, "0")}-${String(start.getDate()).padStart(2, "0")}`; plan.ganttStartAt = `${plan.start} ${String(start.getHours()).padStart(2, "0")}:${String(start.getMinutes()).padStart(2, "0")}`; } }
+      plan.conflict = xinlanGanttMachineConflict(plan); drafts[plan.id] = { workshop: plan.workshop, machine: plan.machine, start: plan.start || "", ganttStartAt: plan.ganttStartAt || "", beam: plan.beam || "", reedSpec: plan.manualReedSpec || "" };
+      if (JSON.stringify(before.get(plan.id)) !== JSON.stringify(xinlanGanttSnapshot(plan))) changed.push(plan);
+    });
+    const hardIssues = changed.flatMap((plan) => [plan.conflict ? `${plan.order}/${plan.id} 存在设备时窗冲突` : "", plan.machine && !xinlanMachineCompatible(plan, me(plan.machine)) ? `${plan.order}/${plan.id} 与目标设备能力或车间不匹配` : ""]).filter(Boolean);
+    if (hardIssues.length) { changed.forEach((plan) => xinlanRestoreGanttState(plan, before.get(plan.id))); return xinlanOverviewShowAdjustIssues(schemeId, hardIssues); }
+    if (!changed.length && !scheme.overviewAdjustmentDraft) { xinlanOverviewDiscardInlineAdjust(); Fe(); ce(); return false; }
+    const at = xinlanExecutionNow();
+    scheme.overviewAdjustmentDraft = { reason, savedAt: at, plans: drafts };
+    (scheme.chains || []).forEach((chain) => { chain.overviewAdjustmentDraft = scheme.overviewAdjustmentDraft; });
+    const affectedChains = [...new Set(changed.map((plan) => xinlanGanttFindChain(plan.id)).filter(Boolean))];
+    affectedChains.forEach((chain) => xinlanRefreshChainAfterGantt(chain, changed, at));
+    xinlanOverviewMarkTrialDraft(scheme, changed, at);
+    overviewInlineAdjustSchemeId = ""; overviewInlineAdjustBefore = null; overviewInlineAdjustDraft = null; Fe(); ce();
+    return xinlanRunOverviewOrderRecalculation(changed.map((plan) => plan.id)).then(() => { he("链路调整已保存并重新校验", "success"); });
   }
   function xinlanCommitLinkageAdjustment(schemeId) {
-    const scheme = Vt(schemeId);
-    if (!scheme) return;
-    const adjustment = {};
-    document.querySelectorAll("[data-linkage-adjust-field]").forEach((input) => {
-      adjustment[input.dataset.linkageAdjustField] = input.value.trim();
-    });
-    scheme.overviewAdjustmentDraft = adjustment;
-    (scheme.chains || []).forEach((chain) => {
-      chain.overviewAdjustmentDraft = { ...adjustment };
-    });
-    const mask = e("linkageAdjustDrawerMask"),
-      drawer = document.querySelector("#linkageAdjustDrawerMask .drawer");
-    mask?.classList.remove("open");
-    drawer?.classList.remove("overview-link-adjust-drawer");
-    ce();
-    he("链路调整已保存为试排调整，未形成正式排产", "success");
+    return xinlanOverviewSaveInlineAdjust(schemeId);
   }
   function sa(t, a = "relation") {
     const s = Vt(t);
@@ -13697,9 +13759,10 @@
             listRows = result.checks.map((item) => {
               const conclusionText = item.state === "ok" ? "通过" : item.state === "warn" ? "风险" : "阻断";
               const constraintKind = item.key === "due" ? "优化风险" : "硬约束";
-              return `<tr class="conclusion-check-row ${item.state}"><td><span class="constraint-kind ${item.key === "due" ? "soft" : "hard"}">${constraintKind}</span></td><td><b>${F(item.label)}</b></td><td><span class="linkage-status ${item.state}">${conclusionText}</span></td><td>${F(item.status)}</td><td>${F(item.detail)}</td></tr>`;
+      const action = item.state === "ok" ? "—" : `<button class="conclusion-repair-action" type="button" data-conclusion-adjust-chain="${F(chain.id)}">调整链路</button>`;
+      return `<tr class="conclusion-check-row ${item.state}"><td><span class="constraint-kind ${item.key === "due" ? "soft" : "hard"}">${constraintKind}</span></td><td><b>${F(item.label)}</b></td><td><span class="linkage-status ${item.state}">${conclusionText}</span></td><td>${F(item.status)}</td><td>${F(item.detail)}</td><td>${action}</td></tr>`;
             }).join("");
-          return `<section class="conclusion-batch-pane ${index === 0 ? "active" : ""}" data-conclusion-batch-pane="${index}"><div class="conclusion-batch-summary ${summaryClass}"><div><b>${F(chain.id)}·${F(xinlanChainBatchNo(chain))}</b><span>${F(chain.batchType || "生产批次")} · 本订单${contribution.toLocaleString()}米${executionQty !== contribution ? ` · 共享执行${executionQty.toLocaleString()}米` : ""}</span></div><strong>${summaryText}</strong></div><div class="conclusion-check-list-wrap"><table class="scheme-detail-table conclusion-check-list-table"><thead><tr><th>规则层级</th><th>检查项</th><th>结论</th><th>当前数据</th><th>判断说明</th></tr></thead><tbody>${listRows}</tbody></table></div></section>`;
+      return `<section class="conclusion-batch-pane ${index === 0 ? "active" : ""}" data-conclusion-batch-pane="${index}"><div class="conclusion-batch-summary ${summaryClass}"><div><b>${F(chain.id)}·${F(xinlanChainBatchNo(chain))}</b><span>${F(chain.batchType || "生产批次")} · 本订单${contribution.toLocaleString()}米${executionQty !== contribution ? ` · 共享执行${executionQty.toLocaleString()}米` : ""}</span></div><strong>${summaryText}</strong></div><div class="conclusion-check-list-wrap"><table class="scheme-detail-table conclusion-check-list-table"><thead><tr><th>规则层级</th><th>检查项</th><th>结论</th><th>当前数据</th><th>判断说明</th><th>处理</th></tr></thead><tbody>${listRows}</tbody></table></div></section>`;
         })
         .join("");
       const orderedResultChains = [...s.chains].sort(
@@ -14186,6 +14249,14 @@
         node.addEventListener("click", () => {
           if (node.disabled) return;
           xinlanOpenSchemeGantt(s.id, node.dataset.conclusionGantt);
+        });
+      });
+      document.querySelectorAll("[data-conclusion-adjust-chain]").forEach((node) => {
+        node.addEventListener("click", (event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          Fe();
+          xinlanOpenOverviewChainAdjustDialog(s.id, node.dataset.conclusionAdjustChain);
         });
       });
       document.querySelector("[data-conclusion-close]")?.addEventListener("click", () => {
