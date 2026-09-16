@@ -116,3 +116,21 @@
   };
   show("plan");
 })();
+
+// 顶栏退出登录：清除本地令牌并回到登录页（登录后按 redirect 回到排产原型页）。
+// 注意：模板内的 adminMenu 下拉在 Shadow DOM 中，light DOM 顶栏只有静态头像，
+// 因此退出入口必须挂在这里的 #logoutBtn 上。
+(function(){
+  "use strict";
+  const btn=document.getElementById("logoutBtn");
+  if(!btn)return;
+  btn.addEventListener("click",()=>{
+    if(!window.confirm("确定退出当前账号吗？退出后需要重新登录才能继续使用系统。"))return;
+    ["access_token","refresh_token"].forEach(key=>{
+      try{localStorage.removeItem(key)}catch(_){}
+      try{sessionStorage.removeItem(key)}catch(_){}
+    });
+    window.location.href=window.location.origin+"/#/login?redirect="+encodeURIComponent("/xinlan/prototype");
+    window.location.reload();
+  });
+})();

@@ -50,6 +50,8 @@
     {code:'JZ-250-0154',type:'2.5米轴型',workshop:'织造二车间',area:'周转区',universal:true,compatibleMachines:['W2-09','W1-12'],status:'了机待周转',machine:'W2-09',order:'MO2607150',batchNo:'PC-01',start:'2026/08/08 08:00',release:'2026/08/12 17:00',actualOffMachineAt:'2026/08/12 15:00',nextPlan:'—',nextStart:'—',nextRelease:'—',usage:'532 天'}
   ];
 
+  // 织轴台账只接受后端接口结果，静态数组仅保留作历史原型参考，不注册到页面状态。
+  beams = [];
   beams.forEach(item=>{
     item.machine=window.XinlanMasterData?.normalizeMachineId(item.machine)||item.machine;
     item.order=window.XinlanMasterData?.normalizeOrderNo(item.order)||item.order;
@@ -75,12 +77,18 @@
   }
   function mapBeamRow(row){
     const statusMap={AVAILABLE:'空轴',OCCUPIED:'使用中',DYEING:'染色中',FULL:'满轴',MOUNTING:'上织机中',TURNAROUND:'了机待周转'};
-    return {id:row.id,code:row.beam_code,type:row.beam_type||row.specification||'未维护轴型',workshop:row.workshop_name||'未指定车间',area:row.location_code||'—',universal:false,compatibleMachines:[],status:statusMap[row.status]||row.status||'空轴',machine:'—',order:'—',batchNo:'—',start:'—',release:'—',actualOffMachineAt:'—',nextPlan:'—',nextStart:'—',nextRelease:'—',usage:'—',capacity:row.capacity,capacityUnit:row.capacity_unit,width:row.width,workshopId:row.workshop_id};
+    const spec=String(row.specification||'');
+    const widthMatch=spec.match(/(\d+(?:\.\d+)?)\s*米/);
+    const type=widthMatch?`${widthMatch[1]}米轴型`:(row.beam_type||spec||'未维护轴型');
+    return {id:row.id,code:row.beam_code,type,workshop:row.workshop_name||'未指定车间',area:row.location_code||'—',universal:true,compatibleMachines:[],status:statusMap[row.status]||row.status||'空轴',machine:'—',order:'—',batchNo:'—',start:'—',release:'—',actualOffMachineAt:'—',nextPlan:'—',nextStart:'—',nextRelease:'—',usage:'—',capacity:row.capacity,capacityUnit:row.capacity_unit,width:row.width,workshopId:row.workshop_id};
   }
   function backendBeamStatus(value){return ({'空轴':'AVAILABLE','染色中':'DYEING','满轴':'FULL','上织机中':'MOUNTING','使用中':'OCCUPIED','了机待周转':'TURNAROUND'})[value]||'AVAILABLE';}
   async function loadBeams(){
     try{const rows=await beamApi('/xinlan/beams');if(Array.isArray(rows)){beams=rows.map(mapBeamRow);beams.forEach(item=>{item.turnaroundHours=TURNAROUND_HOURS;});filteredBeams=[...beams];window.XinlanMasterData?.registerBeams(beams);renderBeams();showToast('已从后端加载织轴台账');}}
-    catch(error){showToast(`织轴接口加载失败：${error.message}`);}
+    catch(error){
+      beams=[];filteredBeams=[];window.XinlanMasterData?.registerBeams([]);
+      renderBeams();showToast(`织轴接口加载失败：${error.message}`);
+    }
   }
 
   const statusClass = {'空轴':'idle','染色中':'dyeing','满轴':'full','上织机中':'mounting','使用中':'using','了机待周转':'turnaround'};

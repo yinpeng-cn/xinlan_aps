@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.module_system.tenant.model import TenantModel
@@ -247,3 +247,38 @@ class ResourceService:
             return False
         await session.delete(row)
         return True
+
+    @staticmethod
+    async def beam_usage_history(session: AsyncSession, tenant_id: str) -> list[dict]:
+        """查询织轴使用历史，用于前端按同品种、同原纱规格倒算每轴米数。"""
+        rows = (
+            await session.execute(
+                text(
+                    """
+                    SELECT id, product_code, product_name, yarn_spec,
+                           dye_meters, empty_beam_qty, beam_type, production_date
+                    FROM public.xinlan_beam_usage_history
+                    WHERE tenant_id = :tenant_id
+                    ORDER BY product_code, production_date
+                    """
+                ),
+                {"tenant_id": tenant_id},
+            )
+        ).mappings().all()
+        return [
+            {
+                "id": row["id"],
+                "product_code": row["product_code"],
+                "product": row["product_name"],
+                "product_name": row["product_name"],
+                "yarn_spec": row["yarn_spec"],
+                "yarnSpec": row["yarn_spec"],
+                "dye_meters": float(row["dye_meters"]),
+                "dyeMeters": float(row["dye_meters"]),
+                "empty_beam_qty": int(row["empty_beam_qty"]),
+                "emptyBeamQty": int(row["empty_beam_qty"]),
+                "beam_type": row["beam_type"],
+                "production_date": row["production_date"],
+            }
+            for row in rows
+        ]

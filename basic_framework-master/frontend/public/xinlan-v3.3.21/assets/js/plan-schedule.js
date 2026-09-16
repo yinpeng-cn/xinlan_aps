@@ -8269,7 +8269,6 @@
         (sum, lot) => sum + lot.qtyKg,
         0,
       );
-      let stockRemaining = pool.initialStockKg;
       const sortRows = (left, right) =>
         right.base.priority - left.base.priority ||
         String(xinlanEstimatedYarnNeedAt(left.chain)).localeCompare(String(xinlanEstimatedYarnNeedAt(right.chain))) ||
@@ -8286,13 +8285,14 @@
             !(xinlanYarnFormalChain(item.chain)),
         )
         .sort(sortRows);
-      [...formalRows, ...rollingRows].forEach((item, index) => {
-        const stockBeforeKg = stockRemaining;
-        const stockAllocatedKg = Math.min(
-          item.base.demandKg,
-          Math.max(0, stockRemaining),
-        );
-        stockRemaining = Math.max(0, stockRemaining - stockAllocatedKg);
+      // formal 链：独立判断现货够不够（不消耗共享池）。
+      // 理由：CP-SAT 正式排产时已为每条 formal 链锁定了资源口径，
+      // 前端 allocation 不应再模拟 formal 链之间的现货竞争。
+      let formalStockReservedKg = 0;
+      [...formalRows].forEach((item, index) => {
+        const stockBeforeKg = pool.initialStockKg;
+        const stockAllocatedKg = Math.min(item.base.demandKg, Math.max(0, pool.initialStockKg));
+        formalStockReservedKg += stockAllocatedKg;
         let pendingKg = Math.max(0, item.base.demandKg - stockAllocatedKg);
         const estimatedUseAt = xinlanEstimatedYarnNeedAt(item.chain);
         const useDate = xinlanParseDateTime(estimatedUseAt);
@@ -8407,6 +8407,157 @@
           demandKg: item.base.demandKg,
           poolStockKg: pool.initialStockKg,
           poolTransitKg: pool.initialTransitKg,
+          stockBeforeKg: pool.initialStockKg,
+          stockAllocatedKg,
+          stockAfterKg: pool.initialStockKg,
+          transitAllocatedKg,
+          transitAllocations,
+          transitEtaAt: latestTransitAt,
+          transitBufferHours,
+          transitAvailableBeforeKg,
+          onTimeTransitAvailableKg,
+          lateTransitAvailableKg,
+          lateTransitLots,
+          quantityShortageKg,
+          spotShortageKg,
+          spotReady,
+          timeOnlyShortage:
+            shortageKg > 0 && quantityShortageKg === 0 && lateTransitAvailableKg > 0,
+          allocatedKg,
+          afterKg: pool.initialStockKg,
+          shortageKg,
+          rank: index + 1,
+          formal,
+          allocationType,
+          ready: shortageKg === 0,
+          transitRisk,
+          purchaseDelayRisk,
+          purchaseBufferRisk,
+          status,
+          className,
+        };
+        allocations.set(item.chain.id, row);
+        pool.rows.push(row);
+      });
+      // rolling 链：用 formal 链"应该消耗的量"之后的剩余池
+      let stockRemaining = Math.max(0, pool.initialStockKg - formalStockReservedKg);
+      [...rollingRows].forEach((item, index) => {
+        const stockBeforeKg = stockRemaining;
+        const stockAllocatedKg = Math.min(item.base.demandKg, Math.max(0, stockRemaining));
+        stockRemaining = Math.max(0, stockRemaining - stockAllocatedKg);
+        let pendingKg = Math.max(0, item.base.demandKg - stockAllocatedKg);
+        const estimatedUseAt = xinlanEstimatedYarnNeedAt(item.chain);
+        const useDate = xinlanParseDateTime(estimatedUseAt);
+        const transitLotsBefore = pool.transitLots
+          .filter((lot) => lot.remainingKg > 0 && (!lot.orderNo || lot.orderNo === item.chain.order))
+          .map((lot) => ({
+            poNo: lot.id,
+            line: lot.line || "",
+            etaAt: lot.etaAt,
+            supplierStatus: lot.supplierStatus,
+            delayed: !!lot.delayed,
+            availableKg: lot.remainingKg,
+          }));
+        const onTimeTransitLots = transitLotsBefore.filter((lot) => {
+          const eta = xinlanParseDateTime(lot.etaAt);
+          return useDate && eta && eta <= useDate && !lot.delayed;
+        });
+        const lateTransitLots = transitLotsBefore.filter((lot) => {
+          const eta = xinlanParseDateTime(lot.etaAt);
+          return !useDate || !eta || eta > useDate;
+        });
+        const transitAvailableBeforeKg = transitLotsBefore.reduce(
+          (sum, lot) => sum + lot.availableKg,
+          0,
+        );
+        const onTimeTransitAvailableKg = onTimeTransitLots.reduce(
+          (sum, lot) => sum + lot.availableKg,
+          0,
+        );
+        const lateTransitAvailableKg = lateTransitLots.reduce(
+          (sum, lot) => sum + lot.availableKg,
+          0,
+        );
+        const quantityShortageKg = Math.max(
+          0,
+          item.base.demandKg - stockAllocatedKg - transitAvailableBeforeKg,
+        );
+        const transitAllocations = [];
+        pool.transitLots.forEach((lot) => {
+          if (!pendingKg || !lot.remainingKg) return;
+          if (lot.orderNo && lot.orderNo !== item.chain.order) return;
+          const eta = xinlanParseDateTime(lot.etaAt);
+          if (!useDate || !eta || eta > useDate || lot.delayed) return;
+          const allocatedKg = Math.min(pendingKg, lot.remainingKg);
+          if (!allocatedKg) return;
+          lot.remainingKg -= allocatedKg;
+          pendingKg -= allocatedKg;
+          transitAllocations.push({
+            poNo: lot.id,
+            etaAt: lot.etaAt,
+            supplierStatus: lot.supplierStatus,
+            line: lot.line || "",
+            allocatedKg,
+          });
+        });
+        const transitAllocatedKg = transitAllocations.reduce(
+          (sum, row) => sum + row.allocatedKg,
+          0,
+        );
+        const allocatedKg = stockAllocatedKg + transitAllocatedKg;
+        const shortageKg = Math.max(0, item.base.demandKg - allocatedKg);
+        const latestTransitAt = transitAllocations.length
+          ? transitAllocations
+              .map((row) => row.etaAt)
+              .sort()
+              .slice(-1)[0]
+          : "—";
+        const latestTransitDate = xinlanParseDateTime(latestTransitAt);
+        const transitBufferHours =
+          useDate && latestTransitDate
+            ? Math.round((useDate - latestTransitDate) / 36e5)
+            : null;
+        const supplyLead = xinlanYarnSupplyLeadConfig(),
+          purchaseBufferRisk = transitAllocatedKg > 0 && transitBufferHours !== null && transitBufferHours < supplyLead.bufferDays * 24,
+          purchaseDelayRisk = transitLotsBefore.some((row) => row.supplierStatus === "采购延期"),
+          transitRisk = transitAllocatedKg > 0 && (transitBufferHours === null || transitBufferHours < 0 || purchaseBufferRisk) || purchaseDelayRisk;
+        const formal = xinlanYarnFormalChain(item.chain);
+        const spotShortageKg = Math.max(0, item.base.demandKg - stockAllocatedKg),
+          spotReady = spotShortageKg === 0;
+        const allocationType = formal
+          ? spotReady
+            ? "正式现货预占"
+            : "正式供应约束"
+          : transitAllocatedKg > 0
+            ? "滚动采购保障测算"
+            : stockAllocatedKg > 0
+              ? "排产供应测算"
+              : "未分配";
+        const status = formal
+          ? spotReady
+            ? "已预占"
+            : shortageKg === 0
+              ? "采购保障"
+              : purchaseDelayRisk ? "采购延期" : "供应待落实"
+          : spotReady
+            ? "现货满足"
+            : shortageKg === 0
+              ? "采购保障"
+              : purchaseDelayRisk ? "采购延期" : "缺料";
+        const className = spotReady || (shortageKg === 0 && !transitRisk) ? "ok" : "warn";
+        const row = {
+          chainId: item.chain.id,
+          schemeId: item.schemeId,
+          order: item.chain.order,
+          batchNo: xinlanChainBatchNo(item.chain),
+          due: item.chain.due,
+          estimatedUseAt,
+          priority: item.base.priority,
+          spec: item.base.spec,
+          supplier: item.base.supplier,
+          demandKg: item.base.demandKg,
+          poolStockKg: pool.initialStockKg,
+          poolTransitKg: pool.initialTransitKg,
           stockBeforeKg,
           stockAllocatedKg,
           stockAfterKg: stockRemaining,
@@ -8426,7 +8577,7 @@
           allocatedKg,
           afterKg: stockRemaining,
           shortageKg,
-          rank: index + 1,
+          rank: index + 1 + formalRows.length,
           formal,
           allocationType,
           ready: shortageKg === 0,
@@ -12366,6 +12517,27 @@
       processText = `${processRows[0] || '染色工艺待维护'}${processRows.length > 1 ? `等${processRows.length}种` : ''}${colorRows.length === 1 ? ` · ${colorRows[0]}` : ''}${prepRows.length === 1 ? ` · ${prepRows[0]}` : ''}`,
       quantityText = orderNos.size > 1 ? `合缸 ${qty.toLocaleString()}米` : `${qty.toLocaleString()}米`,
       warp = xinlanOverviewWarpHandover(scheme, plans),
+      // 备纱状态汇总
+      prepChains = (scheme?.chains || []).filter(Boolean),
+      yarnPrepRawList = prepChains.map((c) => String(c?.yarnPrepStatus || c?.yarnPreparationStatus || "").trim().toLowerCase()),
+      yarnPrepCompletedCount = yarnPrepRawList.filter((s) => ["completed", "done", "备纱完成"].includes(s)).length,
+      yarnPrepAnyPreparing = yarnPrepRawList.some((s) => ["preparing", "in_progress", "processing", "备纱中"].includes(s)),
+      yarnPrepAllKnown = prepChains.length > 0 && yarnPrepRawList.every((s) => s),
+      yarnPrepKg = prepChains.reduce((s, c) => s + Number(c?.yarnPreparedKg || c?.preparedYarnKg || 0), 0),
+      yarnPrepLatestAt = prepChains.map((c) => String(c?.yarnPrepUpdatedAt || c?.yarnPreparationUpdatedAt || "").trim()).filter(Boolean).sort().slice(-1)[0] || "",
+      yarnPrepStatus = !prepChains.length
+        ? "无链路"
+        : yarnPrepCompletedCount === prepChains.length
+          ? "备纱完成"
+          : yarnPrepAnyPreparing
+            ? "备纱中"
+            : yarnPrepAllKnown
+              ? "待备纱"
+              : "待同步",
+      yarnPrepClass = !prepChains.length ? "scheduled" : yarnPrepCompletedCount === prepChains.length ? "ok" : yarnPrepAnyPreparing ? "warn" : yarnPrepAllKnown ? "bad" : "scheduled",
+      yarnPrepSummary = yarnPrepKg
+        ? `${yarnPrepStatus} · 已备${Number(yarnPrepKg).toLocaleString()}kg`
+        : yarnPrepStatus + (yarnPrepLatestAt ? ` · ${xinlanCompactResourceDate(yarnPrepLatestAt)}` : ""),
       missingLine = plans.some((plan) => !plan.machine && !xinlanCandidateMachines(plan).length),
       risky = plans.some((plan) => plan.risk || plan.conflict),
       matchClass = missingLine ? 'bad' : risky ? 'warn' : 'ok',
@@ -12378,8 +12550,8 @@
       ].filter(Boolean).join(' · '),
       sourceTag = showRecommendedSource ? '<em class="recommended">推荐</em>' : '';
     return {
-      html: `<div class="overview-dye-summary"><div class="overview-dye-summary-row overview-dye-line-row" title="${F(lineFull)}"><i>产线</i><div><b class="overview-dye-line-compact">${F(lineText)}</b><b class="overview-dye-line-full">${F(lineFull)}</b>${sourceTag}</div></div><div class="overview-dye-summary-row" title="${F(windowText)}"><i>时窗</i><b>${F(windowText)}</b></div><div class="overview-dye-summary-row ${warp.className}" title="${F(`${warp.status} · ${warp.progressText} · ${warp.timeText}`)}"><i>整经交接</i><b>${F(warp.summaryText)}</b></div><div class="overview-dye-summary-row result ${matchClass}"><i>执行结论</i><b>${F(matchText)}</b></div></div>`,
-      detailHtml: `<div class="overview-dye-detail-list"><div class="overview-dye-detail-row"><i>预计工时</i><b>${F(durationText)}</b></div><div class="overview-dye-detail-row"><i>染色量</i><b>${F(quantityText)}</b></div><div class="overview-dye-detail-row ${warp.className}"><i>整经交接</i><div><b>${F(warp.progressText)}</b><em>${F(warp.timeText)}</em></div></div><div class="overview-dye-detail-row" title="${F(processFull || processText)}"><i>工艺</i><b>${F(processText)}</b></div></div>`,
+      html: `<div class="overview-dye-summary"><div class="overview-dye-summary-row overview-dye-line-row" title="${F(lineFull)}"><i>产线</i><div><b class="overview-dye-line-compact">${F(lineText)}</b><b class="overview-dye-line-full">${F(lineFull)}</b>${sourceTag}</div></div><div class="overview-dye-summary-row" title="${F(windowText)}"><i>时窗</i><b>${F(windowText)}</b></div><div class="overview-dye-summary-row ${yarnPrepClass}" title="${F(yarnPrepSummary)}"><i>备纱</i><b>${F(yarnPrepSummary)}</b></div><div class="overview-dye-summary-row ${warp.className}" title="${F(`${warp.status} · ${warp.progressText} · ${warp.timeText}`)}"><i>整经交接</i><b>${F(warp.summaryText)}</b></div><div class="overview-dye-summary-row result ${matchClass}"><i>执行结论</i><b>${F(matchText)}</b></div></div>`,
+      detailHtml: `<div class="overview-dye-detail-list"><div class="overview-dye-detail-row"><i>预计工时</i><b>${F(durationText)}</b></div><div class="overview-dye-detail-row"><i>染色量</i><b>${F(quantityText)}</b></div><div class="overview-dye-detail-row ${yarnPrepClass}"><i>备纱</i><div><b>${F(yarnPrepStatus)}</b>${yarnPrepKg ? `<em>已备 ${Number(yarnPrepKg).toLocaleString()}kg</em>` : ""}${yarnPrepLatestAt ? `<em>${F(yarnPrepLatestAt)}</em>` : ""}</div></div><div class="overview-dye-detail-row ${warp.className}"><i>整经交接</i><div><b>${F(warp.progressText)}</b><em>${F(warp.timeText)}</em></div></div><div class="overview-dye-detail-row" title="${F(processFull || processText)}"><i>工艺</i><b>${F(processText)}</b></div></div>`,
       warp,
     };
   }
@@ -14418,6 +14590,9 @@
     retryBtn && (retryBtn.disabled = mesReadonly || !version || !version.failedChainIds.length || version.state === "PUBLISHED");
     retryBtn && (retryBtn.title = mesReadonly ? "当前链路已下发MES，仅允许导出排产计划" : "");
     generateBtn && mesReadonly && (generateBtn.disabled = true, generateBtn.title = "当前链路已下发MES，仅允许导出排产计划");
+    const mesBtn = e("mesDispatchDrawerBtn"), dispatchableIds = xinlanSelectedDispatchChainIds();
+    mesBtn && (mesBtn.disabled = !dispatchableIds.length || mesReadonly);
+    mesBtn && (mesBtn.title = mesReadonly ? "当前链路已下发MES，仅允许导出排产计划" : dispatchableIds.length ? `对已勾选的${dispatchableIds.length}条已排产链路下发MES` : "请先勾选可下发的已排产链路");
     const pendingApprovals=apsUnlockRequests.filter(row=>row.status==="PENDING").length;
     approvalCount && (approvalCount.textContent=String(pendingApprovals));
     approvalBtn && (approvalBtn.classList.toggle("has-pending",pendingApprovals>0));
@@ -15507,12 +15682,14 @@
 
       window.addEventListener("xinlan:schedule-backend-loaded", (event) => {
         if (event.detail) return;
-        // 总览接口失败时，清空后端任务映射及页面数组，避免显示原型排产。
+        // 总览接口失败时，清空所有前端数据，展示空页面。
+        // 后端数据是唯一数据源，demo seed 数据已在注册时被后端覆盖。
         backendTasksById.clear();
         A.splice(0, A.length);
         E.splice(0, E.length);
-        D.splice(0, D.length);
+        O.splice(0, O.length);
         try { Pt(); } catch (_) {}
+        he("后端排产数据加载失败，页面已清空。请检查登录状态后刷新。", "error");
       });
 
       function applyWorkshopTasks(workshop, tasks) {

@@ -26,13 +26,7 @@
   }
   function trialData(){
     const schemes=(window.XinlanDebug?.schemes?.()||[]).filter(row=>(row.chains||[]).length).slice(0,12);
-    if(schemes.length)return schemes;
-    return [
-      {id:"SIM-01",order:"MO2607072",color:"靛蓝",due:"2026-08-06",customerGrade:"A",chains:[1,2,3,4,5],dyes:[{priority:8}],weaves:[]},
-      {id:"SIM-02",order:"MO2607075",color:"深蓝",due:"2026-08-03",customerGrade:"S",chains:[1,2],dyes:[{priority:10}],weaves:[]},
-      {id:"SIM-03",order:"MO2607049",color:"象牙白",due:"2026-08-14",customerGrade:"B",chains:[1],dyes:[{priority:7}],weaves:[]},
-      {id:"SIM-04",order:"MO2607078",color:"黑色",due:"2026-08-08",customerGrade:"A",chains:[1,2,3],dyes:[{priority:9}],weaves:[]}
-    ];
+    return schemes;
   }
   function rankWith(config,schemes){
     const active=window.XinlanAPSPolicy.getConfig();

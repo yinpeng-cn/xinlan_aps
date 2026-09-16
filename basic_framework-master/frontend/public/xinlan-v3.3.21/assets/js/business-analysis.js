@@ -45,8 +45,8 @@
   async function loadProgress(){
     if(progressLoading)return;
     progressLoading=true;
-    try{const rows=await progressApi("/xinlan/order-progress");orders=(Array.isArray(rows)?rows:[]).map(mapProgressRow);progressLoaded=true;renderProgress();}
-    catch(error){orders=[];renderProgress(error.message);}
+    try{const rows=await progressApi("/xinlan/order-progress");orders=(Array.isArray(rows)?rows:[]).map(mapProgressRow);progressLoaded=true;if(state.mode==="progress")renderProgress();}
+    catch(error){orders=[];if(state.mode==="progress")renderProgress(error.message);}
     finally{progressLoading=false}
   }
   function taskProgress(p){return p?.status==="completed"?100:p?.status==="running"?68:p?.status==="locked"?48:["scheduled","trial"].includes(p?.status)?32:p?.start?20:8}
@@ -131,6 +131,20 @@
       if(!progressLoaded)loadProgress();
       return;
     }
+    if(mode==="monitor"){
+      if(!progressLoaded)orders=[];
+      devices=[];workshops=[];shortages=[];
+      renderMonitor();
+      if(!progressLoaded)loadProgress().then(()=>{if(state.mode==="monitor")renderMonitor()});
+      window.setTimeout(backendMachineLoad,0);
+      return;
+    }
+    if(mode==="load"){
+      orders=[];devices=[];workshops=[];shortages=[];
+      renderLoad();
+      window.setTimeout(backendMachineLoad,0);
+      return;
+    }
     refreshData();
     // 设备类页面等待后端返回真实主数据，避免先闪现原型中的虚构车间。
     if(mode==="monitor"||mode==="load"){
@@ -139,8 +153,6 @@
     }
     ({monitor:renderMonitor,rush:renderRush,load:renderLoad}[mode]||renderMonitor)();
     if(mode==="rush")loadRushBatches();
-    // 产线监控和设备负荷必须共用后端设备主数据，不能继续展示原型里的车间。
-    if(mode==="monitor"||mode==="load")window.setTimeout(backendMachineLoad,0);
   }
   function renderMonitor(){
     setActions(`<button class="btn" id="bizSync">同步运营数据</button><button class="btn" id="bizProgress">订单进度跟踪</button><button class="btn primary" id="bizOpenPlan">进入联动排产</button>`);

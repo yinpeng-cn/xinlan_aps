@@ -73,6 +73,11 @@
     if(!code){const text=`${product} ${spec} ${color}`;code=productRules.find(([rule])=>rule.test(text))?.[1]}
     return code?getMaterial(code):null;
   }
+  function registerOrderMaterial(order,materialCode){
+    const normalized=normalizeOrderNo(order).split(" /")[0];
+    if(materialCode&&getMaterial(materialCode)){orderMaterialMap[normalized]=materialCode;return true}
+    return false;
+  }
   function materialAvailable(row){if(!row)return 0;return Math.max(0,Number(row.stock||0)-Number(row.frozen||0)-Number(row.bad||0)-Number(row.customer||0)+Number(row.leftover||0))}
   function registerPlanData(payload={}){
     if(payload.plans)state.plans=payload.plans;if(payload.chains)state.chains=payload.chains;if(payload.orders)state.orders=payload.orders;
@@ -261,5 +266,5 @@
     return {checkedAt:new Date().toLocaleString("zh-CN",{hour12:false}),summary:{machines:state.machines.length,materials:state.materials.length,orders:activeOrders.size,plans:state.plans.length,chains:state.chains.length,beams:state.beams.length,reeds:state.reeds.length,faults:state.faults.length,transits:state.transits.length,calendarExceptions:state.calendarExceptions.length,fixedMappings:state.fixedMappings.length,processRoutes:state.processRoutes.length,capacityMatrix:state.capacityMatrix.length,shiftTemplates:state.shiftTemplates.length,resourceCalendars:state.resourceCalendars.length},issues,passed:!issues.some(x=>x.level==="error")};
   }
   registerReeds(defaultReeds);
-  window.XinlanMasterData={state,on,emit,normalizeMachineId,normalizeOrderNo,registerMachines,getMachines,getMachine,setMachineStatus,registerMaterials,registerTransits,getMaterial,getMaterialForOrder,materialAvailable,registerPlanData,registerBeams,getBeams,getBeam,registerReeds,getReeds,getReed,findReeds,reedWindowAvailable,reserveReed,releaseReed,releaseReedByTask,updateReed,addReedFlow,registerFaults,registerCalendarExceptions,upsertCalendarException,removeCalendarException,registerFixedMappings,upsertFixedMapping,removeFixedMapping,getFixedMapping,getMappedMachineId,registerProcessRoutes,isProcessRouteValid,getProcessRoute,getProcessStep,registerCapacityMatrix,upsertCapacityRow,removeCapacityRow,getCapacityForPlan,registerShiftTemplates,upsertShiftTemplate,removeShiftTemplate,registerResourceCalendars,upsertResourceCalendar,removeResourceCalendar,getResourceCalendarForMachine,getWorkingHours,isMachineAvailableOn,calculateDurationDays,getAffectedTasks,validate};
+  window.XinlanMasterData={state,on,emit,normalizeMachineId,normalizeOrderNo,registerMachines,getMachines,getMachine,setMachineStatus,registerMaterials,registerTransits,getMaterial,getMaterialForOrder,registerOrderMaterial,materialAvailable,registerPlanData,registerBeams,getBeams,getBeam,registerReeds,getReeds,getReed,findReeds,reedWindowAvailable,reserveReed,releaseReed,releaseReedByTask,updateReed,addReedFlow,registerFaults,registerCalendarExceptions,upsertCalendarException,removeCalendarException,registerFixedMappings,upsertFixedMapping,removeFixedMapping,getFixedMapping,getMappedMachineId,registerProcessRoutes,isProcessRouteValid,getProcessRoute,getProcessStep,registerCapacityMatrix,upsertCapacityRow,removeCapacityRow,getCapacityForPlan,registerShiftTemplates,upsertShiftTemplate,removeShiftTemplate,registerResourceCalendars,upsertResourceCalendar,removeResourceCalendar,getResourceCalendarForMachine,getWorkingHours,isMachineAvailableOn,calculateDurationDays,getAffectedTasks,validate};
 })();

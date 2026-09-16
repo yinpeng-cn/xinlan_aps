@@ -35,11 +35,7 @@
     "CUS-016":"色差≤4级，确保缸差稳定"
   };
   function load(){
-    try{
-      const current=JSON.parse(localStorage.getItem(KEY)||"null");
-      if(Array.isArray(current)&&current.length)return current;
-    }catch(_){ }
-    return clone(defaults);
+    return [];
   }
   let customers=load(),dialogSave=null,editingCustomer=null;
   const accessToken=()=>{
@@ -122,7 +118,7 @@
   $("customerDialogClose").onclick=$("customerDialogCancel").onclick=closeDialog;$("customerDialogConfirm").onclick=async()=>{try{if(await dialogSave?.()!==false)closeDialog()}catch(error){console.error("客户保存失败",error);toast(error.message,"error")}};
   window.addEventListener("xinlan:module-changed",e=>{if(e.detail?.name==="customer-master")render()});
   window.XinlanCustomerMaster={data:()=>clone(customers),getCustomerByName:byName,getCustomerGrade,customerForOrder,canCombineOrders};
-  save();render();
+  render();
   // Vue 页面提供 XinlanBackend 后，客户基础信息以已开发的后端接口为准。
   async function loadCustomersFromBackend(){
     try{

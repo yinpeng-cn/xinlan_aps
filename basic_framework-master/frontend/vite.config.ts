@@ -1,4 +1,4 @@
-﻿import vue from "@vitejs/plugin-vue";
+import vue from "@vitejs/plugin-vue";
 import { type ConfigEnv, type UserConfig, loadEnv, defineConfig } from "vite";
 
 import AutoImport from "unplugin-auto-import/vite";
@@ -46,14 +46,14 @@ export default defineConfig(({ mode }: ConfigEnv): UserConfig => {
       proxy: {
         // 代理 /dev-api 的请求
         [env.VITE_APP_BASE_API]: {
-          target: env.VITE_API_BASE_URL, // 代理目标地址：https://后端地址
+          target: "http://127.0.0.1:8002", // 代理目标地址：https://后端地址
           secure: false, // 请求是否https
           changeOrigin: true, // 是否跨域
           // rewrite: (path: string) => path.replace(new RegExp("^" + env.VITE_APP_BASE_API), ""),
         },
         // 代理 SSO 开发文档请求
         "/sso-doc": {
-          target: env.VITE_API_BASE_URL,
+          target: "http://127.0.0.1:8002",
           secure: false,
           changeOrigin: true,
         },

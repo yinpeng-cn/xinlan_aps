@@ -4,7 +4,7 @@ from math import ceil
 from types import SimpleNamespace
 from uuid import uuid4
 
-from sqlalchemy import select, text
+from sqlalchemy import select, text, delete, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 try:
@@ -16,6 +16,7 @@ from app.core.exceptions import CustomException
 from app.plugin.module_xinlan.equipment.model import (
     MachineModel,
     ResourceCalendarModel,
+    ScheduleTaskBatchModel,
     ScheduleTaskModel,
     WorkshopModel,
 )
@@ -46,14 +47,16 @@ class ScheduleService:
     """计划排产服务：读取已持久化方案，并管理确认、锁定和调整状态。"""
 
     @staticmethod
-    def _task_out(task: ScheduleTaskModel) -> dict:
+    def _task_out(task: ScheduleTaskModel, machine_code: str | None = None, plan_status: str | None = None) -> dict:
         return {
             "id": task.id,
             "task_no": task.task_no,
             "plan_id": task.plan_id,
+            "plan_status": plan_status,
             "batch_id": task.batch_id,
             "process_operation_id": task.process_operation_id,
             "machine_id": task.machine_id,
+            "machine_code": machine_code,
             "beam_id": task.beam_id,
             "start_at": task.start_at,
             "end_at": task.end_at,
@@ -62,6 +65,81 @@ class ScheduleService:
             "sequence_no": task.sequence_no,
             "warning_text": task.warning_text,
         }
+
+    @classmethod
+    async def _attach_task_links(
+        cls,
+        session: AsyncSession,
+        task_rows: list[dict],
+    ) -> list[dict]:
+        """为任务输出补充任务-批次 M:N 信息。
+
+        * batch_ids：该任务服务的全部批次（普通任务 1 个，合缸共享染色任务多个）；
+        * merge_members：多批次时返回各成员批次/订单明细，供前端做链路扇出与合缸展示。
+        """
+        task_ids = [int(row["id"]) for row in task_rows if row.get("id") is not None]
+        links_by_task: dict[int, list[dict]] = {}
+        if task_ids:
+            link_rows = (
+                await session.execute(
+                    text(
+                        """
+                        SELECT tb.task_id, tb.batch_id, tb.quantity AS share_quantity,
+                               pb.batch_no, pb.quantity AS batch_quantity,
+                               pord.production_order_no,
+                               so.sales_order_no, so.promised_date,
+                               c.customer_name,
+                               sol.color_code,
+                               p.product_code, p.product_name, p.specification,
+                               route.route_code, route.route_version
+                        FROM public.xinlan_schedule_task_batch tb
+                        JOIN public.xinlan_production_batch pb
+                          ON pb.id = tb.batch_id AND pb.tenant_id = tb.tenant_id
+                        JOIN public.xinlan_production_order pord
+                          ON pord.id = pb.production_order_id AND pord.tenant_id = pb.tenant_id
+                        LEFT JOIN public.xinlan_sales_order_line sol
+                          ON sol.id = pord.sales_order_line_id AND sol.tenant_id = pord.tenant_id
+                        LEFT JOIN public.xinlan_sales_order so
+                          ON so.id = sol.sales_order_id AND so.tenant_id = sol.tenant_id
+                        LEFT JOIN public.xinlan_customer c
+                          ON c.id = so.customer_id AND c.tenant_id = so.tenant_id
+                        LEFT JOIN public.xinlan_product p
+                          ON p.id = sol.product_id AND p.tenant_id = sol.tenant_id
+                        LEFT JOIN public.xinlan_process_route route
+                          ON route.id = pb.route_id AND route.tenant_id = pb.tenant_id
+                        WHERE tb.task_id = ANY(:task_ids)
+                        ORDER BY tb.task_id, tb.id
+                        """
+                    ),
+                    {"task_ids": task_ids},
+                )
+            ).mappings().all()
+            for link in link_rows:
+                links_by_task.setdefault(int(link["task_id"]), []).append({
+                    "batch_id": int(link["batch_id"]),
+                    "batch_no": link["batch_no"],
+                    "share_quantity": float(link["share_quantity"] or 0),
+                    "batch_quantity": float(link["batch_quantity"] or 0),
+                    "production_order_no": link["production_order_no"],
+                    "sales_order_no": link["sales_order_no"],
+                    "promised_date": link["promised_date"].isoformat() if link["promised_date"] else None,
+                    "customer_name": link["customer_name"],
+                    "color_code": link["color_code"],
+                    "product_code": link["product_code"],
+                    "product_name": link["product_name"],
+                    "specification": link["specification"],
+                    "route_code": link["route_code"],
+                    "route_version": link["route_version"],
+                })
+        for row in task_rows:
+            members = links_by_task.get(int(row["id"])) if row.get("id") is not None else None
+            if members:
+                row["batch_ids"] = [member["batch_id"] for member in members]
+                row["merge_members"] = members if len(members) > 1 else None
+            else:
+                row["batch_ids"] = [int(row["batch_id"])] if row.get("batch_id") is not None else []
+                row["merge_members"] = None
+        return task_rows
 
     @staticmethod
     def _task_audit_value(task: ScheduleTaskModel) -> dict:
@@ -467,8 +545,10 @@ class ScheduleService:
     ) -> dict[tuple[int, int], tuple[MachineModel, datetime, datetime]] | None:
         """用 CP-SAT 做全局设备分配；返回 None 时由调用方使用顺序启发式。"""
         if cp_model is None or not batch_rows:
+            print(f"[CP-SAT] 跳过: cp_model={'OK' if cp_model else 'None'}, batch_rows={len(batch_rows)}")
             return None
         epoch = now.replace(second=0, microsecond=0)
+        print(f"[CP-SAT] === V2 with proper expiration filtering ===", flush=True)
         horizon = 365 * 24 * 60
         model = cp_model.CpModel()
         machine_intervals: dict[int, list] = {machine.id: [] for machine in machines}
@@ -487,24 +567,12 @@ class ScheduleService:
             fixed = model.NewIntervalVar(start, duration, start + duration, f"locked_{task.id}")
             machine_intervals[task.machine_id].append(fixed)
         machine_ids_by_code = {machine.machine_code: machine.id for machine in machines}
-        for reservation in reservations:
-            machine_id = machine_ids_by_code.get(reservation.resource_code)
-            if machine_id is None or reservation.resource_type != "MACHINE":
-                continue
-            start = minute(reservation.reserved_from)
-            duration = max(1, minute(reservation.reserved_to) - start)
-            machine_intervals[machine_id].append(
-                model.NewIntervalVar(start, duration, start + duration, f"reservation_{reservation.id}")
-            )
-        for calendar in calendars:
-            if not calendar.end_at or not calendar.start_at:
-                continue
-            machine = next((item for item in machines if item.machine_code == calendar.resource_code), None)
-            if not machine:
-                continue
-            start = minute(calendar.start_at)
-            duration = max(1, minute(calendar.end_at) - start)
-            machine_intervals[machine.id].append(model.NewIntervalVar(start, duration, start + duration, f"stop_{calendar.id}"))
+        # MACHINE 类型预占已通过 task_windows 注入（已锁定任务的固定区间），
+        # 再注入一次会产生重叠固定区间 → NoOverlap INFEASIBLE。
+        # 这里只注入 NON-MACHINE 类型（BEAM/COMB/MATERIAL）——但它们是离散资源，
+        # 用 Cumulative 表达更合适，暂不在 CP-SAT 中处理，交给顺序启发式。
+        print(f"[CP-SAT] >>> 预占不注入 CP-SAT（机器锁定已由 task_windows 表达）", flush=True)
+        print(f"[CP-SAT] >>> 日历暂不注入 CP-SAT", flush=True)
 
         for batch in batch_rows:
             operations = operations_by_route.get(batch["route_id"], [])
@@ -519,6 +587,9 @@ class ScheduleService:
                 ]
                 eligible = [machine for machine in machines if cls._machine_matches_operation(machine, operation, operation_mappings)]
                 if not eligible:
+                    print(f"[CP-SAT] 跳过: 批次 {batch['batch_no']}({batch['id']}) route={batch['route_id']} "
+                          f"工序 op_id={operation.operation_id} seq={operation.seq_no} "
+                          f"无可用设备 (product_id={batch['product_id']}, mappings={len(operation_mappings)})", flush=True)
                     return None
                 duration = cls._operation_minutes(operation, Decimal(str(batch["quantity"])))
                 start = model.NewIntVar(0, horizon, f"start_{batch['id']}_{operation.id}")
@@ -539,7 +610,6 @@ class ScheduleService:
                 operation_vars[batch["id"]][operation.operation_id] = variables[(batch["id"], operation.id)]
                 previous_end = end
 
-            # 显式前后置关系也必须进入 CP-SAT；不能只在顺序启发式中校验。
             for relation in precedence_rows or []:
                 if relation.route_id != batch["route_id"]:
                     continue
@@ -557,7 +627,6 @@ class ScheduleService:
                 else:
                     model.Add(successor["start"] >= predecessor["end"] + lag)
 
-            # 模拟排产先尽量保证交期，再在同等交期结果中缩短总工期。
             if batch.get("due_at"):
                 due_minute = minute(batch["due_at"])
                 batch_ends = [
@@ -575,15 +644,21 @@ class ScheduleService:
                 model.AddNoOverlap(intervals)
         ends = [item["end"] for item in variables.values()]
         if not ends:
+            print("[CP-SAT] 跳过: 没有构建出任何变量")
             return None
         makespan = model.NewIntVar(0, horizon, "makespan")
         model.AddMaxEquality(makespan, ends)
         model.Minimize(makespan + sum(lateness_vars) * 1000)
         solver = cp_model.CpSolver()
-        solver.parameters.max_time_in_seconds = 8.0
+        solver.parameters.max_time_in_seconds = 300.0
         solver.parameters.num_search_workers = 8
+        print(f"[CP-SAT] 开始求解: batches={len(batch_rows)}, variables={len(variables)}, 时间上限=300s")
+        t0 = datetime.now()
         status = solver.Solve(model)
+        elapsed = (datetime.now() - t0).total_seconds()
+        print(f"[CP-SAT] 求解完成: status={status} (OPTIMAL={cp_model.OPTIMAL}, FEASIBLE={cp_model.FEASIBLE}), 耗时={elapsed:.1f}s, objective={solver.ObjectiveValue() if status in (cp_model.OPTIMAL, cp_model.FEASIBLE) else 'N/A'}")
         if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+            print(f"[CP-SAT] 放弃: 未找到可行解, 回退顺序启发式")
             return None
         result = {}
         for key, item in variables.items():
@@ -601,10 +676,18 @@ class ScheduleService:
                 .where(
                     ScheduleTaskModel.tenant_id == plan.tenant_id,
                     ScheduleTaskModel.plan_id == plan.id,
+                    ScheduleTaskModel.status.not_in(("CANCELLED", "CANCELED")),
                 )
                 .order_by(ScheduleTaskModel.start_at, ScheduleTaskModel.sequence_no)
             )
         ).all()
+        machine_ids = {task.machine_id for task in tasks if task.machine_id}
+        machines = (
+            await session.scalars(
+                select(MachineModel).where(MachineModel.id.in_(machine_ids))
+            )
+        ).all() if machine_ids else []
+        machine_code_by_id = {machine.id: machine.machine_code for machine in machines}
         metrics = (
             await session.scalars(
                 select(SchedulePlanMetricModel)
@@ -615,6 +698,8 @@ class ScheduleService:
                 .order_by(SchedulePlanMetricModel.id)
             )
         ).all()
+        task_rows = [cls._task_out(task, machine_code_by_id.get(task.machine_id), plan.status) for task in tasks]
+        await cls._attach_task_links(session, task_rows)
         return {
             "id": plan.id,
             "plan_no": plan.plan_no,
@@ -636,7 +721,7 @@ class ScheduleService:
                 }
                 for metric in metrics
             ],
-            "tasks": [cls._task_out(task) for task in tasks],
+            "tasks": task_rows,
         }
 
     @classmethod
@@ -677,12 +762,41 @@ class ScheduleService:
                 statement = statement.where(ScheduleTaskModel.plan_id == plan_id)
             if status:
                 statement = statement.where(ScheduleTaskModel.status == status)
+            else:
+                statement = statement.where(ScheduleTaskModel.status.not_in(("CANCELLED", "CANCELED")))
             tasks = (
                 await session.scalars(
                     statement.order_by(ScheduleTaskModel.start_at, ScheduleTaskModel.sequence_no)
                 )
             ).all()
-            return [cls._task_out(task) for task in tasks]
+            machine_ids = {task.machine_id for task in tasks if task.machine_id}
+            machines = (
+                await session.scalars(
+                    select(MachineModel).where(MachineModel.id.in_(machine_ids))
+                )
+            ).all() if machine_ids else []
+            machine_code_by_id = {machine.id: machine.machine_code for machine in machines}
+            plan_ids = {task.plan_id for task in tasks if task.plan_id}
+            plan_status_by_id = {
+                plan_id: status
+                for plan_id, status in (
+                    await session.execute(
+                        select(SchedulePlanModel.id, SchedulePlanModel.status).where(
+                            SchedulePlanModel.id.in_(plan_ids)
+                        )
+                    )
+                ).all()
+            } if plan_ids else {}
+            task_rows = [
+                cls._task_out(
+                    task,
+                    machine_code_by_id.get(task.machine_id),
+                    plan_status_by_id.get(task.plan_id),
+                )
+                for task in tasks
+            ]
+            await cls._attach_task_links(session, task_rows)
+            return task_rows
 
         # 车间执行页以任务实际分配的设备为准；未分配设备时才用工序名称兜底。
         # 这样可避免历史试排中“工序名称”和设备所属车间不一致时显示到错误页面。
@@ -696,6 +810,8 @@ class ScheduleService:
         if status:
             filters.append("st.status = :status")
             params["status"] = status
+        else:
+            filters.append("st.status NOT IN ('CANCELLED', 'CANCELED')")
 
         rows = (
             await session.execute(
@@ -703,6 +819,7 @@ class ScheduleService:
                     f"""
                     SELECT
                         st.id, st.task_no, st.plan_id, st.batch_id,
+                        sp.status AS plan_status,
                         st.process_operation_id, st.machine_id, st.beam_id,
                         st.start_at, st.end_at, st.status, st.lock_state,
                         st.sequence_no, st.warning_text,
@@ -738,6 +855,8 @@ class ScheduleService:
                             ELSE 'other'
                         END AS workshop_kind
                     FROM public.xinlan_schedule_task AS st
+                    LEFT JOIN public.xinlan_schedule_plan AS sp
+                      ON sp.id = st.plan_id
                     LEFT JOIN public.xinlan_process_operation AS process_operation
                       ON process_operation.id = st.process_operation_id
                     LEFT JOIN public.xinlan_operation AS op
@@ -776,7 +895,9 @@ class ScheduleService:
                 params,
             )
         ).mappings().all()
-        return [dict(row) for row in rows if row["workshop_kind"] == workshop_kind]
+        workshop_rows = [dict(row) for row in rows if row["workshop_kind"] == workshop_kind]
+        await cls._attach_task_links(session, workshop_rows)
+        return workshop_rows
 
     @classmethod
     async def get_dye_resources(
@@ -1131,8 +1252,59 @@ class ScheduleService:
 
     @classmethod
     async def overview(cls, session: AsyncSession, tenant_id: str) -> dict:
-        plans = await cls.list_plans(session, tenant_id)
-        current = plans[0] if plans else None
+        # 联动总览需要同时展示：
+        #   * 已确认（正式排产）的方案 —— 刷新后仍应显示“已排产”；
+        #   * 其他订单刚生成、尚未确认的 TRIAL 方案。
+        # 旧逻辑“只要存在 CONFIRMED 就只返回 CONFIRMED”会把其他订单的试排方案
+        # 全部藏掉（拆合缸建链后总览看不到新链路就是这个原因）。
+        # 这里取全部未取消方案，按“覆盖的生产批次”去重：同一批次数只保留
+        # 最新方案，CONFIRMED 优先于同批的旧 TRIAL。
+        live_plans = await cls.list_plans(session, tenant_id)
+        # 联动总览只展示经过“生产批次确认并生成链路”的方案。
+        # 通用试排接口和历史残留方案没有这个业务审计标记，不能把它们
+        # 当成已经完成拆合缸建链的数据返回给前端。
+        chain_plan_ids = set(
+            (
+                await session.execute(
+                    text(
+                        """
+                        SELECT DISTINCT plan_id
+                        FROM public.xinlan_schedule_change_audit
+                        WHERE tenant_id = :tenant_id
+                          AND plan_id IS NOT NULL
+                          AND change_type = 'BATCH_SCHEME_CONFIRMED'
+                        """
+                    ),
+                    {"tenant_id": tenant_id},
+                )
+            ).scalars().all()
+        )
+        live_plans = [
+            plan for plan in live_plans
+            if int(plan.get("id") or 0) in chain_plan_ids
+        ]
+
+        def _rank(plan: dict) -> tuple[int, int]:
+            return (0 if plan.get("status") == "CONFIRMED" else 1, -int(plan.get("id") or 0))
+
+        selected: list[dict] = []
+        covered_batch_ids: set[int] = set()
+        for plan in sorted(live_plans, key=_rank):
+            batch_ids = set()
+            for task in plan.get("tasks", []):
+                if isinstance(task.get("batch_ids"), list) and task["batch_ids"]:
+                    batch_ids.update(int(bid) for bid in task["batch_ids"])
+                elif task.get("batch_id") is not None:
+                    batch_ids.add(int(task["batch_id"]))
+            if not batch_ids or batch_ids & covered_batch_ids:
+                continue
+            covered_batch_ids |= batch_ids
+            selected.append(plan)
+        plans = sorted(selected, key=_rank)
+        current = (
+            next((plan for plan in plans if plan.get("status") == "CONFIRMED"), None)
+            or (plans[0] if plans else None)
+        )
         return {
             "current_plan": current,
             "plan_count": len(plans),
@@ -1166,6 +1338,244 @@ class ScheduleService:
         return task
 
     @classmethod
+    async def _find_reusable_plan(
+        cls,
+        session: AsyncSession,
+        tenant_id: str,
+        batch_ids: set[int],
+    ) -> dict | None:
+        """是否已有未取消方案恰好覆盖给定批次集合（按任务-批次 M:N 判定）。
+
+        合缸成员订单可能在上一轮请求中已经把整组批次排进同一方案，
+        此时直接复用而不取消重建，保证一条合缸方案稳定。
+        """
+        if not batch_ids:
+            return None
+        rows = (
+            await session.execute(
+                text(
+                    """
+                    SELECT p.id,
+                           ARRAY(
+                               SELECT tb.batch_id
+                               FROM public.xinlan_schedule_task_batch tb
+                               JOIN public.xinlan_schedule_task t2 ON t2.id = tb.task_id
+                               WHERE t2.plan_id = p.id AND t2.status <> 'CANCELLED'
+                           ) AS linked_batch_ids,
+                           (
+                               SELECT MAX(b.updated_time)
+                               FROM public.xinlan_production_batch b
+                               WHERE b.id = ANY(ARRAY(
+                                   SELECT tb2.batch_id
+                                   FROM public.xinlan_schedule_task_batch tb2
+                                   JOIN public.xinlan_schedule_task t3 ON t3.id = tb2.task_id
+                                   WHERE t3.plan_id = p.id AND t3.status <> 'CANCELLED'
+                               ))
+                           ) AS latest_batch_updated_at
+                    FROM public.xinlan_schedule_plan p
+                    WHERE p.tenant_id = :tenant_id
+                      AND p.status IN ('TRIAL', 'CONFIRMED')
+                      AND EXISTS (
+                          SELECT 1
+                          FROM public.xinlan_schedule_task t4
+                          JOIN public.xinlan_schedule_task_batch tb4 ON tb4.task_id = t4.id
+                          WHERE t4.plan_id = p.id
+                            AND t4.status <> 'CANCELLED'
+                            AND tb4.batch_id = ANY(:batch_ids)
+                      )
+                    ORDER BY
+                        CASE p.status WHEN 'CONFIRMED' THEN 0 ELSE 1 END,
+                        p.generated_at DESC, p.id DESC
+                    """
+                ),
+                {"tenant_id": tenant_id, "batch_ids": list(batch_ids)},
+            )
+        ).mappings().all()
+        for row in rows:
+            linked = {int(bid) for bid in (row["linked_batch_ids"] or [])}
+            if linked != batch_ids:
+                continue
+            plan = await session.scalar(
+                select(SchedulePlanModel).where(
+                    SchedulePlanModel.id == int(row["id"]),
+                    SchedulePlanModel.tenant_id == tenant_id,
+                )
+            )
+            if plan is None:
+                continue
+            latest_updated = row["latest_batch_updated_at"]
+            if latest_updated is not None and plan.generated_at < latest_updated:
+                continue
+            plans = await cls.list_plans(session, tenant_id, plan_id=plan.id)
+            return plans[0] if plans else None
+        return None
+
+    @classmethod
+    async def _resolve_merge_groups(
+        cls,
+        session: AsyncSession,
+        tenant_id: str,
+        batch_rows: list[dict],
+    ) -> tuple[list[dict], list[dict], dict[int, dict]]:
+        """读取已确认合缸提案，解析成员尾量批次，返回(扩展后批次行, 合缸组, 批次->组映射)。
+
+        规则：
+        * 只处理 ACCEPTED/CONFIRMED 提案；
+        * 每个成员按提案尾量精确匹配该订单最小批次号的就绪/待料/已排批次；
+        * 成员必须同产品、各自路线都含有提案工序（染色），否则该组降级独立排产；
+        * 一个批次只能属于一个合缸组，提案重叠时优先先创建的提案。
+        """
+        proposal_rows = (
+            await session.execute(
+                text(
+                    """
+                    SELECT p.id AS proposal_id, p.proposal_no, p.operation_id,
+                           p.total_quantity,
+                           i.production_order_id, i.quantity AS member_quantity
+                    FROM public.xinlan_merge_proposal p
+                    JOIN public.xinlan_merge_proposal_item i
+                      ON i.merge_proposal_id = p.id AND i.tenant_id = p.tenant_id
+                    WHERE p.tenant_id = :tenant_id
+                      AND p.status IN ('ACCEPTED', 'CONFIRMED')
+                    ORDER BY p.id, i.id
+                    """
+                ),
+                {"tenant_id": tenant_id},
+            )
+        ).mappings().all()
+        if not proposal_rows:
+            return batch_rows, [], {}
+
+        rows_by_order: dict[int, list[dict]] = {}
+        for row in batch_rows:
+            rows_by_order.setdefault(int(row["production_order_id"]), []).append(row)
+
+        # 补载尚未进入本次排产范围的合缸成员订单批次。
+        # 注意：成员订单可能还有自己的整缸批次（如 600/1200），
+        # 这些不属于合缸方案，不能被卷入本次生成；先载入候选，
+        # 最终只把被合缸组选中的尾量批次加入 expanded_rows。
+        known_order_ids = set(rows_by_order.keys())
+        member_order_ids = {int(row["production_order_id"]) for row in proposal_rows}
+        missing_order_ids = member_order_ids - known_order_ids
+        extra_rows: list[dict] = []
+        if missing_order_ids:
+            member_batch_rows = (
+                await session.execute(
+                    text(
+                        """
+                        SELECT b.id, b.tenant_id, b.tenant_name, b.batch_no, b.route_id,
+                               b.quantity, b.material_ready_at, b.status,
+                               b.production_order_id,
+                               sol.product_id,
+                               po.production_order_no,
+                               COALESCE((
+                                   SELECT SUM(GREATEST(req.shortage_qty - req.received_qty, 0))
+                                   FROM public.xinlan_purchase_requirement AS req
+                                   WHERE req.tenant_id = b.tenant_id
+                                     AND req.batch_id = b.id
+                               ), 0) AS material_shortage_qty
+                        FROM public.xinlan_production_batch b
+                        JOIN public.xinlan_production_order po
+                          ON po.id = b.production_order_id AND po.tenant_id = b.tenant_id
+                        JOIN public.xinlan_sales_order_line sol
+                          ON sol.tenant_id = po.tenant_id AND sol.id = po.sales_order_line_id
+                        WHERE b.tenant_id = :tenant_id
+                          AND b.production_order_id = ANY(:order_ids)
+                          AND b.status IN ('MATERIAL_WAIT', 'READY', 'SCHEDULED')
+                        ORDER BY b.material_ready_at, b.id
+                        """
+                    ),
+                    {"tenant_id": tenant_id, "order_ids": list(missing_order_ids)},
+                )
+            ).mappings().all()
+            for row in member_batch_rows:
+                rows_by_order.setdefault(int(row["production_order_id"]), []).append(row)
+                extra_rows.append(row)
+
+        # 校验成员工艺：各自路线必须都包含提案工序，且产品一致。
+        proposals: dict[int, dict] = {}
+        for row in proposal_rows:
+            proposals.setdefault(int(row["proposal_id"]), {
+                "proposal_no": row["proposal_no"],
+                "operation_id": int(row["operation_id"]),
+                "total_qty": Decimal(str(row["total_quantity"])),
+                "items": [],
+            })["items"].append(row)
+
+        groups: list[dict] = []
+        claimed_batch_ids: set[int] = set()
+        for proposal_id, proposal in proposals.items():
+            members = []
+            valid = True
+            product_id = None
+            for item in proposal["items"]:
+                order_id = int(item["production_order_id"])
+                want_qty = Decimal(str(item["member_quantity"]))
+                candidates = [
+                    row for row in rows_by_order.get(order_id, [])
+                    if Decimal(str(row["quantity"])) == want_qty
+                ]
+                if not candidates:
+                    valid = False
+                    break
+                chosen = min(candidates, key=lambda r: int(r["id"]))
+                if chosen["id"] in claimed_batch_ids:
+                    valid = False
+                    break
+                if product_id is None:
+                    product_id = int(chosen["product_id"])
+                elif int(chosen["product_id"]) != product_id:
+                    valid = False
+                    break
+                members.append(chosen)
+            if not valid or not members:
+                continue
+            route_ids = {int(member["route_id"]) for member in members}
+            operation_rows = (
+                await session.execute(
+                    select(ProcessOperationModel).where(
+                        ProcessOperationModel.tenant_id == tenant_id,
+                        ProcessOperationModel.route_id.in_(route_ids),
+                        ProcessOperationModel.status == "ACTIVE",
+                    )
+                )
+            ).scalars().all()
+            ops_by_route: dict[int, set[int]] = {}
+            for operation in operation_rows:
+                ops_by_route.setdefault(int(operation.route_id), set()).add(int(operation.operation_id))
+            if any(proposal["operation_id"] not in ops_by_route.get(int(member["route_id"]), set()) for member in members):
+                continue
+            matched_total = sum((Decimal(str(member["quantity"])) for member in members), Decimal("0"))
+            if matched_total != proposal["total_qty"]:
+                continue
+            group = {
+                "proposal_id": proposal_id,
+                "proposal_no": proposal["proposal_no"],
+                "operation_id": proposal["operation_id"],
+                "total_qty": proposal["total_qty"],
+                "members": [{"batch": member} for member in members],
+            }
+            groups.append(group)
+            claimed_batch_ids.update(int(member["id"]) for member in members)
+
+        group_by_batch: dict[int, dict] = {}
+        for group in groups:
+            for member in group["members"]:
+                group_by_batch[int(member["batch"]["id"])] = group
+
+        # 仅把合缸组选中的成员尾量批次并入排产范围；
+        # 成员订单的其他整缸批次保留在各自订单方案中，不受影响。
+        chosen_extra_ids = {
+            int(member["batch"]["id"])
+            for group in groups
+            for member in group["members"]
+        } - {int(row["id"]) for row in batch_rows}
+        expanded_rows = list(batch_rows) + [
+            row for row in extra_rows if int(row["id"]) in chosen_extra_ids
+        ]
+        return expanded_rows, groups, group_by_batch
+
+    @classmethod
     async def generate_plan(
         cls,
         session: AsyncSession,
@@ -1174,12 +1584,19 @@ class ScheduleService:
         operator_id: int | None,
     ) -> dict:
         """按批次顺序生成最小可用试排；试排不占用资源，锁定时才会占用。"""
+        # 多订单联合排产：一次请求覆盖全部选中订单，合缸成员扩展只做一次，
+        # 避免按订单循环生成时共享批次（如合缸尾量）被排进多个方案。
+        scope_order_nos = [no for no in (data.production_order_nos or []) if no]
+        if not scope_order_nos and data.production_order_no:
+            scope_order_nos = [data.production_order_no]
         batch_rows = (
             await session.execute(
                 text(
                     """
                     SELECT b.id, b.tenant_name, b.batch_no, b.route_id, b.quantity,
                            b.material_ready_at, b.status,
+                           b.production_order_id,
+                           po.production_order_no,
                            COALESCE((
                                SELECT SUM(GREATEST(req.shortage_qty - req.received_qty, 0))
                                FROM public.xinlan_purchase_requirement AS req
@@ -1197,16 +1614,227 @@ class ScheduleService:
                       ON so.tenant_id = sol.tenant_id AND so.id = sol.sales_order_id
                     WHERE b.tenant_id = :tenant_id
                       AND b.status IN ('MATERIAL_WAIT', 'READY', 'SCHEDULED')
-                      AND (CAST(:production_order_no AS VARCHAR) IS NULL
-                           OR po.production_order_no = CAST(:production_order_no AS VARCHAR))
+                      AND (cardinality(CAST(:order_nos AS VARCHAR[])) = 0
+                           OR po.production_order_no = ANY(CAST(:order_nos AS VARCHAR[])))
                     ORDER BY b.material_ready_at, b.id
                     """
                 ),
-                {"tenant_id": tenant_id, "production_order_no": data.production_order_no},
+                {"tenant_id": tenant_id, "order_nos": scope_order_nos},
             )
         ).mappings().all()
         if not batch_rows:
             raise CustomException(msg="没有可生成链路的生产批次", status_code=400)
+
+        # 已确认合缸方案要求把多个订单的尾量批次排进同一条染色任务。
+        # 这里把合缸成员订单的批次一并纳入本次排产范围，并构建合缸分组。
+        batch_rows, merge_groups, merge_group_by_batch = await cls._resolve_merge_groups(
+            session, tenant_id, batch_rows,
+        )
+        involved_order_nos = sorted({
+            row["production_order_no"]
+            for row in batch_rows
+            if row.get("production_order_no")
+        })
+        resolved_batch_ids = {int(row["id"]) for row in batch_rows}
+
+        # 先清扫全租户游离 TRIAL 方案，再检查复用——否则脏 TRIAL 会永远被复用短路，
+        # 后续 generate/CP-SAT 永远跑不到。CONFIRMED 方案锁了资源，绝不动。
+        stale_trial_ids = (
+            await session.execute(
+                text(
+                    "SELECT id FROM public.xinlan_schedule_plan "
+                    "WHERE tenant_id = :tenant_id AND status = 'TRIAL'"
+                ),
+                {"tenant_id": tenant_id},
+            )
+        ).scalars().all()
+        if stale_trial_ids:
+            await session.execute(
+                text(
+                    "DELETE FROM public.xinlan_resource_reservation "
+                    "WHERE tenant_id = :tenant_id AND task_id IN ("
+                    "  SELECT id FROM public.xinlan_schedule_task WHERE plan_id = ANY(:plan_ids)"
+                    ")"
+                ),
+                {"tenant_id": tenant_id, "plan_ids": stale_trial_ids},
+            )
+            await session.execute(
+                text(
+                    "DELETE FROM public.xinlan_schedule_task_batch "
+                    "WHERE tenant_id = :tenant_id AND task_id IN ("
+                    "  SELECT id FROM public.xinlan_schedule_task WHERE plan_id = ANY(:plan_ids)"
+                    ")"
+                ),
+                {"tenant_id": tenant_id, "plan_ids": stale_trial_ids},
+            )
+            await session.execute(
+                text(
+                    "UPDATE public.xinlan_schedule_task "
+                    "SET status = 'CANCELLED', lock_state = 'UNLOCKED', updated_time = CURRENT_TIMESTAMP "
+                    "WHERE tenant_id = :tenant_id AND plan_id = ANY(:plan_ids)"
+                ),
+                {"tenant_id": tenant_id, "plan_ids": stale_trial_ids},
+            )
+            await session.execute(
+                text(
+                    "UPDATE public.xinlan_schedule_plan "
+                    "SET status = 'CANCELLED', updated_time = CURRENT_TIMESTAMP "
+                    "WHERE tenant_id = :tenant_id AND id = ANY(:plan_ids)"
+                ),
+                {"tenant_id": tenant_id, "plan_ids": stale_trial_ids},
+            )
+            print(f"[schedule] 清扫 {len(stale_trial_ids)} 个游离 TRIAL 方案")
+
+        # 清扫后再检查复用——此时游离 TRIAL 已清除，只有真正覆盖且有价值的
+        # CONFIRMED 方案才可能命中复用。
+        reusable_plan = await cls._find_reusable_plan(session, tenant_id, resolved_batch_ids)
+        if reusable_plan is not None:
+            print(f"[schedule] 复用已有方案 {reusable_plan.get('plan_no')} (id={reusable_plan.get('id')}), "
+                  f"批次={sorted(resolved_batch_ids)}, 跳过 CP-SAT")
+            return reusable_plan
+
+        # 重新排产前先释放相关订单（含合缸成员订单）已有方案的资源预占并撤销旧方案，
+        # 避免旧方案的设备预占导致新排产候选产线全部不可用。
+        if scope_order_nos:
+            existing_plan_ids = (
+                await session.execute(
+                    text(
+                        """
+                        SELECT DISTINCT p.id
+                        FROM public.xinlan_schedule_plan AS p
+                        JOIN public.xinlan_schedule_task AS t ON t.plan_id = p.id
+                        JOIN public.xinlan_schedule_task_batch AS tb ON tb.task_id = t.id
+                        JOIN public.xinlan_production_batch AS b ON b.id = tb.batch_id
+                        JOIN public.xinlan_production_order AS po ON po.id = b.production_order_id
+                        WHERE p.tenant_id = :tenant_id
+                          AND po.production_order_no = ANY(:order_nos)
+                          AND p.status IN ('TRIAL', 'CONFIRMED')
+                        """
+                    ),
+                    {"tenant_id": tenant_id, "order_nos": involved_order_nos},
+                )
+            ).scalars().all()
+            if existing_plan_ids:
+                # 按 M:N 覆盖的批次集合把旧方案分两类：
+                # 1) 覆盖批次全部在本次重排范围内 → 整方案作废；
+                # 2) 还含范围外批次（如合缸成员订单自己的 600/1200 整缸批次）
+                #    → 只摘除落在范围内的任务，保留其余任务与方案，避免误删。
+                coverage_rows = (
+                    await session.execute(
+                        text(
+                            """
+                            SELECT t.plan_id, ARRAY_AGG(DISTINCT tb.batch_id) AS batch_ids
+                            FROM public.xinlan_schedule_task AS t
+                            JOIN public.xinlan_schedule_task_batch AS tb ON tb.task_id = t.id
+                            WHERE t.tenant_id = :tenant_id
+                              AND t.plan_id = ANY(:plan_ids)
+                              AND t.status <> 'CANCELLED'
+                            GROUP BY t.plan_id
+                            """
+                        ),
+                        {"tenant_id": tenant_id, "plan_ids": existing_plan_ids},
+                    )
+                ).mappings().all()
+                full_cancel_plan_ids: list[int] = []
+                partial_cancel_task_ids: list[int] = []
+                for coverage in coverage_rows:
+                    linked = {int(batch_id) for batch_id in (coverage["batch_ids"] or [])}
+                    plan_id = int(coverage["plan_id"])
+                    if linked <= resolved_batch_ids:
+                        full_cancel_plan_ids.append(plan_id)
+                        continue
+                    in_scope_task_ids = (
+                        await session.execute(
+                            text(
+                                """
+                                SELECT t.id
+                                FROM public.xinlan_schedule_task AS t
+                                WHERE t.tenant_id = :tenant_id
+                                  AND t.plan_id = :plan_id
+                                  AND t.status <> 'CANCELLED'
+                                  AND EXISTS (
+                                      SELECT 1 FROM public.xinlan_schedule_task_batch tb
+                                      WHERE tb.task_id = t.id AND tb.batch_id = ANY(:resolved)
+                                  )
+                                  AND NOT EXISTS (
+                                      SELECT 1 FROM public.xinlan_schedule_task_batch tb
+                                      WHERE tb.task_id = t.id AND NOT (tb.batch_id = ANY(:resolved))
+                                  )
+                                """
+                            ),
+                            {
+                                "tenant_id": tenant_id,
+                                "plan_id": plan_id,
+                                "resolved": list(resolved_batch_ids),
+                            },
+                        )
+                    ).scalars().all()
+                    partial_cancel_task_ids.extend(int(task_id) for task_id in in_scope_task_ids)
+                full_cancel_task_ids = (
+                    await session.execute(
+                        select(ScheduleTaskModel.id).where(
+                            ScheduleTaskModel.tenant_id == tenant_id,
+                            ScheduleTaskModel.plan_id.in_(full_cancel_plan_ids),
+                        )
+                    )
+                ).scalars().all() if full_cancel_plan_ids else []
+                obsolete_task_ids = [
+                    int(task_id) for task_id in (*full_cancel_task_ids, *partial_cancel_task_ids)
+                ]
+                if obsolete_task_ids:
+                    await session.execute(
+                        delete(ScheduleResourceReservationModel).where(
+                            ScheduleResourceReservationModel.tenant_id == tenant_id,
+                            ScheduleResourceReservationModel.task_id.in_(obsolete_task_ids),
+                        )
+                    )
+                    await session.execute(
+                        delete(ScheduleTaskBatchModel).where(
+                            ScheduleTaskBatchModel.tenant_id == tenant_id,
+                            ScheduleTaskBatchModel.task_id.in_(obsolete_task_ids),
+                        )
+                    )
+                    await session.execute(
+                        update(ScheduleTaskModel)
+                        .where(
+                            ScheduleTaskModel.tenant_id == tenant_id,
+                            ScheduleTaskModel.id.in_(obsolete_task_ids),
+                        )
+                        .values(status="CANCELLED", lock_state="UNLOCKED", updated_time=datetime.now(timezone.utc))
+                    )
+                    # 被摘除任务关联、且在本次重排范围内的批次回到 READY；
+                    # 成员订单的范围外批次保持其原方案状态不变。
+                    await session.execute(
+                        text(
+                            """
+                            UPDATE public.xinlan_production_batch AS b
+                            SET status = 'READY',
+                                updated_time = :now,
+                                version = COALESCE(b.version, 0) + 1
+                            FROM public.xinlan_schedule_task_batch AS tb
+                            WHERE tb.tenant_id = :tenant_id
+                              AND tb.task_id = ANY(:task_ids)
+                              AND b.id = tb.batch_id
+                              AND b.id = ANY(:resolved)
+                              AND b.status NOT IN ('COMPLETED', 'CLOSED', 'RUNNING', 'IN_PROGRESS')
+                            """
+                        ),
+                        {
+                            "tenant_id": tenant_id,
+                            "task_ids": obsolete_task_ids,
+                            "resolved": list(resolved_batch_ids),
+                            "now": datetime.now(timezone.utc),
+                        },
+                    )
+                if full_cancel_plan_ids:
+                    await session.execute(
+                        update(SchedulePlanModel)
+                        .where(
+                            SchedulePlanModel.tenant_id == tenant_id,
+                            SchedulePlanModel.id.in_(full_cancel_plan_ids),
+                        )
+                        .values(status="CANCELLED", updated_time=datetime.now(timezone.utc))
+                    )
 
         machines = (
             await session.scalars(
@@ -1321,8 +1949,12 @@ class ScheduleService:
         await session.flush()
 
         generated_tasks: list[ScheduleTaskModel] = []
+        # (task, batch_id, share_qty)：普通任务一条，合缸共享染色任务多条。
+        task_batch_links: list[tuple[ScheduleTaskModel, int, Decimal]] = []
         warnings: list[str] = []
-        for batch in batch_rows:
+        merge_meta: list[dict] = []
+
+        def _warn_material_wait(batch: dict) -> None:
             if batch["status"] == "MATERIAL_WAIT":
                 shortage = Decimal(str(batch["material_shortage_qty"] or 0))
                 warnings.append(
@@ -1330,83 +1962,269 @@ class ScheduleService:
                     + (f"（当前缺口 {shortage}）" if shortage > 0 else "")
                     + "，本次仅生成联动方案，正式排产/开工前必须完成齐套"
                 )
+
+        def _eligible_machines(batch: dict, operation: ProcessOperationModel) -> list:
+            operation_mappings = [
+                mapping
+                for mapping in mappings
+                if mapping.product_id == batch["product_id"]
+                and mapping.operation_id == operation.operation_id
+            ]
+            return [
+                machine
+                for machine in machines
+                if cls._machine_matches_operation(machine, operation, operation_mappings)
+            ]
+
+        def _add_task(batch: dict, operation: ProcessOperationModel, machine, start_at, end_at,
+                      link_batch_id: int | None = None, link_quantity: Decimal | None = None):
+            task = ScheduleTaskModel(
+                tenant_id=tenant_id,
+                tenant_name=tenant_name,
+                task_no=f"{plan.plan_no}-T{len(generated_tasks) + 1:04d}",
+                plan_id=plan.id,
+                batch_id=link_batch_id or batch["id"],
+                process_operation_id=operation.id,
+                machine_id=machine.id,
+                start_at=start_at,
+                end_at=end_at,
+                status="PLANNED",
+                lock_state="UNLOCKED",
+                sequence_no=operation.seq_no,
+                created_time=now,
+                updated_time=now,
+                created_id=operator_id,
+                updated_id=operator_id,
+                version=1,
+            )
+            session.add(task)
+            generated_tasks.append(task)
+            task_batch_links.append(
+                (task, link_batch_id or batch["id"],
+                 Decimal(str(link_quantity if link_quantity is not None else batch["quantity"])))
+            )
+            return task
+
+        def _assign_window(batch: dict, operation: ProcessOperationModel, earliest, duration: int,
+                           eligible_machines: list, allow_cp: bool = True):
+            cp_assignment = (
+                cp_solution.get((batch["id"], operation.id))
+                if cp_solution and allow_cp else None
+            )
+            if cp_assignment:
+                cp_machine, cp_start, cp_end = cp_assignment
+                # CP-SAT 模型不含合缸共享染色任务的变量，合缸任务由启发式单独排，
+                # 可能与 CP-SAT 分配的普通任务在同一设备同一时段重叠。
+                # 使用前必须校验 CP-SAT 时间窗不与已生成任务（含合缸共享任务）冲突。
+                if not cls._has_resource_conflict(
+                    cp_machine, cp_start, cp_end,
+                    task_windows + generated_tasks, reservations, calendars,
+                ):
+                    return cp_assignment
+                # 有冲突则回退顺序启发式重新分配
+            candidates = []
+            for machine_candidate in eligible_machines:
+                window = cls._find_available_window(
+                    machine_candidate, earliest, duration,
+                    task_windows + generated_tasks, reservations, calendars,
+                )
+                if window:
+                    candidates.append((window[0], machine_candidate.priority_no or 999999, machine_candidate, window))
+            if not candidates:
+                return None
+            _, _, machine, (start_at, end_at) = min(
+                candidates, key=lambda item: (item[0], item[1], item[2].id)
+            )
+            return machine, start_at, end_at
+
+        def _schedule_operation(batch: dict, operation: ProcessOperationModel,
+                                operation_tasks: dict, earliest, *, allow_cp: bool = True) -> datetime | None:
+            """为单个批次的单道工序排任务，返回下一工序的最早开始时间。"""
+            duration = cls._operation_minutes(operation, Decimal(str(batch["quantity"])))
+            operation_precedence = [
+                relation for relation in precedence_rows
+                if relation.route_id == batch["route_id"]
+            ]
+            earliest = cls._dependency_earliest(
+                operation, operation_tasks, operation_precedence, earliest, duration,
+            )
+            eligible_machines = _eligible_machines(batch, operation)
+            if not eligible_machines:
+                warnings.append(
+                    f"批次 {batch['batch_no']} 的工序 {operation.seq_no} "
+                    "没有产品-工序设备映射，未生成任务"
+                )
+                return None
+            assignment = _assign_window(
+                batch, operation, earliest, duration, eligible_machines, allow_cp=allow_cp,
+            )
+            if not assignment:
+                warnings.append(f"批次 {batch['batch_no']} 的工序 {operation.seq_no} 没有可用设备时间窗")
+                return None
+            machine, start_at, end_at = assignment
+            task = _add_task(batch, operation, machine, start_at, end_at)
+            operation_tasks[operation.operation_id] = task
+            return end_at + timedelta(minutes=operation.min_transfer_minutes or 0)
+
+        def _schedule_normal_batch(batch: dict) -> None:
+            _warn_material_wait(batch)
             operations = operations_by_route.get(batch["route_id"], [])
             if not operations:
                 warnings.append(f"批次 {batch['batch_no']} 没有启用工艺步骤")
-                continue
+                return
             # MATERIAL_WAIT 批次允许先进入联动方案；没有实际齐套时间时，
             # 试排只使用当前时间作为计算起点，正式锁定时再执行物料硬校验。
             earliest = batch["material_ready_at"] or now
             operation_tasks: dict[int, ScheduleTaskModel] = {}
             for operation in operations:
-                duration = cls._operation_minutes(operation, Decimal(str(batch["quantity"])))
+                next_earliest = _schedule_operation(batch, operation, operation_tasks, earliest)
+                if next_earliest is None:
+                    break
+                earliest = next_earliest
+
+        def _schedule_merge_group(group: dict) -> None:
+            """合缸分组：成员各自的合缸前/后工序独立排，染色工序合并为一条共享任务。"""
+            members = group["members"]
+            first_batch = members[0]["batch"]
+            first_route_ops = operations_by_route.get(first_batch["route_id"], [])
+            dye_candidates = [op for op in first_route_ops if op.operation_id == group["operation_id"]]
+            if not dye_candidates:
+                warnings.append(
+                    f"合缸方案 {group['proposal_no']} 的首成员路线没有染色工序，成员批次改按独立排产"
+                )
+                for member in members:
+                    _schedule_normal_batch(member["batch"])
+                return
+            dye_process_op = dye_candidates[0]
+            dye_seq = dye_process_op.seq_no
+            total_qty = Decimal(str(group["total_qty"]))
+
+            # 预检：每个成员 × 每道工序都必须有可用设备映射，避免任务建到一半回退。
+            for member in members:
+                batch = member["batch"]
+                _warn_material_wait(batch)
+                for operation in operations_by_route.get(batch["route_id"], []):
+                    if not _eligible_machines(batch, operation):
+                        warnings.append(
+                            f"合缸方案 {group['proposal_no']} 的成员批次 {batch['batch_no']} "
+                            f"工序 {operation.seq_no} 缺少可用设备，合缸取消，成员批次改按独立排产"
+                        )
+                        for other in members:
+                            _schedule_normal_batch(other["batch"])
+                        return
+
+            # 阶段1：各成员合缸前工序（织造/整经等）独立排。
+            member_states = []
+            for member in members:
+                batch = member["batch"]
+                operations = operations_by_route.get(batch["route_id"], [])
+                earliest = batch["material_ready_at"] or now
+                operation_tasks: dict[int, ScheduleTaskModel] = {}
+                for operation in operations:
+                    if operation.seq_no >= dye_seq:
+                        break
+                    next_earliest = _schedule_operation(batch, operation, operation_tasks, earliest)
+                    if next_earliest is None:
+                        return
+                    earliest = next_earliest
+                member_states.append((member, batch, operation_tasks, earliest))
+
+            # 阶段2：唯一共享染色任务，加工量=成员尾量之和，
+            # 最早开始时间取所有成员具备染色条件时间的最大值。
+            shared_duration = cls._operation_minutes(dye_process_op, total_qty)
+            dye_earliest = now
+            for member, batch, operation_tasks, earliest in member_states:
                 operation_precedence = [
-                    relation
-                    for relation in precedence_rows
+                    relation for relation in precedence_rows
                     if relation.route_id == batch["route_id"]
                 ]
-                earliest = cls._dependency_earliest(
-                    operation,
-                    operation_tasks,
-                    operation_precedence,
-                    earliest,
-                    duration,
+                member_dye_earliest = cls._dependency_earliest(
+                    dye_process_op, operation_tasks, operation_precedence,
+                    earliest, shared_duration,
                 )
-                operation_mappings = [
-                    mapping
-                    for mapping in mappings
-                    if mapping.product_id == batch["product_id"]
-                    and mapping.operation_id == operation.operation_id
-                ]
-                eligible_machines = [
-                    machine
-                    for machine in machines
-                    if cls._machine_matches_operation(machine, operation, operation_mappings)
-                ]
-                if not eligible_machines:
-                    warnings.append(
-                        f"批次 {batch['batch_no']} 的工序 {operation.seq_no} "
-                        "没有产品-工序设备映射，未生成任务"
+                dye_earliest = max(dye_earliest, member_dye_earliest)
+            eligible_dye_machines = _eligible_machines(first_batch, dye_process_op)
+            assignment = _assign_window(
+                first_batch, dye_process_op, dye_earliest, shared_duration,
+                eligible_dye_machines, allow_cp=False,
+            )
+            if not assignment:
+                warnings.append(f"合缸方案 {group['proposal_no']} 没有可用染缸时间窗，合缸任务未生成")
+                return
+            machine, start_at, end_at = assignment
+            # 共享任务主批次取首个成员；其余成员通过 task_batch 多对多关联。
+            shared_task = _add_task(
+                first_batch, dye_process_op, machine, start_at, end_at,
+                link_batch_id=first_batch["id"],
+                link_quantity=Decimal(str(first_batch["quantity"])),
+            )
+            for member, batch, _tasks, _earliest in member_states[1:]:
+                task_batch_links.append(
+                    (shared_task, batch["id"], Decimal(str(batch["quantity"])))
+                )
+            merge_meta.append({
+                "proposal_no": group["proposal_no"],
+                "task_no": shared_task.task_no,
+                "operation_id": group["operation_id"],
+                "total_quantity": float(total_qty),
+                "members": [
+                    {
+                        "production_order_no": batch["production_order_no"],
+                        "batch_no": batch["batch_no"],
+                        "quantity": float(batch["quantity"]),
+                    }
+                    for _member, batch, _tasks, _earliest in member_states
+                ],
+            })
+
+            # 阶段3：各成员合缸后工序（后整理/包装等）独立排，
+            # 前后置以共享染色任务为共同前驱。
+            for member, batch, operation_tasks, _earliest in member_states:
+                operation_tasks[group["operation_id"]] = shared_task
+                operations = operations_by_route.get(batch["route_id"], [])
+                earliest = end_at
+                for operation in operations:
+                    if operation.seq_no <= dye_seq:
+                        continue
+                    # CP 模型不含共享染缸约束，合缸后段工序必须用启发式，
+                    # 否则可能被排到共享染色完成之前。
+                    next_earliest = _schedule_operation(
+                        batch, operation, operation_tasks, earliest, allow_cp=False,
                     )
-                    break
-                cp_assignment = cp_solution.get((batch["id"], operation.id)) if cp_solution else None
-                if cp_assignment:
-                    machine, start_at, end_at = cp_assignment
-                else:
-                    candidates = []
-                    for machine_candidate in eligible_machines:
-                        window = cls._find_available_window(machine_candidate, earliest, duration, task_windows + generated_tasks, reservations, calendars)
-                        if window:
-                            candidates.append((window[0], machine_candidate.priority_no or 999999, machine_candidate, window))
-                    if not candidates:
-                        warnings.append(f"批次 {batch['batch_no']} 的工序 {operation.seq_no} 没有可用设备时间窗")
+                    if next_earliest is None:
                         break
-                    _, _, machine, (start_at, end_at) = min(candidates, key=lambda item: (item[0], item[1], item[2].id))
-                task = ScheduleTaskModel(
-                    tenant_id=tenant_id,
-                    tenant_name=tenant_name,
-                    task_no=f"{plan.plan_no}-T{len(generated_tasks) + 1:04d}",
-                    plan_id=plan.id,
-                    batch_id=batch["id"],
-                    process_operation_id=operation.id,
-                    machine_id=machine.id,
-                    start_at=start_at,
-                    end_at=end_at,
-                    status="PLANNED",
-                    lock_state="UNLOCKED",
-                    sequence_no=operation.seq_no,
-                    created_time=now,
-                    updated_time=now,
-                    created_id=operator_id,
-                    updated_id=operator_id,
-                    version=1,
-                )
-                session.add(task)
-                generated_tasks.append(task)
-                operation_tasks[operation.operation_id] = task
-                earliest = end_at + timedelta(minutes=operation.min_transfer_minutes or 0)
+                    earliest = next_earliest
+
+        processed_batch_ids: set[int] = set()
+        for batch in batch_rows:
+            if batch["id"] in processed_batch_ids:
+                continue
+            group = merge_group_by_batch.get(batch["id"])
+            if group is None:
+                _schedule_normal_batch(batch)
+                processed_batch_ids.add(batch["id"])
+            else:
+                _schedule_merge_group(group)
+                processed_batch_ids.update(member["batch"]["id"] for member in group["members"])
         if not generated_tasks:
             raise CustomException(msg="没有生成任务：请检查批次工艺和设备数据", status_code=400)
+        await session.flush()
+        # 持久化任务-批次关联（普通任务一条；合缸共享染色任务多条）。
+        next_link_id = (
+            await session.execute(
+                select(ScheduleTaskBatchModel.id).order_by(ScheduleTaskBatchModel.id.desc()).limit(1)
+            )
+        ).scalar_one_or_none() or 0
+        for offset, (task, batch_id, share_qty) in enumerate(task_batch_links, start=1):
+            session.add(ScheduleTaskBatchModel(
+                id=next_link_id + offset,
+                tenant_id=tenant_id,
+                tenant_name=tenant_name,
+                task_id=task.id,
+                batch_id=batch_id,
+                quantity=share_qty,
+                created_time=now,
+            ))
         await session.flush()
         total_minutes = sum((task.end_at - task.start_at).total_seconds() / 60 for task in generated_tasks)
         plan.summary = {
@@ -1416,6 +2234,8 @@ class ScheduleService:
             "algorithm": "CP-SAT" if cp_solution else "SEQUENTIAL_HEURISTIC",
             "algorithm_fallback": bool(not cp_solution),
             "resource_reservation": "TRIAL does not reserve resources",
+            "merge_group_count": len(merge_meta),
+            "merge_groups": merge_meta,
         }
         plan.objective_value = Decimal(str(total_minutes))
         session.add_all([
@@ -1444,8 +2264,26 @@ class ScheduleService:
         )
         if plan is None:
             raise CustomException(msg="排产方案不存在", status_code=404)
-        if plan.status not in {"DRAFT", "TRIAL"}:
-            raise CustomException(msg="当前排产方案不能重复确认", status_code=400)
+        if plan.status not in {"DRAFT", "TRIAL", "CONFIRMED"}:
+            raise CustomException(msg="当前排产方案不能重复确认[已允许CONFIRMED重确认]", status_code=400)
+        # 已确认方案重新确认时，先释放旧的资源预占，避免重复预占导致冲突。
+        if plan.status == "CONFIRMED":
+            existing_task_ids = (
+                await session.execute(
+                    select(ScheduleTaskModel.id).where(
+                        ScheduleTaskModel.tenant_id == tenant_id,
+                        ScheduleTaskModel.plan_id == plan_id,
+                    )
+                )
+            ).scalars().all()
+            if existing_task_ids:
+                await session.execute(
+                    delete(ScheduleResourceReservationModel).where(
+                        ScheduleResourceReservationModel.tenant_id == tenant_id,
+                        ScheduleResourceReservationModel.task_id.in_(existing_task_ids),
+                    )
+                )
+            plan.status = "TRIAL"
         tasks = (
             await session.scalars(
                 select(ScheduleTaskModel)
@@ -1598,6 +2436,48 @@ class ScheduleService:
                 reservations,
             )
         now = datetime.now(timezone.utc)
+        # 正式排产确认必须同步落库任务与批次的执行状态，否则刷新页面后
+        # 方案虽为 CONFIRMED，任务仍是 PLANNED/UNLOCKED、批次仍是 READY，
+        # 前端只能把链路识别成“待排产”，表现为已排产结果每次刷新丢失。
+        for task in tasks:
+            task.status = "SCHEDULED"
+            task.lock_state = "LOCKED"
+            task.updated_time = now
+        # 合缸共享任务通过任务-批次 M:N 服务多个成员批次，
+        # 不能只置 task.batch_id 对应的主批次，成员批次也必须一并 SCHEDULED。
+        confirmed_batch_id_rows = (
+            await session.execute(
+                text(
+                    """
+                    SELECT DISTINCT tb.batch_id
+                    FROM public.xinlan_schedule_task_batch tb
+                    WHERE tb.tenant_id = :tenant_id
+                      AND tb.task_id = ANY(:task_ids)
+                    """
+                ),
+                {
+                    "tenant_id": tenant_id,
+                    "task_ids": [task.id for task in tasks if task.id is not None],
+                },
+            )
+        ).scalars().all()
+        confirmed_batch_ids = {int(batch_id) for batch_id in confirmed_batch_id_rows}
+        confirmed_batch_ids.update(task.batch_id for task in tasks if task.batch_id is not None)
+        if confirmed_batch_ids:
+            await session.execute(
+                text(
+                    """
+                    UPDATE public.xinlan_production_batch
+                    SET status = 'SCHEDULED',
+                        updated_time = :now,
+                        version = COALESCE(version, 0) + 1
+                    WHERE tenant_id = :tenant_id
+                      AND id = ANY(:batch_ids)
+                      AND status NOT IN ('COMPLETED', 'CLOSED')
+                    """
+                ),
+                {"tenant_id": tenant_id, "batch_ids": list(confirmed_batch_ids), "now": now},
+            )
         plan.status = "CONFIRMED"
         plan.confirmed_at = now
         plan.confirmed_by = operator_id

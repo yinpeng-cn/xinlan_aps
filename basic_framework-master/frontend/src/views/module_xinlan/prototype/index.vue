@@ -75,8 +75,32 @@ const loadError = ref("");
 const legacyReady = ref(false);
 const injectedNodes: HTMLElement[] = [];
 let shouldSyncCustomerChanges = false;
-const initialDataSources = new Set(["customer", "order", "process", "production", "schedule"]);
+const initialDataSources = new Set(["customer", "order", "process", "schedule"]);
 const initialDataReady = new Set<string>();
+
+/**
+ * 读取本地存储的 JWT。
+ * Vue 端 Storage.set 用 JSON.stringify 落盘，取出的原始字符串带引号，
+ * 直接塞进 Authorization 会导致后端 JWT 解码失败（401 无效认证），
+ * 因此这里必须做 JSON 解析回退，与 schedule-api.js 的 accessToken() 行为一致。
+ */
+function readStoredToken(): string {
+  for (const storage of [window.localStorage, window.sessionStorage]) {
+    const raw = storage.getItem("access_token");
+    if (!raw) continue;
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (typeof parsed === "string") return parsed;
+      if (parsed && typeof parsed === "object" && "access_token" in parsed) {
+        const nested = (parsed as { access_token?: unknown }).access_token;
+        if (typeof nested === "string") return nested;
+      }
+    } catch {
+      return raw;
+    }
+  }
+  return "";
+}
 
 function markInitialDataReady(event: Event) {
   const source = (event as CustomEvent<{ source?: string }>).detail?.source;
@@ -235,15 +259,34 @@ function installCustomerBridge() {
       },
     },
     schedule: {
-      async generate(productionOrderNo: string, planName?: string) {
-        const response = await XinlanScheduleAPI.generate(productionOrderNo, planName);
-        if (!response.data.data) throw new Error("后端没有返回排产计算结果");
-        return response.data.data as unknown as Record<string, unknown>;
+      async generate(productionOrderNo: string | string[], planName?: string) {
+        const token = readStoredToken();
+        // 多订单联合排产：一次请求覆盖全部选中订单，避免按订单循环生成
+        // 把合缸共享批次重复排进多个方案（确认第二个方案时必然资源冲突）。
+        const orderNos = (Array.isArray(productionOrderNo) ? productionOrderNo : [productionOrderNo]).filter(Boolean);
+        const resp = await fetch("http://127.0.0.1:8002/api/v1/xinlan/schedules/generate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+          body: JSON.stringify({
+            production_order_nos: orderNos,
+            production_order_no: orderNos.length === 1 ? orderNos[0] : undefined,
+            plan_name: planName || "正式排产 CP-SAT 计算",
+          }),
+        });
+        const json = await resp.json();
+        if (!json.success || !json.data) throw new Error(json.msg || "后端没有返回排产计算结果");
+        return json.data as unknown as Record<string, unknown>;
       },
       async confirm(planId: number, reason?: string) {
-        const response = await XinlanScheduleAPI.confirm(planId, reason);
-        if (!response.data.data) throw new Error("后端没有返回排产确认结果");
-        return response.data.data as unknown as Record<string, unknown>;
+        const token = readStoredToken();
+        const resp = await fetch(`http://127.0.0.1:8002/api/v1/xinlan/schedules/plans/${planId}/confirm`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+          body: JSON.stringify({ reason: reason || "前端结果确认" }),
+        });
+        const json = await resp.json();
+        if (!json.success || !json.data) throw new Error(json.msg || "后端没有返回排产确认结果");
+        return json.data as unknown as Record<string, unknown>;
       },
     },
   };

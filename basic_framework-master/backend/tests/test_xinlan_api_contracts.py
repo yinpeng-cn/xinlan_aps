@@ -438,6 +438,31 @@ def test_schedule_workshop_query_normalizes_supported_values() -> None:
         raise AssertionError("未知车间参数必须被拒绝")
 
 
+def test_schedule_overview_uses_confirmed_plans_only(monkeypatch) -> None:
+    """联动总览不能把未取消但未确认的试排方案当成正式链路。"""
+
+    calls = []
+
+    async def fake_list_plans(cls, session, tenant_id, plan_id=None, status=None):
+        calls.append(status)
+        assert status == "CONFIRMED"
+        return [
+            {
+                "id": 12,
+                "status": "CONFIRMED",
+                "tasks": [{"id": 146, "batch_id": 1}],
+            }
+        ]
+
+    monkeypatch.setattr(ScheduleService, "list_plans", classmethod(fake_list_plans))
+    result = asyncio.run(ScheduleService.overview(object(), "1"))
+
+    assert calls == ["CONFIRMED"]
+    assert result["plan_count"] == 1
+    assert result["current_plan"]["id"] == 12
+    assert result["task_count"] == 1
+
+
 def test_xinlan_openapi_uses_unified_response_schema() -> None:
     """Swagger 的成功响应必须描述真实的统一响应外层。"""
 

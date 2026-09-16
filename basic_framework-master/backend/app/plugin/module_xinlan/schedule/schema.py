@@ -24,6 +24,9 @@ class ScheduleGenerateSchema(BaseModel):
     plan_name: str = Field(default="开发环境试排方案", min_length=1, max_length=128)
     data_watermark: str | None = Field(default=None, max_length=64)
     production_order_no: str | None = Field(default=None, max_length=64)
+    # 多订单联合排产：一次请求把选中订单的全部批次排进同一个方案，
+    # 合缸成员扩展只做一次，避免按订单循环生成导致共享批次重复排产。
+    production_order_nos: list[str] = Field(default_factory=list, max_length=64)
 
 
 class ScheduleConfirmSchema(BaseModel):

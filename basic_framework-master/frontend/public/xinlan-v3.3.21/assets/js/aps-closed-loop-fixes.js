@@ -2,7 +2,7 @@
   'use strict';
   const DAY=86400000;
   const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-  const dateOnly=v=>String(v||'').replaceAll('/','-').slice(0,10);
+  const dateOnly=v=>{if(!v)return '';const d=new Date(v);if(isNaN(d.getTime()))return String(v).replaceAll('/','-').slice(0,10);return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`};
   const parseDate=v=>{const s=dateOnly(v);const m=s.match(/^(\d{4})-(\d{2})-(\d{2})$/);return m?new Date(Number(m[1]),Number(m[2])-1,Number(m[3])):null};
   const fmtDate=d=>`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
   const addDays=(v,n)=>{const d=v instanceof Date?new Date(v):parseDate(v);if(!d)return '';d.setDate(d.getDate()+Number(n||0));return fmtDate(d)};
@@ -198,7 +198,8 @@
       compatibleMachines=Array.isArray(beam?.compatibleMachines)?beam.compatibleMachines.filter(Boolean):[],machine=master()?.getMachine?.(machineId),
       externalTarget=/外协|委外|OUTSOURCE/i.test([machineId,workshop,machine?.name,machine?.workshop].filter(Boolean).join(' ')),
       machineCompatible=externalTarget||!machineId||!compatibleMachines.length||compatibleMachines.includes(machineId),
-      typeCompatible=!machine?.type||!beam?.type||beamTypeFromText(machine.type)===String(beam.type||''),
+      machineBeamType=beamTypeFromText(machine?.type),
+      typeCompatible=!machine?.type||!beam?.type||!machineBeamType||machineBeamType===String(beam.type||''),
       workshopCompatible=externalTarget||!workshop||Boolean(beam?.universal)||!beam?.workshop||String(beam.workshop)===String(workshop),compatible=machineCompatible&&typeCompatible&&workshopCompatible,
       startMs=parseDateTime(startAt),requestedEndMs=parseDateTime(endAt),turnaroundHours=Math.max(0,Number(beam?.turnaroundHours??2)),
       actualReturnMs=parseDateTime(beam?.actualReturnAt),actualOffMs=parseDateTime(beam?.actualOffMachineAt),plannedReleaseMs=parseDateTime(beam?.release),
@@ -249,24 +250,59 @@
       nearest=candidates[0]||null;
     return {machine,conflicts,calendarBlocked,requestedStart:start,requestedEnd,nextOnSelected,nearest,candidates};
   }
+  // 后端链路的主纱需求与库存以染色任务 dye-resources 接口（BOM 定额 + 批次净库存）为准，
+  // 不能回退到仅覆盖原型订单的静态 orderMaterialMap，否则数据库订单会被误判为“主纱挂接缺失”。
+  function backendChainPrimaryYarn(chain){
+    if(chain?.source!=='backend')return null;
+    const merged=new Map();
+    chainDyes(chain).forEach(plan=>{
+      (Array.isArray(plan?.dyeResources?.yarns)?plan.dyeResources.yarns:[]).forEach(y=>{
+        if(!y||y.requirement_known!==true||!Number.isFinite(Number(y.required_qty)))return;
+        const code=String(y.material_code||'');
+        const cur=merged.get(code)||{code,name:'',spec:'',required:0,stock:0,leftover:0,inbound:0,reserved:0};
+        cur.required+=Number(y.required_qty)||0;
+        cur.stock+=Number(y.stock_qty)||0;
+        cur.leftover+=Number(y.leftover_qty)||0;
+        cur.inbound+=Number(y.inbound_qty)||0;
+        cur.reserved+=Number(y.reserved_qty)||0;
+        if(!cur.name&&y.material_name)cur.name=String(y.material_name);
+        if(!cur.spec&&y.specification)cur.spec=String(y.specification);
+        merged.set(code,cur);
+      });
+    });
+    const rows=[...merged.values()];
+    if(!rows.length)return null;
+    rows.sort((a,b)=>b.required-a.required);
+    const primary=rows[0];
+    const demandKg=Math.max(1,Math.round(primary.required));
+    // 净可用口径与后端 net_available_qty 保持一致：合格库存 + 回用纱 + 节点前在途 - 已预占。
+    const stockQty=Math.max(0,Math.round(primary.stock+primary.leftover+primary.inbound-primary.reserved));
+    return {code:primary.code,name:primary.name,spec:primary.spec,demandKg,stockQty,shortage:Math.max(0,demandKg-stockQty)};
+  }
   function yarnAvailability(chain){
-    const state=master()?.state||{},material=master()?.getMaterialForOrder?.(chain?.order,chain?.product,chain?.spec,chain?.color)||null,
-      yarn=window.XinlanPlanYarnBridge?.getState?.(chain?.id)||{},demandKg=Math.max(1,Number(yarn.demandKg||Math.round(Number((chain?.executionQty??chain?.qty)||0)*0.118))),
+    const state=master()?.state||{},
+      backendYarn=backendChainPrimaryYarn(chain),
+      backendMaterial=backendYarn?{code:backendYarn.code,name:backendYarn.name,spec:backendYarn.spec,stock:backendYarn.stockQty}:null,
+      material=backendMaterial||master()?.getMaterialForOrder?.(chain?.order,chain?.product,chain?.spec,chain?.color)||null,
+      yarn=window.XinlanPlanYarnBridge?.getState?.(chain?.id)||{},
+      demandKg=backendYarn?backendYarn.demandKg:Math.max(1,Number(yarn.demandKg||Math.round(Number((chain?.executionQty??chain?.qty)||0)*0.118))),
       latestAt=yarn.latestAt||yarn.estimatedUseAt||chain?.yarnLatestAt||'',
-      latestMs=parseDateTime(latestAt),stockQty=material?Math.max(0,Number(master()?.materialAvailable?.(material)||0)):0,
-      rows=(state.transits||[]).filter(row=>material&&row.code===material.code).map(row=>{
+      latestMs=parseDateTime(latestAt),
+      stockQty=backendYarn?backendYarn.stockQty:(material?Math.max(0,Number(master()?.materialAvailable?.(material)||0)):0),
+      rows=backendYarn?[]:(state.transits||[]).filter(row=>material&&row.code===material.code).map(row=>{
         const qty=Math.max(0,Number(row.qty||0)-Number(row.received||0)),eta=row.eta||row.latestDate||'',etaMs=parseDateTime(eta),
           confirmed=!['delayed','cancelled','received','已延期','已取消','已收货'].includes(String(row.status||'').toLowerCase())&&qty>0,
           beforeLatest=confirmed&&Number.isFinite(etaMs)&&Number.isFinite(latestMs)&&etaMs<=latestMs;
         return {...row,remainingQty:qty,etaMs,confirmed,beforeLatest};
       }).sort((a,b)=>(a.etaMs||Infinity)-(b.etaMs||Infinity)||String(a.po||'').localeCompare(String(b.po||''))),
       confirmedBefore=rows.filter(row=>row.beforeLatest).reduce((sum,row)=>sum+row.remainingQty,0),
-      coveredQty=stockQty+confirmedBefore,shortage=Math.max(0,demandKg-coveredQty),
+      coveredQty=stockQty+confirmedBefore,shortage=backendYarn?backendYarn.shortage:Math.max(0,demandKg-coveredQty),
       nearest=rows.find(row=>row.remainingQty>0&&Number.isFinite(row.etaMs))||null,
       lateHours=nearest&&Number.isFinite(latestMs)?Math.max(0,Math.ceil((nearest.etaMs-latestMs)/3600000)):null,
-      knownLate=Boolean(shortage&&nearest&&Number.isFinite(latestMs)&&nearest.etaMs>latestMs),
-      hardBlocked=!material||knownLate,
-      riskOnly=Boolean(material&&shortage&&!knownLate);
+      knownLate=Boolean(!backendYarn&&shortage&&nearest&&Number.isFinite(latestMs)&&nearest.etaMs>latestMs),
+      // 后端链路的净库存已扣除预占并计入节点前在途，不足即硬阻断；原型链路仍按在途 ETA 判定。
+      hardBlocked=backendYarn?shortage>0:(!material||knownLate),
+      riskOnly=backendYarn?false:Boolean(material&&shortage&&!knownLate);
     return {material,yarn,demandKg,latestAt,latestMs,stockQty,rows,confirmedBefore,coveredQty,shortage,nearest,lateHours,hardBlocked,riskOnly,status:!material?'主纱挂接缺失':!shortage?'节点前供应满足':knownLate?'确认到货晚于最晚备齐':'供应待落实，可风险排产'};
   }
   function normalizeVirtualResourceData(){
@@ -323,7 +359,8 @@
         type=resolveBeamType(chain,weave,branch),
         demand=window.XinlanBeamDemandBridge?.calculate?.({order:weave.order||chain.order,product:weave.product||branch?.product||chain.product,spec:weave.spec||chain.spec,qty:Number(branch?.qty??weave.qty??0)})||{},
         beamCount=demand.ready?Number(demand.qty||0):0,
-        spec=branch?.techCardReedSpec||chain.techCardReedSpec||weave.reedSpec||weave.reed||'',
+        reedCheck=window.XinlanReedCapacityCheck?.(weave,chain)||null,
+        spec=branch?.techCardReedSpec||chain.techCardReedSpec||weave.techCardReedSpec||weave.reedSpec||weave.reed||(reedCheck?.specKnown?reedCheck.spec:''),
         needAt=weave.beamNeedAt||chain.beamNeedAt||(weave.start?`${addDays(dateOnly(weave.start),-1)} 20:00`:''),
         reserveAt=defaultReserveAt||needAt,
         weaveEnd=endExclusive(weave),external=isOutsourcePlan(weave),externalExpectedReturnAt=weave.externalBeamExpectedReturnAt||branch?.externalBeamExpectedReturnAt||chain.externalBeamExpectedReturnAt||'',releaseAt=external?externalExpectedReturnAt:(weave.start?`${weaveEnd} 20:00`:''),
@@ -342,9 +379,10 @@
       row.beamOptions.filter(item=>!selectedBeamCodes.has(item.beam.code)).slice(0,row.beamCount).forEach(item=>{selectedBeamCodes.add(item.beam.code);beams.push(item.beam)});
     });
     const beamCount=branchRows.reduce((sum,row)=>sum+row.beamCount,0),type=branchRows[0]?.type||'2.3米轴型';
-    const material=master()?.getMaterialForOrder?.(chain.order,chain.product,chain.spec,chain.color)||null;
-    const yarnQty=Math.max(1,Math.round(Number((chain.executionQty??chain.qty) || 0)*0.118));
-    const available=material?master().materialAvailable(material):0;
+    const backendYarn=backendChainPrimaryYarn(chain);
+    const material=backendYarn?{code:backendYarn.code,name:backendYarn.name,spec:backendYarn.spec,stock:backendYarn.stockQty}:(master()?.getMaterialForOrder?.(chain.order,chain.product,chain.spec,chain.color)||null);
+    const yarnQty=backendYarn?backendYarn.demandKg:Math.max(1,Math.round(Number((chain.executionQty??chain.qty) || 0)*0.118));
+    const available=backendYarn?backendYarn.stockQty:(material?master().materialAvailable(material):0);
     const yarnState=window.XinlanPlanYarnBridge?.getState?.(chain.id)||null, yarnDiagnostic=yarnAvailability(chain);
     return {weave:primary,weaves,branchRows,type,beamCount,beams,reed:branchRows[0]?.reed||null,reeds:branchRows.map(row=>row.reed).filter(Boolean),material,yarnQty,available,yarnState,yarnDiagnostic};
   }
@@ -463,8 +501,9 @@
         rc.material.apsSupplyReservations=rc.material.apsSupplyReservations||[];
         if(rc.supplyQty>0&&!rc.material.apsSupplyReservations.some(x=>x.versionNo===version.versionNo&&x.chainId===chain.id))rc.material.apsSupplyReservations.push({versionNo:version.versionNo,chainId:chain.id,order:chain.order,qty:rc.supplyQty,type:'供应约束',latestAt:rc.latestAt,status:rc.supplyStatus,lockedAt:receipt.lockedAt});
       }
+      const reedCode=rc.reed?.code||rc.reeds?.[0]?.code||reedReservations[0]?.spec||'';
       const machineRows=chainPlans(chain).map(p=>({taskId:p.id,order:p.order,machineId:p.machine,start:p.start,end:endExclusive(p)}));
-      chain.resourceReservations={receiptNo:receipt.receiptNo,versionNo:version.versionNo,machines:machineRows,beams:rc.beams.map(b=>b.code),beamReservations:(rc.branchRows||[]).flatMap(row=>(row.beamOptions||[]).filter(item=>rc.beams.includes(item.beam)).slice(0,row.beamCount).map(item=>({code:item.beam.code,type:item.beam.type,workshop:item.beam.workshop,machineId:row.weave?.machine||'—',reserveAt:row.reserveAt||'—',releaseAt:row.releaseAt||'—',external:!!row.external,expectedReturnAt:row.externalExpectedReturnAt||'—'}))),reedReservations,reeds:[...new Set(reedReservations.map(r=>r.spec))],yarn:{code:rc.material?.code||'—',qty:rc.yarnQty,stockQty:rc.stockQty||0,supplyQty:rc.supplyQty||0,supplyStatus:rc.supplyStatus||'采购待落实',latestAt:rc.latestAt||'—',unit:'kg'},lockedAt:receipt.lockedAt};
+      chain.resourceReservations={receiptNo:receipt.receiptNo,versionNo:version.versionNo,reed:reedCode,machines:machineRows,beams:rc.beams.map(b=>b.code),beamReservations:(rc.branchRows||[]).flatMap(row=>(row.beamOptions||[]).filter(item=>rc.beams.includes(item.beam)).slice(0,row.beamCount).map(item=>({code:item.beam.code,type:item.beam.type,workshop:item.beam.workshop,machineId:row.weave?.machine||'—',reserveAt:row.reserveAt||'—',releaseAt:row.releaseAt||'—',external:!!row.external,expectedReturnAt:row.externalExpectedReturnAt||'—'}))),reedReservations,reeds:[...new Set(reedReservations.map(r=>r.spec))],yarn:{code:rc.material?.code||'—',qty:rc.yarnQty,stockQty:rc.stockQty||0,supplyQty:rc.supplyQty||0,supplyStatus:rc.supplyStatus||'采购待落实',latestAt:rc.latestAt||'—',unit:'kg'},lockedAt:receipt.lockedAt};
       receipt.chains.push({chainId:chain.id,order:chain.order,batchNo:chain.batchNo||chain.id,weaveTaskCount:weaves.length,...chain.resourceReservations});
     });
     version.resourceReceipt=receipt;

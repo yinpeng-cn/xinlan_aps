@@ -585,6 +585,10 @@
     {time:'2026-07-27 15:42:09',type:'班次模板',object:'SHIFT-PD-2',summary:'片染夜班结束时间确认至次日08:00，有效工时22小时',user:'admin',result:'成功',trace:'TR-CAL-2746'},
     {time:'2026-07-27 09:12:35',type:'同步',object:'排产引擎',summary:'车间特殊日期同步完成，设备故障与保养时窗由设备管理叠加',user:'系统任务',result:'成功',trace:'TR-CAL-2690'}
   ];
+  shiftTemplates.splice(0,shiftTemplates.length);
+  exceptions={};
+  shutdownPlans=[];
+  logs.splice(0,logs.length);
 
   // 车间日历只展示后端数据；接口失败或返回空结果时显示空状态，避免误用原型数据。
   const calendarToken=()=>{
@@ -635,11 +639,7 @@
 
   function currentExceptions(){if(!exceptions[state.workshop])exceptions[state.workshop]={};return exceptions[state.workshop];}
   function defaultDayInfo(date){
-    const day=date.getDay();
-    if(day===0)return {type:'holiday',label:'休息日',shifts:['无生产班次'],remark:'默认周日休息'};
-    if(state.workshop==='片染一车间'||state.workshop==='片染二车间')return {type:'normal',label:'片染两班制',shifts:['白班 08:00—20:00','夜班 20:00—次日08:00'],remark:''};
-    if(state.workshop==='束染车间')return {type:'normal',label:'束染连续三班制',shifts:['早班 08:00—16:00','中班 16:00—00:00','夜班 00:00—08:00'],remark:''};
-    return {type:'normal',label:'织造连续三班制',shifts:['早班 08:00—16:00','中班 16:00—00:00','夜班 00:00—08:00'],remark:''};
+    return {type:'unknown',label:'未维护',shifts:[],remark:'数据库未提供车间日历'};
   }
   function setPanel(name){state.panel=name;document.querySelectorAll('.xlwc-tabs button').forEach(x=>x.classList.toggle('active',x.dataset.panel===name));document.querySelectorAll('.xlwc-panel').forEach(x=>x.classList.toggle('active',x.dataset.panel===name));renderCurrent();}
   function updateSelectedText(){const el=$('selectedDateCount');if(el)el.textContent=state.selected.size?`已选择 ${state.selected.size} 个日期`:'未选择日期';}
@@ -824,7 +824,8 @@
       if(newPwd!==confirmPwd){notify('两次输入的新密码不一致','error');return}
       closeModal();notify('密码修改信息已校验');
     }else if(currentAction==='logout'){
-      closeModal();notify('已执行退出登录演示');
+      // 退出登录由 system-settings.js 统一处理（真实清除令牌并跳转登录页），此处只关闭弹窗
+      closeModal();
     }
   });
 })();

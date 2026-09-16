@@ -872,7 +872,16 @@
       if(newPwd!==confirmPwd){notify('两次输入的新密码不一致','error');return}
       closeModal();notify('密码修改信息已校验');
     }else if(currentAction==='logout'){
-      closeModal();notify('已执行退出登录演示');
+      // 真实退出登录：清除本地令牌并跳转登录页，登录后按 redirect 回到排产原型页
+      ['access_token','refresh_token'].forEach(function(key){
+        try{localStorage.removeItem(key)}catch(_){}
+        try{sessionStorage.removeItem(key)}catch(_){}
+      });
+      closeModal();notify('已退出登录，正在跳转登录页…');
+      setTimeout(function(){
+        window.location.href=window.location.origin+'/#/login?redirect='+encodeURIComponent('/xinlan/prototype');
+        window.location.reload();
+      },600);
     }
   });
 })();

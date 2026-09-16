@@ -64,13 +64,10 @@
     ]
   };
   function load(){
-    let data=null;try{data=JSON.parse(localStorage.getItem(STORAGE_KEY)||"null")}catch(_){ }
-    data=data||clone(defaults);
-    if(!md.state.processRoutes.length)md.registerProcessRoutes(data.processRoutes||defaults.processRoutes);
-    if(!md.state.capacityMatrix.length)md.registerCapacityMatrix(data.capacityMatrix||defaults.capacityMatrix);
-    if(!md.state.shiftTemplates.length)md.registerShiftTemplates(data.shiftTemplates||defaults.shiftTemplates);
-    if(!md.state.resourceCalendars.length)md.registerResourceCalendars(data.resourceCalendars||defaults.resourceCalendars);
-    persist();
+    if(!md.state.processRoutes.length)md.registerProcessRoutes([]);
+    if(!md.state.capacityMatrix.length)md.registerCapacityMatrix([]);
+    if(!md.state.shiftTemplates.length)md.registerShiftTemplates([]);
+    if(!md.state.resourceCalendars.length)md.registerResourceCalendars([]);
   }
   function persist(){try{localStorage.setItem(STORAGE_KEY,JSON.stringify({processRoutes:md.state.processRoutes,capacityMatrix:md.state.capacityMatrix,shiftTemplates:md.state.shiftTemplates,resourceCalendars:md.state.resourceCalendars,savedAt:new Date().toISOString()}));}catch(_){}}
   function toast(text,type="success"){

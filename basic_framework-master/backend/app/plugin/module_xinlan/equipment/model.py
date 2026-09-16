@@ -1,7 +1,7 @@
 from datetime import datetime
 from decimal import Decimal
 
-from sqlalchemy import BigInteger, DateTime, Integer, Numeric, String, Text
+from sqlalchemy import JSON, BigInteger, DateTime, Integer, Numeric, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.base_model import MappedBase
@@ -120,3 +120,25 @@ class ScheduleTaskModel(MappedBase):
     created_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     updated_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     version: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+
+class ScheduleTaskBatchModel(MappedBase):
+    """任务-生产批次多对多关联。
+
+    普通任务一条任务服务一个批次；合缸共享染色任务一条任务服务多个尾量
+    批次，quantity 记录该成员批次在合缸任务中占用的数量。
+    """
+
+    __tablename__ = "xinlan_schedule_task_batch"
+    __table_args__ = (
+        UniqueConstraint("task_id", "batch_id", name="uk_xinlan_schedule_task_batch"),
+        {"schema": "public"},
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    tenant_name: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    task_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    batch_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    quantity: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False, default=Decimal("0"))
+    created_time: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

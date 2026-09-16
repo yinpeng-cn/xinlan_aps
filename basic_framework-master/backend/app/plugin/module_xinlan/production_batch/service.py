@@ -350,14 +350,17 @@ class ProductionBatchService:
                 """
                 SELECT plan.id, plan.generated_at,
                        MAX(batch.updated_time) AS latest_batch_updated_at,
-                       ARRAY_AGG(DISTINCT task.batch_id) AS batch_ids
+                       ARRAY_AGG(DISTINCT tb.batch_id) AS batch_ids
                 FROM public.xinlan_schedule_plan plan
                 JOIN public.xinlan_schedule_task task
                   ON task.tenant_id = plan.tenant_id AND task.plan_id = plan.id
+                JOIN public.xinlan_schedule_task_batch tb
+                  ON tb.tenant_id = task.tenant_id AND tb.task_id = task.id
                 JOIN public.xinlan_production_batch batch
-                  ON batch.tenant_id = task.tenant_id AND batch.id = task.batch_id
+                  ON batch.tenant_id = tb.tenant_id AND batch.id = tb.batch_id
                 WHERE plan.tenant_id = :tenant_id
                   AND plan.status IN ('TRIAL', 'CONFIRMED')
+                  AND task.status <> 'CANCELLED'
                   AND batch.production_order_id = :order_id
                 GROUP BY plan.id, plan.generated_at
                 ORDER BY plan.generated_at DESC, plan.id DESC
@@ -440,12 +443,13 @@ class ProductionBatchService:
         for row in after_batches:
             quantity = Decimal(str(row.get("quantity") or 0))
             is_tail = bool(batch_capacity and quantity < batch_capacity)
+            chain_id = f"DB-LINK-{plan.get('id')}-{row.get('id') or row.get('batch_no')}"
             batch_rows.append({
                 "no": row.get("batch_no"),
                 "qty": float(quantity),
                 "kind": "tail" if is_tail else "normal",
                 "status": "已生成链路" if int(row["id"]) in linked_batch_ids else "待生成链路",
-                "chainId": f"DB-LINK-{order_no}-{row.get('batch_no')}",
+                "chainId": chain_id,
             })
         tail_batches = [
             {
@@ -456,7 +460,7 @@ class ProductionBatchService:
                 "enteredAt": operated_at.isoformat(),
                 "confirmedAt": operated_at.isoformat(),
                 "source": "确认方案并生成排产链路",
-                "chainId": f"DB-LINK-{order_no}-{row.get('batch_no')}",
+                "chainId": f"DB-LINK-{plan.get('id')}-{row.get('id') or row.get('batch_no')}",
             }
             for row in tail_rows
         ]

@@ -175,6 +175,15 @@ purchasePlans=data.purchasePlans.map(plan=>({
 purchasePlansLoadedFromBackend=true;
 }
 }
+function clearYarnViewData(){
+materials.splice(0,materials.length);
+transits.splice(0,transits.length);
+leftovers.splice(0,leftovers.length);
+purchasePlans=[];
+purchasePlansLoadedFromBackend=true;
+window.XinlanMasterData?.registerMaterials?.(materials);
+window.XinlanMasterData?.registerTransits?.(transits);
+}
 async function loadYarnFromBackend(showSuccess=false){
 if(yarnBackendLoading)return;
 yarnBackendLoading=true;
@@ -185,6 +194,8 @@ renderPurchasePage();renderInventory();renderForecast();renderTransits();renderL
 if(showSuccess)toast(`已从后端加载纱线数据：${materials.length} 条库存，${purchasePlans.length} 条采购计划`);
 }catch(error){
 console.error('纱线管理数据加载失败',error);
+clearYarnViewData();
+renderPurchasePage();renderInventory();renderForecast();renderTransits();renderLeftovers();
 toast(`纱线后端数据加载失败：${error.message||'请检查后端服务'}`,'error');
 }finally{yarnBackendLoading=false}
 }
@@ -1206,6 +1217,7 @@ const noticeItems=[
   {id:'N007',type:'inventory',level:'important',title:'亚麻棉混纺进入库存紧张状态',desc:'YS-L40S-057 · L/C40S 原色，预计库存将低于安全库存，但暂未出现断料。',ref:'YS-L40S-057',time:'07/08 16:20',read:true,actionLabel:'查看预警',target:'inventory',tab:'inventory'},
   {id:'N008',type:'purchase',level:'info',title:'采购计划 CG260709006 已取消',desc:'计划已取消，不再计入采购保障和库存缺口抵扣。',ref:'CG260709006',time:'07/08 11:06',read:true,actionLabel:'查看计划',target:'purchase',tab:'plans'}
 ];
+noticeItems.splice(0,noticeItems.length);
 
 function noticeUnreadCount(){
   return noticeItems.filter(n=>!n.read).length;
@@ -1327,8 +1339,9 @@ $('noticeMarkAllBtn')?.addEventListener('click',()=>{noticeItems.forEach(n=>n.re
 $('noticeList')?.addEventListener('click',e=>{const btn=e.target.closest('[data-notice-action]');if(!btn)return;handleNoticeAction(btn.dataset.noticeAction,btn.dataset.noticeId)});
 renderNoticeCenter();
 
+clearYarnViewData();
 bindPurchaseEvents();renderPurchasePage();renderInventory();renderForecast();renderTransits();renderLeftovers();applyShellMode(host?.dataset?.initialMode||'inventory');
-// 页面先用原设计兜底渲染，再异步切换到 PostgreSQL 后端数据。
+// 页面只展示 PostgreSQL 后端返回的数据；后端不可用时保持空态，不使用原型演示数据。
 loadYarnFromBackend(false);
 })();
 
