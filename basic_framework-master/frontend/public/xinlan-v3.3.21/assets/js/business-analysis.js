@@ -223,23 +223,37 @@
   function openPlan(mode){closeDrawer();const parent=document.getElementById("planMenuParent");document.querySelectorAll(".sidebar .menu-item").forEach(x=>x.classList.remove("active"));parent?.classList.add("active");window.XinlanModuleRegistry?.show?.("plan");setTimeout(()=>window.XinlanPlanAPI?.openWorkshop?.(mode||"overview"),0)}
   function openPurchase(){closeDrawer();const item=document.querySelector('.sidebar [data-app-module="yarn-purchase"][data-module-mode="purchase"]');document.querySelectorAll(".sidebar .menu-item").forEach(x=>x.classList.remove("active"));item?.classList.add("active");window.XinlanModuleRegistry?.show?.("yarn-purchase","purchase")}
   function downloadCsv(name,rows){const text='\ufeff'+rows.map(r=>r.map(v=>`"${String(v??'').replace(/"/g,'""')}"`).join(',')).join('\r\n');const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([text],{type:'text/csv;charset=utf-8'}));a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);toast("已生成"+name)}
-  // 工序名推断：按 seq_no 映射到原型图的工序名（后端返回的是 operation_id + seq_no，没有工序中文名）
+  // 兜底工序名：后端 operation_name 缺失时才按 seq_no 映射到原型图的工序名
   const PROCESS_LABELS=["备纱","整经/球经","束染","浆纱交接","织造","首批出货","后整","成品入库"];
   function processLabel(seq){return PROCESS_LABELS[Number(seq||0)-1]||`工序${seq||"-"}`}
   function processNote(step){
     const code=step.machine_code||"";
-    const map={"SD":"束染","W":"织造","DYE":"染色","WEAVE":"织造","FIN":"后整理","SIM":"模拟"};
-    const match=code.match(/([A-Z]+)/);
-    const prefix=match?match[1]:"";
-    const type=map[prefix]||"设备";
     const dur=Number(step.duration_minutes||0);
-    if(type==="束染")return `${prefix}-${code.split(prefix)[1]} · ${dur}分钟`;
-    if(type==="织造")return `${code} · ${dur}分钟`;
-    return `${code||"-"} · ${dur}分钟`;
+    return `${code||"未分配设备"} · 节拍 ${fmtDuration(dur)}`;
   }
   function dateMD(v){const d=v?new Date(v):null;if(!d||Number.isNaN(d.getTime()))return"-";return `${String(d.getMonth()+1).padStart(2,"0")}月${String(d.getDate()).padStart(2,"0")}日`}
   function timeHH(v){const d=v?new Date(v):null;if(!d||Number.isNaN(d.getTime()))return"";return String(d.getHours()).padStart(2,"0")+":"+String(d.getMinutes()).padStart(2,"0")}
   function dateShort(v){const d=v?new Date(v):null;if(!d||Number.isNaN(d.getTime()))return"-";return `${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`}
+  function fmtDuration(minutes){
+    const m=Number(minutes||0);
+    if(m<=0)return "0 分钟";
+    if(m<60)return `${m} 分钟`;
+    const h=m/60;
+    return h<48?`${h.toFixed(1)} 小时`:`${(h/24).toFixed(1)} 天`;
+  }
+  const DUE_SOURCE_LABELS={
+    USER_INPUT:"页面填写的要求交期",
+    PROMISED_DATE:"销售订单承诺交期",
+    DEFAULT_14D:"订单未登记承诺交期，按最早开工 +14 天兜底",
+  };
+  const EARLIEST_SOURCE_LABELS={
+    USER_INPUT:"页面填写的最早开工",
+    MATERIAL_READY:"生产批次物料齐套时间",
+    NOW:"批次无齐套时间，按当前时间",
+  };
+  const RESOURCE_STATUS_TEXT={OK:"满足",BLOCKED:"不足",NO_BASIS:"无法核算",NO_REQUIREMENT:"未登记需求"};
+  // 后端已返回工序主数据名称，只有在缺失时才退回按 seq_no 猜名。
+  function stepName(step){return step?.operation_name||processLabel(step?.seq_no)}
 
   async function backendInsertAnalysis(){
     const orderNo=q("#rushSalesOrder")?.value, quantity=Number(q("#rushQty")?.value), due=q("#rushDue")?.value;
@@ -248,72 +262,115 @@
     const batchId=batch?Number(batch.id):0;
     if(!Number.isInteger(batchId)||batchId<=0){toast("请先在下拉中选择销售订单");return}
     try{
+      // 不再把 earliest_start 写死为当前时间：后端缺省会取批次物料齐套时间，
+      // 硬塞当前时间会让齐套时间在未来的批次被误判成可以立即开工。
       const result=await window.XinlanScheduleApi.analyzeInsert({
         batch_id:batchId,
         quantity:quantity>0?quantity:undefined,
-        earliest_start:new Date().toISOString(),
         due_at:due?`${due}T23:59:59Z`:undefined,
       });
       const tone=result.status==="ON_TIME"?"good":result.status==="AT_RISK"?"warn":"danger";
       const steps=Array.isArray(result.steps)?result.steps:[];
-      const first=steps[0]||{}, last=steps.at(-1)||{};
+      const impactedTasks=Array.isArray(result.impacted_tasks)?result.impacted_tasks:[];
+      const impactedCount=impactedTasks.length;
+      const maxDelayMinutes=Number(result.max_delay_minutes||0);
+      const frozenCount=Number(result.frozen_task_count||0);
+      const movableCount=Number(result.movable_task_count||0);
+      const warnings=Array.isArray(result.resource_warnings)?result.resource_warnings:[];
+      const blockReasons=Array.isArray(result.block_reasons)?result.block_reasons:[];
       const statusText=result.status==="ON_TIME"?"可以按期完成":result.status==="AT_RISK"?"存在交期风险":"暂不可行";
       // alert 文案：拼设备方案摘要
       const machines=[...new Set(steps.map(s=>s.machine_code).filter(Boolean))].join(" + ")||"未分配设备";
-      const summary=result.status==="ON_TIME"
-        ? `采用 "${machines}"，可在 ${dateMD(result.final_end_at)} 完成，不影响已锁计划。`
-        : result.status==="AT_RISK"
-          ? `采用 "${machines}"，存在交期风险，请确认后再正式排产。`
-          : `暂不可行：${result.message||"没有找到可用时间窗"}`;
+      const summary=result.status==="INFEASIBLE"
+        ? `${result.message||"没有找到可用时间窗"}`
+        : `采用 "${machines}"，预计 ${dateMD(result.final_end_at)} 完工；冻结 ${frozenCount} 条已锁计划，`
+          +(impactedCount?`顺延 ${impactedCount} 条未锁任务，最长后移 ${fmtDuration(maxDelayMinutes)}。`:"未挤动任何未锁任务。");
 
       // 4 个 metric
       const onTimeDiff=(()=>{try{const d1=new Date(result.final_end_at),d2=new Date(result.due_at);if(Number.isNaN(d1.getTime())||Number.isNaN(d2.getTime()))return"";const days=(d1-d2)/86400000;return days>0?`整体晚于要求${days.toFixed(1)}天`:`整体满足交期`}catch(e){return""}})();
-      const impactedCount=Number(result.impacted_task_count||0);
-      const impactNote=impactedCount>0?`最大后移${(impactedCount*0.4).toFixed(1)}天`:"无影响";
+      const dueNote=DUE_SOURCE_LABELS[result.due_source]||"";
 
       // 工序时间轴节点（原型图6个节点，后端 steps 数可能不同）
       const timelineHtml=steps.length?steps.map((step,i)=>{
-        const label=processLabel(step.seq_no);
-        const note=processNote(step);
         const isLast=i===steps.length-1;
+        const infeasible=step.status==="INFEASIBLE";
         return `<div class="rush-timeline-node">
           <div class="rush-timeline-bar ${isLast?"end":""}"></div>
           <div class="rush-timeline-card">
-            <div class="rush-timeline-label">${label}</div>
-            <div class="rush-timeline-time">${dateShort(step.start_at)} ~ ${dateShort(step.end_at)}</div>
-            <div class="rush-timeline-note">${note}</div>
+            <div class="rush-timeline-label">${esc(stepName(step))}</div>
+            <div class="rush-timeline-time">${infeasible?"未排入":`${dateShort(step.start_at)} ~ ${dateShort(step.end_at)}`}</div>
+            <div class="rush-timeline-note">${infeasible?esc(step.reason||"该工序无法试算"):processNote(step)}</div>
           </div>
         </div>`;
       }).join(""):`<div class="empty">该批次没有可供试算的工艺步骤。</div>`;
 
-      // 影响订单表格：后端返回 impacted_task_count，前端展示汇总
-      // 原型图是"生产订单/原计划/调整后/影响/交期结果/处理方式"，后端暂无此细粒度
-      // 用步骤级汇总：工序/设备/时间/受影响任务数/状态
-      const impactTable=steps.filter(s=>Number(s.impacted_task_count||0)>0).length
-        ? steps.filter(s=>Number(s.impacted_task_count||0)>0).map(step=>`
-          <tr>
-            <td>${processLabel(step.seq_no)}</td>
-            <td>${step.machine_code||"-"}</td>
-            <td>${dateShort(step.start_at)} ${timeHH(step.start_at)||""}</td>
-            <td>${dateShort(step.end_at)} ${timeHH(step.end_at)||""}</td>
-            <td>${Number(step.impacted_task_count||0)} 条</td>
-            <td><span class="status ${step.status==="ON_TIME"?"good":"danger"}">${step.status||"-"}</span></td>
-          </tr>`).join("")
-        : `<tr><td colspan="6"><div class="empty">本次插单未与现有已锁计划产生时间窗重叠。</div></td></tr>`;
+      // 影响订单表：后端已按「冻结已锁计划 + 重排未锁任务」算出真实后移，逐条展示
+      const impactTable=impactedCount?impactedTasks.map(t=>{
+        const placed=t.status==="DELAYED";
+        return `<tr>
+          <td>${esc(t.operation_name||"-")}<span class="sub">${esc(t.task_no||"")}</span></td>
+          <td>${esc(t.production_order_no||"-")}<span class="sub">${esc(t.sales_order_no||t.batch_no||"")}</span></td>
+          <td>${esc(t.machine_code||"-")}</td>
+          <td>${dateShort(t.original_start_at)} ${timeHH(t.original_start_at)}<span class="sub">~ ${dateShort(t.original_end_at)} ${timeHH(t.original_end_at)}</span></td>
+          <td>${placed?`${dateShort(t.new_start_at)} ${timeHH(t.new_start_at)}<span class="sub">~ ${dateShort(t.new_end_at)} ${timeHH(t.new_end_at)}</span>`:"未找到可用时窗"}</td>
+          <td>${placed?fmtDuration(t.delay_minutes):"—"}</td>
+          <td><span class="status ${placed?"warn":"danger"}">${placed?"顺延":"无法安置"}</span></td>
+        </tr>`}).join("")
+        : `<tr><td colspan="7"><div class="empty">${movableCount?"本次插单落在设备空档内，没有挤动未锁定任务。":"当前方案内全部任务均已锁定，插单只能在已锁计划之外寻找空档。"}</div></td></tr>`;
+
+      // 织轴 / 钢筘校验：协议 §10.3 按历史实际用轴折算需求，§11.2 按规格数量核算空闲
+      const beam=result.beam_check, reed=result.reed_check;
+      const resourceRows=[];
+      if(beam){
+        const demand=beam.demand||{};
+        resourceRows.push(`<tr>
+          <td>织轴</td>
+          <td>${esc(demand.yarn_spec||beam.preferred_beam_code||"-")}</td>
+          <td>${demand.status==="OK"?`${demand.qty} 根`:"—"}</td>
+          <td>${beam.window_available_count} 根<span class="sub">台账可用 ${beam.ledger_available_count} 根</span></td>
+          <td>${beam.gap} 根</td>
+          <td><span class="status ${beam.status==="OK"?"good":"warn"}">${RESOURCE_STATUS_TEXT[beam.status]||beam.status}</span></td>
+          <td>${esc(demand.formula||"缺少同品种 + 同原纱规格的有效历史用轴数据")}</td>
+        </tr>`);
+      }
+      if(reed){
+        resourceRows.push(`<tr>
+          <td>钢筘</td>
+          <td>${esc(reed.specification||"-")}</td>
+          <td>${reed.required_qty} 把</td>
+          <td>${reed.available_qty} 把<span class="sub">库存 ${reed.inventory_qty} − 在机 ${reed.in_machine_qty} − 预占 ${reed.held_qty}</span></td>
+          <td>${reed.gap} 把</td>
+          <td><span class="status ${reed.status==="OK"?"good":reed.status==="BLOCKED"?"danger":"warn"}">${RESOURCE_STATUS_TEXT[reed.status]||reed.status}</span></td>
+          <td>占用织造时窗${result.turnover_buffer_minutes?`，下机后周转缓冲 ${result.turnover_buffer_minutes} 分钟`:""}</td>
+        </tr>`);
+      }
+      const resourcePanel=`<section class="panel">
+        <div class="panel-head"><div><div class="panel-title">织轴 / 钢筘校验</div><div class="panel-sub">${beam?`织轴自染色起占用至织造结束${result.turnover_buffer_minutes?` + ${result.turnover_buffer_minutes} 分钟周转缓冲`:""}`:"该工艺路线不含染色或织造工序，不占用织轴和钢筘"}</div></div></div>
+        <div class="table-wrap"><table class="data-table">
+          <thead><tr><th>资源</th><th>规格 / 原纱</th><th>本次需求</th><th>时窗可用</th><th>缺口</th><th>结论</th><th>核算依据</th></tr></thead>
+          <tbody>${resourceRows.join("")||`<tr><td colspan="7"><div class="empty">本次插单未触发织轴与钢筘校验。</div></td></tr>`}</tbody>
+        </table></div>
+      </section>`;
+
+      const noticeHtml=[
+        ...blockReasons.map(text=>`<div class="alert danger"><span>!</span><div><b>资源不足：</b>${esc(text)}</div></div>`),
+        ...warnings.map(text=>`<div class="alert warn"><span>!</span><div><b>数据缺失：</b>${esc(text)}</div></div>`),
+      ].join("");
 
       q("#rushResult").innerHTML=`
-        <div class="alert ${tone}"><span>${tone==="good"?"✓":"!"}</span><div><b>${statusText}：</b>${summary}</div></div>
+        <div class="alert ${tone}"><span>${tone==="good"?"✓":"!"}</span><div><b>${statusText}：</b>${esc(summary)}</div></div>
+        ${noticeHtml}
         <div class="metric-grid">
-          ${metric("推荐开工",`${dateMD(first.start_at)}`,first.machine_code?`${processLabel(first.seq_no)}完成后进入下道工序`:"暂无可用设备",tone)}
-          ${metric("预计完工",`${dateMD(result.final_end_at)}`,onTimeDiff||"",tone)}
-          ${metric("受影响任务",`${impactedCount} 条`,impactNote)}
-          ${metric("计划解锁","0 项","已锁计划全部避让","good")}
+          ${metric("最早开工",`${dateMD(result.earliest_start)}`,EARLIEST_SOURCE_LABELS[result.earliest_start_source]||"",tone)}
+          ${metric("预计完工",`${dateMD(result.final_end_at)}`,[onTimeDiff,dueNote].filter(Boolean).join(" · "),tone)}
+          ${metric("受影响任务",`${impactedCount} 条`,impactedCount?`最长后移 ${fmtDuration(maxDelayMinutes)} · 未锁任务共 ${movableCount} 条`:"未挤动任何未锁定任务",impactedCount?"warn":"good")}
+          ${metric("冻结已锁计划",`${frozenCount} 项`,"已锁定与执行中任务全部避让，插单不会解锁它们","good")}
         </div>
         <section class="panel">
           <div class="panel-head">
             <div>
               <div class="panel-title">推荐插入方案</div>
-              <div class="panel-sub">方案R·${batch.batch_no||"当前订单"}·全局联合排产计算结果</div>
+              <div class="panel-sub">方案R·${esc(batch.batch_no||"当前订单")}·${esc(result.production_order_no||"-")}·${esc(result.sales_order_no||"-")}·${Number(result.quantity||0).toLocaleString()}米</div>
             </div>
             <span class="spacer"></span>
             <button class="btn small" id="rushCompare">对比备选</button>
@@ -321,16 +378,17 @@
           </div>
           <div class="rush-timeline">${timelineHtml}</div>
         </section>
+        ${resourcePanel}
         <section class="panel">
           <div class="panel-head">
             <div>
               <div class="panel-title">影响订单</div>
-              <div class="panel-sub">只统计与建议时间窗相交的现有任务，不会自动修改它们</div>
+              <div class="panel-sub">已锁计划保持原位；下表是被本次插单挤动后需要顺延的未锁定任务，试算不会修改它们</div>
             </div>
           </div>
           <div class="table-wrap">
             <table class="data-table">
-              <thead><tr><th>工序</th><th>建议设备</th><th>建议开始</th><th>建议结束</th><th>受影响任务</th><th>试算结果</th></tr></thead>
+              <thead><tr><th>工序 / 任务号</th><th>生产订单</th><th>设备</th><th>原计划</th><th>调整后</th><th>后移</th><th>状态</th></tr></thead>
               <tbody>${impactTable}</tbody>
             </table>
           </div>
