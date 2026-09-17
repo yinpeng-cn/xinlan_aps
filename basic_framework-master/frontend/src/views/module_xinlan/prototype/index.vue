@@ -60,7 +60,7 @@ interface XinlanWindow extends Window {
         scheduleQty?: number,
       ) => Promise<unknown>;
       recalculateSplitMerge: (productionOrderNo: string, reason?: string) => Promise<unknown>;
-      generateSplitMergeProposals: (productionOrderNo: string) => Promise<unknown>;
+      generateSplitMergeProposals: (productionOrderNo: string, batchCapacity?: number) => Promise<unknown>;
       generateScheduleChain: (productionOrderNo: string, planName?: string, reason?: string) => Promise<unknown>;
     };
     schedule: {
@@ -249,8 +249,11 @@ function installCustomerBridge() {
         const response = await XinlanProductionBatchAPI.recalculateSplitMerge(productionOrderNo, reason);
         return response.data.data;
       },
-      async generateSplitMergeProposals(productionOrderNo) {
-        const response = await XinlanProductionBatchAPI.generateSplitMergeProposals(productionOrderNo);
+      async generateSplitMergeProposals(productionOrderNo, batchCapacity) {
+        const response = await XinlanProductionBatchAPI.generateSplitMergeProposals(
+          productionOrderNo,
+          batchCapacity,
+        );
         return response.data.data;
       },
       async generateScheduleChain(productionOrderNo, planName, reason) {
@@ -319,6 +322,25 @@ async function appendScript(source: string, baseUrl: string) {
   });
 }
 
+// 旧原型页面会把演示排产、异常、反馈、审计等写进 localStorage。这些数据在
+// PostgreSQL 里并不存在，却会在联动排产总览和车间页冒充真实订单，所以进入页面
+// 时统一清掉。只清理业务演示数据，不动角色、权限、策略、系统设置与甘特图锁定
+// 这些用户配置。
+const LEGACY_PROTOTYPE_STORAGE_KEYS = [
+  "xinlan_aps_customer_master_v1",
+  "xinlan_aps_audit_logs_v4",
+  "xinlan_aps_sync_jobs_v3",
+  "xinlan_aps_system_backup_v1",
+  "XINLAN_APS_BACKUP_V2",
+  "xinlan_p1_dispatch_v1",
+  "xinlan_p1_dispatch_v2",
+  "xinlan_p1_exceptions_v1",
+  "xinlan_p1_feedback_v1",
+  "xinlan_p1_order_changes_v1",
+  "xinlan_p1_upstream_order_signals_v1",
+  "xinlanYarnAllocationSnapshotV2",
+];
+
 async function mountLegacyPage() {
   const baseUrl = new URL("/xinlan-v3.3.21/index.html", window.location.origin).href;
   const response = await fetch(baseUrl, { cache: "no-store" });
@@ -334,7 +356,7 @@ async function mountLegacyPage() {
 
   if (!legacyHost.value) return;
   // 客户数据以 PostgreSQL 为准，不沿用旧页面 localStorage 中的演示数据。
-  localStorage.removeItem("xinlan_aps_customer_master_v1");
+  LEGACY_PROTOTYPE_STORAGE_KEYS.forEach((key) => localStorage.removeItem(key));
   legacyHost.value.innerHTML = sourceDocument.body.innerHTML;
 
   // 原脚本有顺序依赖：应用外壳先创建模块容器，其余模块脚本再挂载内容。

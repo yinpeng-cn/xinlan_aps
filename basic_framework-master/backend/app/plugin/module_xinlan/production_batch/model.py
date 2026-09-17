@@ -8,10 +8,10 @@ from app.core.base_model import MappedBase
 
 
 class ProductionOrderModel(MappedBase):
-    """生产订单只读映射，用于给批次确认页面补充订单信息。"""
+    """生产订单映射，营销系统拉取时由 order 模块写入。"""
 
     __tablename__ = "xinlan_production_order"
-    __table_args__ = {"schema": "public"}
+    __table_args__ = {"schema": "public", "comment": "Xinlan 生产订单"}
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     tenant_id: Mapped[str] = mapped_column(String(32), nullable=False)
@@ -23,6 +23,11 @@ class ProductionOrderModel(MappedBase):
     status: Mapped[str] = mapped_column(String(20), nullable=False)
     confirmed_by: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_time: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    updated_time: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    updated_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    version: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
 
 class ProductionBatchModel(MappedBase):

@@ -290,6 +290,14 @@ class Settings(BaseSettings):
 		return cls._decrypt_field(v)
 
 	# ================================================= #
+	# ******************* 营销系统对接 ****************** #
+	# ================================================= #
+	MARKETING_BASE_URL: str = ""           # 营销系统 base URL；空字符串走 mock
+	MARKETING_API_KEY: str = ""            # Bearer Token；空字符串表示免认证
+	MARKETING_TIMEOUT: float = 10.0        # HTTP 超时秒数
+	MARKETING_MOCK: bool = True            # 强制走 mock；true 时即使配了 BASE_URL 也走 mock
+
+	# ================================================= #
 	# ******************* 请求限制配置 ****************** #
 	# ================================================= #
 	REQUEST_LIMITER_REDIS_PREFIX: str = "fastapiadmin:request_limiter:"

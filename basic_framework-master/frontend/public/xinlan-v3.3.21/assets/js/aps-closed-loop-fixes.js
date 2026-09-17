@@ -260,11 +260,13 @@
         if(!y||y.requirement_known!==true||!Number.isFinite(Number(y.required_qty)))return;
         const code=String(y.material_code||'');
         const cur=merged.get(code)||{code,name:'',spec:'',required:0,stock:0,leftover:0,inbound:0,reserved:0};
+        // 需求量是每条染色任务各自的，要累加；库存/回用纱/在途/预占是物料级口径，
+        // 同一物料在多个任务里会重复上报同一个数字，只能取一次，累加会把供应放大数倍。
         cur.required+=Number(y.required_qty)||0;
-        cur.stock+=Number(y.stock_qty)||0;
-        cur.leftover+=Number(y.leftover_qty)||0;
-        cur.inbound+=Number(y.inbound_qty)||0;
-        cur.reserved+=Number(y.reserved_qty)||0;
+        cur.stock=Math.max(cur.stock,Number(y.stock_qty)||0);
+        cur.leftover=Math.max(cur.leftover,Number(y.leftover_qty)||0);
+        cur.inbound=Math.max(cur.inbound,Number(y.inbound_qty)||0);
+        cur.reserved=Math.max(cur.reserved,Number(y.reserved_qty)||0);
         if(!cur.name&&y.material_name)cur.name=String(y.material_name);
         if(!cur.spec&&y.specification)cur.spec=String(y.specification);
         merged.set(code,cur);

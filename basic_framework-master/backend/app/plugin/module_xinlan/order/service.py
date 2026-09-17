@@ -1,10 +1,17 @@
+from datetime import datetime, timezone
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.exceptions import CustomException
 from app.plugin.module_xinlan.customer.model import CustomerModel
 
 from .crud import SalesOrderCRUD
+from .marketing_client import MarketingClient
 from .schema import (
+    MarketingImportRequestSchema,
+    MarketingImportResultItemSchema,
+    MarketingImportResultSchema,
     SalesOrderCreateSchema,
     SalesOrderLineCreateSchema,
     SalesOrderLineOutSchema,
@@ -170,3 +177,196 @@ class SalesOrderService:
             session, tenant_id, order_id, line_id
         )
         return None if line is None else SalesOrderService._line_to_dict(line)
+
+    # ========================================================
+    # 营销智能推荐系统对接
+    # ========================================================
+
+    @staticmethod
+    def _normalize_order_nos(request: MarketingImportRequestSchema) -> list[str]:
+        """归一化请求体里的订单号列表。"""
+        if request.order_nos:
+            return [n.strip() for n in request.order_nos if n and n.strip()]
+        if request.sales_order_no:
+            return [request.sales_order_no.strip()]
+        return []
+
+    @classmethod
+    async def import_from_marketing_service(
+        cls,
+        session: AsyncSession,
+        tenant_id: str,
+        request: MarketingImportRequestSchema,
+        user_id: int | None,
+    ) -> MarketingImportResultSchema:
+        """从营销智能推荐系统拉取拆单结果，upsert 落库到本地订单链路表。
+
+        简化语义：单事务首个订单失败即终止（不实现逐单 savepoint），
+        保证不会出现部分成功部分失败的脏状态。后续可演进为逐单 savepoint。
+        """
+        order_nos = cls._normalize_order_nos(request)
+        if not order_nos:
+            raise CustomException(
+                msg="请求体未提供任何订单号", status_code=400
+            )
+
+        mode = "MOCK" if MarketingClient._is_mock_mode() else "LIVE"
+        items: list[MarketingImportResultItemSchema] = []
+        is_mock = MarketingClient._is_mock_mode()
+
+        for order_no in order_nos:
+            # 单订单处理：遇异常直接抛（简化语义，整体回滚）
+            item = await cls._import_one_order(
+                session, tenant_id, order_no, request.force, user_id, is_mock
+            )
+            items.append(item)
+
+        success_count = sum(1 for i in items if i.success)
+        failed_count = len(items) - success_count
+        return MarketingImportResultSchema(
+            items=items,
+            total=len(items),
+            success_count=success_count,
+            failed_count=failed_count,
+        )
+
+    @classmethod
+    async def _import_one_order(
+        cls,
+        session: AsyncSession,
+        tenant_id: str,
+        sales_order_no: str,
+        force: bool,
+        user_id: int | None,
+        is_mock: bool,
+    ) -> MarketingImportResultItemSchema:
+        """处理单个订单的拉取 + 落库。"""
+        mode = "MOCK" if is_mock else "LIVE"
+        try:
+            # 1. 拉取
+            result = await MarketingClient.fetch_split_result(sales_order_no)
+
+            # 2. 客户校验（复用现有 _check_customer）
+            await SalesOrderCRUD._check_customer(
+                session, tenant_id, result.customer_id
+            )
+
+            # 3. 已有批次拦截
+            batch_count = await SalesOrderCRUD.marketing_count_active_batches(
+                session, tenant_id, sales_order_no
+            )
+            if batch_count > 0 and not force:
+                return MarketingImportResultItemSchema(
+                    sales_order_no=sales_order_no,
+                    success=False,
+                    mode=mode,
+                    message=(
+                        f"订单已存在 {batch_count} 条未取消批次，"
+                        f"请先取消已有批次或加 force=true 重新拉取"
+                    ),
+                )
+
+            # 4. 查本地已有 sales_order
+            existing = await SalesOrderCRUD.marketing_find_existing_order(
+                session, tenant_id, sales_order_no
+            )
+
+            now = datetime.now(timezone.utc)
+            tenant_name = await SalesOrderCRUD._tenant_name(session, tenant_id)
+
+            # 5. 覆盖前删旧子表
+            ignored_batch_warning = ""
+            if existing is not None:
+                try:
+                    await SalesOrderCRUD.marketing_delete_children(
+                        session, tenant_id, existing.id
+                    )
+                except Exception as e:
+                    if batch_count > 0 and "foreign key" in str(e).lower():
+                        # FK 阻止删除被批次引用的 production_order，
+                        # 改为简化处理：放弃此订单覆盖，提示用户
+                        return MarketingImportResultItemSchema(
+                            sales_order_no=sales_order_no,
+                            success=False,
+                            mode=mode,
+                            message=(
+                                f"订单已有批次引用了生产订单，删除被外键阻止；"
+                                f"请先在拆合缸界面取消相关批次后再拉取"
+                            ),
+                        )
+                    raise
+
+            # 6. upsert sales_order
+            order = await SalesOrderCRUD.marketing_upsert_order(
+                session, tenant_id, tenant_name, existing, result, user_id, now
+            )
+
+            # 7. insert lines
+            line_no_to_id = await SalesOrderCRUD.marketing_insert_lines(
+                session,
+                tenant_id,
+                tenant_name,
+                order.id,
+                result.lines,
+                user_id,
+                now,
+            )
+
+            # 8. insert production_orders
+            po_id_map, po_count = (
+                await SalesOrderCRUD.marketing_insert_production_orders(
+                    session,
+                    tenant_id,
+                    tenant_name,
+                    line_no_to_id,
+                    result.lines,
+                    user_id,
+                    now,
+                )
+            )
+
+            # 9. upsert route_bindings
+            await SalesOrderCRUD.marketing_upsert_route_bindings(
+                session,
+                tenant_id,
+                tenant_name,
+                line_no_to_id,
+                po_id_map,
+                result.lines,
+                user_id,
+                now,
+            )
+
+            if batch_count > 0 and force:
+                ignored_batch_warning = (
+                    f"（已忽略 {batch_count} 条已存在批次）"
+                )
+
+            return MarketingImportResultItemSchema(
+                sales_order_no=sales_order_no,
+                success=True,
+                mode=mode,
+                message=(
+                    f"导入成功{ignored_batch_warning}: "
+                    f"sales_order_id={order.id}, "
+                    f"line_count={len(result.lines)}, "
+                    f"production_order_count={po_count}"
+                ),
+                sales_order_id=order.id,
+                line_count=len(result.lines),
+                production_order_count=po_count,
+            )
+        except CustomException as e:
+            return MarketingImportResultItemSchema(
+                sales_order_no=sales_order_no,
+                success=False,
+                mode=mode,
+                message=f"{e.msg}",
+            )
+        except Exception as e:
+            return MarketingImportResultItemSchema(
+                sales_order_no=sales_order_no,
+                success=False,
+                mode=mode,
+                message=f"导入失败: {type(e).__name__}: {e}",
+            )

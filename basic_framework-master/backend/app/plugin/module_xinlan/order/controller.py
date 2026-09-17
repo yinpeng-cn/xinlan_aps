@@ -9,6 +9,8 @@ from app.core.dependencies import AuthPermission, db_getter
 from app.core.router_class import OperationLogRoute
 
 from .schema import (
+    MarketingImportRequestSchema,
+    MarketingImportResultSchema,
     SalesOrderCreateSchema,
     SalesOrderLineCreateSchema,
     SalesOrderLineOutSchema,
@@ -182,3 +184,32 @@ async def deactivate_sales_order_line_controller(
     if row is None:
         raise HTTPException(status_code=404, detail="订单明细不存在")
     return ResponseSchema(data=row, msg="订单明细已取消")
+
+
+@SalesOrderRouter.post(
+    "/import-from-marketing",
+    summary="从营销智能推荐系统拉取拆单结果",
+)
+async def import_from_marketing_controller(
+    data: MarketingImportRequestSchema,
+    db: Annotated[AsyncSession, Depends(db_getter)],
+    auth: Annotated[
+        AuthSchema,
+        Depends(AuthPermission(["module_xinlan:order:create"])),
+    ],
+) -> ResponseSchema[MarketingImportResultSchema]:
+    """按订单号主动从营销系统拉取拆单结果，upsert 落库到本地订单链路表。
+
+    请求体：sales_order_no（单个）或 order_nos（批量），可选 force=true
+    覆盖已有批次的订单（默认拒绝覆盖）。
+
+    Mock 模式：MARKETING_MOCK=true 或 MARKETING_BASE_URL 为空时从本地 mock_data 取。
+    Live 模式：调用 {MARKETING_BASE_URL}/sales-orders/{order_no}/split-result。
+    """
+    result = await SalesOrderService.import_from_marketing_service(
+        session=db,
+        tenant_id=auth.tenant_id,
+        request=data,
+        user_id=auth.user.id if auth.user else None,
+    )
+    return ResponseSchema(data=result, msg="营销拆单结果导入完成")

@@ -1,4 +1,4 @@
-﻿import re
+import re
 from collections.abc import AsyncGenerator
 from typing import Any
 
@@ -174,6 +174,7 @@ def register_routers(app: FastAPI) -> None:
     )
     from app.plugin.module_xinlan.process_operation.controller import OperationRouter
     from app.plugin.module_xinlan.process_route.controller import ProcessRouteRouter
+    from app.plugin.module_xinlan.readiness.controller import ReadinessRouter
     from app.plugin.module_xinlan.resource.controller import ResourceRouter
     from app.plugin.module_xinlan.schedule.controller import ScheduleRouter
     from app.plugin.module_xinlan.yarn.controller import YarnRouter
@@ -192,6 +193,7 @@ def register_routers(app: FastAPI) -> None:
         app.include_router(ProcessConstraintRouter, prefix="/xinlan", dependencies=[limiter])
         app.include_router(OperationRouter, prefix="/xinlan", dependencies=[limiter])
         app.include_router(ResourceRouter, prefix="/xinlan", dependencies=[limiter])
+        app.include_router(ReadinessRouter, prefix="/xinlan", dependencies=[limiter])
         app.include_router(ScheduleRouter, prefix="/xinlan", dependencies=[limiter])
 
     else:
@@ -208,6 +210,7 @@ def register_routers(app: FastAPI) -> None:
         app.include_router(ProcessConstraintRouter, prefix="/xinlan")
         app.include_router(OperationRouter, prefix="/xinlan")
         app.include_router(ResourceRouter, prefix="/xinlan")
+        app.include_router(ReadinessRouter, prefix="/xinlan")
         app.include_router(ScheduleRouter, prefix="/xinlan")
 
 

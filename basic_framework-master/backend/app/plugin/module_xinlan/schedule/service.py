@@ -1450,6 +1450,16 @@ class ScheduleService:
         for row in batch_rows:
             rows_by_order.setdefault(int(row["production_order_id"]), []).append(row)
 
+        # 只让「与本轮排产范围有交集」的合缸方案参与本次生成。原来把所有 ACCEPTED
+        # 方案都拉进来，导致给任意一个订单建链都会把全租户其它订单的合缸组一起排产。
+        scope_order_ids = set(rows_by_order.keys())
+        proposal_rows = [
+            row for row in proposal_rows
+            if int(row["production_order_id"]) in scope_order_ids
+        ]
+        if not proposal_rows:
+            return batch_rows, [], {}
+
         # 补载尚未进入本次排产范围的合缸成员订单批次。
         # 注意：成员订单可能还有自己的整缸批次（如 600/1200），
         # 这些不属于合缸方案，不能被卷入本次生成；先载入候选，
@@ -1481,7 +1491,7 @@ class ScheduleService:
                           ON sol.tenant_id = po.tenant_id AND sol.id = po.sales_order_line_id
                         WHERE b.tenant_id = :tenant_id
                           AND b.production_order_id = ANY(:order_ids)
-                          AND b.status IN ('MATERIAL_WAIT', 'READY', 'SCHEDULED')
+                          AND b.status = 'READY'
                         ORDER BY b.material_ready_at, b.id
                         """
                     ),
@@ -1613,7 +1623,7 @@ class ScheduleService:
                     JOIN public.xinlan_sales_order AS so
                       ON so.tenant_id = sol.tenant_id AND so.id = sol.sales_order_id
                     WHERE b.tenant_id = :tenant_id
-                      AND b.status IN ('MATERIAL_WAIT', 'READY', 'SCHEDULED')
+                      AND b.status = 'READY'
                       AND (cardinality(CAST(:order_nos AS VARCHAR[])) = 0
                            OR po.production_order_no = ANY(CAST(:order_nos AS VARCHAR[])))
                     ORDER BY b.material_ready_at, b.id
@@ -1637,15 +1647,28 @@ class ScheduleService:
         })
         resolved_batch_ids = {int(row["id"]) for row in batch_rows}
 
-        # 先清扫全租户游离 TRIAL 方案，再检查复用——否则脏 TRIAL 会永远被复用短路，
-        # 后续 generate/CP-SAT 永远跑不到。CONFIRMED 方案锁了资源，绝不动。
+        # 清扫「与本次排产范围有交集」的游离 TRIAL 方案，再检查复用——否则脏 TRIAL
+        # 会永远被复用短路，后续 generate/CP-SAT 永远跑不到。CONFIRMED 方案锁了资源，
+        # 绝不动。
+        # 注意：这里**不能**按租户无条件清扫所有 TRIAL。原来的全租户清扫会让
+        # “先生成多条链路、再逐条正式排产”变得不可能——每生成一条都会把上一条
+        # 还没确认的方案作废掉。只有覆盖到本次批次的旧 TRIAL 才该被替换。
         stale_trial_ids = (
             await session.execute(
                 text(
-                    "SELECT id FROM public.xinlan_schedule_plan "
-                    "WHERE tenant_id = :tenant_id AND status = 'TRIAL'"
+                    """
+                    SELECT DISTINCT p.id
+                    FROM public.xinlan_schedule_plan AS p
+                    JOIN public.xinlan_schedule_task AS t
+                      ON t.tenant_id = p.tenant_id AND t.plan_id = p.id
+                    JOIN public.xinlan_schedule_task_batch AS tb
+                      ON tb.task_id = t.id
+                    WHERE p.tenant_id = :tenant_id
+                      AND p.status = 'TRIAL'
+                      AND tb.batch_id = ANY(:resolved_batch_ids)
+                    """
                 ),
-                {"tenant_id": tenant_id},
+                {"tenant_id": tenant_id, "resolved_batch_ids": sorted(resolved_batch_ids)},
             )
         ).scalars().all()
         if stale_trial_ids:
@@ -1954,15 +1977,6 @@ class ScheduleService:
         warnings: list[str] = []
         merge_meta: list[dict] = []
 
-        def _warn_material_wait(batch: dict) -> None:
-            if batch["status"] == "MATERIAL_WAIT":
-                shortage = Decimal(str(batch["material_shortage_qty"] or 0))
-                warnings.append(
-                    f"批次 {batch['batch_no']} 原纱尚未齐套"
-                    + (f"（当前缺口 {shortage}）" if shortage > 0 else "")
-                    + "，本次仅生成联动方案，正式排产/开工前必须完成齐套"
-                )
-
         def _eligible_machines(batch: dict, operation: ProcessOperationModel) -> list:
             operation_mappings = [
                 mapping
@@ -2067,13 +2081,10 @@ class ScheduleService:
             return end_at + timedelta(minutes=operation.min_transfer_minutes or 0)
 
         def _schedule_normal_batch(batch: dict) -> None:
-            _warn_material_wait(batch)
             operations = operations_by_route.get(batch["route_id"], [])
             if not operations:
                 warnings.append(f"批次 {batch['batch_no']} 没有启用工艺步骤")
                 return
-            # MATERIAL_WAIT 批次允许先进入联动方案；没有实际齐套时间时，
-            # 试排只使用当前时间作为计算起点，正式锁定时再执行物料硬校验。
             earliest = batch["material_ready_at"] or now
             operation_tasks: dict[int, ScheduleTaskModel] = {}
             for operation in operations:
@@ -2102,7 +2113,6 @@ class ScheduleService:
             # 预检：每个成员 × 每道工序都必须有可用设备映射，避免任务建到一半回退。
             for member in members:
                 batch = member["batch"]
-                _warn_material_wait(batch)
                 for operation in operations_by_route.get(batch["route_id"], []):
                     if not _eligible_machines(batch, operation):
                         warnings.append(
@@ -2266,6 +2276,28 @@ class ScheduleService:
             raise CustomException(msg="排产方案不存在", status_code=404)
         if plan.status not in {"DRAFT", "TRIAL", "CONFIRMED"}:
             raise CustomException(msg="当前排产方案不能重复确认[已允许CONFIRMED重确认]", status_code=400)
+
+        # 排产硬门槛：资源齐套与设备完备必须全部通过才允许正式排产。判定直接复用
+        # readiness 服务——它与界面显示、锁定校验是同一份口径，从根上避免
+        # “界面显示硬阻断、后端照样排产成功”的两套真值。
+        # 惰性导入：readiness 依赖本模块的 get_dye_resources，模块级导入会成环。
+        from app.plugin.module_xinlan.readiness.service import ReadinessService
+
+        readiness = await ReadinessService.plan_readiness(session, tenant_id, plan_id)
+        blocked_chains = [
+            chain for chain in readiness.get("chains", []) if not chain.get("ready", True)
+        ]
+        if blocked_chains:
+            reasons = "；".join(
+                f"{chain.get('production_order_no')}/{chain.get('batch_no')} "
+                f"未通过 {','.join(chain.get('blocked_by') or [])}"
+                for chain in blocked_chains[:5]
+            )
+            raise CustomException(
+                msg=f"存在硬约束未通过，不能正式排产：{reasons}",
+                status_code=400,
+            )
+
         # 已确认方案重新确认时，先释放旧的资源预占，避免重复预占导致冲突。
         if plan.status == "CONFIRMED":
             existing_task_ids = (

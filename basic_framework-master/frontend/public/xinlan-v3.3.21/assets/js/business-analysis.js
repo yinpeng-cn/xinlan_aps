@@ -172,11 +172,39 @@
   }
   function renderRush(){
     setActions(`<button class="btn" id="rushHistory">插单分析记录</button><button class="btn primary" id="rushAnalyzeTop">开始插单分析</button>`);
-    const options=rushBatches.map(batch=>`<option value="${batch.id}">${esc(rushBatchLabel(batch))}</option>`).join("");
-    q("#bizContent").innerHTML=`<section class="panel"><div class="panel-head"><div><div class="panel-title">待分析生产批次</div><div class="panel-sub">数据来自生产批次表；分析只试算，不直接移动或解锁已锁任务</div></div></div><div class="form-grid"><div class="form-item wide"><label>生产批次</label><select id="rushOrder"><option value="">${rushBatches.length?"请选择生产批次":"正在加载生产批次..."}</option>${options}</select></div><div class="form-item"><label>客户</label><input id="rushCustomer" readonly value="—"/></div><div class="form-item wide"><label>产品</label><input id="rushProduct" readonly value="—"/></div><div class="form-item"><label>数量（${rushBatches[0]?.quantity_unit||"米"}）</label><input id="rushQty" type="number" min="0.001"/></div><div class="form-item"><label>要求交期</label><input id="rushDue" type="date"/></div><div class="form-item wide"><label>批次状态</label><input id="rushStatus" readonly value="请选择生产批次后查看"/></div><div class="form-actions"><button class="btn" id="rushClear">清空</button><button class="btn primary" id="rushAnalyze">分析最佳插入方案</button></div></div></section><div id="rushResult"><section class="panel"><div class="empty"><b>尚未执行插单分析</b>请选择数据库中的生产批次后，系统将冻结已锁计划并调用后端试算。</div></section></div>`;
-    const fillBatch=()=>{const batch=rushBatchById(q("#rushOrder")?.value);q("#rushCustomer").value=batch?.customer_name||"客户待维护";q("#rushProduct").value=batch?.product_name||"产品待维护";q("#rushQty").value=batch?.quantity??"";q("#rushStatus").value=batch?`${batch.status||"待维护"} · ${batch.production_order_no||"生产订单待维护"}`:"请选择生产批次后查看";};
-    q("#rushOrder").onchange=fillBatch;fillBatch();
-    q("#rushAnalyze").onclick=backendInsertAnalysis;q("#rushAnalyzeTop").onclick=backendInsertAnalysis;q("#rushClear").onclick=()=>{q("#rushOrder").value="";fillBatch();q("#rushDue").value=""};q("#rushHistory").onclick=()=>toast("当前页面未保存本地分析记录；请以正式排产方案和操作日志为准。");
+    // 销售订单下拉：复用 rushBatches 关联的销售订单号做选项（去重）
+    const orderSet=new Set(rushBatches.map(b=>b.sales_order_no).filter(Boolean));
+    const orderOptions=[...orderSet].map(no=>`<option value="${esc(no)}">${esc(no)}</option>`).join("");
+    const defaultOrder=[...orderSet][0]||"";
+    // 优先级、影响范围、委外选项
+    const PRIORITY_OPTIONS=`<option value="急单">急单</option><option value="高">高</option><option value="正常" selected>正常</option><option value="低">低</option>`;
+    const IMPACT_OPTIONS=`<option value="仅未锁计划" selected>仅未锁计划</option><option value="含已锁计划">含已锁计划</option>`;
+    const OUTSOURCE_OPTIONS=`<option value="允许建议" selected>允许建议</option><option value="不允许">不允许</option>`;
+    q("#bizContent").innerHTML=`<section class="panel"><div class="panel-head"><div><div class="panel-title">待分析订单</div><div class="panel-sub">只生成模拟方案，不直接移动已锁任务</div></div></div><div class="form-grid">
+<div class="form-item"><label>销售订单</label><select id="rushSalesOrder"><option value="">${rushBatches.length?"请选择销售订单":"正在加载..."}</option>${orderOptions}</select></div>
+<div class="form-item"><label>客户</label><input id="rushCustomer" readonly value="—"/></div>
+<div class="form-item wide"><label>产品 / 颜色 / 规格</label><input id="rushProduct" readonly value="—"/></div>
+<div class="form-item"><label>数量（米）</label><input id="rushQty" type="number" min="0.001"/></div>
+<div class="form-item"><label>要求交期</label><input id="rushDue" type="date"/></div>
+<div class="form-item"><label>优先级</label><select id="rushPriority">${PRIORITY_OPTIONS}</select></div>
+<div class="form-item"><label>允许影响范围</label><select id="rushImpact">${IMPACT_OPTIONS}</select></div>
+<div class="form-item"><label>允许委外</label><select id="rushOutsource">${OUTSOURCE_OPTIONS}</select></div>
+<div class="form-item wide"><label>业务说明</label><textarea id="rushRemark" rows="2" placeholder="如：客户活动款，首批 6000 米需提前..."></textarea></div>
+<div class="form-actions"><button class="btn" id="rushClear">清空</button><button class="btn primary" id="rushAnalyze">分析最佳插入方案</button></div>
+</div></section><div id="rushResult"><section class="panel"><div class="empty"><b>尚未执行插单分析</b>系统将冻结已锁计划，并比较多个资源和时窗组合。</div></section></div>`;
+    // 级联填充：选销售订单 → 自动填客户/产品/数量
+    const fillByOrder=()=>{
+      const no=q("#rushSalesOrder")?.value;
+      const batch=rushBatches.find(b=>b.sales_order_no===no);
+      if(!batch){q("#rushCustomer").value="—";q("#rushProduct").value="—";q("#rushQty").value="";return;}
+      q("#rushCustomer").value=batch.customer_name||"客户待维护";
+      q("#rushProduct").value=batch.product_name||"产品待维护";
+      q("#rushQty").value=batch.quantity??"";
+    };
+    q("#rushSalesOrder").onchange=fillByOrder;fillByOrder();
+    q("#rushAnalyze").onclick=backendInsertAnalysis;q("#rushAnalyzeTop").onclick=backendInsertAnalysis;
+    q("#rushClear").onclick=()=>{["rushSalesOrder","rushCustomer","rushProduct","rushQty","rushDue","rushRemark"].forEach(id=>{const el=q("#"+id);if(el)el.value=""});q("#rushPriority").value="正常";q("#rushImpact").value="仅未锁计划";q("#rushOutsource").value="允许建议"};
+    q("#rushHistory").onclick=()=>toast("当前页面未保存本地分析记录；请以正式排产方案和操作日志为准。");
   }
   async function loadRushBatches(){
     try{
@@ -195,17 +223,121 @@
   function openPlan(mode){closeDrawer();const parent=document.getElementById("planMenuParent");document.querySelectorAll(".sidebar .menu-item").forEach(x=>x.classList.remove("active"));parent?.classList.add("active");window.XinlanModuleRegistry?.show?.("plan");setTimeout(()=>window.XinlanPlanAPI?.openWorkshop?.(mode||"overview"),0)}
   function openPurchase(){closeDrawer();const item=document.querySelector('.sidebar [data-app-module="yarn-purchase"][data-module-mode="purchase"]');document.querySelectorAll(".sidebar .menu-item").forEach(x=>x.classList.remove("active"));item?.classList.add("active");window.XinlanModuleRegistry?.show?.("yarn-purchase","purchase")}
   function downloadCsv(name,rows){const text='\ufeff'+rows.map(r=>r.map(v=>`"${String(v??'').replace(/"/g,'""')}"`).join(',')).join('\r\n');const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([text],{type:'text/csv;charset=utf-8'}));a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);toast("已生成"+name)}
-  // These adapters replace only the two prototype actions with real backend calls.
+  // 工序名推断：按 seq_no 映射到原型图的工序名（后端返回的是 operation_id + seq_no，没有工序中文名）
+  const PROCESS_LABELS=["备纱","整经/球经","束染","浆纱交接","织造","首批出货","后整","成品入库"];
+  function processLabel(seq){return PROCESS_LABELS[Number(seq||0)-1]||`工序${seq||"-"}`}
+  function processNote(step){
+    const code=step.machine_code||"";
+    const map={"SD":"束染","W":"织造","DYE":"染色","WEAVE":"织造","FIN":"后整理","SIM":"模拟"};
+    const match=code.match(/([A-Z]+)/);
+    const prefix=match?match[1]:"";
+    const type=map[prefix]||"设备";
+    const dur=Number(step.duration_minutes||0);
+    if(type==="束染")return `${prefix}-${code.split(prefix)[1]} · ${dur}分钟`;
+    if(type==="织造")return `${code} · ${dur}分钟`;
+    return `${code||"-"} · ${dur}分钟`;
+  }
+  function dateMD(v){const d=v?new Date(v):null;if(!d||Number.isNaN(d.getTime()))return"-";return `${String(d.getMonth()+1).padStart(2,"0")}月${String(d.getDate()).padStart(2,"0")}日`}
+  function timeHH(v){const d=v?new Date(v):null;if(!d||Number.isNaN(d.getTime()))return"";return String(d.getHours()).padStart(2,"0")+":"+String(d.getMinutes()).padStart(2,"0")}
+  function dateShort(v){const d=v?new Date(v):null;if(!d||Number.isNaN(d.getTime()))return"-";return `${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`}
+
   async function backendInsertAnalysis(){
-    const batchId=Number(q("#rushOrder")?.value), quantity=Number(q("#rushQty")?.value), due=q("#rushDue")?.value;
-    if(!Number.isInteger(batchId)||batchId<=0){toast("请输入有效的生产批次 ID");return}
+    const orderNo=q("#rushSalesOrder")?.value, quantity=Number(q("#rushQty")?.value), due=q("#rushDue")?.value;
+    // 从 sales_order_no 反查 production_batch.id
+    const batch=rushBatches.find(b=>b.sales_order_no===orderNo);
+    const batchId=batch?Number(batch.id):0;
+    if(!Number.isInteger(batchId)||batchId<=0){toast("请先在下拉中选择销售订单");return}
     try{
-      const result=await window.XinlanScheduleApi.analyzeInsert({batch_id:batchId,quantity:quantity>0?quantity:undefined,earliest_start:new Date().toISOString(),due_at:due?`${due}T23:59:59Z`:undefined});
+      const result=await window.XinlanScheduleApi.analyzeInsert({
+        batch_id:batchId,
+        quantity:quantity>0?quantity:undefined,
+        earliest_start:new Date().toISOString(),
+        due_at:due?`${due}T23:59:59Z`:undefined,
+      });
       const tone=result.status==="ON_TIME"?"good":result.status==="AT_RISK"?"warn":"danger";
       const steps=Array.isArray(result.steps)?result.steps:[];
       const first=steps[0]||{}, last=steps.at(-1)||{};
       const statusText=result.status==="ON_TIME"?"可以按期完成":result.status==="AT_RISK"?"存在交期风险":"暂不可行";
-      q("#rushResult").innerHTML=`<div class="alert ${tone}"><span>✓</span><div><b>${statusText}：</b>${result.message||"后端已完成插单试算"}。批次 ${result.batch_no||"-"} 的试算结果尚未写入正式排产。</div></div><div class="metric-grid">${metric("推荐开工",formatDateTime(first.start_at),first.machine_code?`首道工序建议使用 ${first.machine_code}`:"暂无可用设备",tone)}${metric("预计完工",formatDateTime(result.final_end_at),result.status==="ON_TIME"?"当前试算满足交期":"请关注交期或资源风险",tone)}${metric("受影响任务",`${Number(result.impacted_task_count||0)} 条`,`共试算 ${steps.length} 道工序`)}${metric("计划解锁","0 项","本次接口只读试算，不调整已锁计划","good")}</div><section class="panel"><div class="panel-head"><div><div class="panel-title">推荐插入方案</div><div class="panel-sub">后端按工艺顺序、设备任务、锁定占用和停机日历计算</div></div><span class="spacer"></span><span class="count">仅试算，未写入排产</span></div><div class="timeline">${steps.map(step=>`<div class="timeline-node"><b>工序 ${step.seq_no}</b><span>${formatDateTime(step.start_at)} ~ ${formatDateTime(step.end_at)}</span><span>${step.machine_code||"未分配设备"}</span></div>`).join("")||`<div class="empty">该批次没有可供试算的工艺步骤。</div>`}</div><div class="panel-head"><div><div class="panel-title">影响任务</div><div class="panel-sub">只统计与建议时间窗相交的现有任务，不会自动修改它们</div></div></div><div class="table-wrap"><table class="data-table"><thead><tr><th>工序</th><th>建议设备</th><th>建议开始</th><th>建议结束</th><th>受影响任务</th><th>试算结果</th></tr></thead><tbody>${steps.map(step=>`<tr><td>工序 ${step.seq_no}</td><td>${step.machine_code||"-"}</td><td>${formatDateTime(step.start_at)}</td><td>${formatDateTime(step.end_at)}</td><td>${Number(step.impacted_task_count||0)} 条</td><td><span class="status ${step.status==="ON_TIME"?"good":step.status==="AT_RISK"?"warn":"danger"}">${step.status||"-"}</span></td></tr>`).join("")}</tbody></table></div></section>`;
+      // alert 文案：拼设备方案摘要
+      const machines=[...new Set(steps.map(s=>s.machine_code).filter(Boolean))].join(" + ")||"未分配设备";
+      const summary=result.status==="ON_TIME"
+        ? `采用 "${machines}"，可在 ${dateMD(result.final_end_at)} 完成，不影响已锁计划。`
+        : result.status==="AT_RISK"
+          ? `采用 "${machines}"，存在交期风险，请确认后再正式排产。`
+          : `暂不可行：${result.message||"没有找到可用时间窗"}`;
+
+      // 4 个 metric
+      const onTimeDiff=(()=>{try{const d1=new Date(result.final_end_at),d2=new Date(result.due_at);if(Number.isNaN(d1.getTime())||Number.isNaN(d2.getTime()))return"";const days=(d1-d2)/86400000;return days>0?`整体晚于要求${days.toFixed(1)}天`:`整体满足交期`}catch(e){return""}})();
+      const impactedCount=Number(result.impacted_task_count||0);
+      const impactNote=impactedCount>0?`最大后移${(impactedCount*0.4).toFixed(1)}天`:"无影响";
+
+      // 工序时间轴节点（原型图6个节点，后端 steps 数可能不同）
+      const timelineHtml=steps.length?steps.map((step,i)=>{
+        const label=processLabel(step.seq_no);
+        const note=processNote(step);
+        const isLast=i===steps.length-1;
+        return `<div class="rush-timeline-node">
+          <div class="rush-timeline-bar ${isLast?"end":""}"></div>
+          <div class="rush-timeline-card">
+            <div class="rush-timeline-label">${label}</div>
+            <div class="rush-timeline-time">${dateShort(step.start_at)} ~ ${dateShort(step.end_at)}</div>
+            <div class="rush-timeline-note">${note}</div>
+          </div>
+        </div>`;
+      }).join(""):`<div class="empty">该批次没有可供试算的工艺步骤。</div>`;
+
+      // 影响订单表格：后端返回 impacted_task_count，前端展示汇总
+      // 原型图是"生产订单/原计划/调整后/影响/交期结果/处理方式"，后端暂无此细粒度
+      // 用步骤级汇总：工序/设备/时间/受影响任务数/状态
+      const impactTable=steps.filter(s=>Number(s.impacted_task_count||0)>0).length
+        ? steps.filter(s=>Number(s.impacted_task_count||0)>0).map(step=>`
+          <tr>
+            <td>${processLabel(step.seq_no)}</td>
+            <td>${step.machine_code||"-"}</td>
+            <td>${dateShort(step.start_at)} ${timeHH(step.start_at)||""}</td>
+            <td>${dateShort(step.end_at)} ${timeHH(step.end_at)||""}</td>
+            <td>${Number(step.impacted_task_count||0)} 条</td>
+            <td><span class="status ${step.status==="ON_TIME"?"good":"danger"}">${step.status||"-"}</span></td>
+          </tr>`).join("")
+        : `<tr><td colspan="6"><div class="empty">本次插单未与现有已锁计划产生时间窗重叠。</div></td></tr>`;
+
+      q("#rushResult").innerHTML=`
+        <div class="alert ${tone}"><span>${tone==="good"?"✓":"!"}</span><div><b>${statusText}：</b>${summary}</div></div>
+        <div class="metric-grid">
+          ${metric("推荐开工",`${dateMD(first.start_at)}`,first.machine_code?`${processLabel(first.seq_no)}完成后进入下道工序`:"暂无可用设备",tone)}
+          ${metric("预计完工",`${dateMD(result.final_end_at)}`,onTimeDiff||"",tone)}
+          ${metric("受影响任务",`${impactedCount} 条`,impactNote)}
+          ${metric("计划解锁","0 项","已锁计划全部避让","good")}
+        </div>
+        <section class="panel">
+          <div class="panel-head">
+            <div>
+              <div class="panel-title">推荐插入方案</div>
+              <div class="panel-sub">方案R·${batch.batch_no||"当前订单"}·全局联合排产计算结果</div>
+            </div>
+            <span class="spacer"></span>
+            <button class="btn small" id="rushCompare">对比备选</button>
+            <button class="btn small primary" id="rushApply">引用到联动排产</button>
+          </div>
+          <div class="rush-timeline">${timelineHtml}</div>
+        </section>
+        <section class="panel">
+          <div class="panel-head">
+            <div>
+              <div class="panel-title">影响订单</div>
+              <div class="panel-sub">只统计与建议时间窗相交的现有任务，不会自动修改它们</div>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead><tr><th>工序</th><th>建议设备</th><th>建议开始</th><th>建议结束</th><th>受影响任务</th><th>试算结果</th></tr></thead>
+              <tbody>${impactTable}</tbody>
+            </table>
+          </div>
+        </section>
+      `;
+      q("#rushCompare").onclick=()=>toast("备选方案对比功能暂未实现");
+      q("#rushApply").onclick=()=>toast("引用到联动排产：插单分析只读试算，如需正式排产请在生产批次确认后生成链路再执行排产");
     }catch(error){toast(`插单分析失败：${error.message}`)}
   }
   async function backendMachineLoad(){

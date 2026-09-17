@@ -97,11 +97,20 @@ async def generate_split_merge_proposals_controller(
     production_order_no: str,
     db: Annotated[AsyncSession, Depends(db_getter)],
     auth: Annotated[AuthSchema, Depends(AuthPermission(["module_xinlan:schedule:generate"]))],
+    data: ProductionBatchPlanSchema | None = None,
 ) -> ResponseSchema[dict]:
-    """生成可审阅建议；不确认批次，也不直接生成排产任务。"""
+    """生成可审阅建议；不确认批次，也不直接生成排产任务。
+
+    页面可传入本轮的单批容量 `batch_capacity`：传入时以页面设定的值为准，
+    并据此重算合缸候选；不传时回退到产品资源映射的参考容量。
+    """
     return ResponseSchema(
         data=await ProductionBatchService.generate_split_merge_proposals(
-            db, auth.tenant_id, production_order_no, auth.user.id if auth.user else None
+            db,
+            auth.tenant_id,
+            production_order_no,
+            auth.user.id if auth.user else None,
+            batch_capacity=data.batch_capacity if data else None,
         ),
         msg="拆合缸建议生成成功",
     )

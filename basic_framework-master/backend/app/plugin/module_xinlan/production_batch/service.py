@@ -50,6 +50,109 @@ _BATCH_SELECT = text(
     """
 )
 
+# 合缸兼容窗口：交期相差不超过 7 天（与页面 ze()/Ue() 的判定保持一致）。
+_MERGE_DUE_WINDOW_DAYS = 7
+
+# 每个订单最多保留三条合缸候选：整缸全组合，以及各去掉一个来源的组合，
+# 按合缸总量从大到小取前三个（数量最多的三个），避免候选列表被小组合淹没。
+_MERGE_MAX_CANDIDATES = 3
+
+
+# 合缸来源查询。
+#
+# 来源只认「其他生产订单已确认入池」的尾量批次，即该订单最新一次方案快照里
+# tailBatches[].status = 'waiting'（页面选择“进入合缸候选池”）且被选中的那条，
+# 并回表校验批次仍然存在、仍是未正式排产状态、数量与快照完全一致；快照里数量
+# 与真实批次对不上的旧数据不会进入候选。
+# 兼容条件与前端 ze()/Ue() 一致：同规格、同颜色、同首道工艺路线、同染色方式，
+# 且交期相差不超过 _MERGE_DUE_WINDOW_DAYS 天。
+_MERGE_SOURCE_SELECT = text(
+    """
+    WITH order_profile AS (
+        SELECT po.id AS order_id,
+               po.production_order_no,
+               p.specification,
+               COALESCE(sol.color_code, p.default_color) AS color_code,
+               route.route_code,
+               param.dye_mode,
+               so.promised_date
+        FROM public.xinlan_production_order po
+        LEFT JOIN public.xinlan_sales_order_line sol
+          ON sol.tenant_id = po.tenant_id AND sol.id = po.sales_order_line_id
+        LEFT JOIN public.xinlan_sales_order so
+          ON so.tenant_id = sol.tenant_id AND so.id = sol.sales_order_id
+        LEFT JOIN public.xinlan_product p
+          ON p.tenant_id = sol.tenant_id AND p.id = sol.product_id
+        LEFT JOIN LATERAL (
+            SELECT b.route_id
+            FROM public.xinlan_production_batch b
+            WHERE b.tenant_id = po.tenant_id AND b.production_order_id = po.id
+            ORDER BY b.id
+            LIMIT 1
+        ) first_batch ON TRUE
+        LEFT JOIN public.xinlan_process_route route
+          ON route.tenant_id = po.tenant_id AND route.id = first_batch.route_id
+        LEFT JOIN LATERAL (
+            SELECT psp.dye_mode
+            FROM public.xinlan_product_scheduling_parameter psp
+            WHERE psp.tenant_id = po.tenant_id
+              AND psp.product_id = sol.product_id
+              AND psp.route_id = first_batch.route_id
+              AND psp.status = 'ACTIVE'
+            ORDER BY psp.effective_from DESC, psp.id DESC
+            LIMIT 1
+        ) param ON TRUE
+        WHERE po.tenant_id = :tenant_id
+    ),
+    latest_scheme AS (
+        SELECT DISTINCT ON (a.after_json ->> 'productionOrderNo')
+               a.after_json ->> 'productionOrderNo' AS order_no,
+               a.after_json AS snapshot
+        FROM public.xinlan_schedule_change_audit a
+        WHERE a.tenant_id = :tenant_id
+          AND a.change_type IN ('BATCH_SCHEME_CONFIRMED', 'BATCH_SCHEME_ROLLED_BACK')
+          AND a.after_json IS NOT NULL
+        ORDER BY a.after_json ->> 'productionOrderNo', a.operated_at DESC, a.id DESC
+    )
+    SELECT member.order_id AS member_order_id,
+           member.production_order_no AS member_order_no,
+           tail ->> 'no' AS member_batch_no,
+           (tail ->> 'qty')::numeric AS member_batch_qty,
+           member.specification AS member_specification,
+           member.color_code AS member_color_code,
+           member.route_code AS member_route_code,
+           member.dye_mode AS member_dye_mode,
+           member.promised_date AS member_promised_date
+    FROM latest_scheme scheme
+    JOIN order_profile member
+      ON member.production_order_no = scheme.order_no
+    JOIN order_profile target
+      ON target.production_order_no = :production_order_no
+    CROSS JOIN LATERAL jsonb_array_elements(
+        COALESCE(scheme.snapshot -> 'tailBatches', '[]'::jsonb)
+    ) AS tail
+    JOIN public.xinlan_production_batch batch
+      ON batch.tenant_id = :tenant_id
+     AND batch.production_order_id = member.order_id
+     AND batch.batch_no = tail ->> 'no'
+     AND batch.status IN ('MATERIAL_WAIT', 'READY')
+     AND batch.quantity > 0
+     AND batch.quantity = (tail ->> 'qty')::numeric
+    WHERE scheme.snapshot ->> 'status' <> '已撤销'
+      AND scheme.snapshot ->> 'selection' = 'pool'
+      AND tail ->> 'status' = 'waiting'
+      AND member.order_id <> target.order_id
+      AND member.specification IS NOT DISTINCT FROM target.specification
+      AND member.color_code IS NOT DISTINCT FROM target.color_code
+      AND member.route_code IS NOT DISTINCT FROM target.route_code
+      AND member.dye_mode IS NOT DISTINCT FROM target.dye_mode
+      AND member.promised_date IS NOT NULL
+      AND target.promised_date IS NOT NULL
+      AND ABS(member.promised_date - target.promised_date) <= :due_window_days
+    ORDER BY member.promised_date, member.order_id
+    """
+)
+
 
 def _canonical_split_quantities(total_quantity: Decimal, max_batch_qty: Decimal) -> list[Decimal]:
     """按当前产品单批上限生成容量优先的拆批结果。"""
@@ -964,45 +1067,92 @@ class ProductionBatchService:
         merge_result = await session.execute(
             text(
                 """
+                WITH candidate AS (
+                    SELECT p.id, p.proposal_no, p.total_quantity, p.score, p.risk_level, p.status,
+                           row_number() OVER (
+                               -- 已确认的方案永远优先展示，其余按合缸总量从大到小。
+                               ORDER BY CASE WHEN p.status IN
+                                   ('ACCEPTED', 'CONFIRMED', 'PRECONFIRMED') THEN 0 ELSE 1 END,
+                                   p.total_quantity DESC NULLS LAST, p.id
+                           ) AS rank_no
+                    FROM public.xinlan_merge_proposal p
+                    WHERE p.tenant_id = :tenant_id
+                      AND p.status IN ('PROPOSED', 'DRAFT', 'ACCEPTED', 'CONFIRMED', 'PRECONFIRMED')
+                      AND EXISTS (
+                          SELECT 1 FROM public.xinlan_merge_proposal_item current_item
+                          WHERE current_item.tenant_id = p.tenant_id
+                            AND current_item.merge_proposal_id = p.id
+                            AND current_item.production_order_id = :order_id
+                      )
+                )
                 SELECT p.id, p.proposal_no, p.total_quantity, p.score, p.risk_level, p.status,
                        i.production_order_id AS member_production_order_id,
                        pending_member_batch.quantity AS member_quantity,
                        i.quantity AS proposal_member_quantity,
                        member_order.production_order_no AS member_production_order_no,
                        pending_member_batch.batch_no AS member_batch_no,
-                       (pending_member_batch.id IS NOT NULL) AS member_has_pending_batch
-                FROM public.xinlan_merge_proposal p
+                       (pending_member_batch.id IS NOT NULL) AS member_has_pending_batch,
+                       -- 来源是否仍然是“已确认入池”的尾量：页面据此判断候选能否
+                       -- 直接确认建链（未确认来源只能算预选方案）。
+                       COALESCE(
+                           member_scheme.selection = 'pool'
+                           AND member_scheme.scheme_status <> '已撤销'
+                           AND EXISTS (
+                               SELECT 1
+                               FROM jsonb_array_elements(
+                                   COALESCE(member_scheme.tails, '[]'::jsonb)
+                               ) AS tail
+                               WHERE tail ->> 'no' = pending_member_batch.batch_no
+                                 AND tail ->> 'status' = 'waiting'
+                           ),
+                           FALSE
+                       ) AS member_confirmed
+                FROM candidate p
                 JOIN public.xinlan_merge_proposal_item i
-                  ON i.tenant_id = p.tenant_id AND i.merge_proposal_id = p.id
+                  ON i.tenant_id = :tenant_id AND i.merge_proposal_id = p.id
                 LEFT JOIN public.xinlan_production_order member_order
                   ON member_order.tenant_id = i.tenant_id AND member_order.id = i.production_order_id
                 LEFT JOIN LATERAL (
+                    -- 提案明细表没有批次号字段，只能按「该订单当前未排产批次中数量
+                    -- 完全一致的那一个」回表定位。原实现取 ORDER BY b.id LIMIT 1，
+                    -- 会把尾量明细匹配到该订单的整缸批次上，导致合法候选被误判失配。
                     SELECT b.id, b.batch_no, b.quantity
                     FROM public.xinlan_production_batch b
                     WHERE b.tenant_id = i.tenant_id
                       AND b.production_order_id = i.production_order_id
-                      AND b.status = 'MATERIAL_WAIT'
+                      AND b.status IN ('MATERIAL_WAIT', 'READY')
                       AND b.quantity > 0
+                      AND b.quantity = i.quantity
                     ORDER BY b.id
                     LIMIT 1
                 ) pending_member_batch ON TRUE
-                WHERE p.tenant_id = :tenant_id
-                  AND p.status IN ('PROPOSED', 'DRAFT', 'ACCEPTED', 'CONFIRMED', 'PRECONFIRMED')
-                  AND EXISTS (
-                      SELECT 1 FROM public.xinlan_merge_proposal_item current_item
-                      WHERE current_item.tenant_id = p.tenant_id
-                        AND current_item.merge_proposal_id = p.id
-                        AND current_item.production_order_id = :order_id
-                  )
-                  -- 合缸来源必须是当前待物料批次，且提案数量必须与数据库当前数量完全一致。
-                  -- 旧提案若只更新了批次号、没有同步数量，直接视为失效，不能进入页面。
+                LEFT JOIN LATERAL (
+                    -- 取该来源订单最新一次方案快照，用于判断它的尾量是否仍在
+                    -- 合缸候选池里等待（member_confirmed）。
+                    SELECT a.after_json ->> 'selection' AS selection,
+                           a.after_json ->> 'status' AS scheme_status,
+                           a.after_json -> 'tailBatches' AS tails
+                    FROM public.xinlan_schedule_change_audit a
+                    WHERE a.tenant_id = i.tenant_id
+                      AND a.change_type IN ('BATCH_SCHEME_CONFIRMED', 'BATCH_SCHEME_ROLLED_BACK')
+                      AND a.after_json IS NOT NULL
+                      AND a.after_json ->> 'productionOrderNo' = member_order.production_order_no
+                    ORDER BY a.operated_at DESC, a.id DESC
+                    LIMIT 1
+                ) member_scheme ON TRUE
+                -- 一个订单最多展示合缸总量最大的前几条方案，避免作为来源被反复
+                -- 引用时堆出一长串候选。
+                WHERE p.rank_no <= :max_candidates
                   AND pending_member_batch.id IS NOT NULL
-                  AND i.quantity = pending_member_batch.quantity
                   AND i.production_order_id <> :order_id
-                ORDER BY p.id, i.production_order_id
+                ORDER BY p.rank_no, i.production_order_id
                 """
             ),
-            {"tenant_id": tenant_id, "order_id": order_id},
+            {
+                "tenant_id": tenant_id,
+                "order_id": order_id,
+                "max_candidates": _MERGE_MAX_CANDIDATES,
+            },
         )
         merge_rows = [_as_dict(row) for row in merge_result.mappings().all()]
 
@@ -1174,7 +1324,8 @@ class ProductionBatchService:
         operation_result = await session.execute(
             text(
                 """
-                SELECT o.id AS operation_id, o.seq_no, op.operation_code,
+                SELECT o.id AS operation_id, o.operation_id AS operation_ref_id, o.seq_no,
+                       op.operation_code,
                        op.operation_name, o.duration_mode,
                        o.standard_qty, o.quantity_unit, o.standard_minutes,
                        o.setup_minutes, o.changeover_minutes, o.min_transfer_minutes,
@@ -1300,11 +1451,345 @@ class ProductionBatchService:
             "history": [_as_dict(row) for row in history_result.mappings().all()],
         }
 
+    @staticmethod
+    def _effective_batch_capacity(context: dict, override: Decimal | None = None) -> Decimal:
+        """单批容量：计划员在页面上设定的值优先，其次才是产品资源映射的参考值。"""
+        if override is not None and Decimal(str(override)) > 0:
+            return Decimal(str(override))
+        return Decimal(str(context.get("batch_capacity") or 0))
+
+    @staticmethod
+    def _open_quantity(context: dict) -> Decimal:
+        """未锁定数量 = 订单数量 - 已正式排产/已完工数量。"""
+        order_quantity = Decimal(str((context.get("production_order") or {}).get("quantity") or 0))
+        locked = sum(
+            (
+                Decimal(str(row.get("quantity") or 0))
+                for row in context.get("batches", [])
+                if row.get("status") in ("SCHEDULED", "COMPLETED")
+            ),
+            Decimal("0"),
+        )
+        return max(Decimal("0"), order_quantity - locked)
+
+    @classmethod
+    def _tail_quantity(cls, context: dict, capacity: Decimal) -> Decimal:
+        """本轮尾量：按容量优先拆分后不足一整缸的那一批；无尾量返回 0。"""
+        if capacity <= 0:
+            return Decimal("0")
+        quantities = _canonical_split_quantities(cls._open_quantity(context), capacity)
+        if not quantities:
+            return Decimal("0")
+        last = quantities[-1]
+        return last if last < capacity else Decimal("0")
+
+    @classmethod
+    async def refresh_merge_proposals(
+        cls,
+        session: AsyncSession,
+        tenant_id: str,
+        production_order_no: str,
+        user_id: int | None,
+        batch_capacity: Decimal | None = None,
+    ) -> int:
+        """按已入池的相容尾量，为该生产订单重建合缸候选，返回有效候选提案数。
+
+        幂等：同一 (本单, 来源单) 组合只保留一条 PROPOSED 提案；不再成立的旧
+        草案转为 REJECTED 作审计，已 ACCEPTED/CONFIRMED 的提案不会被改写。
+        单批容量以页面传入值为准，未传时才回退到产品资源映射的参考值。
+        """
+        context = await cls.get_order_context(session, tenant_id, production_order_no)
+        if context is None:
+            return 0
+        order_id = int(context["production_order_id"])
+        order = context.get("production_order") or {}
+        capacity = cls._effective_batch_capacity(context, batch_capacity)
+        tail_quantity = cls._tail_quantity(context, capacity)
+
+        # 先按交期把能装进一缸的来源挑出来：一条方案就是「一缸」，装不下的
+        # 跳过它继续尝试更小的来源，尽量把这一缸填满。
+        compatible: list[dict] = []
+        if tail_quantity > 0:
+            source_result = await session.execute(
+                _MERGE_SOURCE_SELECT,
+                {
+                    "tenant_id": tenant_id,
+                    "production_order_no": production_order_no,
+                    "due_window_days": _MERGE_DUE_WINDOW_DAYS,
+                },
+            )
+            for row in source_result.mappings().all():
+                member_quantity = Decimal(str(row["member_batch_qty"] or 0))
+                if member_quantity <= 0:
+                    continue
+                compatible.append({
+                    "member_order_id": int(row["member_order_id"]),
+                    "member_batch_qty": member_quantity,
+                })
+
+        full_group: list[dict] = []
+        running_total = tail_quantity
+        for source in compatible:
+            if running_total + source["member_batch_qty"] > capacity:
+                continue
+            full_group.append(source)
+            running_total += source["member_batch_qty"]
+
+        # 多方案：整缸全组合 + 各去掉一个来源的组合；按合缸总量降序去重后
+        # 只保留前 _MERGE_MAX_CANDIDATES 条，即数量最多的三个。
+        variants: list[list[dict]] = []
+        if full_group:
+            variants.append(list(full_group))
+            for index in range(len(full_group)):
+                subset = [item for position, item in enumerate(full_group) if position != index]
+                if subset:
+                    variants.append(subset)
+        ranked: list[list[dict]] = []
+        seen_groups: set[tuple[int, ...]] = set()
+        for group in sorted(
+            variants,
+            key=lambda items: sum(
+                (item["member_batch_qty"] for item in items), Decimal("0")
+            ),
+            reverse=True,
+        ):
+            group_key = tuple(sorted(item["member_order_id"] for item in group))
+            if group_key in seen_groups:
+                continue
+            seen_groups.add(group_key)
+            ranked.append(group)
+            if len(ranked) >= _MERGE_MAX_CANDIDATES:
+                break
+        planned = {
+            f"MERGE-{production_order_no}-G{index}": group
+            for index, group in enumerate(ranked, start=1)
+        }
+
+        # 方案按 proposal_no 前缀锚定：只有 MERGE-{本单}- 开头的记录才是“本单的
+        # 合缸方案”。别的订单锚定的方案里虽然也包含本单（本单是它的来源），但那
+        # 是别人的方案，本单重算时绝不能改动——否则两侧会互相判废、候选来回翻转。
+        # 用 left(...) 而不是 LIKE，避免订单号里的 _ / % 被当成通配符。
+        anchor = f"MERGE-{production_order_no}-"
+        existing_result = await session.execute(
+            text(
+                """
+                SELECT p.id, p.proposal_no, p.status
+                FROM public.xinlan_merge_proposal p
+                WHERE p.tenant_id = :tenant_id
+                  AND left(p.proposal_no, length(:anchor)) = :anchor
+                  AND EXISTS (
+                      SELECT 1 FROM public.xinlan_merge_proposal_item i
+                      WHERE i.tenant_id = p.tenant_id
+                        AND i.merge_proposal_id = p.id
+                        AND i.production_order_id = :order_id
+                  )
+                ORDER BY CASE WHEN p.status IN ('PROPOSED', 'DRAFT') THEN 0 ELSE 1 END, p.id
+                """
+            ),
+            {"tenant_id": tenant_id, "anchor": anchor, "order_id": order_id},
+        )
+        # 已确认/已接受的提案是业务结果，重算不得改写、回收或覆盖。
+        locked_statuses = {"ACCEPTED", "CONFIRMED", "PRECONFIRMED"}
+        existing_ids: dict[str, int] = {}
+        locked_nos: set[str] = set()
+        stale_ids: list[int] = []
+        for row in existing_result.mappings().all():
+            row_no = str(row["proposal_no"])
+            if row_no in planned:
+                existing_ids[row_no] = int(row["id"])
+                if str(row["status"]) in locked_statuses:
+                    locked_nos.add(row_no)
+            else:
+                # 同一订单的历史方案（含早期按来源单命名的两两配对编号）不再作候选。
+                stale_ids.append(int(row["id"]))
+        if stale_ids:
+            await session.execute(
+                text(
+                    """
+                    UPDATE public.xinlan_merge_proposal
+                    SET status = 'REJECTED',
+                        confirmed_reason = COALESCE(
+                            confirmed_reason,
+                            '合缸候选已按最新单批容量与候选池重新计算，旧草案失效'
+                        )
+                    WHERE tenant_id = :tenant_id AND id = ANY(:ids)
+                    """
+                ),
+                {"tenant_id": tenant_id, "ids": stale_ids},
+            )
+
+        # 没有装得下的来源时本单不成缸；上面已把不再成立的旧方案判废。
+        if not planned:
+            await session.flush()
+            return 0
+
+        # 合缸共享的是染色工序。提案表里的 operation_id 必须写工艺字典的操作 ID
+        # （xinlan_operation.id），排产服务 _resolve_merge_groups 就是拿它去和
+        # xinlan_process_operation.operation_id 比对的；写成工序步骤行自身的 id
+        # 会让整组校验失败、合缸静默失效。
+        dye_operation_id = next(
+            (
+                operation.get("operation_ref_id")
+                for operation in (context.get("process_card") or {}).get("operations", [])
+                if "染" in str(operation.get("operation_name") or "")
+            ),
+            None,
+        )
+        tenant_name = order.get("tenant_name") or "默认租户"
+        # 工艺指纹即兼容判定的那组键：规格 / 颜色 / 首道工艺路线 / 染色方式。
+        product = context.get("product") or {}
+        order_detail = context.get("order_detail") or {}
+        process_fingerprint = "|".join(
+            str(part or "")
+            for part in (
+                product.get("specification"),
+                order_detail.get("color_code") or product.get("default_color"),
+                (context.get("process_card") or {}).get("route_code"),
+                (context.get("scheduling_parameters") or {}).get("dye_mode"),
+            )
+        )[:128]
+        # 表结构要求 operation_id 与 process_fingerprint 非空；工艺信息不完整时
+        # 不落库，避免生成一条运行期必然失败的提案。
+        if dye_operation_id is None or not process_fingerprint.strip("|"):
+            await session.flush()
+            return 0
+        for proposal_no, group in planned.items():
+            if proposal_no in locked_nos:
+                # 已确认的方案保持原状，仍算作本单的有效候选。
+                continue
+            # 本单是锚点，其余是一起装进这一缸的来源单。
+            member_rows = [(order_id, tail_quantity)] + [
+                (item["member_order_id"], item["member_batch_qty"]) for item in group
+            ]
+            group_total = tail_quantity + sum(
+                (item["member_batch_qty"] for item in group), Decimal("0")
+            )
+            proposal_id = existing_ids.get(proposal_no)
+            if proposal_id is not None:
+                await session.execute(
+                    text(
+                        """
+                        UPDATE public.xinlan_merge_proposal
+                        SET status = 'PROPOSED',
+                            total_quantity = :total_quantity,
+                            operation_id = :operation_id,
+                            process_fingerprint = :process_fingerprint,
+                            confirmed_reason = NULL
+                        WHERE tenant_id = :tenant_id AND id = :proposal_id
+                        """
+                    ),
+                    {
+                        "tenant_id": tenant_id,
+                        "proposal_id": proposal_id,
+                        "total_quantity": group_total,
+                        "operation_id": dye_operation_id,
+                        "process_fingerprint": process_fingerprint,
+                    },
+                )
+                # 缸内成员可能变化，明细整体重写，避免残留上一轮的成员。
+                await session.execute(
+                    text(
+                        """
+                        DELETE FROM public.xinlan_merge_proposal_item
+                        WHERE tenant_id = :tenant_id AND merge_proposal_id = :proposal_id
+                        """
+                    ),
+                    {"tenant_id": tenant_id, "proposal_id": proposal_id},
+                )
+            else:
+                proposal_result = await session.execute(
+                    text(
+                        """
+                        INSERT INTO public.xinlan_merge_proposal (
+                            tenant_id, tenant_name, proposal_no, operation_id, process_fingerprint,
+                            color_match_type, total_quantity, score, risk_level, status, created_id
+                        ) VALUES (
+                            :tenant_id, :tenant_name, :proposal_no, :operation_id, :process_fingerprint,
+                            'SAME', :total_quantity, 100, 'LOW', 'PROPOSED', :created_id
+                        )
+                        RETURNING id
+                        """
+                    ),
+                    {
+                        "tenant_id": tenant_id,
+                        "tenant_name": tenant_name,
+                        "proposal_no": proposal_no,
+                        "operation_id": dye_operation_id,
+                        "process_fingerprint": process_fingerprint,
+                        "total_quantity": group_total,
+                        "created_id": user_id,
+                    },
+                )
+                proposal_id = proposal_result.scalar_one()
+
+            for member_order_id, member_quantity in member_rows:
+                await session.execute(
+                    text(
+                        """
+                        INSERT INTO public.xinlan_merge_proposal_item (
+                            tenant_id, tenant_name, merge_proposal_id, production_order_id,
+                            quantity, created_id
+                        ) VALUES (
+                            :tenant_id, :tenant_name, :proposal_id, :member_order_id,
+                            :member_quantity, :created_id
+                        )
+                        """
+                    ),
+                    {
+                        "tenant_id": tenant_id,
+                        "tenant_name": tenant_name,
+                        "proposal_id": proposal_id,
+                        "member_order_id": member_order_id,
+                        "member_quantity": member_quantity,
+                        "created_id": user_id,
+                    },
+                )
+        await session.flush()
+        return len(planned)
+
+    @classmethod
+    async def refresh_merge_proposals_for_pending_orders(
+        cls,
+        session: AsyncSession,
+        tenant_id: str,
+        user_id: int | None,
+        exclude_order_no: str | None = None,
+    ) -> int:
+        """某单确认入池后，为其余仍待确认拆合缸的订单重算合缸候选。"""
+        pending_result = await session.execute(
+            text(
+                """
+                SELECT DISTINCT po.production_order_no
+                FROM public.xinlan_production_order po
+                JOIN public.xinlan_production_batch b
+                  ON b.tenant_id = po.tenant_id AND b.production_order_id = po.id
+                WHERE po.tenant_id = :tenant_id
+                  AND po.status <> 'CANCELLED'
+                  AND b.status IN ('MATERIAL_WAIT', 'READY')
+                  AND (CAST(:exclude_order_no AS VARCHAR) IS NULL
+                       OR po.production_order_no <> CAST(:exclude_order_no AS VARCHAR))
+                ORDER BY po.production_order_no
+                """
+            ),
+            {"tenant_id": tenant_id, "exclude_order_no": exclude_order_no},
+        )
+        refreshed = 0
+        for row in pending_result.mappings().all():
+            refreshed += await cls.refresh_merge_proposals(
+                session, tenant_id, row["production_order_no"], user_id
+            )
+        return refreshed
+
     @classmethod
     async def generate_split_merge_proposals(
-        cls, session: AsyncSession, tenant_id: str, production_order_no: str, user_id: int | None,
+        cls,
+        session: AsyncSession,
+        tenant_id: str,
+        production_order_no: str,
+        user_id: int | None,
+        batch_capacity: Decimal | None = None,
     ) -> dict:
-        """按产品资源映射的批量上限生成可审阅的拆分建议，重复调用不重复落库。"""
+        """按单批上限生成可审阅的拆分建议，并同步重算合缸候选；重复调用不重复落库。"""
         context = await cls.get_order_context(session, tenant_id, production_order_no)
         if context is None:
             raise CustomException(msg="生产订单不存在", status_code=404)
@@ -1321,24 +1806,34 @@ class ProductionBatchService:
             Decimal("0"),
         )
         if pending_quantity <= 0:
-            raise CustomException(
-                msg="当前没有待备料批次，不能生成拆分建议",
-                status_code=400,
+            # 批次处于 READY（已备料待确认方案）时不再需要拆分建议，但合缸候选
+            # 与拆缸前提无关：必须照常重算，否则确认过一轮方案的订单永远看不到
+            # 合缸候选。这里不能抛异常，异常会连同合缸候选一起回滚。
+            await cls.refresh_merge_proposals(
+                session, tenant_id, production_order_no, user_id, batch_capacity=batch_capacity
             )
-        capacity_result = await session.execute(
-            text(
-                """
-                SELECT MIN(max_batch_qty) AS max_batch_qty
-                FROM public.xinlan_product_resource_mapping
-                WHERE tenant_id = :tenant_id AND product_id = :product_id
-                  AND status = 'ACTIVE' AND max_batch_qty > 0
-                """
-            ),
-            {"tenant_id": tenant_id, "product_id": product.get("product_id")},
-        )
-        max_batch_qty = capacity_result.scalar_one_or_none()
+            return await cls.get_order_context(session, tenant_id, production_order_no)
+        # 单批容量以计划员在页面上设定的值为准；页面未传时才回退到产品资源映射。
+        max_batch_qty = batch_capacity
         if max_batch_qty is None:
-            raise CustomException(msg="产品未维护有效的单批上限，不能生成拆分建议", status_code=400)
+            capacity_result = await session.execute(
+                text(
+                    """
+                    SELECT MIN(max_batch_qty) AS max_batch_qty
+                    FROM public.xinlan_product_resource_mapping
+                    WHERE tenant_id = :tenant_id AND product_id = :product_id
+                      AND status = 'ACTIVE' AND max_batch_qty > 0
+                    """
+                ),
+                {"tenant_id": tenant_id, "product_id": product.get("product_id")},
+            )
+            max_batch_qty = capacity_result.scalar_one_or_none()
+        if max_batch_qty is None or Decimal(str(max_batch_qty)) <= 0:
+            # 没有可用容量就无法拆分；合缸候选仍按上下文容量重算一次。
+            await cls.refresh_merge_proposals(
+                session, tenant_id, production_order_no, user_id, batch_capacity=batch_capacity
+            )
+            return await cls.get_order_context(session, tenant_id, production_order_no)
 
         # 只复用与当前待备料批次数量完全一致的有效建议。固定方案号
         # 不能作为有效性的依据，否则订单数量或批次状态变化后仍会复用
@@ -1362,6 +1857,10 @@ class ProductionBatchService:
             },
         )
         if existing_current.scalar_one_or_none() is not None:
+            # 拆分建议已是最新，但合缸候选仍要按当前候选池重算。
+            await cls.refresh_merge_proposals(
+                session, tenant_id, production_order_no, user_id, batch_capacity=max_batch_qty
+            )
             return await cls.get_order_context(session, tenant_id, production_order_no)
 
         # 当前订单已有但已失配的草案不再参与计算；记录保留为数据审计。
@@ -1455,6 +1954,10 @@ class ProductionBatchService:
                 },
             )
         await session.flush()
+        # 拆分建议落库后同步重算合缸候选，页面刷新即可看到候选池里相容的尾量。
+        await cls.refresh_merge_proposals(
+            session, tenant_id, production_order_no, user_id, batch_capacity=max_batch_qty
+        )
         return await cls.get_order_context(session, tenant_id, production_order_no)
 
     @staticmethod
@@ -1681,6 +2184,10 @@ class ProductionBatchService:
             plan,
             data,
             user_id,
+        )
+        # 本单确认时可能刚把尾量放进合缸候选池，其他待确认订单的候选要跟着更新。
+        await cls.refresh_merge_proposals_for_pending_orders(
+            session, tenant_id, user_id, exclude_order_no=production_order_no
         )
         return {
             "production_order_no": production_order_no,

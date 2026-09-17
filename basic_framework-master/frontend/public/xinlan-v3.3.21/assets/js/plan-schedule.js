@@ -1899,12 +1899,83 @@
     return true;
   }
 
+  // 合缸判定的权威口径是页面上的“单批参考容量”。后端只在收到该值时才按它重算，
+  // 因此这里把页面的 batchDecision.capacity 透传给生成接口，避免出现
+  // “页面按 1000 拆缸、后端按 1200 找候选”的口径分裂。
+  // 每个「订单@容量」组合只自动尝试一次，防止重算后仍无候选时反复请求。
+  const xinlanMergeSyncAttempted = new Set();
+
+  function xinlanMergeCapacity(order) {
+    return Number(order?.batchDecision?.capacity || 0) || 0;
+  }
+
+  function xinlanMergeTail(order) {
+    const capacity = xinlanMergeCapacity(order);
+    const batches = order?.batchDecision?.batches || [];
+    const explicit = batches.find((batch) => batch.kind === "tail");
+    if (explicit && Number(explicit.qty) > 0) return explicit;
+    return batches.find(
+      (batch) => capacity > 0 && Number(batch.qty) > 0 && Number(batch.qty) < capacity,
+    );
+  }
+
+  function xinlanMergeGeneratable(order) {
+    if (!order) return false;
+    if (!window.XinlanBackend?.productionBatches?.generateSplitMergeProposals) return false;
+    if (!order.batchDecision?.databaseBacked) return false;
+    if (!xinlanMergeTail(order)) return false;
+    return (order.dbBatches || []).some((batch) =>
+      ["MATERIAL_WAIT", "READY"].includes(String(batch.status || "").toUpperCase()));
+  }
+
+  // 打开待确认订单时补齐合缸候选；返回是否真的发起了生成（调用方据此决定刷新）。
+  async function xinlanEnsureMergeProposals(order) {
+    if (!xinlanMergeGeneratable(order)) return false;
+    if ((order.mergeProposals || []).length > 0) return false;
+    const capacity = xinlanMergeCapacity(order);
+    const attemptKey = `${order.order}@${capacity}`;
+    if (xinlanMergeSyncAttempted.has(attemptKey)) return false;
+    xinlanMergeSyncAttempted.add(attemptKey);
+    try {
+      await window.XinlanBackend.productionBatches.generateSplitMergeProposals(
+        order.order,
+        capacity > 0 ? capacity : undefined,
+      );
+      return true;
+    } catch (error) {
+      console.warn("合缸候选自动生成失败", error);
+      return false;
+    }
+  }
+
+  // 容量被手工修改后必须立即用新容量重算，否则页面与后端口径不一致。
+  async function xinlanRecalculateMergeProposals(order) {
+    if (!xinlanMergeGeneratable(order)) return false;
+    const capacity = xinlanMergeCapacity(order);
+    try {
+      await window.XinlanBackend.productionBatches.generateSplitMergeProposals(
+        order.order,
+        capacity > 0 ? capacity : undefined,
+      );
+    } catch (error) {
+      console.warn("按页面容量重算合缸候选失败", error);
+      return false;
+    }
+    await xinlanReloadProductionOrdersKeepSelection(order.order);
+    return true;
+  }
+
   async function xinlanReloadProductionOrdersKeepSelection(orderNo) {
     const selectedOrderNo = orderNo || O.find((order) => order.id === l)?.order || "";
     const loaded = await xinlanLoadBackendProductionOrders();
     if (loaded && selectedOrderNo) {
       const selectedOrder = O.find((order) => order.order === selectedOrderNo);
       l = selectedOrder?.id || null;
+      // 后端按页面容量重算后，候选要重新读一次才会出现在合缸建议里。
+      if (await xinlanEnsureMergeProposals(selectedOrder)) {
+        await xinlanLoadBackendProductionOrders();
+        l = O.find((order) => order.order === selectedOrderNo)?.id || l;
+      }
     }
     ce();
     return loaded;
@@ -1924,6 +1995,21 @@
     console.warn("生产批次页面加载数据库数据失败，当前无可展示的数据库订单", error);
   }).finally(() => {
     window.dispatchEvent(new CustomEvent("xinlan:initial-data-ready", { detail: { source: "production" } }));
+  });
+  // 首屏为待确认且有尾量的订单补齐合缸候选。不阻塞页面初始化：后台跑完再刷新一次，
+  // 每个「订单@容量」组合只会尝试一次，避免无候选时反复请求。
+  void (async () => {
+    let generated = false;
+    for (const order of O) {
+      if (order.batchConfirmed) continue;
+      generated = (await xinlanEnsureMergeProposals(order)) || generated;
+    }
+    if (generated) {
+      await xinlanLoadBackendProductionOrders();
+      ce();
+    }
+  })().catch((error) => {
+    console.warn("首屏合缸候选自动补齐失败", error);
   });
   // 同步弹窗与生产批次列表使用同一份后端订单，未接入外部系统时不伪造变更和跳过记录。
   B = O.map((order) => ({
@@ -1958,6 +2044,43 @@
     });
   }
   xinlanRegisterBeamUsageHistory(window.XinlanMasterData?.state?.beamUsageHistory || []);
+  // 织轴需求必须按「同品种 + 同原纱规格」的历史每轴米数倒算（见
+  // xinlanBeamDemandFromHistory）。历史数据存放在后端 xinlan_beam_usage_history，
+  // 必须主动拉取并注册；之前没有任何地方填充它，数组恒为空，于是每个订单都会被
+  // 硬约束判成“缺少同品种、同原纱规格有效历史数据”而阻断排产。
+  (function xinlanLoadBeamUsageHistory() {
+    const readToken = () => {
+      for (const storage of [window.localStorage, window.sessionStorage]) {
+        const raw = storage.getItem("access_token");
+        if (!raw) continue;
+        try {
+          const value = JSON.parse(raw);
+          if (typeof value === "string") return value;
+          if (value?.access_token) return value.access_token;
+        } catch (_) {
+          return raw;
+        }
+      }
+      return "";
+    };
+    const token = readToken();
+    fetch("/api/v1/xinlan/beams/usage-history", {
+      credentials: "include",
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    })
+      .then((response) => (response.ok ? response.json() : null))
+      .then((body) => {
+        const rows = Array.isArray(body?.data) ? body.data : [];
+        if (!rows.length) return;
+        xinlanRegisterBeamUsageHistory(rows);
+        try {
+          Pt();
+        } catch (error) {
+          console.warn("织轴历史加载后重绘失败", error);
+        }
+      })
+      .catch((error) => console.warn("织轴使用历史加载失败", error));
+  })();
   function xinlanBeamDemandContext(input = {}) {
     const orderNo = String(input.order || input.orderNo || "").trim(),
       sourceOrder = O.find((row) => row.order === orderNo) || null,
@@ -5586,29 +5709,51 @@
       const proposals = (Array.isArray(e.mergeProposals) ? e.mergeProposals : [])
         .reduce((items, proposal, index) => {
           const proposalNo = String(proposal.proposal_no || `proposal-${index}`);
-          // 后端按合缸方案成员返回明细，同一 proposal_no 只能渲染一张候选卡。
-          if (proposalByNo.has(proposalNo)) return items;
           const memberOrder = String(proposal.member_production_order_no || "").trim();
           const memberBatch = String(proposal.member_batch_no || "").trim();
           // 没有真实成员订单或批次号时不展示候选，禁止用占位文本伪造可用批次。
           if (!memberOrder || !memberBatch || memberOrder === e.order || proposal.member_has_pending_batch !== true) return items;
-           const qty = Math.max(0, Number(proposal.member_quantity || proposal.quantity || 0));
-           if (!qty) return items;
-           // 超出固定容量的组合不是候选方案，不应以“备选”形式继续展示。
-           if (tail && tail.qty + qty > capacity) return items;
-           proposalByNo.set(proposalNo, true);
-          items.push({
-            displayCode: proposalNo.split("-").pop() || Ee(index),
+          const qty = Math.max(0, Number(proposal.member_quantity || proposal.quantity || 0));
+          if (!qty) return items;
+          // 超出固定容量的组合不是候选方案，不应以“备选”形式继续展示。
+          if (tail && tail.qty + qty > capacity) return items;
+          // 后端一条方案会返回多个成员明细，整组必须收进同一张候选卡：
+          // 原来每个 proposal_no 只留第一行，会把“合并 3 个批次 / 700 米”压成
+          // “合并 2 个批次 / 400 米”，而且 sources 为空会让所有候选共用同一个字母。
+          const memberConfirmed = proposal.member_confirmed === true;
+          const member = {
             order: memberOrder,
             batch: memberBatch,
             qty,
+            confirmed: memberConfirmed,
+            status: memberConfirmed ? "已确认可用" : "方案未确认",
             due: String(proposal.expected_finish_at || proposal.due || e.due || "").slice(0, 10),
-            status: String(proposal.status || "").toUpperCase() === "CONFIRMED" ? "已确认可用" : "方案未确认",
-            confirmed: String(proposal.status || "").toUpperCase() === "CONFIRMED",
-            sources: [],
-          });
+            sourceId: proposal.member_production_order_id,
+            round: 1,
+          };
+          let candidate = proposalByNo.get(proposalNo);
+          if (!candidate) {
+            candidate = {
+              displayCode: proposalNo.split("-").pop() || Ee(index),
+              order: memberOrder,
+              batch: memberBatch,
+              qty,
+              due: member.due,
+              status: member.status,
+              confirmed: memberConfirmed,
+              sources: [],
+            };
+            proposalByNo.set(proposalNo, candidate);
+            items.push(candidate);
+          }
+          candidate.sources.push(member);
           return items;
         }, []);
+      // 候选是否可确认取决于整组来源，而不是第一个成员。
+      proposals.forEach((candidate) => {
+        candidate.confirmed = (candidate.sources || []).every((member) => member.confirmed);
+        candidate.status = candidate.confirmed ? "已确认可用" : "方案未确认";
+      });
       const recommendedOption = tail
         ? proposals.length
           ? "merge"
@@ -6611,7 +6756,8 @@
                   he(
                     `单批参考容量已改为 ${i.toLocaleString()} 米，生产批次已重新计算`,
                     "success",
-                  ))
+                  ),
+                  void xinlanRecalculateMergeProposals(n))
                 : bt();
             }),
             t.focus(),
@@ -6748,7 +6894,11 @@
         .querySelector("[data-generate-split-proposal]")
         ?.addEventListener("click", async () => {
           try {
-            await window.XinlanBackend?.productionBatches?.generateSplitMergeProposals(n.order);
+            const mergeCapacity = xinlanMergeCapacity(n);
+            await window.XinlanBackend?.productionBatches?.generateSplitMergeProposals(
+              n.order,
+              mergeCapacity > 0 ? mergeCapacity : undefined,
+            );
             await xinlanReloadProductionOrdersKeepSelection(n.order);
             he("拆合缸建议已生成，请重新打开订单查看", "success");
           } catch (error) {
@@ -8120,29 +8270,77 @@
       document.addEventListener("keydown", xinlanWeaveOverviewKeyHandler, true);
     }, 0);
   }
+  // 后端链路的主纱需求与库存以染色任务 dye-resources 接口（BOM 定额 + 批次净库存）为准。
+  // 只依赖静态 orderMaterialMap 的 getMaterialForOrder 仅覆盖原型订单，数据库订单会被
+  // 误判成“主纱挂接缺失”，页面就一直停在“等待 ERP / WMS”。这里按物料编码合并同一链路
+  // 各染色任务的纱线明细，主纱取需求量最大的那一种。
+  function xinlanBackendYarnBase(plans) {
+    const merged = new Map();
+    plans.forEach((plan) => {
+      const yarns = plan?.dyeResources?.yarns;
+      if (!Array.isArray(yarns)) return;
+      yarns.forEach((row) => {
+        if (!row || row.requirement_known !== true) return;
+        const code = String(row.material_code || "").trim();
+        const required = Number(row.required_qty);
+        if (!code || !Number.isFinite(required) || required <= 0) return;
+        const current = merged.get(code) || {
+          code, name: "", spec: "", required: 0, stock: 0, leftover: 0, reserved: 0,
+        };
+        // 需求量是每条染色任务各自的，要累加；库存/回用纱/预占是物料级口径，
+        // 同一物料在多个任务里会重复上报同一个数字，只能取一次，累加会翻倍。
+        current.required += required;
+        current.stock = Math.max(current.stock, Number(row.stock_qty) || 0);
+        current.leftover = Math.max(current.leftover, Number(row.leftover_qty) || 0);
+        current.reserved = Math.max(current.reserved, Number(row.reserved_qty) || 0);
+        if (!current.name && row.material_name) current.name = String(row.material_name);
+        if (!current.spec && row.specification) current.spec = String(row.specification);
+        merged.set(code, current);
+      });
+    });
+    const rows = [...merged.values()];
+    if (!rows.length) return null;
+    rows.sort((left, right) => right.required - left.required);
+    return rows[0];
+  }
   function xinlanYarnBase(e) {
     const plans = e.dyeIds.map((id) => A.find((row) => row.id === id)).filter(Boolean),
+      backendYarn = xinlanBackendYarnBase(plans),
       material = window.XinlanMasterData?.getMaterialForOrder(e.order, e.product, e.spec, e.color) || null,
       // 合缸共享染色按实际执行总量测算原纱；普通批次仍按本订单贡献量测算。
-      demandKg = Math.max(1, Math.round(0.118 * ((e.mergeMembers?.length || 0) > 1 ? xinlanExecutionQty(e) : xinlanOrderContributionQty(e)))),
-      availableStockKg = material ? window.XinlanMasterData.materialAvailable(material) : 0,
+      demandKg = backendYarn
+        ? Math.max(1, Math.round(backendYarn.required))
+        : Math.max(1, Math.round(0.118 * ((e.mergeMembers?.length || 0) > 1 ? xinlanExecutionQty(e) : xinlanOrderContributionQty(e)))),
+      // 现货可用口径：合格库存 + 回用纱 − 已预占。在途属于“采购保障”，
+      // 由 transits 数据集单独扣减，这里不能并入现货，否则同一批在途会被算两次。
+      availableStockKg = backendYarn
+        ? Math.max(0, Math.round(backendYarn.stock + backendYarn.leftover - backendYarn.reserved))
+        : material
+          ? window.XinlanMasterData.materialAvailable(material)
+          : 0,
       priority = Math.max(0, ...Ct(e).map((plan) => Number(plan.priority) || 0)),
       operationalCoverage = plans.length && plans.every((plan) => Number.isFinite(plan.material))
         ? Math.max(0, Math.min(100, Math.min(...plans.map((plan) => Number(plan.material)))))
         : 100,
-      coverageRate = material ? Math.min(100, Math.round((availableStockKg / Math.max(1, demandKg)) * 100), operationalCoverage) : null;
+      coverageRate = backendYarn || material
+        ? Math.min(100, Math.round((availableStockKg / Math.max(1, demandKg)) * 100), operationalCoverage)
+        : null;
     return {
-      known: Boolean(material),
-      materialCode: material?.code || "—",
+      known: Boolean(backendYarn || material),
+      materialCode: backendYarn?.code || material?.code || "—",
       coverageRate,
       demandKg,
       availableStockKg,
       rawStockKg: availableStockKg,
-      spec: material ? `${material.name} / ${material.spec}` : "未建立订单物料挂接",
+      spec: backendYarn
+        ? `${backendYarn.name || backendYarn.code} / ${backendYarn.spec || "原纱"}`
+        : material
+          ? `${material.name} / ${material.spec}`
+          : "未建立订单物料挂接",
       supplier: material?.supplier || "—",
       supplyScope: material?.supplyScope || "general",
       dedicatedOrder: material?.dedicatedOrder || "",
-      key: material?.code || `UNKNOWN@@${e.order}`,
+      key: backendYarn?.code || material?.code || `UNKNOWN@@${e.order}`,
       priority,
     };
   }
@@ -11682,7 +11880,64 @@
             : "非固定工艺未维护可用设备范围",
         };
   }
+  // 就绪性判定的真值来自后端 /xinlan/readiness/plans/{planId}，按 (订单, 批次)
+  // 返回每个批次的检查项。前端只负责显示，不再用“还在陆续加载”的本地数组自算
+  // 结论——那正是同一个批次状态在红/绿之间反复跳的根因。
+  const xinlanBackendReadiness = new Map();
+  function xinlanReadinessKey(order, batchNo) {
+    return `${String(order || "").trim()}::${String(batchNo || "").replace(/^拟/, "").trim()}`;
+  }
+  function xinlanRegisterBackendReadiness(rows) {
+    (Array.isArray(rows) ? rows : []).forEach((row) => {
+      if (!row) return;
+      const key = xinlanReadinessKey(row.production_order_no, row.batch_no);
+      if (key !== "::") xinlanBackendReadiness.set(key, row);
+    });
+    return xinlanBackendReadiness.size;
+  }
+  window.XinlanReadinessBridge = {
+    register: xinlanRegisterBackendReadiness,
+    get: (order, batchNo) => xinlanBackendReadiness.get(xinlanReadinessKey(order, batchNo)) || null,
+    size: () => xinlanBackendReadiness.size,
+  };
+  // 后端就绪性到位后重绘一次，让结论一次性变成权威值（不再红/绿反复）。
+  window.addEventListener("xinlan:readiness-loaded", () => {
+    try {
+      Pt();
+    } catch (error) {
+      console.warn("就绪性判定同步后重绘失败", error);
+    }
+  });
   function xinlanChainPreScheduleCheck(chain) {
+    // 后端已经给出该批次的权威结论时直接采用，只保留本地对 yarn/dyes/weave 的
+    // 取值（它们是渲染用的辅助对象，不参与结论）。
+    const backendVerdict = window.XinlanReadinessBridge?.get(chain?.order, chain?.batchNo);
+    if (backendVerdict && Array.isArray(backendVerdict.checks) && backendVerdict.checks.length) {
+      const checks = backendVerdict.checks.map((item) => ({
+        key: item.key,
+        label: item.label,
+        state: item.state === "ok" ? "ok" : item.state === "warn" ? "warn" : "bad",
+        status: item.status || "",
+        detail: item.detail || "",
+      }));
+      const blockers = checks.filter((item) => item.state === "bad"),
+        warnings = checks.filter((item) => item.state === "warn"),
+        dueRisks = warnings.filter((item) => item.key === "due"),
+        blockingWarnings = warnings.filter((item) => !["due", "yarn"].includes(item.key));
+      return {
+        ready: blockers.length === 0 && warnings.length === 0,
+        runnable: blockers.length === 0 && blockingWarnings.length === 0,
+        blockers,
+        warnings,
+        dueRisks,
+        blockingWarnings,
+        checks,
+        yarn: St(chain),
+        dyes: chain.dyeIds.map((id) => A.find((plan) => plan.id === id)).filter(Boolean),
+        weave: xinlanChainWeaves(chain)[0] || null,
+        source: "backend",
+      };
+    }
     const tech = xinlanSchemeTechCardMeta(chain),
       dyes = chain.dyeIds
         .map((id) => A.find((plan) => plan.id === id))
@@ -11829,8 +12084,13 @@
     };
   }
   function xinlanChainFormalReadinessCheck(chain) {
-    const base = xinlanChainPreScheduleCheck(chain),
-      yarn = base.yarn,
+    const base = xinlanChainPreScheduleCheck(chain);
+    // 后端已经给出权威判定时（base.source === "backend"）直接采用，绝不再用本地
+    // 规则覆写任何检查项的 state/status/detail —— 下面 reed 分支的按规格匹配、
+    // beam 分支的按历史倒算都是前端自造的规则，后端从不校验，覆写正是
+    // “界面报硬阻断、后端照样排产成功”的最后来源。
+    if (base.source === "backend") return base;
+    const yarn = base.yarn,
       planned = xinlanChainPlanned(chain),
       checks = base.checks.map((item) => {
         const next = { ...item };

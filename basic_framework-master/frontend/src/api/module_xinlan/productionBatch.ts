@@ -125,10 +125,12 @@ export const XinlanProductionBatchAPI = {
     });
   },
 
-  generateSplitMergeProposals(productionOrderNo: string) {
+  generateSplitMergeProposals(productionOrderNo: string, batchCapacity?: number) {
     return request<ApiResponse<ProductionBatchContext>>({
       url: `${API_PATH}/by-order/${encodeURIComponent(productionOrderNo)}/generate-split-merge-proposals`,
       method: "post",
+      // 页面设定的单批容量是合缸判定的权威口径；不传时后端回退到产品资源映射的参考值。
+      data: batchCapacity ? { batch_capacity: batchCapacity } : {},
     });
   },
 
