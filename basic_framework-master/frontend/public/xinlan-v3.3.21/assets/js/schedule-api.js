@@ -138,23 +138,12 @@
     if (workshopRequests.has(requestKey)) return workshopRequests.get(requestKey);
     const requestPromise = (async () => {
       try {
-      latestWorkshopTasks = await request("/xinlan/schedules/tasks" + queryString({ workshop, plan_id: planId }));
-      if (workshop === "染色" && latestWorkshopTasks.length) {
-        // 染色详情页的纱线、织轴和下游关系必须来自后端，不能继续使用原型计算值。
-        latestWorkshopTasks = await Promise.all(
-          latestWorkshopTasks.map(async (task) => {
-            try {
-              const dyeResources = await request(`/xinlan/schedules/tasks/${task.id}/dye-resources`);
-              return { ...task, dye_resources: dyeResources };
-            } catch (error) {
-              return {
-                ...task,
-                dye_resources_error: error.message || "染色资源详情加载失败",
-              };
-            }
-          }),
-        );
-      }
+      // 染色详情页的纱线、织轴和下游关系必须来自后端，不能继续使用原型计算值。
+      // 资源详情随任务列表一次取回，不再逐任务发请求，避免任务数增长后
+      // 请求数线性膨胀、连接池排队。
+      const params = { workshop, plan_id: planId };
+      if (workshop === "染色") params.include = "dye_resources";
+      latestWorkshopTasks = await request("/xinlan/schedules/tasks" + queryString(params));
       window.dispatchEvent(new CustomEvent("xinlan:schedule-workshop-loaded", {
         detail: { workshop, plan_id: planId, plan_no: latestOverview?.current_plan?.plan_no, tasks: latestWorkshopTasks },
       }));

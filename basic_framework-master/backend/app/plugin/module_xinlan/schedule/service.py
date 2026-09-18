@@ -675,13 +675,22 @@ class ScheduleService:
         return result
 
     @classmethod
-    async def _plan_out(cls, session: AsyncSession, plan: SchedulePlanModel) -> dict:
+    async def _plans_out(cls, session: AsyncSession, plans: list[SchedulePlanModel]) -> list[dict]:
+        """批量组装方案输出。
+
+        任务、设备编码、指标和任务-批次链接对整批方案各查一次，避免方案
+        数量增长后逐方案查询数据库；每个方案的输出字段与原先逐个组装一致。
+        """
+        if not plans:
+            return []
+        tenant_id = plans[0].tenant_id
+        plan_ids = [plan.id for plan in plans]
         tasks = (
             await session.scalars(
                 select(ScheduleTaskModel)
                 .where(
-                    ScheduleTaskModel.tenant_id == plan.tenant_id,
-                    ScheduleTaskModel.plan_id == plan.id,
+                    ScheduleTaskModel.tenant_id == tenant_id,
+                    ScheduleTaskModel.plan_id.in_(plan_ids),
                     ScheduleTaskModel.status.not_in(("CANCELLED", "CANCELED")),
                 )
                 .order_by(ScheduleTaskModel.start_at, ScheduleTaskModel.sequence_no)
@@ -698,37 +707,54 @@ class ScheduleService:
             await session.scalars(
                 select(SchedulePlanMetricModel)
                 .where(
-                    SchedulePlanMetricModel.tenant_id == plan.tenant_id,
-                    SchedulePlanMetricModel.plan_id == plan.id,
+                    SchedulePlanMetricModel.tenant_id == tenant_id,
+                    SchedulePlanMetricModel.plan_id.in_(plan_ids),
                 )
                 .order_by(SchedulePlanMetricModel.id)
             )
         ).all()
-        task_rows = [cls._task_out(task, machine_code_by_id.get(task.machine_id), plan.status) for task in tasks]
-        await cls._attach_task_links(session, task_rows)
-        return {
-            "id": plan.id,
-            "plan_no": plan.plan_no,
-            "plan_name": plan.plan_name,
-            "snapshot_id": plan.snapshot_id,
-            "status": plan.status,
-            "version": plan.version,
-            "objective_value": plan.objective_value,
-            "solver_status": plan.solver_status,
-            "generated_at": plan.generated_at,
-            "confirmed_at": plan.confirmed_at,
-            "summary": plan.summary or {},
-            "metrics": [
-                {
-                    "code": metric.metric_code,
-                    "name": metric.metric_name,
-                    "value": metric.metric_value,
-                    "unit": metric.metric_unit,
-                }
-                for metric in metrics
-            ],
-            "tasks": task_rows,
-        }
+        tasks_by_plan: dict[int, list[ScheduleTaskModel]] = {}
+        for task in tasks:
+            tasks_by_plan.setdefault(task.plan_id, []).append(task)
+        metrics_by_plan: dict[int, list[SchedulePlanMetricModel]] = {}
+        for metric in metrics:
+            metrics_by_plan.setdefault(metric.plan_id, []).append(metric)
+        task_rows_by_plan: dict[int, list[dict]] = {}
+        all_task_rows: list[dict] = []
+        for plan in plans:
+            rows = [
+                cls._task_out(task, machine_code_by_id.get(task.machine_id), plan.status)
+                for task in tasks_by_plan.get(plan.id, [])
+            ]
+            task_rows_by_plan[plan.id] = rows
+            all_task_rows.extend(rows)
+        await cls._attach_task_links(session, all_task_rows)
+        return [
+            {
+                "id": plan.id,
+                "plan_no": plan.plan_no,
+                "plan_name": plan.plan_name,
+                "snapshot_id": plan.snapshot_id,
+                "status": plan.status,
+                "version": plan.version,
+                "objective_value": plan.objective_value,
+                "solver_status": plan.solver_status,
+                "generated_at": plan.generated_at,
+                "confirmed_at": plan.confirmed_at,
+                "summary": plan.summary or {},
+                "metrics": [
+                    {
+                        "code": metric.metric_code,
+                        "name": metric.metric_name,
+                        "value": metric.metric_value,
+                        "unit": metric.metric_unit,
+                    }
+                    for metric in metrics_by_plan.get(plan.id, [])
+                ],
+                "tasks": task_rows_by_plan[plan.id],
+            }
+            for plan in plans
+        ]
 
     @classmethod
     async def list_plans(
@@ -750,7 +776,7 @@ class ScheduleService:
                 statement.order_by(SchedulePlanModel.generated_at.desc(), SchedulePlanModel.id.desc())
             )
         ).all()
-        return [await cls._plan_out(session, plan) for plan in plans]
+        return await cls._plans_out(session, list(plans))
 
     @classmethod
     async def list_tasks(
@@ -760,6 +786,7 @@ class ScheduleService:
         plan_id: int | None = None,
         status: str | None = None,
         workshop: str | None = None,
+        include: str | None = None,
     ) -> list[dict]:
         workshop_kind = cls._workshop_kind(workshop)
         if workshop_kind is None:
@@ -903,6 +930,16 @@ class ScheduleService:
         ).mappings().all()
         workshop_rows = [dict(row) for row in rows if row["workshop_kind"] == workshop_kind]
         await cls._attach_task_links(session, workshop_rows)
+        if include == "dye_resources" and workshop_kind == "dye" and workshop_rows:
+            resources, errors = await cls.get_dye_resources_batch(
+                session, tenant_id, [int(row["id"]) for row in workshop_rows]
+            )
+            for row in workshop_rows:
+                task_id = int(row["id"])
+                if task_id in resources:
+                    row["dye_resources"] = resources[task_id]
+                else:
+                    row["dye_resources_error"] = errors.get(task_id, "未找到染色排产任务")
         return workshop_rows
 
     @classmethod
@@ -912,17 +949,40 @@ class ScheduleService:
         tenant_id: str,
         task_id: int,
     ) -> dict:
-        """读取染色任务的真实资源上下文。
+        """读取单个染色任务的真实资源上下文（内部复用批量实现）。"""
+        resources, errors = await cls.get_dye_resources_batch(session, tenant_id, [task_id])
+        if task_id in resources:
+            return resources[task_id]
+        if task_id in errors:
+            raise CustomException(msg=errors[task_id], status_code=500)
+        raise CustomException(msg="未找到染色排产任务", status_code=404)
+
+    @classmethod
+    async def get_dye_resources_batch(
+        cls,
+        session: AsyncSession,
+        tenant_id: str,
+        task_ids: list[int],
+    ) -> tuple[dict[int, dict], dict[int, str]]:
+        """批量读取染色任务的真实资源上下文。
 
         染色详情页需要同时展示纱线、织轴和下游织造关系。纱线需求由当前
         产品的有效 BOM 与批次数量计算，库存、在途和预占量均截止到本任务
         开工时间，避免前端自行计算而出现不同口径。
+
+        共享数据按批一次取回，不再逐任务逐物料往返数据库；单个任务缺失
+        上下文或组装失败只记录在该任务上，不影响同批其他任务。
         """
-        context = (
+        unique_ids = sorted({int(task_id) for task_id in task_ids})
+        if not unique_ids:
+            return {}, {}
+
+        context_rows = (
             await session.execute(
                 text(
                     """
-                    SELECT st.id AS task_id, st.task_no, st.batch_id,
+                    SELECT DISTINCT ON (st.id)
+                           st.id AS task_id, st.task_no, st.batch_id,
                            st.start_at, st.end_at,
                            pb.batch_no, pb.quantity AS batch_quantity,
                            pb.production_order_id, pb.route_id,
@@ -958,140 +1018,322 @@ class ScheduleService:
                      AND param.product_id = sol.product_id
                      AND param.route_id = pb.route_id
                      AND param.status = 'ACTIVE'
-                    WHERE st.tenant_id = :tenant_id AND st.id = :task_id
-                    ORDER BY param.effective_from DESC NULLS LAST, param.id DESC
-                    LIMIT 1
+                    WHERE st.tenant_id = :tenant_id AND st.id = ANY(:task_ids)
+                    ORDER BY st.id, param.effective_from DESC NULLS LAST, param.id DESC
                     """
                 ),
-                {"tenant_id": tenant_id, "task_id": task_id},
-            )
-        ).mappings().first()
-        if context is None:
-            raise CustomException(msg="未找到染色排产任务", status_code=404)
-
-        bom_requirements = (
-            await session.execute(
-                text(
-                    """
-                    SELECT bom.material_id,
-                           SUM(
-                               :batch_quantity
-                               / NULLIF(bom.base_quantity, 0)
-                               * bom.quantity_per
-                               * (1 + COALESCE(bom.loss_rate, 0))
-                           ) AS required_qty
-                    FROM public.xinlan_bom_item bom
-                    JOIN public.xinlan_material material
-                      ON material.tenant_id = bom.tenant_id AND material.id = bom.material_id
-                    WHERE bom.tenant_id = :tenant_id
-                      AND bom.product_id = :product_id
-                      AND COALESCE(bom.status, 'ACTIVE') = 'ACTIVE'
-                      AND (UPPER(COALESCE(material.material_type, '')) = 'YARN' OR material.material_type = '纱线')
-                    GROUP BY bom.material_id
-                    ORDER BY bom.material_id
-                    """
-                ),
-                {
-                    "tenant_id": tenant_id,
-                    "product_id": context["product_id"],
-                    "batch_quantity": Decimal(str(context["batch_quantity"] or 0)),
-                },
+                {"tenant_id": tenant_id, "task_ids": unique_ids},
             )
         ).mappings().all()
-        required_by_material = {
-            row["material_id"]: Decimal(str(row["required_qty"] or 0)) for row in bom_requirements
-        }
-        # 没有有效纱线 BOM 时保留原有排产参数物料，以便页面明确提示缺少定额。
-        material_ids = list(required_by_material) or list(
-            dict.fromkeys(
-                material_id
-                for material_id in (context["warp_material_id"], context["weft_material_id"])
-                if material_id is not None
-            )
+        context_by_task = {int(row["task_id"]): dict(row) for row in context_rows}
+        if not context_by_task:
+            return {}, {}
+
+        product_ids = sorted(
+            {
+                int(context["product_id"])
+                for context in context_by_task.values()
+                if context["product_id"] is not None
+            }
         )
-        # 同一物料可能同时承担经纱和纬纱角色，详情中只展示一次并合并角色。
-        material_roles: dict[int, list[str]] = {}
-        if context["warp_material_id"] is not None:
-            material_roles.setdefault(context["warp_material_id"], []).append("经纱")
-        if context["weft_material_id"] is not None:
-            material_roles.setdefault(context["weft_material_id"], []).append("纬纱")
+        bom_items_by_product: dict[int, list[dict]] = {}
+        if product_ids:
+            bom_item_rows = (
+                await session.execute(
+                    text(
+                        """
+                        SELECT bom.product_id, bom.material_id, bom.base_quantity,
+                               bom.quantity_per, bom.loss_rate
+                        FROM public.xinlan_bom_item bom
+                        JOIN public.xinlan_material material
+                          ON material.tenant_id = bom.tenant_id AND material.id = bom.material_id
+                        WHERE bom.tenant_id = :tenant_id
+                          AND bom.product_id = ANY(:product_ids)
+                          AND COALESCE(bom.status, 'ACTIVE') = 'ACTIVE'
+                          AND (UPPER(COALESCE(material.material_type, '')) = 'YARN' OR material.material_type = '纱线')
+                        ORDER BY bom.product_id, bom.material_id, bom.id
+                        """
+                    ),
+                    {"tenant_id": tenant_id, "product_ids": product_ids},
+                )
+            ).mappings().all()
+            for row in bom_item_rows:
+                bom_items_by_product.setdefault(int(row["product_id"]), []).append(dict(row))
 
-        yarns: list[dict] = []
-        for material_id in material_ids:
-            material = (
-                await session.execute(
-                    text(
-                        """
-                        SELECT id, material_code, material_name, specification,
-                               quantity_unit, material_type, status
-                        FROM public.xinlan_material
-                        WHERE tenant_id = :tenant_id AND id = :material_id
-                        LIMIT 1
-                        """
-                    ),
-                    {"tenant_id": tenant_id, "material_id": material_id},
+        # 没有有效纱线 BOM 时保留原有排产参数物料，以便页面明确提示缺少定额。
+        required_by_task: dict[int, dict[int, Decimal]] = {}
+        material_ids_by_task: dict[int, list[int]] = {}
+        needed_material_ids: set[int] = set()
+        for task_id, context in context_by_task.items():
+            required_by_material = cls._yarn_required_by_material(
+                context, bom_items_by_product.get(int(context["product_id"] or 0), [])
+            )
+            material_ids = list(required_by_material) or list(
+                dict.fromkeys(
+                    int(material_id)
+                    for material_id in (context["warp_material_id"], context["weft_material_id"])
+                    if material_id is not None
                 )
-            ).mappings().first()
-            if material is None:
-                continue
+            )
+            required_by_task[task_id] = required_by_material
+            material_ids_by_task[task_id] = material_ids
+            needed_material_ids.update(material_ids)
 
-            stock = (
+        # 在途和预占保留明细行，按每个任务各自的开工时间截断后再求和；
+        # 其余库存口径与单任务实现完全一致。
+        material_by_id: dict[int, dict] = {}
+        stock_by_material: dict[int, Decimal] = {}
+        leftover_by_material: dict[int, Decimal] = {}
+        inbound_rows_by_material: dict[int, list[dict]] = {}
+        reserved_rows_by_material: dict[int, list[dict]] = {}
+        if needed_material_ids:
+            material_params = {"tenant_id": tenant_id, "material_ids": sorted(needed_material_ids)}
+            material_by_id = {
+                int(row["id"]): dict(row)
+                for row in (
+                    await session.execute(
+                        text(
+                            """
+                            SELECT id, material_code, material_name, specification,
+                                   quantity_unit, material_type, status
+                            FROM public.xinlan_material
+                            WHERE tenant_id = :tenant_id AND id = ANY(:material_ids)
+                            """
+                        ),
+                        material_params,
+                    )
+                ).mappings().all()
+            }
+            stock_by_material = {
+                int(row["material_id"]): row["quantity"]
+                for row in (
+                    await session.execute(
+                        text(
+                            """
+                            SELECT material_id, COALESCE(SUM(on_hand_qty), 0) AS quantity
+                            FROM public.xinlan_inventory_lot
+                            WHERE tenant_id = :tenant_id AND material_id = ANY(:material_ids)
+                              AND COALESCE(quality_status, 'QUALIFIED') IN ('QUALIFIED', '合格')
+                              AND COALESCE(status, 'AVAILABLE') IN ('AVAILABLE', 'ACTIVE', '可用', '在库')
+                            GROUP BY material_id
+                            """
+                        ),
+                        material_params,
+                    )
+                ).mappings().all()
+            }
+            leftover_by_material = {
+                int(row["material_id"]): row["quantity"]
+                for row in (
+                    await session.execute(
+                        text(
+                            """
+                            SELECT material_id, COALESCE(SUM(quantity), 0) AS quantity
+                            FROM public.xinlan_leftover_yarn_lot
+                            WHERE tenant_id = :tenant_id AND material_id = ANY(:material_ids)
+                              AND COALESCE(quality_level, 'QUALIFIED') IN ('QUALIFIED', '合格', 'A')
+                              AND COALESCE(status, 'AVAILABLE') IN ('AVAILABLE', 'ACTIVE', '可用', '在库')
+                            GROUP BY material_id
+                            """
+                        ),
+                        material_params,
+                    )
+                ).mappings().all()
+            }
+            for row in (
                 await session.execute(
                     text(
                         """
-                        SELECT COALESCE(SUM(on_hand_qty), 0) AS quantity
-                        FROM public.xinlan_inventory_lot
-                        WHERE tenant_id = :tenant_id AND material_id = :material_id
-                          AND COALESCE(quality_status, 'QUALIFIED') IN ('QUALIFIED', '合格')
-                          AND COALESCE(status, 'AVAILABLE') IN ('AVAILABLE', 'ACTIVE', '可用', '在库')
-                        """
-                    ),
-                    {"tenant_id": tenant_id, "material_id": material_id},
-                )
-            ).mappings().one()["quantity"]
-            leftover = (
-                await session.execute(
-                    text(
-                        """
-                        SELECT COALESCE(SUM(quantity), 0) AS quantity
-                        FROM public.xinlan_leftover_yarn_lot
-                        WHERE tenant_id = :tenant_id AND material_id = :material_id
-                          AND COALESCE(quality_level, 'QUALIFIED') IN ('QUALIFIED', '合格', 'A')
-                          AND COALESCE(status, 'AVAILABLE') IN ('AVAILABLE', 'ACTIVE', '可用', '在库')
-                        """
-                    ),
-                    {"tenant_id": tenant_id, "material_id": material_id},
-                )
-            ).mappings().one()["quantity"]
-            inbound = (
-                await session.execute(
-                    text(
-                        """
-                        SELECT COALESCE(SUM(GREATEST(quantity - COALESCE(actual_received_qty, 0), 0)), 0) AS quantity
+                        SELECT material_id, expected_arrival_at,
+                               GREATEST(quantity - COALESCE(actual_received_qty, 0), 0) AS pending_qty
                         FROM public.xinlan_in_transit_stock
-                        WHERE tenant_id = :tenant_id AND material_id = :material_id
-                          AND expected_arrival_at <= COALESCE(:start_at, now())
+                        WHERE tenant_id = :tenant_id AND material_id = ANY(:material_ids)
                           AND COALESCE(status, 'IN_TRANSIT') NOT IN
                               ('CANCELLED', 'CANCELED', '已取消', 'COMPLETED', '已完成')
                         """
                     ),
-                    {"tenant_id": tenant_id, "material_id": material_id, "start_at": context["start_at"]},
+                    material_params,
                 )
-            ).mappings().one()["quantity"]
-            reserved = (
+            ).mappings().all():
+                inbound_rows_by_material.setdefault(int(row["material_id"]), []).append(dict(row))
+            for row in (
                 await session.execute(
                     text(
                         """
-                        SELECT COALESCE(SUM(reserved_qty), 0) AS quantity
+                        SELECT material_id, planned_use_at, reserved_qty
                         FROM public.xinlan_yarn_reservation
-                        WHERE tenant_id = :tenant_id AND material_id = :material_id
-                          AND planned_use_at <= COALESCE(:start_at, now())
+                        WHERE tenant_id = :tenant_id AND material_id = ANY(:material_ids)
                           AND COALESCE(status, 'ACTIVE') IN ('ACTIVE', 'HELD', 'RESERVED', 'LOCKED', '已预占', '已锁定')
                         """
                     ),
-                    {"tenant_id": tenant_id, "material_id": material_id, "start_at": context["start_at"]},
+                    material_params,
                 )
-            ).mappings().one()["quantity"]
+            ).mappings().all():
+                reserved_rows_by_material.setdefault(int(row["material_id"]), []).append(dict(row))
+
+        beam_by_id: dict[int, dict] = {}
+        needed_beam_ids = sorted(
+            {
+                int(context["beam_id"])
+                for context in context_by_task.values()
+                if context["beam_id"] is not None
+            }
+        )
+        if needed_beam_ids:
+            beam_by_id = {
+                int(row["id"]): dict(row)
+                for row in (
+                    await session.execute(
+                        text(
+                            """
+                            SELECT id, beam_code, beam_type, specification, capacity,
+                                   capacity_unit, status, location_code
+                            FROM public.xinlan_beam
+                            WHERE tenant_id = :tenant_id AND id = ANY(:beam_ids)
+                            """
+                        ),
+                        {"tenant_id": tenant_id, "beam_ids": needed_beam_ids},
+                    )
+                ).mappings().all()
+            }
+
+        needed_batch_ids = sorted(
+            {
+                int(context["batch_id"])
+                for context in context_by_task.values()
+                if context["batch_id"] is not None
+            }
+        )
+        downstream_by_batch: dict[int, list[dict]] = {}
+        if needed_batch_ids:
+            for row in (
+                await session.execute(
+                    text(
+                        """
+                        SELECT st.id, st.task_no, st.batch_id, st.start_at, st.end_at,
+                               st.status, st.lock_state, machine.machine_code,
+                               machine.machine_name, op.operation_name
+                        FROM public.xinlan_schedule_task st
+                        LEFT JOIN public.xinlan_process_operation process_operation
+                          ON process_operation.tenant_id = st.tenant_id
+                         AND process_operation.id = st.process_operation_id
+                        LEFT JOIN public.xinlan_operation op
+                          ON op.tenant_id = process_operation.tenant_id
+                         AND op.id = process_operation.operation_id
+                        LEFT JOIN public.xinlan_machine machine
+                          ON machine.tenant_id = st.tenant_id AND machine.id = st.machine_id
+                        WHERE st.tenant_id = :tenant_id
+                          AND st.batch_id = ANY(:batch_ids)
+                          AND (
+                              machine.machine_code ILIKE 'WEAVE%%'
+                              OR op.operation_name ILIKE '%%织造%%'
+                          )
+                        ORDER BY st.start_at, st.sequence_no, st.id
+                        """
+                    ),
+                    {"tenant_id": tenant_id, "batch_ids": needed_batch_ids},
+                )
+            ).mappings().all():
+                downstream_by_batch.setdefault(int(row["batch_id"]), []).append(dict(row))
+
+        resources: dict[int, dict] = {}
+        errors: dict[int, str] = {}
+        now = datetime.now(timezone.utc)
+        for task_id, context in context_by_task.items():
+            try:
+                resources[task_id] = cls._build_dye_resources(
+                    context=context,
+                    required_by_material=required_by_task[task_id],
+                    material_ids=material_ids_by_task[task_id],
+                    material_by_id=material_by_id,
+                    stock_by_material=stock_by_material,
+                    leftover_by_material=leftover_by_material,
+                    inbound_rows_by_material=inbound_rows_by_material,
+                    reserved_rows_by_material=reserved_rows_by_material,
+                    beam_by_id=beam_by_id,
+                    downstream_rows=downstream_by_batch.get(int(context["batch_id"] or 0), []),
+                    now=now,
+                )
+            except Exception as exc:  # noqa: BLE001 - 单任务数据异常不应影响同批其他任务
+                errors[task_id] = str(exc) or "染色资源组装失败"
+        return resources, errors
+
+    @staticmethod
+    def _yarn_required_by_material(context: dict, bom_items: list[dict]) -> dict[int, Decimal]:
+        """按任务批次数量汇总纱线 BOM 定额。
+
+        与原逐任务 SQL 的 SUM(batch_quantity / base_quantity * quantity_per *
+        (1 + loss_rate)) 等价：base_quantity 为空或为 0、quantity_per 为空的
+        条目按 SUM 规则跳过，键顺序保持 material_id 升序。
+        """
+        quantity = Decimal(str(context["batch_quantity"] or 0))
+        required_by_material: dict[int, Decimal] = {}
+        for item in bom_items:
+            base_quantity = item["base_quantity"]
+            if base_quantity is None or item["quantity_per"] is None:
+                continue
+            base_quantity = Decimal(str(base_quantity))
+            if base_quantity == 0:
+                continue
+            contribution = (
+                quantity
+                / base_quantity
+                * Decimal(str(item["quantity_per"]))
+                * (Decimal(1) + Decimal(str(item["loss_rate"] or 0)))
+            )
+            material_id = int(item["material_id"])
+            required_by_material[material_id] = (
+                required_by_material.get(material_id, Decimal(0)) + contribution
+            )
+        return required_by_material
+
+    @staticmethod
+    def _build_dye_resources(
+        *,
+        context: dict,
+        required_by_material: dict[int, Decimal],
+        material_ids: list[int],
+        material_by_id: dict[int, dict],
+        stock_by_material: dict[int, Decimal],
+        leftover_by_material: dict[int, Decimal],
+        inbound_rows_by_material: dict[int, list[dict]],
+        reserved_rows_by_material: dict[int, list[dict]],
+        beam_by_id: dict[int, dict],
+        downstream_rows: list[dict],
+        now: datetime,
+    ) -> dict:
+        """把批量取回的数据组装成单个染色任务的资源上下文。"""
+        cutoff = context["start_at"] or now
+        # 同一物料可能同时承担经纱和纬纱角色，详情中只展示一次并合并角色。
+        material_roles: dict[int, list[str]] = {}
+        if context["warp_material_id"] is not None:
+            material_roles.setdefault(int(context["warp_material_id"]), []).append("经纱")
+        if context["weft_material_id"] is not None:
+            material_roles.setdefault(int(context["weft_material_id"]), []).append("纬纱")
+
+        yarns: list[dict] = []
+        for material_id in material_ids:
+            material = material_by_id.get(material_id)
+            if material is None:
+                continue
+            stock = stock_by_material.get(material_id, 0)
+            leftover = leftover_by_material.get(material_id, 0)
+            inbound = sum(
+                (
+                    row["pending_qty"]
+                    for row in inbound_rows_by_material.get(material_id, [])
+                    if row["expected_arrival_at"] is not None and row["expected_arrival_at"] <= cutoff
+                ),
+                Decimal(0),
+            )
+            reserved = sum(
+                (
+                    row["reserved_qty"]
+                    for row in reserved_rows_by_material.get(material_id, [])
+                    if row["planned_use_at"] is not None and row["planned_use_at"] <= cutoff
+                ),
+                Decimal(0),
+            )
             net = Decimal(str(stock or 0)) + Decimal(str(leftover or 0)) + Decimal(str(inbound or 0)) - Decimal(str(reserved or 0))
             required_qty = required_by_material.get(material_id)
             net = max(net, Decimal(0))
@@ -1122,52 +1364,10 @@ class ScheduleService:
                 }
             )
 
-        beam = None
-        if context["beam_id"] is not None:
-            beam = (
-                await session.execute(
-                    text(
-                        """
-                        SELECT beam_code, beam_type, specification, capacity,
-                               capacity_unit, status, location_code
-                        FROM public.xinlan_beam
-                        WHERE tenant_id = :tenant_id AND id = :beam_id
-                        LIMIT 1
-                        """
-                    ),
-                    {"tenant_id": tenant_id, "beam_id": context["beam_id"]},
-                )
-            ).mappings().first()
-
-        downstream = (
-            await session.execute(
-                text(
-                    """
-                    SELECT st.id, st.task_no, st.start_at, st.end_at,
-                           st.status, st.lock_state, machine.machine_code,
-                           machine.machine_name, op.operation_name
-                    FROM public.xinlan_schedule_task st
-                    LEFT JOIN public.xinlan_process_operation process_operation
-                      ON process_operation.tenant_id = st.tenant_id
-                     AND process_operation.id = st.process_operation_id
-                    LEFT JOIN public.xinlan_operation op
-                      ON op.tenant_id = process_operation.tenant_id
-                     AND op.id = process_operation.operation_id
-                    LEFT JOIN public.xinlan_machine machine
-                      ON machine.tenant_id = st.tenant_id AND machine.id = st.machine_id
-                    WHERE st.tenant_id = :tenant_id
-                      AND st.batch_id = :batch_id
-                      AND (
-                          machine.machine_code ILIKE 'WEAVE%%'
-                          OR op.operation_name ILIKE '%%织造%%'
-                      )
-                    ORDER BY st.start_at, st.sequence_no, st.id
-                    """
-                ),
-                {"tenant_id": tenant_id, "batch_id": context["batch_id"]},
-            )
-        ).mappings().all()
-
+        beam = beam_by_id.get(int(context["beam_id"])) if context["beam_id"] is not None else None
+        downstream = [
+            {key: value for key, value in row.items() if key != "batch_id"} for row in downstream_rows
+        ]
         total_available = sum((Decimal(str(item["net_available_qty"] or 0)) for item in yarns), Decimal(0))
         requirements_known = bool(yarns) and all(item["requirement_known"] for item in yarns)
         total_required = sum(
@@ -1230,7 +1430,7 @@ class ScheduleService:
                 "location_code": beam["location_code"] if beam else None,
             },
             "downstream": {
-                "tasks": [dict(row) for row in downstream],
+                "tasks": downstream,
                 "count": len(downstream),
                 "weave_start_at": weave_start_at,
                 "preparation_minutes": preparation_minutes,
@@ -1263,12 +1463,10 @@ class ScheduleService:
         #   * 其他订单刚生成、尚未确认的 TRIAL 方案。
         # 旧逻辑“只要存在 CONFIRMED 就只返回 CONFIRMED”会把其他订单的试排方案
         # 全部藏掉（拆合缸建链后总览看不到新链路就是这个原因）。
-        # 这里取全部未取消方案，按“覆盖的生产批次”去重：同一批次数只保留
-        # 最新方案，CONFIRMED 优先于同批的旧 TRIAL。
-        live_plans = await cls.list_plans(session, tenant_id)
-        # 联动总览只展示经过“生产批次确认并生成链路”的方案。
-        # 通用试排接口和历史残留方案没有这个业务审计标记，不能把它们
-        # 当成已经完成拆合缸建链的数据返回给前端。
+        # 这里先按“生产批次确认并生成链路”的审计标记圈定方案，再按
+        # “覆盖的生产批次”去重：同一批次数只保留最新方案，CONFIRMED 优先于
+        # 同批的旧 TRIAL。通用试排接口和历史残留方案没有这个业务审计标记，
+        # 不能把它们当成已经完成拆合缸建链的数据返回给前端。
         chain_plan_ids = set(
             (
                 await session.execute(
@@ -1285,10 +1483,26 @@ class ScheduleService:
                 )
             ).scalars().all()
         )
-        live_plans = [
-            plan for plan in live_plans
-            if int(plan.get("id") or 0) in chain_plan_ids
-        ]
+        # 先过滤再批量水合：历史方案越攒越多时，不再为每个未取消方案
+        # 各查一轮任务、设备和指标。
+        live_plans = await cls._plans_out(
+            session,
+            list(
+                (
+                    await session.scalars(
+                        select(SchedulePlanModel)
+                        .where(
+                            SchedulePlanModel.tenant_id == tenant_id,
+                            SchedulePlanModel.id.in_(sorted(int(plan_id) for plan_id in chain_plan_ids)),
+                            SchedulePlanModel.status.not_in(("CANCELLED", "CANCELED")),
+                        )
+                        .order_by(
+                            SchedulePlanModel.generated_at.desc(), SchedulePlanModel.id.desc()
+                        )
+                    )
+                ).all()
+            ),
+        )
 
         def _rank(plan: dict) -> tuple[int, int]:
             return (0 if plan.get("status") == "CONFIRMED" else 1, -int(plan.get("id") or 0))
@@ -2259,7 +2473,7 @@ class ScheduleService:
             SchedulePlanMetricModel(tenant_id=tenant_id, plan_id=plan.id, metric_code="TOTAL_MINUTES", metric_name="计划工时", metric_value=Decimal(str(total_minutes)), metric_unit="分钟", created_time=now),
         ])
         await session.flush()
-        return await cls._plan_out(session, plan)
+        return (await cls._plans_out(session, [plan]))[0]
 
     @classmethod
     async def confirm_plan(
@@ -2526,7 +2740,7 @@ class ScheduleService:
             "resource_reservation": "CONFIRMED plan holds machine and support resources",
         }
         await session.flush()
-        return await cls._plan_out(session, plan)
+        return (await cls._plans_out(session, [plan]))[0]
 
     @classmethod
     async def _set_task_lock(

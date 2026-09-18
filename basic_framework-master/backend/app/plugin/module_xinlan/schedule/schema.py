@@ -12,10 +12,12 @@ class ScheduleQuery:  # noqa: B903 - FastAPI 通过 Depends 收集查询参数
         plan_id: int | None = Query(default=None, description="排产方案 ID"),
         status: str | None = Query(default=None, description="方案或任务状态"),
         workshop: str | None = Query(default=None, description="织造或染色"),
+        include: str | None = Query(default=None, description="附加数据，目前支持 dye_resources"),
     ) -> None:
         self.plan_id = plan_id
         self.status = status
         self.workshop = workshop
+        self.include = include
 
 
 class ScheduleGenerateSchema(BaseModel):

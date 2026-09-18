@@ -1,6 +1,7 @@
 from datetime import datetime, timezone
+from decimal import Decimal
 
-from sqlalchemy import select
+from sqlalchemy import bindparam, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import CustomException
@@ -370,3 +371,87 @@ class SalesOrderService:
                 mode=mode,
                 message=f"导入失败: {type(e).__name__}: {e}",
             )
+
+
+class OriginalOrderService:
+    """ERP 原始订单查询服务（供 node-red 定时调用）。
+
+    表由同步侧（node-red）维护，本服务只依赖三个约定：
+    - 表名：public.xinlan_original_order
+    - sync_status：1=待推送（接口只返回这部分）
+    - id：递增主键，返回顺序按 id
+    其余列不做假设，按表结构原样返回。本服务为只读，不修改任何数据。
+    """
+
+    TABLE = "public.xinlan_original_order"
+    STATUS_PENDING = 1
+    STATUS_PUSHED = 2
+
+    @classmethod
+    async def get_pending_service(
+        cls,
+        session: AsyncSession,
+        limit: int,
+    ) -> list[dict]:
+        """查询最多 limit 条待推送的原始订单，只读不改状态。"""
+        stmt = text(
+            f"""
+            SELECT *
+            FROM {cls.TABLE}
+            WHERE sync_status = :pending
+            ORDER BY id
+            LIMIT :limit
+            """
+        )
+        result = await session.execute(
+            stmt,
+            {"pending": cls.STATUS_PENDING, "limit": limit},
+        )
+        return [
+            {
+                key: float(value) if isinstance(value, Decimal) else value
+                for key, value in dict(row).items()
+            }
+            for row in result.mappings().all()
+        ]
+
+    @classmethod
+    async def confirm_pushed_service(
+        cls,
+        session: AsyncSession,
+        order_nos: list[str],
+    ) -> dict:
+        """按订单号把待推送(1)的行改成已推送(2)，只改状态列。
+
+        幂等：已是 2 的订单号重复传入不会报错、也不会重复计数；
+        表里不存在的订单号单独返回，便于调用方核对。
+        """
+        update_stmt = text(
+            f"""
+            UPDATE {cls.TABLE}
+            SET sync_status = :pushed
+            WHERE order_no IN :order_nos AND sync_status = :pending
+            RETURNING order_no
+            """
+        ).bindparams(bindparam("order_nos", expanding=True))
+        result = await session.execute(
+            update_stmt,
+            {
+                "pushed": cls.STATUS_PUSHED,
+                "pending": cls.STATUS_PENDING,
+                "order_nos": order_nos,
+            },
+        )
+        updated = list(dict.fromkeys(row[0] for row in result))
+
+        exist_stmt = text(
+            f"SELECT DISTINCT order_no FROM {cls.TABLE} WHERE order_no IN :order_nos"
+        ).bindparams(bindparam("order_nos", expanding=True))
+        exist_result = await session.execute(exist_stmt, {"order_nos": order_nos})
+        exist = {row[0] for row in exist_result}
+
+        return {
+            "updated_count": len(updated),
+            "updated_order_nos": updated,
+            "not_found_order_nos": [no for no in order_nos if no not in exist],
+        }

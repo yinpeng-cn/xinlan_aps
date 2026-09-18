@@ -102,6 +102,7 @@ async def list_schedule_tasks_controller(
             query.plan_id,
             query.status,
             query.workshop,
+            query.include,
         ),
         msg="排产任务查询成功",
     )

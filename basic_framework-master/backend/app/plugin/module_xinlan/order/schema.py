@@ -245,3 +245,21 @@ class MarketingImportResultSchema(BaseModel):
     total: int
     success_count: int
     failed_count: int
+
+
+class OriginalOrderConfirmRequestSchema(BaseModel):
+    """前端/同步侧调用 POST /orders/original-orders/confirm 时的请求体。"""
+
+    order_nos: list[str] = Field(
+        min_length=1,
+        max_length=1000,
+        description="要标记为已推送（sync_status=2）的订单号，可批量",
+    )
+
+
+class OriginalOrderConfirmResultSchema(BaseModel):
+    """批量确认已推送的结果。"""
+
+    updated_count: int = Field(description="本次从待推送改成已推送的订单数")
+    updated_order_nos: list[str] = Field(description="实际被改成已推送的订单号")
+    not_found_order_nos: list[str] = Field(description="表里不存在的订单号")
