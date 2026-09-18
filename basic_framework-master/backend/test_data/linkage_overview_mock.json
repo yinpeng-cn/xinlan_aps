@@ -1,0 +1,111 @@
+{
+  "schemes": [
+    {
+      "id": "SCHEME-MO2607048",
+      "order": "MO2607048",
+      "sales": "SO-2026-0701",
+      "customer": "新客户A",
+      "product": "40S纯棉纱",
+      "color": "本白",
+      "qty": 5000,
+      "due": "2026-09-25",
+      "round": 1,
+      "status": "pending",
+      "chains": [
+        {
+          "id": "CHAIN-MO2607048-PC-01",
+          "order": "MO2607048",
+          "batchNo": "PC-01",
+          "product": "40S纯棉纱",
+          "color": "本白",
+          "qty": 1982,
+          "beamQty": 3,
+          "yarnPreparedKg": 1982,
+          "yarnPrepStatus": "completed",
+          "stage": "trialScheduled",
+          "dyeIds": ["DYE-PLAN-001"],
+          "mergeMembers": []
+        },
+        {
+          "id": "CHAIN-MO2607048-PC-02",
+          "order": "MO2607048",
+          "batchNo": "PC-02",
+          "product": "40S纯棉纱",
+          "color": "本白",
+          "qty": 1982,
+          "beamQty": 3,
+          "yarnPreparedKg": 1982,
+          "yarnPrepStatus": "completed",
+          "stage": "trialScheduled",
+          "dyeIds": ["DYE-PLAN-002"],
+          "mergeMembers": []
+        }
+      ],
+      "dyes": [
+        {
+          "id": "DYE-PLAN-001",
+          "order": "MO2607048",
+          "batchNo": "PC-01",
+          "process": "染色工艺A",
+          "color": "本白",
+          "qty": 1982,
+          "duration": 24,
+          "machine": "DYELINE-01",
+          "status": "scheduled"
+        },
+        {
+          "id": "DYE-PLAN-002",
+          "order": "MO2607048",
+          "batchNo": "PC-02",
+          "process": "染色工艺A",
+          "color": "本白",
+          "qty": 1982,
+          "duration": 24,
+          "machine": "DYELINE-01",
+          "status": "scheduled"
+        }
+      ]
+    },
+    {
+      "id": "SCHEME-MO2607058",
+      "order": "MO2607058",
+      "sales": "SO-2026-0702",
+      "customer": "客户B",
+      "product": "60S精梳纱",
+      "color": "浅灰",
+      "qty": 3000,
+      "due": "2026-09-28",
+      "round": 1,
+      "status": "pending",
+      "chains": [
+        {
+          "id": "CHAIN-MO2607058-PC-01",
+          "order": "MO2607058",
+          "batchNo": "PC-01",
+          "product": "60S精梳纱",
+          "color": "浅灰",
+          "qty": 1156,
+          "beamQty": 2,
+          "yarnPreparedKg": 1156,
+          "yarnPrepStatus": "preparing",
+          "stage": "trialScheduled",
+          "dyeIds": ["DYE-PLAN-003"],
+          "mergeMembers": []
+        }
+      ],
+      "dyes": [
+        {
+          "id": "DYE-PLAN-003",
+          "order": "MO2607058",
+          "batchNo": "PC-01",
+          "process": "染色工艺B",
+          "color": "浅灰",
+          "qty": 1156,
+          "duration": 36,
+          "machine": "DYELINE-02",
+          "status": "scheduled"
+        }
+      ]
+    }
+  ]
+}

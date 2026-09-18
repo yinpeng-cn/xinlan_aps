@@ -6255,3 +6255,168 @@ body[data-plan-mode="weaving"] .pool-panel .panel-head .pool-status-pills{
   .chain-inline-repair-head span,.chain-inline-repair-static{text-align:left;}
   .chain-inline-repair-action{justify-content:stretch;}
 }
+
+/* ===== V3.3.46 备纱/整经独立任务列（自高保真 V3.3.50 原样移植）=====
+   任务按订单批次归组，避免在原纱和染色卡片中重复占位。 */
+.linkage-panel.readable .preparation-task-stage{
+  background:#fbfcff !important;
+  padding:8px 9px !important;
+  overflow:hidden !important;
+}
+.linkage-panel.readable .preparation-task-stage .linkage-stage-head{
+  margin-bottom:4px !important;
+}
+.linkage-panel.readable .preparation-task-stage .linkage-stage-title{
+  color:#5361a8 !important;
+  white-space:nowrap !important;
+  overflow:hidden !important;
+  text-overflow:ellipsis !important;
+}
+.linkage-panel.readable .overview-preparation-task-list{
+  display:flex !important;
+  flex-direction:column !important;
+  gap:3px !important;
+  min-width:0 !important;
+  overflow:hidden !important;
+}
+.linkage-panel.readable .overview-preparation-group{
+  display:flex !important;
+  flex-direction:column !important;
+  gap:1px !important;
+  min-width:0 !important;
+  padding:3px 0 4px !important;
+  border-bottom:1px solid #edf0f6 !important;
+}
+.linkage-panel.readable .overview-preparation-group:last-child{
+  border-bottom:0 !important;
+}
+.linkage-panel.readable .overview-preparation-batch{
+  color:#8791a3 !important;
+  font-size:9px !important;
+  line-height:12px !important;
+  white-space:nowrap !important;
+  overflow:hidden !important;
+  text-overflow:ellipsis !important;
+}
+.linkage-panel.readable .overview-task-line{
+  display:grid !important;
+  grid-template-columns:34px minmax(0,1fr) auto !important;
+  grid-template-rows:14px 13px !important;
+  column-gap:4px !important;
+  align-items:center !important;
+  min-width:0 !important;
+  padding:1px 3px !important;
+  border-radius:3px !important;
+  background:#f5f7fb !important;
+}
+.linkage-panel.readable .overview-task-line.warn{background:#fff8eb !important;}
+.linkage-panel.readable .overview-task-line.bad{background:#fff2f2 !important;}
+.linkage-panel.readable .overview-task-line.ok{background:#f0f9f5 !important;}
+.linkage-panel.readable .overview-task-line > span{
+  grid-row:1 / 3 !important;
+  color:#697386 !important;
+  font-size:9px !important;
+  line-height:27px !important;
+  white-space:nowrap !important;
+}
+.linkage-panel.readable .overview-task-line > b{
+  min-width:0 !important;
+  overflow:hidden !important;
+  text-overflow:ellipsis !important;
+  white-space:nowrap !important;
+  color:#344054 !important;
+  font-size:9px !important;
+  line-height:14px !important;
+}
+.linkage-panel.readable .overview-task-line > em{
+  font-style:normal !important;
+  white-space:nowrap !important;
+  color:#5361a8 !important;
+  font-size:9px !important;
+  line-height:14px !important;
+}
+.linkage-panel.readable .overview-task-line > small{
+  grid-column:2 / 4 !important;
+  min-width:0 !important;
+  overflow:hidden !important;
+  text-overflow:ellipsis !important;
+  white-space:nowrap !important;
+  color:#8a94a3 !important;
+  font-size:8px !important;
+  line-height:13px !important;
+}
+.linkage-panel.readable .overview-preparation-empty{
+  color:#9aa2b1 !important;
+  font-size:10px !important;
+  line-height:24px !important;
+}
+
+/* ===== V3.3.46 final overview layout override 的前置任务列终版覆盖（自高保真 V3.3.50 原样移植）===== */
+.linkage-panel.readable .preparation-task-stage {
+  min-width: 0 !important;
+  overflow: hidden !important;
+}
+.linkage-panel.readable .overview-preparation-task-list {
+  min-width: 0 !important;
+  max-height: 105px !important;
+  overflow-y: auto !important;
+  overflow-x: hidden !important;
+  scrollbar-width: thin;
+}
+.linkage-panel.readable .overview-preparation-group,
+.linkage-panel.readable .overview-task-line {
+  min-width: 0 !important;
+}
+.linkage-panel.readable .overview-task-line {
+  grid-template-columns: minmax(0, 1fr) auto !important;
+  grid-template-rows: 15px 15px 14px !important;
+  row-gap: 1px !important;
+  align-items: center !important;
+}
+.linkage-panel.readable .overview-task-line > span.overview-task-label {
+  grid-column: 1 !important;
+  grid-row: 1 !important;
+  color: #697386 !important;
+  font-size: 10px !important;
+  line-height: 15px !important;
+  white-space: nowrap !important;
+}
+.linkage-panel.readable .overview-task-line > b.overview-task-id {
+  grid-column: 1 / 3 !important;
+  grid-row: 2 !important;
+  min-width: 0 !important;
+  color: #344054 !important;
+  font-size: 10px !important;
+  line-height: 15px !important;
+}
+.linkage-panel.readable .overview-task-line > em {
+  grid-column: 2 !important;
+  grid-row: 1 !important;
+  font-size: 10px !important;
+  line-height: 15px !important;
+}
+.linkage-panel.readable .overview-task-line > small {
+  grid-column: 1 / 3 !important;
+  grid-row: 3 !important;
+  min-width: 0 !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+  color: #8a94a3 !important;
+  font-size: 9px !important;
+  line-height: 14px !important;
+}
+.linkage-panel.readable .overview-preparation-batch {
+  order: 3 !important;
+  margin-top: 1px !important;
+  padding-top: 2px !important;
+  border-top: 1px solid #edf0f6 !important;
+  color: #8791a3 !important;
+  font-size: 10px !important;
+  line-height: 15px !important;
+  white-space: nowrap !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+}
+.linkage-panel.readable .overview-preparation-group {
+  gap: 3px !important;
+}
