@@ -3309,8 +3309,8 @@
           batch: xinlanBatchDisplay(s.batch, !0),
           qty: s.qty,
           round: s.round,
-          at: "2026/07/15 10:32:18",
-          by: "计划员 admin",
+          at: xinlanExecutionNow(),
+          by: xinlanCurrentGanttUser(),
           sourceDecisionSnapshot: JSON.parse(JSON.stringify(e.batchDecision)),
         }),
         (function (e, t) {
@@ -3533,8 +3533,8 @@
             (e.batchDecision.selectionSource = "manual"),
             (e.batchConfirmed = !0),
             (e.tailConfirmed = !0),
-            (e.batchConfirmedBy = "计划员 admin"),
-            (e.batchConfirmedAt = "2026/07/15 10:32:18"),
+            (e.batchConfirmedBy = xinlanCurrentGanttUser()),
+            (e.batchConfirmedAt = xinlanExecutionNow()),
             (e.batchDecision.confirmed = !0),
             (e.batchDecision.confirmedBy = e.batchConfirmedBy),
             (e.batchDecision.confirmedAt = e.batchConfirmedAt),
@@ -3568,8 +3568,8 @@
       (t.tailConfirmed = t.batchDecision.batches.some(
         (e) => "tail" === e.kind,
       )),
-      (t.batchConfirmedBy = "计划员 admin"),
-      (t.batchConfirmedAt = "2026/07/15 10:32:18"),
+      (t.batchConfirmedBy = xinlanCurrentGanttUser()),
+      (t.batchConfirmedAt = xinlanExecutionNow()),
       (t.batchDecision.confirmed = !0),
       (t.batchDecision.confirmedBy = t.batchConfirmedBy),
       (t.batchDecision.confirmedAt = t.batchConfirmedAt),
@@ -3621,7 +3621,7 @@
       plan.start="";if(plan.deviceMode!=="fixed")plan.machine="";
       plan.publishStatus="withdrawn";plan.unlockRequestNo=request.requestNo;
     });
-    request.status="APPROVED";request.approvedAt=xinlanExecutionNow();request.approvedBy="计划主管 李主管";
+    request.status="APPROVED";request.approvedAt=xinlanExecutionNow();request.approvedBy=xinlanCurrentGanttUser();
     if(apsCurrentVersion&&request.versionNo===apsCurrentVersion.versionNo){
       apsCurrentVersion.state="UNLOCKED";apsCurrentVersion.unlockedAt=request.approvedAt;apsCurrentVersion.unlockRequestNo=request.requestNo;
     }
@@ -3629,7 +3629,7 @@
     M.clear();Pt();ce();xinlanRenderExecutionBar();
   }
   function xinlanRejectUnlockRequest(request){
-    request.status="REJECTED";request.rejectedAt=xinlanExecutionNow();request.rejectedBy="计划主管 李主管";
+    request.status="REJECTED";request.rejectedAt=xinlanExecutionNow();request.rejectedBy=xinlanCurrentGanttUser();
     apsExecutionAudit.unshift({at:request.rejectedAt,action:"驳回解锁",versionNo:request.versionNo,operator:request.rejectedBy,detail:`${request.requestNo}维持原资源锁定`});
     xinlanRenderExecutionBar();
   }
@@ -3650,7 +3650,7 @@
     Je("提交异常解锁申请",`<div class="modal-tip">申请提交后不会立即释放资源。由${F(policy.approverRole)}审批通过后，系统以事务方式同步释放机台、织轴、原纱以及钢筘规格数量时窗预占，并将批次恢复为待排产状态。</div><div class="form-grid"><div class="form-label">解锁批次</div><div class="form-control full"><input value="${chains.map(xinlanChainBatchNo).join("、")}" disabled/></div><div class="form-label">解锁原因</div><div class="form-control full"><select id="unlockReason"><option value="">请选择</option><option>设备故障</option><option>急单插队</option><option>工艺变更</option><option>上游交期更新</option><option>物料异常</option><option>质量异常</option><option>上游订单取消</option><option>其他</option></select></div><div class="form-label">补充说明</div><div class="form-control full"><textarea id="unlockNote" placeholder="请输入具体原因，至少5个字"></textarea></div><div class="form-label">审批时限</div><div class="form-control full"><input value="${policy.requestExpiryHours}小时内" disabled/></div></div>`,()=>{
       const reason=e("unlockReason").value,note=e("unlockNote").value.trim();
       if(!reason||note.length<5){he("请选择原因并填写至少5个字的说明","error");return false;}
-      const request={requestNo:`ULR-${xinlanExecutionCompactDate()}-${String(apsUnlockRequestSeq++).padStart(3,"0")}`,versionNo:apsCurrentVersion?.versionNo||"未关联版本",chainIds:chains.map(row=>row.id),chainNos:chains.length?chains.map(xinlanChainBatchNo):tasks.map(row=>row.id),taskIds:chains.length?chains.flatMap(chain=>Ct(chain).map(plan=>plan.id)):tasks.map(row=>row.id),reason,note,requestedAt:xinlanExecutionNow(),requestedBy:"计划员 admin",approverRole:policy.approverRole,status:"PENDING"};
+      const request={requestNo:`ULR-${xinlanExecutionCompactDate()}-${String(apsUnlockRequestSeq++).padStart(3,"0")}`,versionNo:apsCurrentVersion?.versionNo||"未关联版本",chainIds:chains.map(row=>row.id),chainNos:chains.length?chains.map(xinlanChainBatchNo):tasks.map(row=>row.id),taskIds:chains.length?chains.flatMap(chain=>Ct(chain).map(plan=>plan.id)):tasks.map(row=>row.id),reason,note,requestedAt:xinlanExecutionNow(),requestedBy:xinlanCurrentGanttUser(),approverRole:policy.approverRole,status:"PENDING"};
       apsUnlockRequests.unshift(request);apsExecutionAudit.unshift({at:request.requestedAt,action:"提交解锁申请",versionNo:request.versionNo,operator:request.requestedBy,detail:`${request.requestNo} · ${request.chainNos.length}项计划等待${policy.approverRole}审批`});
       M.clear();xinlanRenderExecutionBar();Fe();he(`已提交${request.requestNo}，审批前资源保持锁定`,"success");return true;
     },"提交审批");
@@ -4525,7 +4525,7 @@
               ? ""
               : "disabled"
           }>恢复初始方案</button></div>`;
-    return `<section class="review-section batch-suggestion-section"><div class="review-section-head"><div class="review-section-title">系统拆缸 / 合缸建议</div>${D}</div><div class="batch-decision-summary"><div class="batch-summary-item batch-summary-input group-start"><div class="batch-summary-label">无批次号未排</div><div class="batch-summary-value">${at(e).toLocaleString()} 米</div></div><div class="batch-summary-item batch-summary-input"><div class="batch-summary-label">本次排单数量</div><div class="batch-summary-value">${t.scheduleQty.toLocaleString()} 米</div></div><div class="batch-summary-item batch-summary-input group-end"><div class="batch-summary-label">固定单批容量</div><div class="batch-summary-value">${t.capacity.toLocaleString()} 米</div></div><div class="batch-summary-item batch-summary-output group-start"><div class="batch-summary-label">建议生产批次</div><div class="batch-summary-value">${m} 批</div></div><div class="batch-summary-item batch-summary-output"><div class="batch-summary-label">本轮尾量</div><div class="batch-summary-value ${a ? "warn" : "ok"}">${a ? a.qty.toLocaleString() + " 米" : "无"}</div></div><div class="batch-summary-item batch-summary-output"><div class="batch-summary-label">尾量处理建议</div><div class="batch-summary-value ${a && "无需处理" !== q ? "warn" : "ok"}">${q}</div></div></div></section><div class="batch-table-wrap"><table class="batch-table"><thead><tr><th>序号</th><th>建议批次</th><th>建议数量</th><th>批次类型</th><th>预计织轴</th><th>处理建议</th><th class="batch-operation-cell">操作</th></tr></thead><tbody>${h}</tbody></table></div>${S}${e.batchConfirmed ? `<div class="batch-confirm-record"><b>批次方案已确认：</b>${t.confirmedBy || e.batchConfirmedBy || "计划员 admin"} 于 ${t.confirmedAt || e.batchConfirmedAt || "2026/07/13 15:42:18"} 确认“${x}”。${"pool" === t.selectedOption ? "该尾量作为正式批次长期显示并进入候选池，不并入无批次号未排数量。" : "unplanned" === t.selectedOption ? "该拟尾量批次号已撤销并进入未排数，本次不生成尾量排产链路。" : "后续生成链路时，以这些生产批次作为染色、织轴需求和织造任务的最小关联单位。"}</div>` : ""}`;
+    return `<section class="review-section batch-suggestion-section"><div class="review-section-head"><div class="review-section-title">系统拆缸 / 合缸建议</div>${D}</div><div class="batch-decision-summary"><div class="batch-summary-item batch-summary-input group-start"><div class="batch-summary-label">无批次号未排</div><div class="batch-summary-value">${at(e).toLocaleString()} 米</div></div><div class="batch-summary-item batch-summary-input"><div class="batch-summary-label">本次排单数量</div><div class="batch-summary-value">${t.scheduleQty.toLocaleString()} 米</div></div><div class="batch-summary-item batch-summary-input group-end"><div class="batch-summary-label">固定单批容量</div><div class="batch-summary-value">${t.capacity.toLocaleString()} 米</div></div><div class="batch-summary-item batch-summary-output group-start"><div class="batch-summary-label">建议生产批次</div><div class="batch-summary-value">${m} 批</div></div><div class="batch-summary-item batch-summary-output"><div class="batch-summary-label">本轮尾量</div><div class="batch-summary-value ${a ? "warn" : "ok"}">${a ? a.qty.toLocaleString() + " 米" : "无"}</div></div><div class="batch-summary-item batch-summary-output"><div class="batch-summary-label">尾量处理建议</div><div class="batch-summary-value ${a && "无需处理" !== q ? "warn" : "ok"}">${q}</div></div></div></section><div class="batch-table-wrap"><table class="batch-table"><thead><tr><th>序号</th><th>建议批次</th><th>建议数量</th><th>批次类型</th><th>预计织轴</th><th>处理建议</th><th class="batch-operation-cell">操作</th></tr></thead><tbody>${h}</tbody></table></div>${S}${e.batchConfirmed ? `<div class="batch-confirm-record"><b>批次方案已确认：</b>${t.confirmedBy || e.batchConfirmedBy || xinlanCurrentGanttUser()} 于 ${t.confirmedAt || e.batchConfirmedAt || "—"} 确认“${x}”。${"pool" === t.selectedOption ? "该尾量作为正式批次长期显示并进入候选池，不并入无批次号未排数量。" : "unplanned" === t.selectedOption ? "该拟尾量批次号已撤销并进入未排数，本次不生成尾量排产链路。" : "后续生成链路时，以这些生产批次作为染色、织轴需求和织造任务的最小关联单位。"}</div>` : ""}`;
   }
   (O.forEach((e, t) => {
     if (
@@ -4545,7 +4545,7 @@
           qty: t,
           status: "waiting",
           round: 1,
-          enteredAt: "2026/07/13 15:42:18",
+          enteredAt: xinlanExecutionNow(),
           source: "历史已确认方案",
         };
       (e.poolBatches.push(s),
@@ -4782,7 +4782,7 @@
       .reverse()
       .map(
         (e) =>
-          `<article class="tail-record-card"><div class="tail-record-head"><div><div class="tail-record-title">${xinlanBatchDisplay(e.no, !0)} · ${e.qty.toLocaleString()}米</div><div class="continue-round-note">来源：第 ${e.round} 轮确认方案 · ${e.enteredAt || e.confirmedAt || "—"}</div></div><span class="tail-status ${e.status}">${a[e.status] || e.status}</span></div><div class="tail-record-body"><div class="tail-record-grid"><div class="tail-field"><span>批次属性</span><b>正式尾量批次</b></div><div class="tail-field"><span>当前归属</span><b>${"waiting" === e.status || "reserved" === e.status ? "合缸候选池" : "merged" === e.status ? "已确认合缸" : "独立排产链路"}</b></div><div class="tail-field"><span>关联对象</span><b>${F(e.mergedWith || e.chainId || "等待相容订单")}</b></div><div class="tail-field"><span>数量口径</span><b>${"waiting" === e.status || "reserved" === e.status ? "候选池数量" : "已锁数量"}</b></div></div>${e.mergeTotal ? `<div class="history-event">合缸单 ${e.mergeId || "HG-260715-003"}：本批 ${e.qty.toLocaleString()}米，合缸总量 ${e.mergeTotal.toLocaleString()}米；原批次记录持续保留，不并入无批次号未排数。</div>` : ""}</div></article>`,
+          `<article class="tail-record-card"><div class="tail-record-head"><div><div class="tail-record-title">${xinlanBatchDisplay(e.no, !0)} · ${e.qty.toLocaleString()}米</div><div class="continue-round-note">来源：第 ${e.round} 轮确认方案 · ${e.enteredAt || e.confirmedAt || "—"}</div></div><span class="tail-status ${e.status}">${a[e.status] || e.status}</span></div><div class="tail-record-body"><div class="tail-record-grid"><div class="tail-field"><span>批次属性</span><b>正式尾量批次</b></div><div class="tail-field"><span>当前归属</span><b>${"waiting" === e.status || "reserved" === e.status ? "合缸候选池" : "merged" === e.status ? "已确认合缸" : "独立排产链路"}</b></div><div class="tail-field"><span>关联对象</span><b>${F(e.mergedWith || e.chainId || "等待相容订单")}</b></div><div class="tail-field"><span>数量口径</span><b>${"waiting" === e.status || "reserved" === e.status ? "候选池数量" : "已锁数量"}</b></div></div>${e.mergeTotal ? `<div class="history-event">合缸单 ${e.mergeId || "—"}：本批 ${e.qty.toLocaleString()}米，合缸总量 ${e.mergeTotal.toLocaleString()}米；原批次记录持续保留，不并入无批次号未排数。</div>` : ""}</div></article>`,
       )
       .join("")}</div>`;
   }
@@ -5448,10 +5448,10 @@
       if (
         (c.forEach((s, i) => {
           const n = E.length + 1,
-            d = `LNK-260715-${String(n).padStart(2, "0")}`,
-            r = `ZXQ-260715-${String(n).padStart(3, "0")}`,
-            c = `PC260715-${String(A.length + 1).padStart(2, "0")}`,
-            o = `PC260715-${String(A.length + 2).padStart(2, "0")}`,
+            d = `LNK-${xinlanLocalDateCode()}-${String(n).padStart(2, "0")}`,
+            r = `ZXQ-${xinlanLocalDateCode()}-${String(n).padStart(3, "0")}`,
+            c = `PC${xinlanLocalDateCode()}-${String(A.length + 1).padStart(2, "0")}`,
+            o = `PC${xinlanLocalDateCode()}-${String(A.length + 2).padStart(2, "0")}`,
             l = H(W(j(e.due), -7 - i)),
             u = H(W(j(l), -4)),
             p = !!e.techCard.isFixedProcess,
@@ -5473,7 +5473,7 @@
             beamDemand = xinlanBeamDemandFromHistory({ order: e.order, product: e.product, yarnSpec: e.techCard?.warpYarn, spec: e.spec, qty: executionQty }),
             k = Math.max(1, Number(beamDemand.qty || 1)),
             mergeId = isMerged
-              ? `HG-260715-${String(E.length + 1).padStart(3, "0")}`
+              ? `HG-${xinlanLocalDateCode()}-${String(E.length + 1).padStart(3, "0")}`
               : "",
             mergeMembers = isMerged
               ? [
@@ -5693,7 +5693,7 @@
                 "merge" === t.selectedOption ? n.qty + (s?.qty || 0) : 0,
               mergeId:
                 "merge" === t.selectedOption
-                  ? `HG-260715-${String(E.length).padStart(3, "0")}`
+                  ? `HG-${xinlanLocalDateCode()}-${String(E.length).padStart(3, "0")}`
                   : "",
             };
           if ((e.tailBatches.push(i), "merged" === a)) {
@@ -5707,7 +5707,7 @@
               ((i.status = "merged"),
                 (i.mergedWith = `${e.order} / ${n.no}`),
                 (i.mergeTotal = n.qty + (a?.qty || 0)),
-                (i.mergeId = `HG-260715-${String(E.length).padStart(3, "0")}`),
+                (i.mergeId = `HG-${xinlanLocalDateCode()}-${String(E.length).padStart(3, "0")}`),
                 (s.lockedQtyTotal += i.qty));
               const d = s.schemeHistory.find((e) => e.round === i.round);
               d &&
@@ -6064,9 +6064,9 @@
   function xinlanChainTaskIds(chain) {
     return [...new Set([...(chain?.dyeIds || []), ...xinlanChainWeaveIds(chain)].filter(Boolean))];
   }
-  function xinlanNextGeneratedPlanId(seedId = "PC260715-01") {
+  function xinlanNextGeneratedPlanId(seedId = `PC${xinlanLocalDateCode()}-01`) {
     const match = String(seedId || "").match(/^(PC\d{6})-(\d+)$/i),
-      prefix = match?.[1] || "PC260715",
+      prefix = match?.[1] || `PC${xinlanLocalDateCode()}`,
       max = A.reduce((value, plan) => {
         const row = String(plan.id || "").match(new RegExp(`^${prefix}-(\\d+)$`, "i"));
         return row ? Math.max(value, Number(row[1]) || 0) : value;
@@ -7666,7 +7666,7 @@
         category: firstIssue?.key === "reed" ? "资源不足" : firstIssue?.key === "yarn" ? "物料不足" : "前置条件不足",
         reason,
         suggestion: firstIssue?.detail || "补齐前置条件后重新测算",
-        at: "2026/07/16 17:30",
+        at: xinlanExecutionNow(),
         runId,
         details: {
           checkItem: firstIssue?.label || "前置条件",
@@ -7687,7 +7687,7 @@
         category: "状态冲突",
         reason,
         suggestion: "通过受控变更流程处理",
-        at: "2026/07/16 17:30",
+        at: xinlanExecutionNow(),
         runId,
       };
       return { proposal: false, locked: false, reason, suggestion: e.linkedScheduleException.suggestion };
@@ -8033,7 +8033,7 @@
         category,
         reason: message,
         suggestion,
-        at: "2026/07/16 17:30",
+        at: xinlanExecutionNow(),
         runId,
         details: trace,
         actions: xinlanExceptionActions(e, { category, reason: message }, trace),
@@ -9682,7 +9682,7 @@
       cardNo = source?.techCard?.cardNo || chain.techCardNo || plan?.techCardNo || "",
       version = source?.techCard?.version || chain.techCardVersion || plan?.techCardVersion || "V1.0",
       status = source?.techCard?.status || chain.techCardStatus || plan?.techCardStatus || "已生效",
-      bindAt = source?.techCard?.bindAt || chain.techCardBindAt || plan?.techCardBindAt || "2026/07/13 09:00";
+      bindAt = source?.techCard?.bindAt || chain.techCardBindAt || plan?.techCardBindAt || "—";
     return {
       bound: Boolean(cardNo),
       // 后端正式排产校验的是"订单有 ACTIVE 工艺卡绑定"，比批次上的路线更权威；
@@ -10966,10 +10966,10 @@
       runId: `RUN-DISPATCH-${xinlanExecutionCompactDate()}`,
       state: "LOCKED",
       createdAt,
-      createdBy: "admin",
+      createdBy: xinlanCurrentGanttUser(),
       confirmedAt: createdAt,
       lockedAt: createdAt,
-      lockedBy: "计划主管 李主管",
+      lockedBy: xinlanCurrentGanttUser(),
       policyVersion: window.XinlanAPSPolicy?.getConfig?.().version || "默认规则",
       foundationHash: xinlanFoundationHash(),
       foundationStale: false,
@@ -10990,7 +10990,7 @@
     });
     apsPlanVersions.unshift(version);
     apsCurrentVersion = version;
-    apsExecutionAudit.unshift({ at: createdAt, action: "关联MES下发版本", versionNo, operator: "admin", detail: `已关联${ids.length}条既有已排产链路，等待MES下发` });
+    apsExecutionAudit.unshift({ at: createdAt, action: "关联MES下发版本", versionNo, operator: xinlanCurrentGanttUser(), detail: `已关联${ids.length}条既有已排产链路，等待MES下发` });
     return version;
   }
   function xinlanMesReadonlyMode() {
@@ -12518,7 +12518,7 @@
       const version = `YARN-ALLOC-${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}`;
       const inventorySyncAt = k(
         "xinlanYarnInventorySyncAt",
-        "2026/07/16 14:35:20",
+        "—",
       );
       const auditRows = s.chains
         .map((chain) => {
@@ -12640,8 +12640,8 @@
                   ? `；规则版本 ${chain.apsPolicyVersion}`
                   : "",
               resourceText = `原纱 ${Number(chainYarn.demandKg || 0).toLocaleString()}kg；染色任务 ${chain.dyeIds.length}项；织轴 ${Number(chain.beamQty || 0)}轴；织机 ${xinlanChainWeaves(chain).length}台；钢筘 ${F(xinlanChainWeaves(chain).map((plan) => U(plan, chain)?.spec || "规格待维护").join("、"))}${policyAudit}`,
-              runTime = chain.linkedScheduledAt || chain.formalScheduledAt || (chain.mesDispatched ? chain.publishedAt : "") || `2026/07/16 17:${String(30 + index).padStart(2, "0")}`,
-              operator = chain.linkedScheduledBy || chain.formalScheduledBy || "admin";
+              runTime = chain.linkedScheduledAt || chain.formalScheduledAt || (chain.mesDispatched ? chain.publishedAt : "") || "—",
+              operator = chain.linkedScheduledBy || chain.formalScheduledBy || xinlanCurrentGanttUser();
             return `<div class="scheme-audit-record" role="row"><span class="audit-time">${F(runTime)}</span><b class="audit-run">${F(chainRunId)}</b><span class="audit-batch">${F(xinlanChainBatchNo(chain))}</span><span class="audit-result ${resultClass}">${F(resultText)}</span><span class="audit-resource">${F(resourceText)}</span><span class="audit-operator">${F(operator)}</span></div>`;
           })
           .join(""),
@@ -13248,6 +13248,11 @@
     const pad = (value) => String(value).padStart(2, "0");
     return `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}`;
   }
+  function xinlanLocalDateCode() {
+    const now = new Date();
+    const pad = (value) => String(value).padStart(2, "0");
+    return `${String(now.getFullYear()).slice(2)}${pad(now.getMonth() + 1)}${pad(now.getDate())}`;
+  }
   function xinlanExecutionHash(value) {
     const text = JSON.stringify(value);
     let hash = 2166136261;
@@ -13350,7 +13355,7 @@
         runId: `RUN-EXISTING-${xinlanExecutionCompactDate()}`,
         state: "TRIAL",
         createdAt: xinlanExecutionNow(),
-        createdBy: "admin",
+        createdBy: xinlanCurrentGanttUser(),
         policyVersion: currentPolicyVersion,
         foundationHash: xinlanFoundationHash(),
         foundationStale: false,
@@ -13363,7 +13368,7 @@
         summary: { schemeTotal: new Set(ids.map((id) => E.find((row) => row.id === id)?.schemeGroupNo || id)).size, batchTotal: ids.length, planned: ids.length, failed: 0, blocked: 0 },
       };
       apsPlanVersions.unshift(apsCurrentVersion);
-      apsExecutionAudit.unshift({ at: apsCurrentVersion.createdAt, action: "纳入现有待排产", versionNo, operator: "admin", detail: `已接管${ids.length}条待排产链路，等待正式排产` });
+      apsExecutionAudit.unshift({ at: apsCurrentVersion.createdAt, action: "纳入现有待排产", versionNo, operator: xinlanCurrentGanttUser(), detail: `已接管${ids.length}条待排产链路，等待正式排产` });
     } else {
       apsCurrentVersion.successChainIds = [...new Set([...(apsCurrentVersion.successChainIds || []), ...ids])];
       if (!["TRIAL", "CONFIRMED", "LOCKED"].includes(apsCurrentVersion.state)) apsCurrentVersion.state = "TRIAL";
@@ -13427,7 +13432,7 @@
       runId: result.id,
       state: "TRIAL",
       createdAt: xinlanExecutionNow(),
-      createdBy: "admin",
+      createdBy: xinlanCurrentGanttUser(),
       policyVersion: result.policy?.version || "默认规则",
       foundationHash:xinlanFoundationHash(),
       foundationStale:false,
@@ -13448,7 +13453,7 @@
     apsPlanVersions.unshift(version);
     apsCurrentVersion = version;
     const yarnPush = xinlanPushTrialYarnWarnings(version);
-    apsExecutionAudit.unshift({ at: version.createdAt, action: "正式排产计算", versionNo, operator: "admin", detail: `${version.summary.planned}批次完成时窗计算，${yarnPush?.shortageCount || 0}批次纱线缺口已推送库存预警，${failedChainIds.length}批次其他原因待处理` });
+    apsExecutionAudit.unshift({ at: version.createdAt, action: "正式排产计算", versionNo, operator: xinlanCurrentGanttUser(), detail: `${version.summary.planned}批次完成时窗计算，${yarnPush?.shortageCount || 0}批次纱线缺口已推送库存预警，${failedChainIds.length}批次其他原因待处理` });
     result.planVersion = version;
     xinlanRenderExecutionBar();
     ce();
@@ -13534,7 +13539,7 @@
     const locked = [], blocked = [], failed = [];
     const formalAt = xinlanExecutionNow();
     const mainReceiptNo = version.lockReceiptNo || `LCK-${xinlanExecutionCompactDate()}-${String(apsPlanVersions.length).padStart(3, "0")}`;
-    const aggregateReceipt = version.resourceReceipt || { receiptNo: mainReceiptNo, versionNo: version.versionNo, lockedAt: formalAt, operator: "计划主管 李主管", chains: [] };
+    const aggregateReceipt = version.resourceReceipt || { receiptNo: mainReceiptNo, versionNo: version.versionNo, lockedAt: formalAt, operator: xinlanCurrentGanttUser(), chains: [] };
 
     pendingIds.forEach((chainId, chainIndex) => {
       const chain = E.find((row) => row.id === chainId);
@@ -13547,7 +13552,7 @@
         successChainIds: [chainId],
         lockReceiptNo: `${mainReceiptNo}-${String(chainIndex + 1).padStart(2, "0")}`,
         lockedAt: formalAt,
-        lockedBy: "计划主管 李主管",
+        lockedBy: xinlanCurrentGanttUser(),
       };
       const readiness = xinlanChainFormalReadinessCheck(chain);
       if (!readiness.runnable) {
@@ -13622,7 +13627,7 @@
     });
 
     version.lockReceiptNo = mainReceiptNo;
-    version.lockedBy = "计划主管 李主管";
+    version.lockedBy = xinlanCurrentGanttUser();
     version.lockScope = "按生产批次逐链路执行：复核最终时窗 + 机台/织轴硬锁定 + 钢筘规格数量/时窗硬占用 + 原纱最迟到仓约束";
     version.lockedChainIds = [...new Set([...(version.lockedChainIds || []), ...locked])];
     version.formalBlockedChainIds = blocked;
@@ -13642,7 +13647,7 @@
       at: formalAt,
       action: "正式排产",
       versionNo: version.versionNo,
-      operator: "admin",
+      operator: xinlanCurrentGanttUser(),
       detail: `逐链路执行：成功${locked.length}条，阻断${blocked.length}条，执行失败${failed.length}条；阻断详情已写入失败计算过程与处理建议`,
     });
     xinlanRenderExecutionBar(); Pt(); ce();
@@ -13691,7 +13696,7 @@
       });
     });
     apsPublishedVersion = version;
-    apsExecutionAudit.unshift({ at: version.publishedAt, action: "生成MES下发包", versionNo: version.versionNo, operator: "admin", detail: `已冻结${publishChainIds.length}个生产批次并生成不可变MES下发包` });
+    apsExecutionAudit.unshift({ at: version.publishedAt, action: "生成MES下发包", versionNo: version.versionNo, operator: xinlanCurrentGanttUser(), detail: `已冻结${publishChainIds.length}个生产批次并生成不可变MES下发包` });
     xinlanRenderExecutionBar();
     Pt();
     ce();
@@ -13727,14 +13732,14 @@
     const chainIds = [...new Set(applied.map((plan) => E.find((chain) => Ct(chain).some((row) => row.id === plan.id))?.id).filter(Boolean))];
     const versionNo = `PLAN-${xinlanExecutionCompactDate()}-L${String(apsVersionSeq++).padStart(2,"0")}`;
     const version = {
-      versionNo, runId:`LOCAL-${Date.now()}`, state:"TRIAL", createdAt:xinlanExecutionNow(), createdBy:"计划主管 李主管",
+      versionNo, runId:`LOCAL-${Date.now()}`, state:"TRIAL", createdAt:xinlanExecutionNow(), createdBy:xinlanCurrentGanttUser(),
       policyVersion:window.XinlanAPSPolicy?.getConfig?.().version || "默认规则", foundationHash:xinlanFoundationHash(), foundationStale:false,
       snapshot, beforeSchedule, schedule:xinlanCaptureScheduleSnapshot(), scope:"局部重排", successChainIds:chainIds, failedChainIds:[],
       summary:{schemeTotal:new Set(applied.map(row=>row.order)).size,batchTotal:chainIds.length,planned:chainIds.length,failed:0,blocked:0},
       localReschedule:true, localReason:payload.reason || "异常局部重排", sourceEventId:payload.eventId || ""
     };
     apsPlanVersions.unshift(version); apsCurrentVersion=version;
-    apsExecutionAudit.unshift({at:version.createdAt,action:"异常局部重排",versionNo,operator:"计划主管 李主管",detail:`仅调整${applied.length}项受影响任务；原因：${version.localReason}`});
+    apsExecutionAudit.unshift({at:version.createdAt,action:"异常局部重排",versionNo,operator:xinlanCurrentGanttUser(),detail:`仅调整${applied.length}项受影响任务；原因：${version.localReason}`});
     xinlanRenderExecutionBar(); Pt(); ce();
     window.dispatchEvent(new CustomEvent("xinlan:p1:local-version-created",{detail:{versionNo,taskIds:applied.map(row=>row.id),eventId:payload.eventId||""}}));
     return {ok:true,version,applied:applied.map(row=>row.id),failed};
@@ -14623,8 +14628,8 @@
         const row = O.find((item) => item.order === orderNo);
         if (!row) throw new Error(`未找到生产订单${orderNo}`);
         row.batchConfirmed = true;
-        row.batchConfirmedBy = "admin";
-        row.batchConfirmedAt = "2026/07/16 17:20";
+        row.batchConfirmedBy = xinlanCurrentGanttUser();
+        row.batchConfirmedAt = xinlanExecutionNow();
         row.batchDecision.confirmed = true;
         return $t([row.id]);
       },
@@ -14664,7 +14669,7 @@
     window.addEventListener("xinlan:p0-master-changed",(event)=>{
       if(apsCurrentVersion&&["TRIAL","CONFIRMED"].includes(apsCurrentVersion.state)){
         apsCurrentVersion.foundationStale=true;
-        apsExecutionAudit.unshift({at:xinlanExecutionNow(),action:"基础配置变更",versionNo:apsCurrentVersion.versionNo,operator:"admin",detail:event.detail?.reason||"工艺、产能或资源日历变化，需重新排产"});
+        apsExecutionAudit.unshift({at:xinlanExecutionNow(),action:"基础配置变更",versionNo:apsCurrentVersion.versionNo,operator:xinlanCurrentGanttUser(),detail:event.detail?.reason||"工艺、产能或资源日历变化，需重新排产"});
         xinlanRenderExecutionBar();
       }
     }),

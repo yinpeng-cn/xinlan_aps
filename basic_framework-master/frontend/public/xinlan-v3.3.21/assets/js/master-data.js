@@ -3,25 +3,13 @@
   const bus=new EventTarget();
   const state={machines:[],materials:[],transits:[],plans:[],chains:[],orders:[],beams:[],reeds:[],reedFlows:[],faults:[],calendarExceptions:[],fixedMappings:[],processRoutes:[],capacityMatrix:[],shiftTemplates:[],resourceCalendars:[]};
   const maps={machines:new Map(),materials:new Map(),orders:new Map(),beams:new Map(),reeds:new Map(),faults:new Map(),calendarExceptions:new Map(),fixedMappings:new Map(),processRoutes:new Map(),capacityMatrix:new Map(),shiftTemplates:new Map(),resourceCalendars:new Map()};
-  const machineAliases={
-    "ZJ-023":"W2-07","ZJ-061":"W1-12","ZJ-088":"W2-09","ZJ-044":"W1-10","ZJ-012":"W2-03","ZJ-052":"W2-07",
-    "ZJ-017":"W2-03","ZJ-031":"W1-12","ZJ-009":"W2-03","ZJ-045":"W1-10","ZJ-028":"W1-08",
-    "RS-005":"SD-02","RS-002":"SD-02","RS-007":"SD-01","RS-004":"SD-01",
-    "PD-002":"PD1-02","PD-006":"PD2-01","PD-004":"PD2-01"
-  };
-  const orderMaterialMap={
-    MO2607018:"YS-TC32S-014",MO2607023:"YS-TC32S-014",MO2607028:"YS-C60S-063",MO2607031:"YS-R40S-033",MO2607041:"YS-JC40S2-001",MO2607044:"YS-V30S-072",MO2607048:"YS-T300D-068",MO2607049:"YS-BAM40S-076",MO2607051:"YS-REC150D-097",MO2607053:"YS-NY70D-081",MO2607058:"YS-MOD40S-085",MO2607065:"YS-PVA20S-093",
-    MO2607072:"YS-C32D-101",MO2607075:"YS-JC40S-102",MO2607078:"YS-RC21S-103",MO2607080:"YS-OE16S-006",MO2607083:"YS-BAM40S-076",MO2607112:"YS-CO40S-112",MO2607118:"YS-JC50S-118",MO2607121:"YS-C21C16-121",MO2607124:"YS-C16S-124",
-    // 数据库演示订单 MO-202608-003 的主纱对应 JC40S/2；前端物料主数据使用同规格编码。
-    "MO-202608-003":"YS-JC40S2-001"
-  };
-  const productRules=[
-    [/再生棉工装布|再生棉/,"YS-RC21S-103"],[/高密弹力斜纹布|弹力斜纹/,"YS-C32D-101"],[/轻薄衬衫布|轻薄面料|衬衫布/,"YS-JC40S-102"],
-    [/家纺平纹布.*象牙白|家纺平纹布/,"YS-BAM40S-076"],[/工装斜纹布|高密斜纹布/,"YS-TC32S-014"],[/箱包帆布|黑色/,"YS-OE16S-006"]
-  ];
+  // 旧原型机台别名表已移除：机台编码以设备台账（后端）为准，不再做本地编码换算。
+  // 订单—主纱挂接与产品级规则不再内置：运行时挂接结果来自主数据与后端供应数据。
+  const orderMaterialMap={};
+  const productRules=[];
   function emit(type,detail){bus.dispatchEvent(new CustomEvent(type,{detail}));window.dispatchEvent(new CustomEvent(`xinlan:${type}`,{detail}))}
   function on(type,handler){bus.addEventListener(type,handler);return()=>bus.removeEventListener(type,handler)}
-  function normalizeMachineId(id){const raw=String(id||"").trim();return machineAliases[raw]||raw}
+  function normalizeMachineId(id){return String(id||"").trim()}
   function normalizeOrderNo(value){
     const raw=String(value||"").trim();
     if(!raw||raw==="—")return raw||"—";

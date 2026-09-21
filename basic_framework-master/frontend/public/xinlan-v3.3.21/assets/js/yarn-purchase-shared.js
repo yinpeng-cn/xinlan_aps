@@ -16,82 +16,23 @@
 (function(){
 const $=id=>document.getElementById(id), fmt=n=>Number(n||0).toLocaleString('zh-CN',{maximumFractionDigits:1});
 function escapeHtml(value){return String(value??'').replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));}
+function currentOperatorLabel(){const el=nativeDocument.getElementById('currentUserName');return String(el?.textContent||'').trim()}
 const typeText={warp:'经纱',weft:'纬纱',both:'经纬通用'},statusText={shortage:'紧缺',tight:'紧张',sufficient:'充足'},transitText={shipping:'采购待到',delayed:'采购延期',received:'已到货'};
-const materials=[
-{code:'YS-JC40S2-001',name:'精梳棉',spec:'JC40S/2 本白',type:'warp',supplier:'山东鲁泰纺纱',stock:3280,frozen:0,bad:0,customer:0,reserved:2140,demand7:1780,demand14:3460,demand30:6940,safety:1200,daily:248,leftover:90,lead:7,update:'2026/07/07 08:30',orders:[['MO2607018','高密斜纹布-本白','经纱',820,'已上机'],['MO2607026','高密斜纹布-漂白','经纱',960,'已锁定'],['MO2607041','精梳府绸-本白','经纱',1380,'计划排产']],history:[245,260,210,275,230,310,250,290,270,320,280,260,315,300]},
-{code:'YS-TC32S-014',name:'涤棉混纺纱',spec:'T/C32S 深蓝',type:'warp',supplier:'江苏华纺',stock:2460,frozen:0,bad:0,customer:0,reserved:1320,demand7:1860,demand14:2980,demand30:6550,safety:950,daily:232,leftover:0,lead:10,update:'2026/07/07 08:30',orders:[['MO2607023','工装斜纹布-深蓝','经纱',1060,'已上机'],['MO2607038','制服斜纹布-藏青','经纱',1250,'已锁定']] ,history:[180,210,240,260,230,250,245,270,220,290,260,255,280,300]},
-{code:'YS-OE16S-006',name:'气流纺棉纱',spec:'OE16S 黑色',type:'weft',supplier:'安徽华茂',stock:6820,frozen:0,bad:0,customer:0,reserved:2150,demand7:2120,demand14:3980,demand30:8210,safety:1500,daily:286,leftover:180,lead:6,update:'2026/07/07 08:30',orders:[['MO2607008','牛仔面料-黑色','纬纱',1380,'已上机'],['MO2607035','弹力斜纹布-黑色','纬纱',1120,'已锁定']],history:[260,280,310,250,290,330,300,285,315,340,280,300,320,310]},
-{code:'YS-C21S-021',name:'普梳棉纱',spec:'C21S 米白',type:'weft',supplier:'河南新野纺织',stock:4510,frozen:0,bad:0,customer:0,reserved:980,demand7:1120,demand14:2240,demand30:4820,safety:1100,daily:160,leftover:220,lead:7,update:'2026/07/07 08:30',orders:[['MO2607013','家纺平纹布-米白','纬纱',980,'已上机']],history:[140,150,170,155,180,160,145,175,165,150,180,170,155,160]},
-{code:'YS-T150D-011',name:'涤纶长丝',spec:'150D/48F 灰色',type:'both',supplier:'桐昆集团',stock:3880,frozen:0,bad:0,customer:0,reserved:1760,demand7:1680,demand14:2880,demand30:6020,safety:1000,daily:210,leftover:70,lead:5,update:'2026/07/07 08:30',orders:[['MO2607019','箱包帆布-灰色','经纱',860,'已上机'],['MO2607037','箱包帆布-深灰','纬纱',820,'已锁定']],history:[190,200,230,210,220,240,180,205,225,250,210,215,230,235]},
-{code:'YS-C32S-028',name:'普梳棉纱',spec:'C32S 卡其',type:'warp',supplier:'魏桥纺织',stock:5240,frozen:0,bad:0,customer:0,reserved:1840,demand7:1260,demand14:2490,demand30:5180,safety:1350,daily:180,leftover:130,lead:8,update:'2026/07/07 08:30',orders:[['MO2607021','休闲斜纹布-卡其','经纱',840,'已上机']],history:[170,180,165,190,175,185,180,195,160,175,190,185,170,180]},
-{code:'YS-R40S-033',name:'粘胶纱',spec:'R40S 酒红',type:'weft',supplier:'赛得利纤维',stock:1980,frozen:0,bad:0,customer:0,reserved:710,demand7:980,demand14:2160,demand30:4480,safety:900,daily:148,leftover:40,lead:9,update:'2026/07/07 08:30',orders:[['MO2607031','女装面料-酒红','纬纱',710,'已上机']],history:[130,140,155,145,150,160,135,150,155,165,145,150,160,170]},
-{code:'YS-TC45S-039',name:'涤棉混纺纱',spec:'T/C45S 浅蓝',type:'both',supplier:'江苏大生集团',stock:7620,frozen:0,bad:0,customer:0,reserved:1980,demand7:1640,demand14:3340,demand30:7100,safety:1650,daily:236,leftover:260,lead:7,update:'2026/07/07 08:30',orders:[['MO2607011','衬衫面料-浅蓝','经纱',1020,'已上机']],history:[220,230,245,250,240,260,225,235,250,270,240,255,260,275]},
-{code:'YS-SP40D-045',name:'氨纶丝',spec:'40D 本白',type:'weft',supplier:'华峰化学',stock:1140,frozen:0,bad:0,customer:0,reserved:520,demand7:460,demand14:920,demand30:1920,safety:420,daily:66,leftover:25,lead:12,update:'2026/07/07 08:30',orders:[['MO2607024','弹力产品Q','纬纱',390,'已上机']],history:[55,65,70,60,75,68,62,66,72,70,64,69,73,75]},
-{code:'YS-C10S-052',name:'粗支棉纱',spec:'C10S 墨绿',type:'warp',supplier:'天虹纺织',stock:2860,frozen:0,bad:0,customer:0,reserved:940,demand7:860,demand14:1750,demand30:3720,safety:980,daily:125,leftover:110,lead:8,update:'2026/07/07 08:30',orders:[['MO2607017','户外帆布-墨绿','经纱',940,'已上机']],history:[110,120,130,115,125,135,120,130,125,140,115,125,130,135]},
-{code:'YS-L40S-057',name:'亚麻棉混纺',spec:'L/C40S 原色',type:'weft',supplier:'浙江金鹰',stock:1720,frozen:0,bad:0,customer:0,reserved:680,demand7:760,demand14:1640,demand30:3540,safety:760,daily:112,leftover:30,lead:14,update:'2026/07/07 08:30',orders:[['MO2607033','亚麻休闲布-原色','纬纱',680,'已上机']],history:[95,105,115,100,110,120,108,112,118,125,105,110,115,120]},
-{code:'YS-C60S-063',name:'精梳棉纱',spec:'JC60S 本白',type:'warp',supplier:'山东鲁泰纺纱',stock:6140,frozen:0,bad:0,customer:0,reserved:1240,demand7:1180,demand14:2380,demand30:5060,safety:1300,daily:172,leftover:150,lead:9,update:'2026/07/07 08:30',orders:[['MO2607028','高密产品W','经纱',1240,'已上机']],history:[150,160,180,170,175,185,165,170,180,190,160,170,175,185]},
-{code:'YS-T300D-068',name:'涤纶低弹丝',spec:'300D/96F 藏青',type:'both',supplier:'浙江恒逸',stock:4600,frozen:120,bad:30,customer:0,reserved:2100,demand7:1950,demand14:3900,demand30:8450,safety:1300,daily:278,leftover:80,lead:6,update:'2026/07/07 08:30',orders:[['MO2607048','运动面料-藏青','经纱',980,'已上机'],['MO2607056','箱包面料-藏青','纬纱',1120,'已锁定']],history:[250,280,265,300,275,310,290,285,320,295,305,315,280,300]},
-{code:'YS-V30S-072',name:'涤粘混纺纱',spec:'T/R30S 中灰',type:'warp',supplier:'江苏阳光纺织',stock:3350,frozen:0,bad:40,customer:180,reserved:1450,demand7:1600,demand14:3160,demand30:6820,safety:1050,daily:226,leftover:60,lead:9,update:'2026/07/07 08:30',orders:[['MO2607044','西装面料-中灰','经纱',760,'已上机'],['MO2607062','制服面料-中灰','经纱',690,'已锁定']],history:[210,225,240,215,235,250,225,230,245,255,220,235,240,250]},
-{code:'YS-BAM40S-076',name:'竹纤维纱',spec:'B40S 象牙白',type:'weft',supplier:'唐山三友',stock:2180,frozen:80,bad:0,customer:0,reserved:760,demand7:980,demand14:2060,demand30:4580,safety:800,daily:147,leftover:45,lead:11,update:'2026/07/07 08:30',orders:[['MO2607049','家纺面料-象牙白','纬纱',760,'已上机'],['MO2607071','亲肤面料-浅米','纬纱',520,'计划排产']],history:[130,145,150,140,155,160,135,150,148,165,142,155,160,170]},
-{code:'YS-NY70D-081',name:'锦纶丝',spec:'70D/24F 黑色',type:'both',supplier:'浙江锦盛',stock:1340,frozen:0,bad:20,customer:0,reserved:620,demand7:720,demand14:1510,demand30:3260,safety:560,daily:108,leftover:0,lead:12,update:'2026/07/07 08:30',orders:[['MO2607053','轻薄面料-黑色','经纱',360,'已上机'],['MO2607068','弹力面料-黑色','纬纱',420,'已锁定']],history:[95,105,110,100,115,120,98,108,112,118,102,110,116,122]},
-{code:'YS-MOD40S-085',name:'莫代尔纱',spec:'M40S 浅杏',type:'weft',supplier:'赛得利纤维',stock:5050,frozen:0,bad:0,customer:260,reserved:1260,demand7:1320,demand14:2640,demand30:5620,safety:1250,daily:188,leftover:140,lead:8,update:'2026/07/07 08:30',orders:[['MO2607058','内衣面料-浅杏','纬纱',680,'已上机'],['MO2607074','家居服面料-奶咖','纬纱',580,'已锁定']],history:[170,185,190,180,200,195,175,188,205,198,182,192,200,210]},
-{code:'YS-CO32S-089',name:'有机棉纱',spec:'OC32S 原白',type:'warp',supplier:'新疆溢达纺织',stock:2780,frozen:150,bad:0,customer:300,reserved:1180,demand7:1420,demand14:2910,demand30:6280,safety:980,daily:208,leftover:75,lead:13,update:'2026/07/07 08:30',orders:[['MO2607060','有机棉衬衫-原白','经纱',720,'已上机'],['MO2607076','环保面料-米白','经纱',680,'已锁定']],history:[190,205,215,198,220,210,200,218,225,205,212,220,230,225]},
-{code:'YS-PVA20S-093',name:'维纶纱',spec:'PVA20S 本白',type:'warp',supplier:'安徽皖维',stock:1860,frozen:0,bad:60,customer:0,reserved:840,demand7:920,demand14:1880,demand30:4020,safety:700,daily:134,leftover:35,lead:10,update:'2026/07/07 08:30',orders:[['MO2607065','工业用布-本白','经纱',840,'已上机'],['MO2607081','增强基布-本白','经纱',480,'计划排产']],history:[120,130,140,125,138,145,128,135,142,150,126,136,140,148]},
-{code:'YS-REC150D-097',name:'再生涤纶丝',spec:'rPET150D/48F 军绿',type:'both',supplier:'福建百宏',stock:6400,frozen:0,bad:50,customer:0,reserved:2350,demand7:1730,demand14:3510,demand30:7460,safety:1450,daily:250,leftover:200,lead:7,update:'2026/07/07 08:30',orders:[['MO2607051','再生面料-军绿','经纱',1050,'已上机'],['MO2607069','户外面料-深绿','纬纱',980,'已锁定'],['MO2607084','环保箱包布-橄榄绿','纬纱',720,'计划排产']],history:[230,245,255,240,265,275,235,250,270,260,245,258,268,280]}
-];
-
-materials.push(
-{code:'YS-C32D-101',name:'弹力棉纱组合',spec:'C32S+40D 深靛蓝',type:'both',supplier:'浙江华孚色纺',stock:3850,frozen:0,bad:0,customer:0,reserved:3375,demand7:3375,demand14:3375,demand30:3375,safety:900,daily:241,leftover:0,lead:8,update:'2026/07/17 09:00',orders:[['MO2607072','高密弹力斜纹布-深靛蓝','经纬纱',3375,'待联动排产']],history:[220,235,245,250,260,248,255,270,265,258,275,280,268,272]},
-{code:'YS-JC40S-102',name:'精梳棉纱',spec:'JC40S 雾灰',type:'both',supplier:'山东鲁泰纺纱',stock:1880,frozen:0,bad:0,customer:0,reserved:1463,demand7:1463,demand14:1463,demand30:1463,safety:520,daily:105,leftover:0,lead:7,update:'2026/07/17 09:00',orders:[['MO2607075','轻薄衬衫布-雾灰','经纬纱',1463,'待联动排产']],history:[95,102,108,110,106,112,118,115,109,120,116,113,119,121]},
-{code:'YS-RC21S-103',name:'再生棉纱',spec:'RC21S 军绿',type:'both',supplier:'福建百宏',stock:2057,frozen:0,bad:0,customer:0,reserved:2337,demand7:2337,demand14:2337,demand30:2337,safety:680,daily:167,leftover:0,lead:9,update:'2026/07/17 09:00',orders:[['MO2607078','再生棉工装布-军绿','经纬纱',2336,'存在280kg缺口']],history:[150,158,162,170,165,172,168,175,180,169,176,182,178,184]},
-{code:'YS-CO40S-112',name:'有机棉纱',spec:'OC40S 原白',type:'both',supplier:'新疆溢达纺织',stock:620,frozen:0,bad:0,customer:0,reserved:0,demand7:1062,demand14:1062,demand30:1062,safety:480,daily:76,leftover:0,lead:12,update:'2026/07/24 10:20',orders:[['MO2607112','有机棉府绸-原白','经纬纱',1062,'现货不足，采购计划已确认']],history:[72,75,78,74,80,77,76,82,79,81,83,78,80,82]},
-{code:'YS-JC50S-118',name:'高支精梳棉纱',spec:'JC50S 墨蓝',type:'both',supplier:'山东鲁泰纺纱',stock:2500,frozen:0,bad:0,customer:0,reserved:0,demand7:968,demand14:968,demand30:968,safety:420,daily:70,leftover:0,lead:8,update:'2026/07/27 08:20',orders:[['MO2607118','高密礼服面料-墨蓝','经纬纱',968,'供应充足']],history:[66,68,70,72,69,71,73,70,72,74,69,71,72,73]},
-{code:'YS-C21C16-121',name:'工装棉纱组合',spec:'C21S/C16S 铁灰',type:'both',supplier:'河南新野纺织',stock:2800,frozen:0,bad:0,customer:0,reserved:0,demand7:1274,demand14:1274,demand30:1274,safety:500,daily:91,leftover:0,lead:7,update:'2026/07/27 08:20',orders:[['MO2607121','重磅工装斜纹布-铁灰','经纬纱',1274,'供应充足']],history:[85,88,90,92,89,91,94,90,92,95,89,91,93,94]},
-{code:'YS-C16S-124',name:'粗支棉纱',spec:'C16S 橄榄绿',type:'both',supplier:'天虹纺织',stock:200,frozen:0,bad:0,customer:0,reserved:0,demand7:1180,demand14:1180,demand30:1180,safety:480,daily:84,leftover:0,lead:10,update:'2026/07/27 08:20',orders:[['MO2607124','耐磨户外帆布-橄榄绿','经纬纱',1180,'确认到货晚于最晚备齐']],history:[78,82,84,86,80,83,85,87,82,84,86,88,83,85]}
-);
-const transits=[
-{po:'PO26070721',line:'01',code:'YS-RC21S-103',supplier:'福建百宏',qty:160,received:0,eta:'2026-08-13',latestDate:'2026-08-13',status:'shipping',supplyScope:'general'},
-{po:'PO26070721',line:'02',code:'YS-RC21S-103',supplier:'福建百宏',qty:160,received:0,eta:'2026-08-15',latestDate:'2026-08-15',status:'shipping',supplyScope:'general'},
-{po:'PO26070112',line:'01',code:'YS-CO40S-112',supplier:'新疆溢达纺织',qty:260,received:0,eta:'2026-08-13',latestDate:'2026-08-13',status:'shipping',supplyScope:'dedicated',orderNo:'MO2607112'},
-{po:'PO26070112',line:'02',code:'YS-CO40S-112',supplier:'新疆溢达纺织',qty:260,received:0,eta:'2026-08-15',latestDate:'2026-08-15',status:'shipping',supplyScope:'dedicated',orderNo:'MO2607112'},
-{po:'PO26070124',line:'01',code:'YS-C16S-124',supplier:'天虹纺织',qty:600,received:0,eta:'2026-08-12',latestDate:'2026-08-12',status:'shipping',supplyScope:'dedicated',orderNo:'MO2607124'},
-{po:'PO26070124',line:'02',code:'YS-C16S-124',supplier:'天虹纺织',qty:600,received:0,eta:'2026-08-18',latestDate:'2026-08-18',status:'shipping',supplyScope:'dedicated',orderNo:'MO2607124'},
-{po:'PO26070072',line:'01',code:'YS-SP40D-045',supplier:'华峰化学',qty:500,received:260,eta:'2026-08-09',latestDate:'2026-08-09',status:'delayed',supplyScope:'general'},
-{po:'PO26070102',line:'01',code:'YS-CO32S-089',supplier:'新疆溢达纺织',qty:1000,received:650,eta:'2026-08-10',latestDate:'2026-08-10',status:'delayed',supplyScope:'general'}
-]
-materials.forEach(m=>{if(!m.supplyScope)m.supplyScope='general'});
-const dedicatedSupplyMap={'YS-CO40S-112':'MO2607112','YS-C16S-124':'MO2607124'};
-materials.forEach(m=>{if(dedicatedSupplyMap[m.code]){m.supplyScope='dedicated';m.dedicatedOrder=dedicatedSupplyMap[m.code]}});
+// 纱线/在途演示数据已移除：列表数据全部来自后端 /xinlan/yarn/dashboard。
+const materials=[];
+const transits=[];
 window.XinlanMasterData?.registerMaterials(materials);
 window.XinlanMasterData?.registerTransits(transits);
-const supplierPool=['山东鲁泰纺纱','江苏华纺','安徽华茂','河南新野纺织','桐昆集团','魏桥纺织','赛得利纤维','江苏大生集团','华峰化学','天虹纺织','浙江金鹰','浙江恒逸','江苏阳光纺织','唐山三友','浙江锦盛','新疆溢达纺织','安徽皖维','福建百宏','福建长乐纺织','湖北孝棉实业','河北宏润新型面料','浙江华孚色纺','无锡一棉纺织'];
-const purchaseHistory=materials.flatMap((m,materialIndex)=>{
-const candidates=[m.supplier,...supplierPool.filter(s=>s!==m.supplier)];
-return candidates.slice(0,10).map((supplier,index)=>({
-code:m.code,
-supplier,
-validOrders:Math.max(2,24-index*2-(materialIndex%4)),
-lastPurchaseDate:new Date(2026,5,30-(index*3+materialIndex%5)).toISOString().slice(0,10),
-onTimeRate:Number(Math.max(82,98-index*1.3-(materialIndex%3)).toFixed(1))
-}));
-});
-function supplierRankingOf(m){
-return purchaseHistory.filter(r=>r.code===m.code&&r.validOrders>0).sort((a,b)=>b.validOrders-a.validOrders||String(b.lastPurchaseDate).localeCompare(String(a.lastPurchaseDate))||b.onTimeRate-a.onTimeRate).slice(0,8);
-}
-function supplierOptionLabel(m,r,index){
-const meta=`${r.supplier===m.supplier?'默认，':''}${r.validOrders}次，准时${r.onTimeRate}%`;
-return `${index+1}. ${r.supplier}（${meta}）`;
-}
-function supplierOptionsHtml(m){
-return supplierRankingOf(m).map((r,index)=>`<option value="${escapeHtml(r.supplier)}">${escapeHtml(supplierOptionLabel(m,r,index))}</option>`).join('');
-}
+// 供应商候选仅来自后端数据（当前纱线/在途/采购计划），不再内置演示供应商池。
+function knownSuppliers(){return [...new Set([...materials.map(m=>m.supplier),...purchasePlans.map(p=>p.supplier)].filter(Boolean))].sort((a,b)=>String(a).localeCompare(String(b),'zh-CN'))}
+function supplierOptionsHtml(m){const current=m.supplier||'';return [current,...knownSuppliers().filter(s=>s!==current)].filter(Boolean).map(s=>`<option value="${escapeHtml(s)}">${escapeHtml(s)}</option>`).join('')}
 function bindSupplierSelectTitle(root=document){
 root.querySelectorAll('.purchase-supplier-select,#modalSupplier').forEach(select=>{
 const sync=()=>{select.title=select.options[select.selectedIndex]?.text||''};
 sync();select.addEventListener('change',sync);
 });
 }
-const leftovers=materials.filter(m=>m.leftover>0).map((m,i)=>({no:`TL260707${String(i+1).padStart(3,'0')}`,code:m.code,qty:m.leftover,result:'合格',available:m.leftover,offset:-1-i%3,order:m.orders[0]?.[0]||'—'}));
+const leftovers=[];
 let onlyRisk=false,currentMaterial=null,modalAction='',inventoryPage=1,inventoryPageSize=20;
 let purchasePlans=[],pcOnlyUrgent=false;
 const purchasePlanUpdating=new Set();
@@ -145,6 +86,7 @@ return normalized;
 });
 materials.splice(0,materials.length,...normalizedMaterials);
 window.XinlanMasterData?.registerMaterials(materials);
+syncSupplierFilterOptions();
 }
 if(Array.isArray(data?.transits)){
 const normalizedTransits=data.transits.map(transit=>({
@@ -183,6 +125,7 @@ purchasePlans=[];
 purchasePlansLoadedFromBackend=true;
 window.XinlanMasterData?.registerMaterials?.(materials);
 window.XinlanMasterData?.registerTransits?.(transits);
+syncSupplierFilterOptions();
 }
 async function loadYarnFromBackend(showSuccess=false){
 if(yarnBackendLoading)return;
@@ -512,7 +455,7 @@ const urgency=options.urgency||pcUrgencyOf(m,h),latest=options.latestDate||purch
 const planNo=options.planNo||pcPlanNo(index),status=options.status||'draft';
 const hasPurchaseOrder=['ordered','partial','received','overdue'].includes(status);
 const documentDate=options.documentDate||(hasPurchaseOrder?(options.orderDate||pcPlanDate(0)):'');
-const generatedAt=options.generatedAt||pcPlanGeneratedAt(index),operator=options.operator||'admin';
+const generatedAt=options.generatedAt||pcPlanGeneratedAt(index),operator=options.operator||currentOperatorLabel();
 const purchaseOrderNo=options.purchaseOrderNo||(hasPurchaseOrder?`PO${String(planNo).replace(/\D/g,'').slice(-10)}`:'');
 return {planNo,purchaseOrderNo,documentDate,generatedAt,operator,code:m.code,name:m.name,spec:m.spec,type:m.type,source:options.source||'库存缺口',horizon:h,demand:demandOf(m,h),gap,qty,received:Number(options.received||0),supplier,unitPrice:unit,amount:Math.round(qty*unit),expectedDate:expected,latestDate:latest,orderDate:documentDate,status,urgency,remark:options.remark||`由未来${h}天净需求缺口自动生成，已扣除采购保障与已下发未到货采购。`}
 }
@@ -520,28 +463,6 @@ function pcPurchaseOrderNoOf(plan){
 if(plan.purchaseOrderNo)return plan.purchaseOrderNo;
 if(['ordered','partial','received','overdue'].includes(plan.status))return `PO${String(plan.planNo||'').replace(/\D/g,'').slice(-10)}`;
 return '—';
-}
-function seedPurchasePlans(){
-if(purchasePlans.length||purchasePlansLoadedFromBackend)return;
-purchasePlans=[];
-const byCode=code=>materials.find(m=>m.code===code);
-const add=(code,options={})=>{
-const m=byCode(code);
-if(!m)return;
-purchasePlans.push(pcBuildPlan(m,purchasePlans.length,options));
-};
-const tc=byCode('YS-TC32S-014');
-add('YS-TC32S-014',{planNo:'CG260709001',qty:1400,status:'ordered',horizon:7,received:0,latestDate:tc?purchaseDeadlineDateOf(tc,7):pcPlanDate(5),source:'7天采购建议',remark:'按7天毛需求下发的采购计划，未到货数量计入采购保障。'});
-const jc=byCode('YS-JC40S2-001');
-add('YS-JC40S2-001',{planNo:'CG260709002',qty:700,status:'submitted',horizon:14,received:0,latestDate:jc?purchaseDeadlineDateOf(jc,14):pcPlanDate(9),source:'安全库存补货',remark:'因14天周期内低于安全库存生成，最迟到货按库存紧张日期带出。'});
-const r40=byCode('YS-R40S-033');
-add('YS-R40S-033',{planNo:'CG260709003',qty:900,status:'partial',horizon:14,received:360,latestDate:r40?purchaseDeadlineDateOf(r40,14):pcPlanDate(10),source:'库存缺口',remark:'部分到货，剩余未到货数量继续计入采购保障。'});
-const sp=byCode('YS-SP40D-045');
-add('YS-SP40D-045',{planNo:'CG260709004',qty:500,status:'draft',horizon:14,received:0,latestDate:sp?purchaseDeadlineDateOf(sp,14):pcPlanDate(13),source:'排产预占缺口',remark:'待提交采购计划，主列表显示已下计划。'});
-const c60=byCode('YS-C60S-063');
-add('YS-C60S-063',{planNo:'CG260709005',qty:1000,status:'received',horizon:14,received:1000,latestDate:c60?purchaseDeadlineDateOf(c60,14):pcPlanDate(9),source:'安全库存补货',remark:'已入库计划在详情跟踪表保留，但不再计入采购保障。'});
-const rec=byCode('YS-REC150D-097');
-add('YS-REC150D-097',{planNo:'CG260709006',qty:1200,status:'ordered',horizon:30,received:0,latestDate:rec?purchaseDeadlineDateOf(rec,30):pcPlanDate(20),source:'30天采购建议',remark:'30天周期采购计划，按最迟到货日期判断是否计入当前N天。'});
 }
 function renderPurchaseSummary(){const total=purchasePlans.length,urgent=purchasePlans.filter(p=>p.urgency==='urgent'&&p.status!=='received'&&p.status!=='cancelled').length,overdue=purchasePlans.filter(p=>p.status==='overdue'||(p.status!=='received'&&p.status!=='cancelled'&&pcDaysTo(p.latestDate)<0)).length,waiting=purchasePlans.filter(p=>p.status!=='received'&&p.status!=='cancelled').reduce((s,p)=>s+Math.max(0,p.qty-p.received),0);$('pcAlertTitle').textContent=`当前共有 ${total} 条采购计划，${urgent} 条加急，${overdue} 条逾期风险。`;$('pcAlertDesc').textContent=overdue?`待到货 ${fmt(waiting)} kg，请优先处理已逾期或最迟到货日临近的采购计划。`:`待到货 ${fmt(waiting)} kg，采购计划与库存缺口已联动，可继续提交采购或确认到货。`}
 function renderPurchaseSupplierFilter(){
@@ -598,7 +519,7 @@ $('pcPlanBody').innerHTML=data.map((p,index)=>{
 }
 function renderPurchaseArrival(){if(!$('pcArrivalBody'))return;const data=pcFilteredPlans().filter(p=>p.status!=='cancelled');$('pcArrivalBody').innerHTML=data.map(p=>{const remain=Math.max(0,p.qty-p.received),days=pcDaysTo(p.latestDate),rate=p.qty?Math.min(100,Math.round(p.received/p.qty*100)):0,status=p.status==='received'?'received':days<0?'overdue':p.status;return `<tr><td>${p.planNo}</td><td>${p.code}</td><td>${escapeHtml(p.supplier)}</td><td class="number">${fmt(p.qty)} kg</td><td class="number">${fmt(p.received)} kg</td><td class="number ${remain?'negative':'positive'}">${fmt(remain)} kg</td><td>${pcDateText(p.latestDate)}</td><td class="${days<0?'negative':''}">${days<0?`逾期 ${Math.abs(days)} 天`:`${days} 天`}</td><td><div class="pc-progress"><div class="pc-progress-track"><div class="pc-progress-bar ${days<0?'danger':days<=2?'warn':''}" style="width:${rate}%"></div></div><span>${rate}%</span></div></td><td><span class="pc-status ${status}">${purchaseStatusText[status]}</span></td></tr>`}).join('')||'<tr><td colspan="10"><div class="empty">暂无到货跟踪记录</div></td></tr>'}
 function renderPurchaseSuppliers(){if(!$('pcSupplierBody'))return;const map={};purchasePlans.forEach(p=>{if(p.status==='cancelled')return;map[p.supplier]??={supplier:p.supplier,count:0,qty:0,overdue:0,received:0};map[p.supplier].count++;map[p.supplier].qty+=p.qty;map[p.supplier].overdue+=(p.status==='overdue'||(p.status!=='received'&&pcDaysTo(p.latestDate)<0))?1:0;map[p.supplier].received+=p.received});const rows=Object.values(map).sort((a,b)=>b.qty-a.qty);$('pcSupplierBody').innerHTML=rows.map((r,i)=>{const rate=Math.max(82,98-i*3-r.overdue*8);return `<tr><td>${escapeHtml(r.supplier)}</td><td>${r.count}</td><td>${fmt(r.qty)}</td><td>${rate}%</td><td>${r.overdue?'<span class="pc-tag red">有逾期</span>':'<span class="pc-tag green">正常</span>'}</td></tr>`}).join('')||'<tr><td colspan="5"><div class="empty">暂无供应商记录</div></td></tr>';const urgent=purchasePlans.filter(p=>p.urgency==='urgent'&&p.status!=='received').slice(0,4),overdue=purchasePlans.filter(p=>p.status==='overdue'||(p.status!=='received'&&pcDaysTo(p.latestDate)<0)).slice(0,4),draft=purchasePlans.filter(p=>p.status==='draft').slice(0,3);const list=[...overdue.map(p=>({title:`${p.planNo} 已逾期`,meta:`${p.code} · ${p.supplier} · 最迟 ${pcDateText(p.latestDate)}`,tag:'red'})),...urgent.map(p=>({title:`${p.planNo} 加急采购`,meta:`${p.code} · 未到 ${fmt(Math.max(0,p.qty-p.received))}kg`,tag:'orange'})),...draft.map(p=>({title:`${p.planNo} 待提交`,meta:`请确认供应商、采购数量和最迟到货日期`,tag:'blue'}))].slice(0,6);$('pcReminderList').innerHTML=list.map(x=>`<div class="pc-mini-item"><div><div class="pc-mini-title">${escapeHtml(x.title)}</div><div class="pc-mini-meta">${escapeHtml(x.meta)}</div></div><span class="pc-tag ${x.tag}">${x.tag==='red'?'高风险':x.tag==='orange'?'加急':'待处理'}</span></div>`).join('')||'<div class="empty">暂无需要提醒的采购事项</div>'}
-function renderPurchasePage(){if(!$('purchasePage'))return;seedPurchasePlans();renderPurchaseSummary();renderPurchasePlans()}
+function renderPurchasePage(){if(!$('purchasePage'))return;renderPurchaseSummary();renderPurchasePlans()}
 function pcPushPlanFromMaterial(m,qty,supplier,h=currentHorizon(),source='库存缺口'){let plan=purchasePlans.find(p=>p.code===m.code&&p.status==='draft');if(plan){plan.qty=Number(qty||plan.qty);plan.supplier=supplier||plan.supplier;plan.amount=Math.round(plan.qty*plan.unitPrice);plan.horizon=h;plan.source=source;plan.gap=gapOf(m,h,plan.planNo);plan.latestDate=purchaseSuggestionDeadlineDateOf(m,h);plan.expectedDate=plan.latestDate;savePurchasePlanToBackend(plan);return plan}plan=pcBuildPlan(m,purchasePlans.length,{qty,supplier,horizon:h,source,status:'draft'});purchasePlans.unshift(plan);savePurchasePlanToBackend(plan);return plan}
 
 function pcNowText(){
@@ -617,22 +538,22 @@ function pcEnsurePlanAudit(plan){
 if(Array.isArray(plan.changeLogs))return plan.changeLogs;
 const logs=[{
   time:pcDateText(plan.generatedAt||pcPlanGeneratedAt(0)),
-  operator:plan.operator||'admin',
+  operator:plan.operator||'—',
   field:'生成采购计划',
   oldValue:'—',
   newValue:`${fmt(plan.qty)} kg`,
   reason:plan.source||'库存缺口'
 }];
 const rank={draft:0,submitted:1,ordered:2,overdue:2,partial:3,received:4,cancelled:0}[plan.status]||0;
-if(rank>=1)logs.push({time:pcAddHoursText(plan.generatedAt,1),operator:plan.operator||'admin',field:'计划状态',oldValue:'待提交',newValue:'已提交',reason:'采购计划提交审批'});
+if(rank>=1)logs.push({time:pcAddHoursText(plan.generatedAt,1),operator:plan.operator||'—',field:'计划状态',oldValue:'待提交',newValue:'已提交',reason:'采购计划提交审批'});
 if(rank>=2)logs.push({time:pcAddHoursText(plan.generatedAt,2),operator:'采购员',field:'生成采购订单',oldValue:'—',newValue:pcPurchaseOrderNoOf(plan),reason:'采购计划已下单'});
 if(Number(plan.received||0)>0)logs.push({time:pcAddHoursText(plan.generatedAt,24),operator:'仓库员',field:'确认到货',oldValue:'0 kg',newValue:`${fmt(plan.received)} kg`,reason:'采购到货入库确认'});
 if(plan.status==='received')logs.push({time:pcAddHoursText(plan.generatedAt,26),operator:'仓库员',field:'计划状态',oldValue:'部分到货',newValue:'已入库',reason:'采购数量已全部到货'});
-if(plan.status==='cancelled')logs.push({time:pcAddHoursText(plan.generatedAt,2),operator:plan.operator||'admin',field:'计划状态',oldValue:'待处理',newValue:'已取消',reason:'采购计划取消'});
+if(plan.status==='cancelled')logs.push({time:pcAddHoursText(plan.generatedAt,2),operator:plan.operator||'—',field:'计划状态',oldValue:'待处理',newValue:'已取消',reason:'采购计划取消'});
 plan.changeLogs=logs;
 return logs;
 }
-function pcAppendChange(plan,field,oldValue,newValue,reason,operator='admin'){
+function pcAppendChange(plan,field,oldValue,newValue,reason,operator=currentOperatorLabel()){
 const logs=pcEnsurePlanAudit(plan);
 logs.push({time:pcNowText(),operator,field,oldValue:String(oldValue??'—'),newValue:String(newValue??'—'),reason:reason||'业务调整'});
 }
@@ -698,13 +619,13 @@ const rank={draft:0,submitted:1,ordered:2,overdue:2,partial:3,received:4,cancell
 const generated=pcDateText(plan.generatedAt||pcPlanGeneratedAt(0));
 const orderNo=pcPurchaseOrderNoOf(plan);
 const steps=[
-  {name:'计划生成',done:true,time:generated,operator:plan.operator||'admin',desc:`根据${plan.horizon}天库存缺口生成`},
-  {name:'计划提交',done:rank>=1,time:rank>=1?pcAddHoursText(plan.generatedAt,1):'待处理',operator:rank>=1?(plan.operator||'admin'):'—',desc:'提交采购部门确认'},
+  {name:'计划生成',done:true,time:generated,operator:plan.operator||'—',desc:`根据${plan.horizon}天库存缺口生成`},
+  {name:'计划提交',done:rank>=1,time:rank>=1?pcAddHoursText(plan.generatedAt,1):'待处理',operator:rank>=1?(plan.operator||'—'):'—',desc:'提交采购部门确认'},
   {name:'采购下单',done:rank>=2,time:rank>=2?pcAddHoursText(plan.generatedAt,2):'待处理',operator:rank>=2?'采购员':'—',desc:rank>=2?`生成采购单 ${orderNo}`:'等待生成采购订单'},
   {name:'到货入库',done:Number(plan.received||0)>0,time:Number(plan.received||0)>0?pcAddHoursText(plan.generatedAt,24):'待处理',operator:Number(plan.received||0)>0?'仓库员':'—',desc:Number(plan.received||0)>0?`累计到货 ${fmt(plan.received)} kg`:'尚未到货'},
   {name:'计划完成',done:plan.status==='received',time:plan.status==='received'?pcAddHoursText(plan.generatedAt,26):'待处理',operator:plan.status==='received'?'仓库员':'—',desc:plan.status==='received'?'采购数量已全部入库':'等待全部到货'}
 ];
-if(plan.status==='cancelled')steps.splice(1,0,{name:'计划取消',done:true,time:pcAddHoursText(plan.generatedAt,2),operator:plan.operator||'admin',desc:'采购计划已取消，停止后续执行',cancelled:true});
+if(plan.status==='cancelled')steps.splice(1,0,{name:'计划取消',done:true,time:pcAddHoursText(plan.generatedAt,2),operator:plan.operator||'—',desc:'采购计划已取消，停止后续执行',cancelled:true});
 return steps;
 }
 
@@ -828,7 +749,7 @@ $('drawerBody').innerHTML=`
         <div class="detail-label">生成计划时间</div>
         <div class="detail-value">${pcDateText(plan.generatedAt||pcPlanGeneratedAt(0))}</div>
         <div class="detail-label">操作人</div>
-        <div class="detail-value">${escapeHtml(plan.operator||'admin')}</div>
+        <div class="detail-value">${escapeHtml(plan.operator||'—')}</div>
 
         <div class="detail-label">纱线编码</div>
         <div class="detail-value">${escapeHtml(plan.code)}</div>
@@ -946,7 +867,7 @@ $('drawerBody').innerHTML=`
 `;
 $('drawerMask').classList.add('open');
 }
-function openPcEdit(plan){resetActionModal();modalAction='pcEdit';currentMaterial=plan;$('modalTitle').textContent='编辑采购计划';$('modalBody').innerHTML=`<div class="pc-edit-grid"><div class="form-label">计划号</div><div class="form-control full"><input value="${plan.planNo}" disabled></div><div class="form-label">纱线</div><div class="form-control full"><input value="${plan.code} · ${plan.spec}" disabled></div><div class="form-label">供应商</div><div class="form-control"><select id="pcEditSupplier">${[...new Set([plan.supplier,...supplierPool])].slice(0,12).map(s=>`<option ${s===plan.supplier?'selected':''}>${escapeHtml(s)}</option>`).join('')}</select></div><div class="form-label">采购数量</div><div class="form-control"><input id="pcEditQty" type="number" min="0" step="100" value="${plan.qty}"></div><div class="form-label">最迟到货</div><div class="form-control"><input id="pcEditLatest" type="date" value="${plan.latestDate}"></div><div class="form-label">紧急度</div><div class="form-control"><select id="pcEditUrgency"><option value="normal" ${plan.urgency==='normal'?'selected':''}>常规</option><option value="urgent" ${plan.urgency==='urgent'?'selected':''}>加急</option></select></div><div class="form-label">备注</div><div class="form-control full"><textarea id="pcEditRemark">${escapeHtml(plan.remark)}</textarea></div></div>`;$('modalMask').classList.add('open')}
+function openPcEdit(plan){resetActionModal();modalAction='pcEdit';currentMaterial=plan;$('modalTitle').textContent='编辑采购计划';$('modalBody').innerHTML=`<div class="pc-edit-grid"><div class="form-label">计划号</div><div class="form-control full"><input value="${plan.planNo}" disabled></div><div class="form-label">纱线</div><div class="form-control full"><input value="${plan.code} · ${plan.spec}" disabled></div><div class="form-label">供应商</div><div class="form-control"><select id="pcEditSupplier">${[...new Set([plan.supplier,...knownSuppliers()].filter(Boolean))].map(s=>`<option ${s===plan.supplier?'selected':''}>${escapeHtml(s)}</option>`).join('')}</select></div><div class="form-label">采购数量</div><div class="form-control"><input id="pcEditQty" type="number" min="0" step="100" value="${plan.qty}"></div><div class="form-label">最迟到货</div><div class="form-control"><input id="pcEditLatest" type="date" value="${plan.latestDate}"></div><div class="form-label">紧急度</div><div class="form-control"><select id="pcEditUrgency"><option value="normal" ${plan.urgency==='normal'?'selected':''}>常规</option><option value="urgent" ${plan.urgency==='urgent'?'selected':''}>加急</option></select></div><div class="form-label">备注</div><div class="form-control full"><textarea id="pcEditRemark">${escapeHtml(plan.remark)}</textarea></div></div>`;$('modalMask').classList.add('open')}
 // 到货保存需要等待后端返回结果，因此这里必须声明为异步函数。
 async function pcHandleAction(action,planNo){
 const plan=purchasePlans.find(p=>p.planNo===planNo);
@@ -1188,7 +1109,8 @@ function renderTransits(){const kw=$('transitSearch').value.trim().toLowerCase()
 function renderLeftovers(){const q=($('leftoverSearch')?.value||'').toLowerCase();const data=leftovers.filter(x=>{const m=materials.find(m=>m.code===x.code);return !q||[x.no,x.code,m?.spec,x.order,x.result].join(' ').toLowerCase().includes(q)});if($('leftoverCount'))$('leftoverCount').textContent=`当前 ${data.length} 条`;$('leftoverBody').innerHTML=data.length?data.map((x,index)=>{const m=materials.find(m=>m.code===x.code);return `<tr><td class="number">${index+1}</td><td>${x.no}</td><td>${x.code}</td><td>${m?.spec||''}</td><td>${fmt(x.qty)} kg</td><td><span class="stock-status sufficient">${x.result}</span></td><td>${fmt(x.available)} kg</td><td>${dateText(x.offset,true)}</td><td>${x.order}</td></tr>`}).join(''):'<tr><td colspan="9"><div class="empty">没有符合条件的ERP筒脚料记录</div></td></tr>'}
 function downloadCsv(rows,name){const blob=new Blob(['\ufeff'+rows.map(r=>r.map(v=>`"${String(v??'').replaceAll('"','""')}"`).join(',')).join('\n')],{type:'text/csv;charset=utf-8'});const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)}
 function syncHorizon(v,source){['horizonFilter','defaultHorizon','pcHorizonFilter'].forEach(id=>{if($(id)&&id!==source)$(id).value=String(v)});renderInventory();renderForecast();if(typeof renderPurchasePage==='function')renderPurchasePage();if(currentMaterial&&$('drawerMask').classList.contains('open')&&currentMaterial.code)openDrawer(currentMaterial)}
-[...new Set(materials.map(m=>m.supplier))].forEach(s=>$('supplierFilter').insertAdjacentHTML('beforeend',`<option>${s}</option>`));
+function syncSupplierFilterOptions(){const select=$('supplierFilter');if(!select)return;select.querySelectorAll('option:not(:first-child)').forEach(el=>el.remove());knownSuppliers().forEach(s=>select.insertAdjacentHTML('beforeend',`<option>${escapeHtml(s)}</option>`))}
+syncSupplierFilterOptions();
 document.querySelectorAll('[data-tab]').forEach(btn=>btn.addEventListener('click',()=>{const panel=btn.closest('.panel');if(!panel)return;panel.querySelectorAll('[data-tab]').forEach(x=>x.classList.toggle('active',x===btn));panel.querySelectorAll('[data-pane]').forEach(p=>p.classList.toggle('active',p.dataset.pane===btn.dataset.tab));if(btn.dataset.tab==='forecast'&&typeof renderForecast==='function')renderForecast();if(btn.dataset.tab==='transit')renderTransits();if(btn.dataset.tab==='leftover')renderLeftovers()}));
 ['searchInput','typeFilter','supplierFilter','statusFilter'].forEach(id=>$(id).addEventListener(id==='searchInput'?'input':'change',()=>{inventoryPage=1;if(id==='searchInput'){$('searchInputClear').classList.toggle('show',!!$('searchInput').value.trim())}renderInventory()}));$('searchInputClear').addEventListener('click',()=>{$('searchInput').value='';$('searchInputClear').classList.remove('show');inventoryPage=1;renderInventory()});$('horizonFilter').addEventListener('change',e=>syncHorizon(e.target.value,'horizonFilter'));$('defaultHorizon').addEventListener('change',e=>syncHorizon(e.target.value,'defaultHorizon'));
 $('resetBtn').addEventListener('click',()=>{$('searchInput').value='';$('typeFilter').value='';$('supplierFilter').value='';$('statusFilter').value='';onlyRisk=false;inventoryPage=1;$('onlyRiskBtn').textContent='仅看紧缺';renderInventory()});$('onlyRiskBtn').addEventListener('click',()=>{onlyRisk=!onlyRisk;inventoryPage=1;$('onlyRiskBtn').textContent=onlyRisk?'查看全部':'仅看紧缺';renderInventory()});
@@ -1207,17 +1129,7 @@ $('transitSearch').addEventListener('input',()=>{$('transitSearchClear').classLi
 let noticeFilter='all',noticeOnlyUnread=false;
 const noticeTypeText={inventory:'库存预警',purchase:'采购待办',arrival:'到货异常',system:'系统异常'};
 const noticeLevelSymbol={urgent:'!',important:'!',normal:'i',info:'✓'};
-const noticeItems=[
-  {id:'N001',type:'inventory',level:'urgent',title:'涤纶低弹丝预计 3 天后出现库存缺口',desc:'YS-T300D-068 · 300D/96F 藏青，未来14天毛需求较高，请优先确认到货或补充采购。',ref:'YS-T300D-068',time:'今天 09:26',read:false,actionLabel:'查看预警',target:'inventory',tab:'inventory',updates:3},
-  {id:'N002',type:'purchase',level:'important',title:'3 条加急采购计划待下单',desc:'最早最迟到货日期为 2026/07/12，建议尽快完成供应商确认并生成采购单。',ref:'加急采购计划',time:'今天 09:18',read:false,actionLabel:'查看计划',target:'purchase',tab:'plans'},
-  {id:'N003',type:'arrival',level:'urgent',title:'采购单 PO260706003 已逾期 2 天',desc:'供应商尚有 2,800 kg 未到货，当前延期已影响库存计划到货保障计算。',ref:'PO260706003',time:'今天 08:52',read:false,actionLabel:'查看采购待到',target:'inventory',tab:'transit',updates:2},
-  {id:'N004',type:'inventory',level:'important',title:'原料缺口影响 4 个排产工单',desc:'YS-R40S-033 · R40S 酒红，涉及女装面料订单，请评估采购补充或调整排产顺序。',ref:'YS-R40S-033',time:'昨天 17:40',read:false,actionLabel:'查看影响',target:'inventory',tab:'inventory'},
-  {id:'N005',type:'inventory',level:'normal',title:'5 批筒脚料台账已同步',desc:'ERP已确认合格数量合计 680 kg，已计入可用库存与采购缺口测算。',ref:'筒脚料',time:'昨天 15:12',read:true,actionLabel:'查看台账',target:'inventory',tab:'leftover'},
-  {id:'N006',type:'system',level:'urgent',title:'库存数据已超过 6 小时未同步',desc:'当前库存预警结果可能不是最新数据，建议重新同步 ERP / WMS 库存。',ref:'库存同步',time:'昨天 13:05',read:false,actionLabel:'重新同步',target:'inventory',tab:'inventory'},
-  {id:'N007',type:'inventory',level:'important',title:'亚麻棉混纺进入库存紧张状态',desc:'YS-L40S-057 · L/C40S 原色，预计库存将低于安全库存，但暂未出现断料。',ref:'YS-L40S-057',time:'07/08 16:20',read:true,actionLabel:'查看预警',target:'inventory',tab:'inventory'},
-  {id:'N008',type:'purchase',level:'info',title:'采购计划 CG260709006 已取消',desc:'计划已取消，不再计入采购保障和库存缺口抵扣。',ref:'CG260709006',time:'07/08 11:06',read:true,actionLabel:'查看计划',target:'purchase',tab:'plans'}
-];
-noticeItems.splice(0,noticeItems.length);
+const noticeItems=[];
 
 function noticeUnreadCount(){
   return noticeItems.filter(n=>!n.read).length;

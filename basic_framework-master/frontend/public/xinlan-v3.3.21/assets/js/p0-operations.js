@@ -10,17 +10,13 @@
   /* ===== 审计服务 ===== */
   const AUDIT_KEY="xinlan_aps_audit_logs_v4";
   let auditLogs=storage.get(AUDIT_KEY,[]);
-  if(!auditLogs.length){
-    auditLogs=[
-      {at:"2026-07-17 16:52:18",module:"计划排产",action:"发布规则",object:"APS-POLICY-3.0-R002",operator:"admin",role:"系统管理员",risk:"HIGH",result:"SUCCESS",detail:"规则试算通过后发布，未锁定计算结果自动失效",before:"R001",after:"R002"},
-      {at:"2026-07-17 16:48:06",module:"计划排产",action:"锁定资源",object:"PLAN-20260717-V01",operator:"李主管",role:"计划主管",risk:"HIGH",result:"SUCCESS",detail:"10个批次形成机台、纱线、织轴及钢筘规格数量时窗事务锁定",before:"CONFIRMED",after:"LOCKED"},
-      {at:"2026-07-17 16:39:42",module:"数据同步",action:"同步生产订单",object:"ERP/生产订单",operator:"admin",role:"系统管理员",risk:"NORMAL",result:"SUCCESS",detail:"增量同步126条，更新8条",before:"08:00快照",after:"16:39快照"},
-      {at:"2026-07-17 16:21:10",module:"设备状态同步",action:"MES状态更新",object:"W2-07",operator:"系统同步",role:"系统",risk:"MEDIUM",result:"SUCCESS",detail:"MES同步设备不可用时窗，识别1项受影响排产任务",before:"运行",after:"不可用"},
-      {at:"2026-07-17 15:58:31",module:"系统设置",action:"修改设备日历",object:"W2-07",operator:"admin",role:"系统管理员",risk:"HIGH",result:"SUCCESS",detail:"新增临时停机时段，未发布排产计算标记失效",before:"可用",after:"07/18 08:00-16:00停机"}
-    ];storage.set(AUDIT_KEY,auditLogs);
+  // 早期版本内置的演示审计记录没有 id（Audit.log 生成的记录都带 AUD- 前缀 id），加载时清除。
+  {
+    const persisted=auditLogs.filter(row=>row?.id);
+    if(persisted.length!==auditLogs.length){auditLogs=persisted;storage.set(AUDIT_KEY,auditLogs)}
   }
   const Audit={
-    log(action,object="—",options={}){const role=Permissions?.roleLabel?.()||"系统管理员",row={id:`AUD-${Date.now()}-${Math.random().toString(16).slice(2,6)}`,at:now(),module:options.module||"系统",action,object,operator:options.operator||document.getElementById("currentUserName")?.textContent||"admin",role,risk:options.risk||"NORMAL",result:options.result||"SUCCESS",detail:options.detail||"",before:options.before??"—",after:options.after??"—"};auditLogs.unshift(row);auditLogs=auditLogs.slice(0,2000);storage.set(AUDIT_KEY,auditLogs);window.dispatchEvent(new CustomEvent("xinlan:audit-log",{detail:row}));renderAudit();return row;},
+    log(action,object="—",options={}){const role=Permissions?.roleLabel?.()||"系统管理员",row={id:`AUD-${Date.now()}-${Math.random().toString(16).slice(2,6)}`,at:now(),module:options.module||"系统",action,object,operator:options.operator||String(document.getElementById("currentUserName")?.textContent||"").trim()||"—",role,risk:options.risk||"NORMAL",result:options.result||"SUCCESS",detail:options.detail||"",before:options.before??"—",after:options.after??"—"};auditLogs.unshift(row);auditLogs=auditLogs.slice(0,2000);storage.set(AUDIT_KEY,auditLogs);window.dispatchEvent(new CustomEvent("xinlan:audit-log",{detail:row}));renderAudit();return row;},
     all:()=>clone(auditLogs)
   };
   window.XinlanAudit=Audit;
@@ -169,15 +165,9 @@
 
   /* ===== 数据同步中心 ===== */
   const syncRoot=window.XinlanModuleRegistry?.getHost("system-settings")?.shadowRoot,SYNC_KEY="xinlan_aps_sync_jobs_v3";
-  let syncJobs=storage.get(SYNC_KEY,[
-    {id:"ERP-ORDER",system:"ERP",object:"生产订单/销售订单",direction:"ERP → APS",mode:"每30分钟增量",lastAt:"2026-07-17 16:39:42",count:126,status:"success",duration:"18秒",nextAt:"2026-07-17 17:09",source:"订单主数据"},
-    {id:"PLM-ROUTE",system:"PLM",object:"工艺数据/工艺路线",direction:"PLM → APS",mode:"变更触发",lastAt:"2026-07-17 16:31:05",count:34,status:"success",duration:"9秒",nextAt:"变更触发",source:"工艺数据"},
-    {id:"WMS-STOCK",system:"WMS",object:"纱线库存/筒脚料",direction:"WMS → APS",mode:"每15分钟增量",lastAt:"2026-07-17 16:45:10",count:382,status:"success",duration:"12秒",nextAt:"2026-07-17 17:00",source:"库存预警"},
-    {id:"SCM-TRANSIT",system:"SCM",object:"采购订单/计划到货与实际到货",direction:"SCM → APS",mode:"每30分钟增量",lastAt:"2026-07-17 16:40:00",count:0,status:"failed",duration:"30秒",nextAt:"等待重试",error:"连接超时，最近一次成功16:10",source:"采购计划"},
-    {id:"MES-REPORT",system:"MES",object:"计划任务下发/MES回执",direction:"APS → MES",mode:"实时事件",lastAt:"2026-07-17 16:47:26",count:28,status:"success",duration:"2秒",nextAt:"实时",source:"排产执行"},
-    {id:"IOT-DEVICE",system:"设备数采",object:"机台状态/产量/停机",direction:"数采 → APS",mode:"每5分钟增量",lastAt:"2026-07-17 16:45:00",count:96,status:"success",duration:"6秒",nextAt:"2026-07-17 16:50",source:"设备台账"},
-    {id:"IAM-USER",system:"统一权限",object:"用户/组织/角色",direction:"IAM → APS",mode:"登录时同步",lastAt:"2026-07-17 08:41:11",count:43,status:"success",duration:"3秒",nextAt:"下次登录",source:"权限管理"}
-  ]);
+  // 数据同步中心不再内置演示接口清单：接口、状态与处理量由后端集成配置提供。
+  safeLocal.removeItem(SYNC_KEY);
+  let syncJobs=[];
   function syncToast(text){const el=syncRoot?.getElementById("syncToast");if(!el)return;el.textContent=text;el.classList.add("show");setTimeout(()=>el.classList.remove("show"),1800)}
   function runSync(job){if(!Permissions.has("sync.execute"))return;job.status="running";renderSync();setTimeout(()=>{const before=job.lastAt;job.status="success";job.lastAt=now();job.count=job.id==="SCM-TRANSIT"?18:Math.max(1,job.count+Math.floor(Math.random()*5));job.duration=`${4+Math.floor(Math.random()*15)}秒`;job.nextAt=job.mode.includes("实时")?"实时":job.mode.includes("变更")?"变更触发":job.mode.includes("登录")?"下次登录":"30分钟后";job.error="";storage.set(SYNC_KEY,syncJobs);window.XinlanMasterData?.emit?.("sync:completed",clone(job));if(job.id==="ERP-ORDER"){window.dispatchEvent(new CustomEvent("xinlan:upstream-order-sync-completed",{detail:{source:"ERP",at:job.lastAt,count:job.count}}))}Audit.log("执行数据同步",`${job.system}/${job.object}`,{module:"数据同步",risk:"MEDIUM",before,after:job.lastAt,detail:`处理${job.count}条，耗时${job.duration}`});renderSync();syncToast(`${job.system} ${job.object} 同步成功`)},650)}
   function renderSync(){if(!syncRoot)return;const failed=syncJobs.filter(x=>x.status==="failed").length,running=syncJobs.filter(x=>x.status==="running").length,success=syncJobs.filter(x=>x.status==="success").length,totalCount=syncJobs.reduce((s,x)=>s+(x.count||0),0);syncRoot.getElementById("syncMetrics").innerHTML=[["接",syncJobs.length,"同步接口",""],["成",success,"运行正常","green"],["败",failed,"同步失败","red"],["行",running,"正在同步","blue"],["量",totalCount,"最近处理量","orange"]].map(x=>`<div class="metric-card"><div class="metric-icon ${x[3]}">${x[0]}</div><div><div class="metric-value">${x[1]}</div><div class="metric-label">${x[2]}</div></div></div>`).join("");const q=(syncRoot.getElementById("syncSearch")?.value||"").toLowerCase(),status=syncRoot.getElementById("syncStatusFilter")?.value||"",rows=syncJobs.filter(x=>(!q||`${x.system} ${x.object} ${x.source}`.toLowerCase().includes(q))&&(!status||x.status===status));syncRoot.getElementById("syncBody").innerHTML=rows.map(j=>`<tr><td><b>${esc(j.system)}</b><div class="sub">${esc(j.source)}</div></td><td>${esc(j.object)}</td><td>${esc(j.direction)}</td><td>${esc(j.mode)}</td><td>${esc(j.lastAt)}</td><td>${j.count}条</td><td><span class="tag ${j.status}">${j.status==="success"?"成功":j.status==="failed"?"失败":"同步中"}</span>${j.error?`<div class="sub" style="color:#f56c6c">${esc(j.error)}</div>`:""}</td><td>${esc(j.duration)}</td><td>${esc(j.nextAt)}</td><td><span class="action" data-sync-detail="${j.id}">日志</span><span class="action" data-sync-run="${j.id}" data-permission="sync.execute">${j.status==="failed"?"重试":"立即同步"}</span></td></tr>`).join("")||`<tr><td colspan="10" class="empty">没有符合条件的同步任务</td></tr>`;const result=window.XinlanMasterData?.validate?.(),summary=result?.summary||{};syncRoot.getElementById("syncReconcile").innerHTML=`<div class="reconcile-grid"><div class="reconcile-card"><b>${result?.issues?.filter(x=>x.level==="error").length||0}</b><span>引用错误</span></div><div class="reconcile-card"><b>${result?.issues?.filter(x=>x.level==="warn").length||0}</b><span>待完善</span></div><div class="reconcile-card"><b>${summary.orders||0}</b><span>有效生产订单</span></div><div class="reconcile-card"><b>${summary.machines||0}/${summary.beams||0}/${summary.reeds||0}</b><span>设备/织轴/钢筘</span></div></div>`;applyPermissions()}

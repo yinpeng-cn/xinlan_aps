@@ -312,7 +312,7 @@
     const mode=erpConfig.syncModes?.[type]||erpConfig.syncMode;
     const modeMap={scheduleTrigger:'定时 + 事件触发',schedule:'定时同步',trigger:'事件触发',scheduleCallback:'定时 + ERP 回调',dbIncremental:'定时增量',dbFullCheck:'增量 + 全量校验',cdc:'CDC 变更捕获'};
     qs('#erpSyncMeta').textContent=(type==='rest'?'REST API':type==='webservice'?'WebService':'数据库直连')+' · '+(modeMap[mode]||mode)+' · '+erpConfig.syncInterval+' 分钟';
-    qs('#erpLastSyncMeta').textContent=erpConfig.lastTestAt?'最近测试：'+erpConfig.lastTestAt:'上次同步：08:30';
+    qs('#erpLastSyncMeta').textContent=erpConfig.lastTestAt?'最近测试：'+erpConfig.lastTestAt:'上次同步：—';
     const modalStatus=qs('#erpModalStatus');
     if(modalStatus){modalStatus.className=pill.className.replace('status-pill','').trim();modalStatus.textContent=pill.textContent}
   }
@@ -515,6 +515,7 @@
 
   // 弹窗
   const mask=qs('#modalMask');
+  const localDateTimeText=(offsetHours=0)=>{const d=new Date(Date.now()+offsetHours*3600*1000),p=n=>String(n).padStart(2,'0');return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`};
   function openModal(mode,row=null){
     modalMode=mode;editRow=row;mask.classList.add('open');
     const md=window.XinlanMasterData, machines=md?.state?.machines||[];
@@ -532,12 +533,12 @@
     }else{
       const exceptionId=row?.dataset?.exceptionId||'', item=md?.state?.calendarExceptions?.find(x=>x.id===exceptionId)||{};
       qs('#modalTitle').textContent=row?'编辑停机时段':'新增停机时段';
-      const toLocal=value=>String(value||'2026-07-10 08:00').replace(' ','T').replaceAll('/','-').slice(0,16);
+      const toLocal=value=>String(value||localDateTimeText()).replace(' ','T').replaceAll('/','-').slice(0,16);
       qs('#modalForm').innerHTML=`
         <div class="form-label">设备</div><div class="form-control"><select class="select" id="fDevice"><option value="">请选择统一设备台账中的设备</option>${options(()=>true,item.machineId)}</select></div>
         <div class="form-label">停机类型</div><div class="form-control"><select class="select" id="fType"><option ${item.type==='计划保养'?'selected':''}>计划保养</option><option ${item.type==='设备故障'||item.type==='故障停机'?'selected':''}>设备故障</option><option ${item.type==='节假日'?'selected':''}>节假日</option><option ${item.type==='临时停机'?'selected':''}>临时停机</option><option ${item.type==='清缸保养'?'selected':''}>清缸保养</option></select></div>
         <div class="form-label">开始时间</div><div class="form-control"><input class="input" id="fStart" type="datetime-local" value="${toLocal(item.start)}"></div>
-        <div class="form-label">预计恢复</div><div class="form-control"><input class="input" id="fEnd" type="datetime-local" value="${toLocal(item.end||'2026-07-10 18:00')}"></div>
+        <div class="form-label">预计恢复</div><div class="form-control"><input class="input" id="fEnd" type="datetime-local" value="${toLocal(item.end||localDateTimeText(8))}"></div>
         <div class="form-label">处理方式</div><div class="form-control"><select class="select" id="fAction"><option ${item.action==='排程避让'?'selected':''}>排程避让</option><option ${item.action==='任务后移待确认'?'selected':''}>任务后移待确认</option><option ${item.action==='整线停排'?'selected':''}>整线停排</option></select></div>`;
     }
   }
@@ -646,7 +647,7 @@
     settingsMenu.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();openSettings();}});
   }
 
-  let calendarDate=new Date(2026,6,1);
+  let calendarDate=new Date(new Date().getFullYear(),new Date().getMonth(),1);
   let dragging=false;
   let dragMode='select';
   let lastDragKey='';
@@ -832,10 +833,10 @@
       title.textContent='登录与安全';
       body.innerHTML=`
         <div class="security-list">
-          <div class="security-row"><div><strong>最近登录时间</strong><br><span>2026/07/06 09:18:36</span></div><span>当前会话</span></div>
-          <div class="security-row"><div><strong>登录设备</strong><br><span>Windows · Chrome 浏览器</span></div><span>企业内网</span></div>
-          <div class="security-row"><div><strong>最近登录地址</strong><br><span>生产计划办公室</span></div><span>正常</span></div>
-          <div class="security-row"><div><strong>异常登录记录</strong><br><span>近 30 天未发现异常登录</span></div><span>0 条</span></div>
+          <div class="security-row"><div><strong>最近登录时间</strong><br><span>—</span></div><span>当前会话</span></div>
+          <div class="security-row"><div><strong>登录设备</strong><br><span>—</span></div><span>—</span></div>
+          <div class="security-row"><div><strong>最近登录地址</strong><br><span>—</span></div><span>—</span></div>
+          <div class="security-row"><div><strong>异常登录记录</strong><br><span>暂无记录</span></div><span>—</span></div>
         </div>`;
     }else if(action==='logout'){
       title.textContent='退出登录';

@@ -1,11 +1,11 @@
 (function(){
   "use strict";
   const STORAGE_KEY="xinlan-aps-policy-v2";
-  const BASE_DATE="2026-07-13";
+  const BASE_DATE=(()=>{const d=new Date(),p=n=>String(n).padStart(2,"0");return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())}`;})();
   const defaults={
     version:"APS-POLICY-3.0-R000",
     revision:0,
-    savedAt:"2026-07-17T00:00:00.000Z",
+    savedAt:"",
     weights:{due:50,color:20,customer:15,continuity:15},
     deviceWeights:{completion:35,capacity:30,setup:20,load:10,energy:5},
     dueSegments:[
@@ -125,7 +125,7 @@
     return priority>=10?"S":priority>=8?"A":priority>=6?"B":"C";
   }
   function dueComponent(scheme,baseDate){
-    const base=dateValue(baseDate||BASE_DATE)||new Date(2026,6,13),due=dateValue(scheme.due);
+    const base=dateValue(baseDate||BASE_DATE)||new Date(),due=dateValue(scheme.due);
     if(!due)return {raw:0,days:9999,factor:1,label:"交期缺失",reason:"客户交期缺失，排序分按0计算"};
     const days=Math.max(0,daysBetween(base,due)),segment=config.dueSegments.find(row=>days<=row.maxDays)||config.dueSegments.at(-1);
     const urgency=Math.max(0,100-Math.min(100,days*2.5));

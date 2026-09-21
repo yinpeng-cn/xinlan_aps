@@ -27,13 +27,12 @@
     return {ok:issues.length===0,issues,status:issues.length?"数据不完整":route.active===false?"已停用":"可用于排产"};
   }
   function decorateRoutes(rows){
-    const syncedAt="2026-07-20 09:30:00";
-    return (rows||[]).map((route,index)=>({
+    return (rows||[]).map(route=>({
       ...route,
       source:route.source||"ERP/PLM",
       sourceSystem:route.sourceSystem||(/文件/.test(route.source||"")?"文件导入":"PLM"),
-      syncBatch:route.syncBatch||`PLM-20260720-${String(index+1).padStart(3,"0")}`,
-      syncedAt:route.syncedAt||syncedAt,
+      syncBatch:route.syncBatch||"—",
+      syncedAt:route.syncedAt||"—",
       upstreamStatus:route.upstreamStatus|| (route.active===false?"停用":"生效")
     }));
   }

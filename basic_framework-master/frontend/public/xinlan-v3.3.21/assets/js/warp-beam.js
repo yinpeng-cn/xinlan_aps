@@ -214,8 +214,7 @@
     const code=document.getElementById('newCode').value.trim();
     if(!code){showToast('请填写织轴编号');return;}
     if(!beamEditingId&&beams.some(b=>b.code===code)){showToast('织轴编号已存在');return;}
-    const type=document.getElementById('newType').value, workshop=document.getElementById('newWorkshop').value,
-      allByType={'2.2米轴型':['W2-03','W2-05'],'2.3米轴型':['W1-08','W1-10','W2-07'],'2.5米轴型':['W1-12','W2-09']};
+    const type=document.getElementById('newType').value, workshop=document.getElementById('newWorkshop').value;
     const workshopName=document.getElementById('newWorkshop').value;
     const workshopId=beams.find(item=>item.workshop===workshopName&&item.workshopId)?.workshopId||null;
     const payload={beam_code:code,beam_type:type,specification:type,capacity:null,capacity_unit:'M',width:null,workshop_id:workshopId,location_code:document.getElementById('newArea').value,status:backendBeamStatus(document.getElementById('newStatus').value)};
