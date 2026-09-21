@@ -955,15 +955,22 @@ class ScheduleService:
         ).mappings().all()
         workshop_rows = [dict(row) for row in rows if row["workshop_kind"] == workshop_kind]
         await cls._attach_task_links(session, workshop_rows)
-        if include == "dye_resources" and workshop_kind == "dye" and workshop_rows:
+        if include == "dye_resources" and workshop_rows:
+            # 物料齐套率是批次级口径（批次 BOM × 合格库存），织造与染色的同一批次
+            # 得到同一个值；完整 dye_resources 负载仍只挂在染色行，避免织造页因为
+            # 多出的织轴/下游字段改变既有展示。
             resources, errors = await cls.get_dye_resources_batch(
                 session, tenant_id, [int(row["id"]) for row in workshop_rows]
             )
             for row in workshop_rows:
                 task_id = int(row["id"])
                 if task_id in resources:
-                    row["dye_resources"] = resources[task_id]
-                else:
+                    row["material_coverage_rate"] = (resources[task_id].get("totals") or {}).get(
+                        "coverage_rate"
+                    )
+                    if workshop_kind == "dye":
+                        row["dye_resources"] = resources[task_id]
+                elif workshop_kind == "dye":
                     row["dye_resources_error"] = errors.get(task_id, "未找到染色排产任务")
         return workshop_rows
 

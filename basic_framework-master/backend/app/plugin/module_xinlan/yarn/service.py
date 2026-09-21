@@ -50,6 +50,25 @@ class YarnService:
         base = max(Decimal("1"), daily)
         return [round(base * Decimal(str(rate)), 1) for rate in [0.8, 0.9, 1, 1.1, 0.95, 1.05, 1.15]]
 
+    @staticmethod
+    def _history_series(value) -> list[Decimal] | None:
+        """ERP 把纱支、供应商、产地等属性写进了 daily_history，前端只认数值数组。
+
+        该列本应是每日用纱量的数值序列，遇到非数值内容一律判定为无效，交由调用方
+        回退到按日均推算的序列，避免整个纱线大屏因为一条脏数据返回 400。
+        """
+        if not isinstance(value, list) or not value:
+            return None
+        series: list[Decimal] = []
+        for item in value:
+            if isinstance(item, bool) or not isinstance(item, (int, float, str, Decimal)):
+                return None
+            try:
+                series.append(Decimal(str(item)))
+            except (ArithmeticError, ValueError):
+                return None
+        return series
+
     @classmethod
     async def inventory_list(cls, session: AsyncSession, tenant_id: str, keyword: str | None = None) -> list[dict]:
         materials = await YarnCRUD.get_yarn_materials(session, tenant_id, keyword)
@@ -84,7 +103,7 @@ class YarnService:
                 lead=7,
                 update=cls._date(material.updated_time or material.created_time),
                 orders=[cls._reservation_out(item) for item in reservations.get(material.id, [])],
-                history=profile.daily_history if profile and profile.daily_history else cls._daily_history(daily),
+                history=cls._history_series(profile.daily_history if profile else None) or cls._daily_history(daily),
             )
             rows.append(row.model_dump(mode="json"))
         return rows

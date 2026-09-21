@@ -180,9 +180,9 @@
       try {
       // 染色详情页的纱线、织轴和下游关系必须来自后端，不能继续使用原型计算值。
       // 资源详情随任务列表一次取回，不再逐任务发请求，避免任务数增长后
-      // 请求数线性膨胀、连接池排队。
-      const params = { workshop, plan_ids: ids.join(",") };
-      if (workshop === "染色") params.include = "dye_resources";
+      // 请求数线性膨胀、连接池排队。织造页也带同一参数，只为取回批次物料齐套率
+      // （后端只回标量，不会把染色的资源负载挂到织造行上）。
+      const params = { workshop, plan_ids: ids.join(","), include: "dye_resources" };
       latestWorkshopTasks = await request("/xinlan/schedules/tasks" + queryString(params));
       window.dispatchEvent(new CustomEvent("xinlan:schedule-workshop-loaded", {
         detail: { workshop, plan_ids: ids, plan_no: planNo, plan_count: ids.length, tasks: latestWorkshopTasks },

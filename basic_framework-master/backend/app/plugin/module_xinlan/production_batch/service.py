@@ -1362,6 +1362,10 @@ class ProductionBatchService:
                 FROM public.xinlan_schedule_change_audit
                 WHERE tenant_id = :tenant_id
                   AND change_type IN ('BATCH_SCHEME_CONFIRMED', 'BATCH_SCHEME_ROLLED_BACK')
+                  -- 一个正式排产计划会同时承载多个订单的方案审计，只按 plan_id
+                  -- 取历史会把同计划其他订单的容量和已锁数量算进本订单（例如 007
+                  -- 显示“已锁 2,000米”）。必须同时按审计里的生产订单号过滤。
+                  AND after_json ->> 'productionOrderNo' = :production_order_no
                   AND plan_id IN (
                       SELECT DISTINCT task.plan_id
                       FROM public.xinlan_schedule_task task
@@ -1373,7 +1377,7 @@ class ProductionBatchService:
                 ORDER BY operated_at, id
                 """
             ),
-            {"tenant_id": tenant_id, "order_id": order_id},
+            {"tenant_id": tenant_id, "order_id": order_id, "production_order_no": production_order_no},
         )
         scheme_history_rows = [_as_dict(row) for row in scheme_history_result.mappings().all()]
         scheme_history = [

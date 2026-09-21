@@ -331,1316 +331,13 @@
   let apsUnlockRequestSeq = 1;
   let xinlanBackendSchedulePlans = [];
   const M = new Set(),
-    D = [
-      {
-        id: "PD1-01",
-        name: "片染线 1#",
-        workshop: "片染一车间",
-        type: "片染",
-        capacity: 24e3,
-        status: "busy",
-      },
-      {
-        id: "PD1-02",
-        name: "片染线 2#",
-        workshop: "片染一车间",
-        type: "片染",
-        capacity: 22e3,
-        status: "busy",
-      },
-      {
-        id: "PD2-01",
-        name: "片染线 5#",
-        workshop: "片染二车间",
-        type: "片染",
-        capacity: 26e3,
-        status: "normal",
-      },
-      {
-        id: "SD-01",
-        name: "束染线 1#",
-        workshop: "束染车间",
-        type: "束染",
-        capacity: 3e4,
-        status: "busy",
-      },
-      {
-        id: "SD-02",
-        name: "束染线 2#",
-        workshop: "束染车间",
-        type: "束染",
-        capacity: 28e3,
-        status: "normal",
-      },
-      {
-        id: "W1-08",
-        name: "织机 1-08",
-        workshop: "织造一车间",
-        type: "2.3米织机",
-        capacity: 9e3,
-        status: "busy",
-      },
-      {
-        id: "W1-12",
-        name: "织机 1-12",
-        workshop: "织造一车间",
-        type: "2.5米织机",
-        capacity: 10500,
-        status: "busy",
-      },
-      {
-        id: "W2-03",
-        name: "织机 2-03",
-        workshop: "织造二车间",
-        type: "2.2米织机",
-        capacity: 8500,
-        status: "normal",
-      },
-      {
-        id: "W2-07",
-        name: "织机 2-07",
-        workshop: "织造二车间",
-        type: "2.3米织机",
-        capacity: 9200,
-        status: "busy",
-        currentStatus: "fault",
-        unavailableUntil: "2026-07-25",
-        recoveryNote: "故障停机至2026/07/25，恢复后可参与固定线路排产",
-      },
-      {
-        id: "W1-10",
-        name: "织机 1-10",
-        workshop: "织造一车间",
-        type: "2.3米织机",
-        capacity: 8800,
-        status: "normal",
-        resourceRole: "跨车间兼容设备",
-      },
-      {
-        id: "W2-05",
-        name: "织机 2-05",
-        workshop: "织造二车间",
-        type: "2.2米织机",
-        capacity: 8200,
-        status: "standby",
-        resourceRole: "备用待机设备",
-        startupHours: 4,
-      },
-      {
-        id: "W2-09",
-        name: "织机 2-09",
-        workshop: "织造二车间",
-        type: "2.5米织机",
-        capacity: 9800,
-        status: "standby",
-        resourceRole: "备用待机设备",
-        startupHours: 6,
-      },
-    ];
+    D = [];
   window.XinlanMasterData?.registerMachines(D);
-  let A = [
-    {
-      id: "PC260713-01",
-      order: "MO2607018",
-      sales: "SO2606126",
-      customer: "韩国 HANSUNG",
-      product: "高密斜纹布",
-      color: "深蓝",
-      qty: 18600,
-      due: "2026-08-10",
-      workshop: "片染一车间",
-      machine: "PD1-01",
-      start: "2026-07-13",
-      duration: 3,
-      status: "locked",
-      material: 100,
-      beam: "JZ-230-041",
-      reed: "TK-92-018",
-      priority: 9,
-      risk: !1,
-      conflict: !1,
-      process: "片染",
-      split: "1/2",
-      sourceQty: 37200,
-      notes: "客户等级A，韩国地区交期35天。",
-    },
-    {
-      id: "PC260713-02",
-      order: "MO2607018",
-      sales: "SO2606126",
-      customer: "韩国 HANSUNG",
-      product: "高密斜纹布",
-      color: "深蓝",
-      qty: 18600,
-      due: "2026-08-10",
-      workshop: "片染一车间",
-      machine: "PD1-02",
-      start: "2026-07-16",
-      duration: 3,
-      status: "scheduled",
-      material: 100,
-      beam: "JZ-230-045",
-      reed: "TK-92-021",
-      priority: 9,
-      risk: !1,
-      conflict: !1,
-      process: "片染",
-      split: "2/2",
-      sourceQty: 37200,
-      notes: "交期优先：两缸具备并行产线条件时优先分线，只有不影响整单完工与交期时才采用同色连续。",
-    },
-    {
-      id: "PC260713-03",
-      order: "MO2607023",
-      sales: "SO2606138",
-      customer: "上海恒工服饰",
-      product: "工装斜纹布",
-      color: "藏青",
-      qty: 24800,
-      due: "2026-08-12",
-      workshop: "束染车间",
-      machine: "SD-01",
-      start: "2026-07-13",
-      duration: 4,
-      status: "locked",
-      material: 100,
-      beam: "JZ-250-0122/JZ-250-0135/JZ-250-0138",
-      beamType: "2.5米轴型",
-      reed: "TK-86-025",
-      priority: 8,
-      risk: !1,
-      conflict: !1,
-      process: "束染",
-      split: "1/1",
-      sourceQty: 24800,
-      notes: "常规订单。",
-    },
-    {
-      id: "PC260713-04",
-      order: "MO2607028",
-      sales: "SO2606150",
-      customer: "杭州麦田纺织",
-      product: "高密府绸",
-      color: "本白",
-      qty: 14200,
-      due: "2026-07-20",
-      workshop: "片染二车间",
-      machine: "PD2-01",
-      start: "2026-07-14",
-      duration: 3,
-      status: "scheduled",
-      material: 92,
-      beam: "待分配",
-      reed: "TK-96-006",
-      priority: 10,
-      risk: !0,
-      conflict: !1,
-      process: "片染",
-      split: "1/1",
-      sourceQty: 14200,
-      notes: "织轴尚未释放，需在7月14日08:00前确认。",
-    },
-    {
-      id: "PC260713-05",
-      order: "MO2607031",
-      sales: "SO2606163",
-      customer: "宁波伊尚",
-      product: "女装弹力面料",
-      color: "酒红",
-      qty: 11600,
-      due: "2026-07-25",
-      workshop: "片染一车间",
-      machine: "PD1-01",
-      start: "2026-07-17",
-      duration: 2,
-      status: "scheduled",
-      material: 76,
-      beam: "JZ-220-067",
-      reed: "TK-88-039",
-      priority: 7,
-      risk: !0,
-      conflict: !1,
-      process: "片染",
-      split: "1/1",
-      sourceQty: 11600,
-      notes: "纬纱预计7月16日到货。",
-    },
-    {
-      id: "PC260713-06",
-      order: "MO2607035",
-      sales: "SO2606174",
-      customer: "绍兴越秀",
-      product: "弹力斜纹布",
-      color: "黑色",
-      qty: 20300,
-      due: "2026-07-27",
-      workshop: "束染车间",
-      machine: "SD-02",
-      start: "2026-07-17",
-      duration: 4,
-      status: "scheduled",
-      material: 100,
-      beam: "JZ-250-078",
-      reed: "TK-90-044",
-      priority: 7,
-      risk: !1,
-      conflict: !1,
-      process: "束染",
-      split: "1/1",
-      sourceQty: 20300,
-      notes: "建议与MO2607042黑色订单连续生产。",
-    },
-    {
-      id: "PC260713-07",
-      order: "MO2607037",
-      sales: "SO2606181",
-      customer: "义乌凯瑞箱包",
-      product: "箱包帆布",
-      color: "深灰",
-      qty: 8800,
-      due: "2026-07-23",
-      workshop: "织造一车间",
-      machine: "W1-08",
-      start: "2026-07-13",
-      duration: 5,
-      status: "running",
-      material: 100,
-      beam: "JZ-230-081",
-      reed: "TK-82-017",
-      priority: 8,
-      risk: !1,
-      conflict: !1,
-      process: "织造",
-      split: "1/1",
-      sourceQty: 8800,
-      notes: "已上机生产。",
-    },
-    {
-      id: "PC260713-08",
-      order: "MO2607041",
-      sales: "SO2606190",
-      customer: "嘉兴新禾",
-      product: "精梳府绸",
-      color: "漂白",
-      qty: 9600,
-      due: "2026-07-28",
-      workshop: "织造一车间",
-      machine: "W1-12",
-      start: "2026-07-18",
-      duration: 5,
-      status: "locked",
-      material: 100,
-      beam: "JZ-250-091",
-      reed: "TK-96-012",
-      priority: 6,
-      risk: !1,
-      conflict: !1,
-      process: "织造",
-      split: "1/1",
-      sourceQty: 9600,
-      notes: "已确认排产，资源硬占用。",
-    },
-    {
-      id: "PC260713-09",
-      order: "MO2607044",
-      sales: "SO2606201",
-      customer: "苏州云锦",
-      product: "西装面料",
-      color: "中灰",
-      qty: 12400,
-      due: "2026-07-26",
-      workshop: "织造二车间",
-      machine: "W2-03",
-      start: "2026-07-15",
-      duration: 6,
-      status: "scheduled",
-      material: 100,
-      beam: "JZ-220-103",
-      reed: "TK-88-054",
-      priority: 8,
-      risk: !1,
-      conflict: !0,
-      process: "织造",
-      split: "1/1",
-      sourceQty: 12400,
-      notes: "与W2-03既有保养窗口发生1天冲突。",
-    },
-    {
-      id: "PC260713-10",
-      order: "MO2607048",
-      sales: "SO2606216",
-      customer: "金华劲步",
-      product: "运动面料",
-      color: "藏青",
-      qty: 16800,
-      due: "2026-07-30",
-      workshop: "束染车间",
-      machine: "",
-      start: "",
-      duration: 4,
-      status: "unscheduled",
-      material: 100,
-      beam: "待分配",
-      reed: "TK-84-061",
-      priority: 6,
-      risk: !1,
-      conflict: !1,
-      process: "束染",
-      split: "1/2",
-      sourceQty: 33600,
-      notes: "系统建议拆为2缸。",
-    },
-    {
-      id: "PC260713-11",
-      order: "MO2607048",
-      sales: "SO2606216",
-      customer: "金华劲步",
-      product: "运动面料",
-      color: "藏青",
-      qty: 16800,
-      due: "2026-07-30",
-      workshop: "束染车间",
-      machine: "",
-      start: "",
-      duration: 4,
-      status: "unscheduled",
-      material: 100,
-      beam: "待分配",
-      reed: "TK-84-062",
-      priority: 6,
-      risk: !1,
-      conflict: !1,
-      process: "束染",
-      split: "2/2",
-      sourceQty: 33600,
-      notes: "系统建议拆为2缸。",
-    },
-    {
-      id: "PC260713-12",
-      order: "MO2607049",
-      sales: "SO2606220",
-      customer: "南通雅居",
-      product: "家纺平纹布",
-      color: "象牙白",
-      qty: 7200,
-      due: "2026-08-14",
-      workshop: "织造一车间",
-      machine: "",
-      start: "",
-      duration: 4,
-      status: "unscheduled",
-      material: 68,
-      beam: "JZ-230-116",
-      reed: "待匹配",
-      techCardReedSpec: "2.3米 · 70# · 2穿",
-      priority: 9,
-      risk: !0,
-      conflict: !1,
-      process: "织造",
-      split: "1/1",
-      sourceQty: 7200,
-      notes: "钢筘规格由工艺卡带出；正式排产按规格数量校验穿综、织造及下机周转时窗，并形成规格数量预占。",
-    },
-    {
-      id: "PC260713-13",
-      order: "MO2607051",
-      sales: "SO2606227",
-      customer: "温州远拓",
-      product: "再生户外面料",
-      color: "军绿",
-      qty: 15600,
-      due: "2026-08-03",
-      workshop: "片染二车间",
-      machine: "",
-      start: "",
-      duration: 3,
-      status: "unscheduled",
-      material: 100,
-      beam: "JZ-230-120",
-      reed: "TK-90-071",
-      priority: 5,
-      risk: !1,
-      conflict: !1,
-      process: "片染",
-      split: "1/1",
-      sourceQty: 15600,
-      notes: "可提前10天生产。",
-    },
-    {
-      id: "PC260713-14",
-      order: "MO2607053",
-      sales: "SO2606235",
-      customer: "杭州轻羽",
-      product: "轻薄面料",
-      color: "黑色",
-      qty: 6200,
-      due: "2026-08-08",
-      workshop: "织造二车间",
-      machine: "",
-      start: "",
-      duration: 4,
-      status: "unscheduled",
-      material: 100,
-      beam: "JZ-220-129",
-      reed: "TK-78-015",
-      techCardReedSpec: "2.3米 · 78# · 2穿",
-      priority: 10,
-      risk: !0,
-      conflict: !1,
-      process: "织造",
-      split: "1/1",
-      sourceQty: 6200,
-      notes: "急单，建议一次性排产。",
-    },
-    {
-      id: "PC260713-15",
-      order: "MO2607058",
-      sales: "SO2606242",
-      customer: "湖州柔姿",
-      product: "内衣面料",
-      color: "浅杏",
-      qty: 9800,
-      due: "2026-08-01",
-      workshop: "织造一车间",
-      machine: "W1-08",
-      start: "2026-07-20",
-      duration: 5,
-      status: "scheduled",
-      material: 100,
-      beam: "JZ-230-135",
-      reed: "TK-80-027",
-      priority: 5,
-      risk: !0,
-      conflict: !0,
-      conflictType: "dynamic-equipment-event",
-      conflictSource: "MES临时状态上报",
-      conflictDiscoveredAt: "2026-07-21 14:30",
-      conflictReason: "排产计算完成后MES上报W1-08临时故障，故障时段与当前任务重叠",
-      process: "织造",
-      split: "1/1",
-      sourceQty: 9800,
-      notes: "排产时设备可用；排产计算完成后MES于7月21日14:30上报临时故障，需调整任务时窗或切换候选织机。",
-    },
-    {
-      id: "PC260713-16",
-      order: "MO2607060",
-      sales: "SO2606253",
-      customer: "广州绿衫",
-      product: "有机棉衬衫布",
-      color: "原白",
-      qty: 11200,
-      due: "2026-08-05",
-      workshop: "片染一车间",
-      machine: "",
-      start: "",
-      duration: 3,
-      status: "unscheduled",
-      material: 84,
-      beam: "待分配",
-      reed: "TK-94-032",
-      priority: 4,
-      risk: !1,
-      conflict: !1,
-      process: "片染",
-      split: "1/1",
-      sourceQty: 11200,
-      notes: "有机棉纱预计7月21日到货。",
-    },
-    {
-      id: "PC260713-17",
-      order: "MO2607065",
-      sales: "SO2606261",
-      customer: "无锡工联",
-      product: "工业增强基布",
-      color: "本白",
-      qty: 13400,
-      due: "2026-07-29",
-      workshop: "织造二车间",
-      machine: "W2-09",
-      start: "2026-07-24",
-      duration: 6,
-      status: "scheduled",
-      material: 100,
-      beam: "JZ-250-148",
-      reed: "TK-100-008",
-      priority: 6,
-      risk: !1,
-      conflict: !1,
-      process: "织造",
-      split: "1/1",
-      sourceQty: 13400,
-      notes: "排产计算已识别W2-07在7月25日前故障停机，自动避让并切换至同车间备用织机W2-09，已计入6小时启机准备。",
-    },
-    {
-      id: "PC260713-18",
-      order: "MO2607068",
-      sales: "SO2606270",
-      customer: "宁波迅动",
-      product: "弹力运动布",
-      color: "黑色",
-      qty: 7600,
-      due: "2026-08-02",
-      workshop: "织造一车间",
-      machine: "",
-      start: "",
-      duration: 4,
-      status: "unscheduled",
-      material: 100,
-      beam: "JZ-220-154",
-      reed: "TK-82-043",
-      priority: 5,
-      risk: !1,
-      conflict: !1,
-      process: "织造",
-      split: "1/1",
-      sourceQty: 7600,
-      notes: "可与MO2607053同色连续生产。",
-    },
-  ];
-  (A.push(
-    {
-      id: "PC260713-19",
-      order: "MO2607018",
-      sales: "SO2606126",
-      customer: "韩国 HANSUNG",
-      product: "高密斜纹布",
-      color: "深蓝",
-      qty: 18600,
-      due: "2026-08-10",
-      workshop: "织造一车间",
-      machine: "W1-12",
-      start: "2026-07-20",
-      duration: 4,
-      status: "scheduled",
-      material: 100,
-      beam: "JZ-230-041/JZ-230-045",
-      reed: "TK-92-018",
-      priority: 9,
-      risk: !1,
-      conflict: !1,
-      process: "织造",
-      split: "织造批次",
-      sourceQty: 37200,
-      notes: "承接PC260713-01、PC260713-02产出的织轴。",
-      linkId: "LNK-260713-01",
-      beamDemandId: "ZXQ-260713-001",
-      upstreamIds: ["PC260713-01", "PC260713-02"],
-      beamNeedAt: "2026-07-19 20:00",
-      beamReadyStatus: "计划齐套",
-    },
-    {
-      id: "PC260713-20",
-      order: "MO2607023",
-      sales: "SO2606138",
-      customer: "上海恒工服饰",
-      product: "工装斜纹布",
-      color: "藏青",
-      qty: 24800,
-      due: "2026-08-12",
-      workshop: "织造二车间",
-      machine: "W2-09",
-      start: "2026-08-06",
-      duration: 5,
-      status: "scheduled",
-      material: 100,
-      beam: "JZ-250-0122/JZ-250-0135/JZ-250-0138",
-      beamType: "2.5米轴型",
-      beamQty: 4,
-      reed: "TK-86-025",
-      reedSpec: "2.5米 · 86# · 2穿",
-      priority: 8,
-      risk: !0,
-      conflict: !1,
-      process: "织造",
-      split: "织造批次",
-      sourceQty: 24800,
-      notes: "织机与工装规格已统一为2.5米；当前仅缺1根可在需求时点前到位的2.5米织轴。",
-      linkId: "LNK-260713-02",
-      beamDemandId: "ZXQ-260713-002",
-      upstreamIds: ["PC260713-03"],
-      beamNeedAt: "2026-08-05 20:00",
-      beamReadyStatus: "风险齐套",
-    },
-    {
-      id: "PC260713-21",
-      order: "MO2607049",
-      sales: "SO2606220",
-      customer: "南通雅居",
-      product: "家纺平纹布",
-      color: "象牙白",
-      qty: 7200,
-      due: "2026-08-14",
-      workshop: "片染二车间",
-      machine: "PD2-01",
-      start: "2026-07-14",
-      duration: 3,
-      status: "scheduled",
-      material: 68,
-      beam: "JZ-230-116",
-      reed: "—",
-      priority: 9,
-      risk: !0,
-      conflict: !1,
-      process: "片染",
-      split: "染色批次",
-      sourceQty: 7200,
-      notes: "为PC260713-12生产织轴，纱线存在缺口。",
-      linkId: "LNK-260713-03",
-      beamDemandId: "ZXQ-260713-003",
-      downstreamId: "PC260713-12",
-      beamNeedAt: "2026-07-18 20:00",
-      beamOutputQty: 1,
-    },
-    {
-      id: "PC260713-22",
-      order: "MO2607053",
-      sales: "SO2606235",
-      customer: "杭州轻羽",
-      product: "轻薄面料",
-      color: "黑色",
-      qty: 6200,
-      due: "2026-08-08",
-      workshop: "束染车间",
-      machine: "SD-02",
-      start: "2026-07-14",
-      duration: 4,
-      status: "scheduled",
-      material: 100,
-      beam: "JZ-220-129",
-      reed: "—",
-      priority: 10,
-      risk: !0,
-      conflict: !1,
-      process: "束染",
-      split: "染色批次",
-      sourceQty: 6200,
-      notes: "为急单PC260713-14生产织轴，交接时间偏紧。",
-      linkId: "LNK-260713-04",
-      beamDemandId: "ZXQ-260713-004",
-      downstreamId: "PC260713-14",
-      beamNeedAt: "2026-07-17 20:00",
-      beamOutputQty: 1,
-    },
-  ),
-    Object.assign(
-      A.find((e) => "PC260713-01" === e.id),
-      {
-        linkId: "LNK-260713-01",
-        beamDemandId: "ZXQ-260713-001",
-        downstreamId: "PC260713-19",
-        beamNeedAt: "2026-07-19 20:00",
-        beamOutputQty: 2,
-      },
-    ),
-    Object.assign(
-      A.find((e) => "PC260713-02" === e.id),
-      {
-        linkId: "LNK-260713-01",
-        beamDemandId: "ZXQ-260713-001",
-        downstreamId: "PC260713-19",
-        beamNeedAt: "2026-07-19 20:00",
-        beamOutputQty: 2,
-      },
-    ),
-    Object.assign(
-      A.find((e) => "PC260713-03" === e.id),
-      {
-        linkId: "LNK-260713-02",
-        beamDemandId: "ZXQ-260713-002",
-        downstreamId: "PC260713-20",
-        beamNeedAt: "2026-08-05 20:00",
-        beamOutputQty: 4,
-      },
-    ),
-    Object.assign(
-      A.find((e) => "PC260713-12" === e.id),
-      {
-        linkId: "LNK-260713-03",
-        beamDemandId: "ZXQ-260713-003",
-        upstreamIds: ["PC260713-21"],
-        beamNeedAt: "2026-07-18 20:00",
-        beamReadyStatus: "未齐套",
-      },
-    ),
-    Object.assign(
-      A.find((e) => "PC260713-14" === e.id),
-      {
-        linkId: "LNK-260713-04",
-        beamDemandId: "ZXQ-260713-004",
-        upstreamIds: ["PC260713-22"],
-        beamNeedAt: "2026-07-17 20:00",
-        beamReadyStatus: "风险齐套",
-      },
-    ));
-  const E = [
-      {
-        id: "LNK-260713-01",
-        order: "MO2607018",
-        product: "高密斜纹布",
-        color: "深蓝",
-        qty: 37200,
-        due: "2026-08-10",
-        dyeIds: ["PC260713-01", "PC260713-02"],
-        beamDemandId: "ZXQ-260713-001",
-        beamQty: 4,
-        beamNeedAt: "2026-07-19 20:00",
-        weaveId: "PC260713-19",
-        handover: "2026-07-19 08:00",
-        status: "normal",
-        buffer: 36,
-      },
-      {
-        id: "LNK-260713-02",
-        order: "MO2607023",
-        product: "工装斜纹布",
-        color: "藏青",
-        qty: 24800,
-        due: "2026-08-12",
-        dyeIds: ["PC260713-03"],
-        beamDemandId: "ZXQ-260713-002",
-        beamQty: 4,
-        beamNeedAt: "2026-08-05 20:00",
-        weaveId: "PC260713-20",
-        beamType: "2.5米轴型",
-        techCardReedSpec: "2.5米 · 86# · 2穿",
-        handover: "2026-07-18 12:00",
-        status: "tight",
-        buffer: 8,
-      },
-      {
-        id: "LNK-260713-03",
-        order: "MO2607049",
-        product: "家纺平纹布",
-        color: "象牙白",
-        qty: 7200,
-        due: "2026-08-14",
-        dyeIds: ["PC260713-21"],
-        beamDemandId: "ZXQ-260713-003",
-        beamQty: 1,
-        beamNeedAt: "2026-07-18 20:00",
-        weaveId: "PC260713-12",
-        techCardReedSpec: "2.3米 · 70# · 2穿",
-        handover: "预计2026-07-20 08:00",
-        status: "risk",
-        buffer: -36,
-      },
-      {
-        id: "LNK-260713-04",
-        order: "MO2607053",
-        product: "轻薄面料",
-        color: "黑色",
-        qty: 6200,
-        due: "2026-08-08",
-        dyeIds: ["PC260713-22"],
-        beamDemandId: "ZXQ-260713-004",
-        beamQty: 1,
-        beamNeedAt: "2026-07-17 20:00",
-        weaveId: "PC260713-14",
-        techCardReedSpec: "2.3米 · 78# · 2穿",
-        handover: "预计2026-07-17 18:00",
-        status: "tight",
-        buffer: 2,
-      },
-    ];
-  // V3.1.8 虚拟演示数据：四条联动链路均采用可满足的客户交期，避免默认演示出现交期风险结论。
-  const XINLAN_DEMO_DUE_MAP = {
-    MO2607018: "2026-08-10",
-    MO2607023: "2026-08-12",
-    MO2607049: "2026-08-14",
-    MO2607053: "2026-08-08",
-  };
-  E.forEach((chain) => {
-    const due = XINLAN_DEMO_DUE_MAP[chain.order];
-    if (!due) return;
-    chain.due = due;
-    chain.linkedScheduleException = null;
-    chain.scheduleMeasuredAt = null;
-    chain.scheduleMeasuring = false;
-    A.filter((plan) => plan.order === chain.order).forEach((plan) => { plan.due = due; });
-  });
-  const O = [
-      {
-        id: "SYNC-MO-001",
-        order: "MO2607072",
-        sales: "SO2606281",
-        customer: "绍兴华锦",
-        product: "高密弹力斜纹布",
-        spec: "C32×C32+40D / 128×60",
-        color: "深靛蓝",
-        qty: 28600,
-        due: "2026-08-06",
-        route: ["片染", "织造"],
-        processType: "片染→织造",
-        priority: 8,
-        workshopHint: "片染一车间 / 织造一车间",
-        status: "pending",
-      },
-      {
-        id: "SYNC-MO-002",
-        order: "MO2607075",
-        sales: "SO2606287",
-        customer: "杭州简帛",
-        product: "轻薄衬衫布",
-        spec: "C40×C40 / 133×72",
-        color: "雾灰",
-        qty: 12400,
-        due: "2026-08-03",
-        route: ["束染", "织造"],
-        processType: "束染→织造",
-        priority: 9,
-        workshopHint: "束染车间 / 织造二车间",
-        status: "pending",
-      },
-      {
-        id: "SYNC-MO-003",
-        order: "MO2607078",
-        sales: "SO2606293",
-        customer: "宁波禾木",
-        product: "再生棉工装布",
-        spec: "RC21×RC21 / 108×58",
-        color: "军绿",
-        qty: 19800,
-        due: "2026-08-10",
-        route: ["片染", "织造"],
-        processType: "片染→织造",
-        priority: 6,
-        workshopHint: "片染二车间 / 织造二车间",
-        status: "pending",
-      },
-      {
-        id: "SYNC-MO-004",
-        order: "MO2607080",
-        sales: "SO2606301",
-        customer: "义乌拓行",
-        product: "箱包帆布",
-        spec: "C16×C16 / 88×54",
-        color: "黑色",
-        qty: 8600,
-        due: "2026-08-01",
-        route: ["束染", "织造"],
-        processType: "束染→织造",
-        priority: 10,
-        workshopHint: "束染车间 / 织造一车间",
-        status: "pending",
-      },
-      {
-        id: "SYNC-MO-005",
-        order: "MO2607083",
-        sales: "SO2606308",
-        customer: "苏州澜庭",
-        product: "家纺平纹布",
-        spec: "C32×C32 / 110×90",
-        color: "象牙白",
-        qty: 15300,
-        due: "2026-08-12",
-        route: ["片染", "织造"],
-        processType: "片染→织造",
-        priority: 5,
-        workshopHint: "片染二车间 / 织造一车间",
-        status: "pending",
-      },
-    ];
-  let P = "2026/07/13 14:38:26";
-  let B = Array.from({ length: 18 }, (e, t) => ({
-      order: `MO2607${String(100 + t).padStart(3, "0")}`,
-      product: [
-        "高密弹力斜纹布",
-        "轻薄衬衫布",
-        "再生棉工装布",
-        "箱包帆布",
-        "家纺平纹布",
-      ][t % 5],
-      qty: 8600 + 750 * t,
-      due: `2026/08/${String(1 + (t % 18)).padStart(2, "0")}`,
-      route: t % 3 == 1 ? "束染→织造" : "片染→织造",
-      status: "待建链",
-    })),
-    T = [
-      {
-        order: "MO2607012",
-        field: "客户交期",
-        old: "2026/08/12",
-        next: "2026/08/08",
-        impact: "织造与染色计划需整体提前4天",
-      },
-      {
-        order: "MO2607015",
-        field: "生产数量",
-        old: "20,000米",
-        next: "26,000米",
-        impact: "预计增加1个织轴需求",
-      },
-      {
-        order: "MO2607017",
-        field: "颜色",
-        old: "深蓝",
-        next: "黑色",
-        impact: "需重算染色线和同色连续策略",
-      },
-      {
-        order: "MO2607021",
-        field: "产品规格",
-        old: "2.3米门幅",
-        next: "2.5米门幅",
-        impact: "织机、织轴和钢筘资源均需重新计算",
-      },
-      {
-        order: "MO2607026",
-        field: "紧急等级",
-        old: "P6",
-        next: "P9",
-        impact: "排产优先级提升",
-      },
-      {
-        order: "MO2607030",
-        field: "要求完工日期",
-        old: "2026/08/15",
-        next: "2026/08/11",
-        impact: "需重新倒推各车间任务",
-      },
-      {
-        order: "MO2607034",
-        field: "优先级",
-        old: "P5",
-        next: "P8",
-        impact: "排产顺序需要重新评估",
-      },
-      {
-        order: "MO2607039",
-        field: "生产数量",
-        old: "9,200米",
-        next: "8,600米",
-        impact: "织轴分配数量可能减少",
-      },
-      {
-        order: "MO2607043",
-        field: "客户备注",
-        old: "常规包装",
-        next: "分批交货",
-        impact: "建议拆分织造批次",
-      },
-    ],
-    N = [
-      { order: "MO2606901", reason: "已结案" },
-      { order: "MO2606904", reason: "已结案" },
-      { order: "MO2606910", reason: "已结案" },
-      { order: "MO2606952", reason: "已全部排产" },
-      { order: "MO2606960", reason: "已全部排产" },
-      { order: "MO2606966", reason: "订单已取消" },
-      { order: "MO2606971", reason: "缺少产品工艺路线" },
-      { order: "MO2606978", reason: "缺少客户交期" },
-    ];
-  (B.slice(5).forEach((e, t) =>
-    O.push({
-      id: `SYNC-MO-${String(t + 6).padStart(3, "0")}`,
-      order: e.order,
-      sales: `SO2606${String(310 + t).padStart(3, "0")}`,
-      customer: ["绍兴锦宜", "杭州沐辰", "宁波森屿", "义乌拓品", "苏州禾锦"][
-        t % 5
-      ],
-      product: e.product,
-      spec: ["C32×C32 / 128×60", "C40×C40 / 133×72", "RC21×RC21 / 108×58"][
-        t % 3
-      ],
-      color: ["深蓝", "黑色", "雾灰", "军绿", "象牙白"][t % 5],
-      qty: e.qty,
-      due: e.due.replaceAll("/", "-"),
-      route: e.route.split("→"),
-      processType: e.route,
-      priority: 5 + (t % 6),
-      workshopHint: e.route.startsWith("束染")
-        ? "束染车间 / 织造二车间"
-        : t % 2
-          ? "片染二车间 / 织造一车间"
-          : "片染一车间 / 织造二车间",
-      status: "pending",
-    }),
-  ),
-    O.push({
-      id: "SYNC-MO-019",
-      order: "MO2607091",
-      sales: "SO2606319",
-      customer: "绍兴恒纬",
-      product: "高密弹力斜纹布",
-      spec: "C32×C32+40D / 128×60",
-      color: "深靛蓝",
-      qty: 13700,
-      due: "2026-08-09",
-      route: ["片染", "织造"],
-      processType: "片染→织造",
-      priority: 8,
-      workshopHint: "片染一车间 / 织造一车间",
-      status: "pending",
-    }),
-    O.push({
-      id: "SYNC-MO-020",
-      order: "MO2607090",
-      sales: "SO2606317",
-      customer: "绍兴锦宜",
-      product: "高密弹力斜纹布",
-      spec: "C32×C32+40D / 128×60",
-      color: "深靛蓝",
-      qty: 9200,
-      due: "2026-08-07",
-      route: ["片染", "织造"],
-      processType: "片染→织造",
-      priority: 7,
-      workshopHint: "片染一车间 / 织造一车间",
-      status: "pending",
-      batchConfirmed: !0,
-      tailConfirmed: !0,
-      tailPoolSource: !0,
-      sourceTailBatch: "PC-02",
-      sourceTailQty: 2400,
-    }),
-    O.push({
-      id: "SYNC-MO-021",
-      order: "MO2607096",
-      sales: "SO2606324",
-      customer: "宁波恒色",
-      product: "高密弹力斜纹布",
-      spec: "C32×C32+40D / 128×60",
-      color: "深靛蓝",
-      qty: 1900,
-      due: "2026-08-09",
-      route: ["片染", "织造"],
-      processType: "片染→织造",
-      priority: 6,
-      workshopHint: "片染一车间 / 织造一车间",
-      status: "pending",
-    }),
-    Object.assign(
-      O.find((e) => "MO2607106" === e.order),
-      {
-        product: "高密弹力斜纹布",
-        spec: "C32×C32+40D / 128×60",
-        color: "深靛蓝",
-        due: "2026-08-10",
-        workshopHint: "片染一车间 / 织造一车间",
-        qty: 16600,
-        batchConfirmed: !0,
-        tailConfirmed: !0,
-        tailPoolSource: !0,
-        sourceTailBatch: "PC-03",
-        sourceTailQty: 2200,
-      },
-    ),
-    Object.assign(
-      O.find((e) => "MO2607108" === e.order),
-      {
-        product: "高密弹力斜纹布",
-        spec: "C32×C32+40D / 128×60",
-        color: "深靛蓝",
-        due: "2026-08-11",
-        route: ["片染", "织造"],
-        processType: "片染→织造",
-        workshopHint: "片染一车间 / 织造一车间",
-        qty: 9500,
-      },
-    ),
-    // V3.2.26：新增演示订单必须先进入统一订单初始化流程，
-    // 由同一流程补齐 productionOrderQty、orderDetail 与完整工艺卡字段。
-    O.push(
-      {
-        id: "SYNC-MO-025",
-        order: "MO2607112",
-        sales: "SO2606402",
-        customer: "嘉兴瑞禾",
-        product: "有机棉府绸",
-        spec: "OC40S×OC40S / 133×72",
-        color: "原白",
-        qty: 9000,
-        due: "2026-08-18",
-        route: ["片染", "织造"],
-        processType: "片染→织造",
-        priority: 7,
-        workshopHint: "片染一车间 / 织造一车间",
-        status: "confirmed",
-      },
-      {
-        id: "SYNC-MO-026",
-        order: "MO2607115",
-        sales: "SO2606408",
-        customer: "金华安盾",
-        product: "阻燃防护布",
-        spec: "芳纶/阻燃粘胶混纺 / 120×64",
-        color: "安全橙",
-        qty: 7600,
-        due: "2026-08-20",
-        route: ["束染", "织造"],
-        processType: "束染→织造",
-        priority: 8,
-        workshopHint: "束染车间 / 织造二车间",
-        status: "confirmed",
-      },
-      {
-        id: "SYNC-MO-027",
-        order: "MO2607118",
-        sales: "SO2606412",
-        customer: "绍兴联盛",
-        product: "高密礼服面料",
-        spec: "JC50S×JC50S / 160×96",
-        color: "墨蓝",
-        qty: 8200,
-        due: "2026-08-22",
-        route: ["片染", "织造"],
-        processType: "片染→织造",
-        priority: 8,
-        workshopHint: "片染一车间 / 织造二车间",
-        status: "confirmed",
-      },
-      {
-        id: "SYNC-MO-028",
-        order: "MO2607121",
-        sales: "SO2606417",
-        customer: "湖州森禾",
-        product: "重磅工装斜纹布",
-        spec: "C21S×C16S / 108×58",
-        color: "铁灰",
-        qty: 10800,
-        due: "2026-08-24",
-        route: ["束染", "织造"],
-        processType: "束染→织造",
-        priority: 9,
-        workshopHint: "束染车间 / 织造二车间",
-        status: "confirmed",
-      },
-      {
-        id: "SYNC-MO-029",
-        order: "MO2607124",
-        sales: "SO2606421",
-        customer: "宁波远帆",
-        product: "耐磨户外帆布",
-        spec: "C16S×C16S / 96×48",
-        color: "橄榄绿",
-        qty: 10000,
-        due: "2026-08-26",
-        route: ["片染", "织造"],
-        processType: "片染→织造",
-        priority: 8,
-        workshopHint: "片染二车间 / 织造二车间",
-        status: "confirmed",
-      },
-    ),
-    O.forEach((e, t) => {
-      ((e.techCard = (function (e, t) {
-        const a = "束染" === e.route[0],
-          s = ["2.2米", "2.3米", "2.5米"][t % 3],
-          i = `GYK-${e.order.slice(-5)}-${a ? "SD" : "PD"}`,
-          n = [6200, 6800, 7200][t % 3],
-          d = t % 3 != 1,
-          r = `PROC-${a ? "SD" : "PD"}-${String(101 + (t % 6)).padStart(3, "0")}`,
-          c = `${a ? "束染" : "片染"}${e.color.includes("黑") ? "深色" : "标准"}色织工艺`,
-          o = a
-            ? "束染车间"
-            : e.workshopHint.includes("片染二")
-              ? "片染二车间"
-              : "片染一车间",
-          l = a ? "SD-02" : "片染二车间" === o ? "PD2-01" : "PD1-02",
-          u = a
-            ? "束染二线"
-            : "片染二车间" === o
-              ? "片染二车间一线"
-              : "片染一车间二线",
-          p = e.workshopHint.includes("织造二") ? "织造二车间" : "织造一车间",
-          v =
-            "织造二车间" === p
-              ? "2.5米" === s
-                ? "W2-07"
-                : "W2-03"
-              : "2.5米" === s
-                ? "W1-12"
-                : "W1-08",
-          h = `${p} · ${v}`;
-        return {
-          cardNo: i,
-          version: `V${2 + (t % 2)}.${1 + (t % 4)}`,
-          status: "已生效",
-          techOwner: ["陈工", "吴工", "李工", "周工"][t % 4],
-          bindAt: `2026/07/${String(8 + (t % 5)).padStart(2, "0")} ${String(9 + (t % 7)).padStart(2, "0")}:20`,
-          effectiveDate: "2026/07/01",
-          processCode: r,
-          processName: c,
-          isFixedProcess: d,
-          processType: d ? "固定工艺" : "非固定工艺",
-          processJudgeBasis: "工艺主数据中的“固定工艺”标识",
-          candidateDyeLines: a
-            ? "束染一线（SD-01）、束染二线（SD-02）"
-            : e.workshopHint.includes("片染二")
-              ? "片染二车间一线（PD2-01）、二线（PD2-02）"
-              : "片染一车间一线（PD1-01）、二线（PD1-02）",
-          candidateLoomCodes:
-            "2.5米" === s ? "W1-12、W2-07、W2-09" : "W1-08、W1-10、W2-03",
-          fixedRouteNo: `FIX-${e.order.slice(-5)}-${a ? "SD" : "PD"}-${s.replace("米", "")}`,
-          fixedRouteStatus: d ? "已生效" : "不适用",
-          fixedDyeWorkshop: o,
-          fixedDyeLineCode: l,
-          fixedDyeLineName: u,
-          fixedLoomWorkshop: p,
-          fixedLoomCode: v,
-          fixedLoomName: h,
-          fixedRouteScope: `${e.product} / ${e.spec} / ${e.color}`,
-          fixedRoutePolicy: d
-            ? "该指定工艺被标记为固定工艺，固定染色线和织机组作为排产硬约束；变更须授权并记录原因。"
-            : "该指定工艺不是固定工艺，工艺步骤与技术参数必须遵守；染色线和织机由系统在适配资源池中推荐，计划员确认。",
-          route: [
-            "整经",
-            e.route[0],
-            a ? "分经" : "浆纱",
-            "穿综",
-            "上机",
-            "织造",
-            "坯检",
-          ],
-          warpYarn: e.spec.split("/")[0].trim(),
-          weftYarn:
-            t % 3 == 0 ? "C32 + 40D弹力丝" : e.spec.split("/")[0].trim(),
-          warpDensity:
-            (e.spec.includes("/") &&
-              e.spec.split("/")[1].trim().split("×")[0]) ||
-            "128",
-          weftDensity:
-            (e.spec.includes("/") &&
-              e.spec.split("/")[1].trim().split("×")[1]) ||
-            "60",
-          dyeMode: a ? "束染靛蓝连续染色" : "片染连续轧染",
-          colorStandard: `${e.color}标准样 / D65光源`,
-          dyeLine: `${o} · ${u}（${l}）`,
-          dyeSpeed: a ? "22–26 m/min" : "28–32 m/min",
-          beamType: `Φ800 × ${"2.5米" === s ? "2500" : "2200"}mm`,
-          beamCapacity: n,
-          beamHistoryBaselineMeters: n,
-          beamRule: "按同品种 + 同原纱规格的全部有效历史记录计算单轴米数均值，再按本次染色米数向上取整计算织轴需求",
-          reedSpec: `${s} · ${[68, 70, 72][t % 3]}# · ${t % 2 ? "2穿" : "4穿"}`,
-          loomType: `${s}剑杆织机`,
-          fixedLoomType: `${s}剑杆织机 · ${h}`,
-          loomSpeed: `${[420, 450, 480][t % 3]}±20 rpm`,
-          finishedWidth: `${[148, 152, 158][t % 3]} cm`,
-          gramWeight: `${[185, 210, 235][t % 3]} g/㎡`,
-          shrinkage: "经向≤3.0%，纬向≤2.5%",
-          prepTime: a
-            ? "换色/清槽 4小时，分经 6小时"
-            : "换色/清缸 3小时，浆纱 8小时",
-          quality: "色差△E≤0.8；布面无明显经柳、纬档；首件确认后批量生产",
-          notes: `技术部已指定工艺 ${r} / ${c}。系统依据工艺主数据判断为${d ? "固定工艺" : "非固定工艺"}；销售订单与技术工艺卡均已完成审核，计划员查看后进入拆合缸方案确认。`,
-        };
-      })(e, t)),
-        (e.orderDetail = {
-          orderDate: `2026/07/${String(2 + (t % 10)).padStart(2, "0")}`,
-          releaseDate: `2026/07/${String(5 + (t % 8)).padStart(2, "0")}`,
-          orderQty: e.qty + Math.round(0.12 * e.qty),
-          completedQty: Math.round(0.05 * e.qty),
-          scheduledQty: 0,
-          unit: "米",
-          salesperson: ["王敏", "沈怡", "赵磊", "陈晓"][t % 4],
-          deliveryMode: t % 3 == 0 ? "分两批交货" : "整批交货",
-          customerNote:
-            t % 4 == 0
-              ? "首批需提前3天提供确认样"
-              : "按合同交期交付，包装按客户标准执行",
-        }),
-        (e.productionOrderQty = e.qty));
-    }));
+  let A = [];
+  const E = [];
+  const O = [];
+  let P = "";
+  let B = [], T = [], N = [];
 
   // V3.3.21：染色任务织轴需求统一改为“历史实际用轴”口径。
   // 匹配维度：同品种 + 同原纱规格；样本：全部有效历史。
@@ -1739,8 +436,15 @@
         .reverse()
         .map((snapshot) => numberValue(snapshot?.capacity))
         .find((capacity) => capacity > 0) || 0;
-      const batchCapacity = persistedBatchCapacity > 0
-        ? persistedBatchCapacity
+      // 用户本轮手填的容量优先级最高：方案快照要确认后才写入，产品资源映射
+      // 对演示数据为空，重载时若不先取这里，手填值会被默认容量覆盖。
+      const draftedBatchCapacity = xinlanBatchCapacityDraft(
+        context.production_order_no || order.production_order_no || "",
+      );
+      const batchCapacity = draftedBatchCapacity > 0
+        ? draftedBatchCapacity
+        : persistedBatchCapacity > 0
+          ? persistedBatchCapacity
         : configuredBatchCapacity > 0
           ? configuredBatchCapacity
         : Math.max(1, ...batches.map((row) => numberValue(row.quantity)), productionQty);
@@ -1864,7 +568,11 @@
         poolBatches: backendTailBatches.filter((row) => ["waiting", "reserved"].includes(row.status)),
         tailBatches: backendTailBatches,
         schemeHistory: backendSchemeHistory,
-        batchCapacityOverride: persistedBatchCapacity > 0 ? persistedBatchCapacity : null,
+        batchCapacityOverride: draftedBatchCapacity > 0
+          ? draftedBatchCapacity
+          : persistedBatchCapacity > 0
+            ? persistedBatchCapacity
+            : null,
         batchDecision: null,
         lockedQtyTotal: logicalLockedQty,
         unplannedQty: logicalUnplannedQty,
@@ -1904,6 +612,15 @@
   // “页面按 1000 拆缸、后端按 1200 找候选”的口径分裂。
   // 每个「订单@容量」组合只自动尝试一次，防止重算后仍无候选时反复请求。
   const xinlanMergeSyncAttempted = new Set();
+
+  // 用户手工填写的单批参考容量按订单号记住。改容量后会用新容量重算合缸候选，
+  // 重算末尾会整表重载订单；若重载时不恢复这个值，页面会静默退回默认容量，
+  // 用户看到的“已改为 1,000 米”在确认时又变回旧值。
+  const xinlanBatchCapacityDrafts = new Map();
+
+  function xinlanBatchCapacityDraft(orderNo) {
+    return Number(xinlanBatchCapacityDrafts.get(String(orderNo || "")) || 0) || 0;
+  }
 
   function xinlanMergeCapacity(order) {
     return Number(order?.batchDecision?.capacity || 0) || 0;
@@ -2152,455 +869,10 @@
     history: () => xinlanBeamUsageHistory.map((row) => ({ ...row })),
   };
 
-  // V3.2.26：在统一初始化完成后覆盖两条演示订单的明确工艺口径。
-  const demoInTransitOrder = O.find((row) => row.order === "MO2607112");
-  if (demoInTransitOrder?.techCard) {
-    Object.assign(demoInTransitOrder.techCard, {
-      cardNo: "GYK-07112-PD",
-      version: "V1.2",
-      status: "已生效",
-      processCode: "PROC-PD-112",
-      processName: "片染原白府绸工艺",
-      isFixedProcess: false,
-      processType: "非固定工艺",
-      beamType: "230型织轴",
-      reedSpec: "2.3米 · 84# · 2穿",
-      candidateLoomCodes: "W1-10、W1-12",
-      fixedRouteStatus: "不适用",
-    });
-  }
-  const demoSyncPendingOrder = O.find((row) => row.order === "MO2607115");
-  if (demoSyncPendingOrder?.techCard) {
-    Object.assign(demoSyncPendingOrder.techCard, {
-      cardNo: "GYK-07115-SD",
-      version: "V1.0",
-      status: "已生效",
-      processCode: "PROC-SD-115",
-      processName: "束染阻燃防护布工艺",
-      isFixedProcess: false,
-      processType: "非固定工艺",
-      beamType: "230型织轴",
-      reedSpec: "2.3米 · 88# · 2穿",
-      candidateLoomCodes: "W2-03、W2-07",
-      fixedRouteStatus: "不适用",
-    });
-  }
-  // V3.2.80：三个正式排产阻断演示单据，分别验证钢筘规格、设备时窗和原纱供应。
-  const demoCopperBlockOrder = O.find((row) => row.order === "MO2607118");
-  if (demoCopperBlockOrder?.techCard) Object.assign(demoCopperBlockOrder.techCard, {
-    cardNo:"GYK-07118-PD", version:"V1.0", status:"已生效", processCode:"PROC-PD-118",
-    processName:"高密礼服面料片染工艺", isFixedProcess:false, processType:"非固定工艺",
-    beamType:"250型织轴", reedSpec:"2.5米 · 104# · 4穿", fixedLoomCode:"", candidateLoomCodes:"W1-12、W2-09", fixedRouteStatus:"不适用"
-  });
-  const demoMachineBlockOrder = O.find((row) => row.order === "MO2607121");
-  if (demoMachineBlockOrder?.techCard) Object.assign(demoMachineBlockOrder.techCard, {
-    cardNo:"GYK-07121-SD", version:"V1.1", status:"已生效", processCode:"PROC-SD-121",
-    processName:"重磅工装布束染工艺", isFixedProcess:true, processType:"固定工艺",
-    beamType:"230型织轴", reedSpec:"2.3米 · 90# · 2穿", fixedLoomCode:"W2-07", candidateLoomCodes:"W2-07", fixedRouteStatus:"已固定"
-  });
-  const demoYarnBlockOrder = O.find((row) => row.order === "MO2607124");
-  if (demoYarnBlockOrder?.techCard) Object.assign(demoYarnBlockOrder.techCard, {
-    cardNo:"GYK-07124-PD", version:"V1.0", status:"已生效", processCode:"PROC-PD-124",
-    processName:"耐磨户外帆布片染工艺", isFixedProcess:false, processType:"非固定工艺",
-    beamType:"230型织轴", reedSpec:"2.3米 · 94# · 4穿", fixedLoomCode:"", candidateLoomCodes:"W1-10、W2-03", fixedRouteStatus:"不适用"
-  });
-
-  // V3.1.68：优化MO2607072默认合缸方案演示口径。
-  // 该产品允许在同能力设备池内择优排产，不再把单台织机作为固定硬约束，
-  // 以便五个批次（含MO2607090合缸尾量的两条独立织造分支）在交期内完成排产计算和正式排产。
-  ["MO2607072", "MO2607090"].forEach((orderNo) => {
-    const order = O.find((row) => row.order === orderNo);
-    if (!order?.techCard) return;
-    Object.assign(order.techCard, {
-      isFixedProcess: false,
-      processType: "非固定工艺",
-      fixedRouteStatus: "不适用",
-      processJudgeBasis: "工艺主数据允许同能力产线择优排产",
-      candidateDyeLines: "片染一车间一线（PD1-01）、二线（PD1-02）",
-      candidateLoomCodes: "W1-08、W1-10、W2-03",
-      fixedRoutePolicy: "工艺步骤、门幅、筘号和质量参数为硬约束；染色线与织机在兼容设备池内按交期、空档和连续生产择优选择。",
-      notes: `技术部已指定工艺 ${order.techCard.processCode} / ${order.techCard.processName}。本演示订单采用非固定设备工艺，允许系统在兼容片染线与织机池中联合优化时窗。`,
-    });
-  });
-
-  // V3.1.4：虚拟演示数据默认使用完整技术工艺卡。
-  // 仅补全内置样例，不改变真实同步/导入数据缺少钢筘规格时的硬阻断规则。
-  (() => {
-    const master = window.XinlanMasterData;
-    const validSpec = (value) => Boolean(String(value || "").trim() && !["—", "待匹配", "未维护"].includes(String(value || "").trim()));
-    const fallbackSpecs = [
-      "2.3米 · 92# · 4穿",
-      "2.3米 · 86# · 2穿",
-      "2.3米 · 82# · 2穿",
-      "2.3米 · 88# · 4穿",
-    ];
-    const orderSpecs = new Map();
-
-    O.forEach((order, index) => {
-      if (!order.techCard) order.techCard = {};
-      if (!validSpec(order.techCard.reedSpec)) {
-        order.techCard.reedSpec = fallbackSpecs[index % fallbackSpecs.length];
-      }
-      orderSpecs.set(order.order, order.techCard.reedSpec);
-    });
-
-    A.forEach((plan, index) => {
-      if (plan.process !== "织造") return;
-      const reedMaster = /^TK-[A-Z0-9-]+$/i.test(String(plan.reed || ""))
-        ? master?.getReed?.(String(plan.reed).trim())
-        : null;
-      const spec = [
-        plan.techCardReedSpec,
-        orderSpecs.get(plan.order),
-        reedMaster?.spec,
-        fallbackSpecs[index % fallbackSpecs.length],
-      ].find(validSpec);
-      plan.techCardReedSpec = spec;
-      orderSpecs.set(plan.order, spec);
-    });
-
-    E.forEach((chain, index) => {
-      const weave = xinlanChainPrimaryWeave(chain);
-      const spec = [
-        chain.techCardReedSpec,
-        weave?.techCardReedSpec,
-        orderSpecs.get(chain.order),
-        fallbackSpecs[index % fallbackSpecs.length],
-      ].find(validSpec);
-      chain.techCardReedSpec = spec;
-    });
-  })();
-
-  // V3.1.38：甘特图与联动排产总览统一使用同一批订单链路，并补充完整的染色/织造排产计算数据。
-  (() => {
-    const getPlan = (id) => A.find((row) => row.id === id);
-    const upsertPlan = (row) => {
-      const current = getPlan(row.id);
-      if (current) Object.assign(current, row);
-      else A.push(row);
-      return getPlan(row.id);
-    };
-    const upsertChain = (row) => {
-      const current = E.find((item) => item.id === row.id);
-      if (current) Object.assign(current, row);
-      else E.push(row);
-      return E.find((item) => item.id === row.id);
-    };
-    const setLifecycle = (chain, lifecycle) => {
-      if (!chain) return;
-      chain.linkedScheduleException = null;
-      chain.scheduleMeasuring = false;
-      chain.published = false;
-      chain.dispatchStatus = "";
-      if (lifecycle === "formal") {
-        chain.linkedScheduled = true;
-        chain.trialScheduled = false;
-        chain.softReserved = false;
-        chain.planConfirmed = true;
-        chain.stage = "linkedScheduled";
-      } else {
-        chain.linkedScheduled = false;
-        chain.trialScheduled = true;
-        chain.softReserved = true;
-        chain.planConfirmed = false;
-        chain.stage = "trialScheduled";
-      }
-      const taskStatus = lifecycle === "formal" ? "locked" : "scheduled";
-      xinlanChainTaskIds(chain).forEach((id) => {
-        const plan = getPlan(id);
-        if (!plan) return;
-        plan.status = taskStatus;
-        plan.taskStage = lifecycle === "formal" ? "linkedScheduled" : "trialScheduled";
-        plan.softReserved = lifecycle !== "formal";
-        plan.hardReserved = lifecycle === "formal";
-        plan.risk = false;
-        plan.conflict = false;
-        delete plan.conflictType;
-        delete plan.conflictSource;
-        delete plan.conflictDiscoveredAt;
-        delete plan.conflictReason;
-      });
-    };
-
-    // 既有四条联动链路重新落位到当前甘特周期，确保订单、批次、设备与总览完全一致。
-    Object.assign(getPlan("PC260713-01") || {}, { machine:"PD1-01", workshop:"片染一车间", start:"2026-07-21", duration:2, material:100, notes:"联动排产任务：与同订单第二染色批次连续排产。" });
-    Object.assign(getPlan("PC260713-02") || {}, { machine:"PD1-02", workshop:"片染一车间", start:"2026-07-24", duration:2, material:100, notes:"联动排产任务：已避开7月23日清缸保养窗口。" });
-    Object.assign(getPlan("PC260713-19") || {}, { machine:"W1-12", workshop:"织造一车间", start:"2026-07-27", duration:4, material:100, notes:"承接两批染色产出的织轴，排产计算结果已写入织造甘特图。" });
-
-    Object.assign(getPlan("PC260713-03") || {}, { machine:"SD-01", workshop:"束染车间", start:"2026-08-02", duration:3, material:100, beam:"JZ-250-0122/JZ-250-0135/JZ-250-0138", beamType:"2.5米轴型", reed:"TK-86-025", beamNeedAt:"2026-08-05 20:00", notes:"联动排产任务：8月5日完成织轴交接，织造侧尚缺1根可按时到位的2.5米织轴。" });
-    Object.assign(getPlan("PC260713-20") || {}, { machine:"W2-09", workshop:"织造二车间", start:"2026-08-06", duration:5, material:100, beam:"JZ-250-0122/JZ-250-0135/JZ-250-0138", beamType:"2.5米轴型", beamQty:4, reed:"TK-86-025", reedSpec:"2.5米 · 86# · 2穿", beamNeedAt:"2026-08-05 20:00", risk:true, conflict:false, notes:"织机与工装规格统一为2.5米；当前缺1根可在需求时点前到位的2.5米织轴。" });
-
-    Object.assign(getPlan("PC260713-21") || {}, { machine:"PD2-01", workshop:"片染二车间", start:"2026-07-23", duration:2, material:100, notes:"联动排产任务：为家纺平纹布生产织轴。" });
-    Object.assign(getPlan("PC260713-12") || {}, { machine:"W1-10", workshop:"织造一车间", start:"2026-07-27", duration:3, material:100, beam:"JZ-230-116", reed:"TK-70-033", notes:"排产计算已生成，原纱缺口仍在库存预警闭环跟踪。" });
-
-    Object.assign(getPlan("PC260713-22") || {}, { machine:"SD-02", workshop:"束染车间", start:"2026-07-24", duration:2, material:100, notes:"联动排产任务：急单采用束染二线。" });
-    Object.assign(getPlan("PC260713-14") || {}, { machine:"W2-05", workshop:"织造二车间", start:"2026-07-28", duration:3, material:100, beam:"JZ-220-129", reed:"TK-78-015", notes:"排产计算已生成，使用备用织机并计入启机准备。" });
-
-    // 新增两条完整联动链路，数据口径与现有总览一致，增加甘特图有效任务密度。
-    upsertPlan({
-      id:"PC260713-23", order:"MO2607058", sales:"SO2606242", customer:"湖州柔姿",
-      product:"内衣面料", color:"浅杏", qty:9800, due:"2026-08-01",
-      workshop:"片染一车间", machine:"PD1-02", start:"2026-07-27", duration:2,
-      status:"scheduled", material:100, beam:"JZ-230-135", reed:"—", priority:5,
-      risk:false, conflict:false, process:"片染", split:"PC-01 · 染色批次", sourceQty:9800,
-      notes:"联动排产任务：已避开清缸保养，按织造开工倒排染色时窗。",
-      linkId:"LNK-260713-05", beamDemandId:"ZXQ-260713-005", downstreamId:"PC260713-15",
-      beamNeedAt:"2026-07-28 20:00", beamOutputQty:2, techCardNo:"GYK-07058-PD",
-      techCardVersion:"V2.3", processCode:"PROC-PD-105", processType:"固定工艺",
-      batchNo:"PC-01", taskStage:"trialScheduled", softReserved:true, hardReserved:false
-    });
-    Object.assign(getPlan("PC260713-15") || {}, {
-      machine:"W1-08", workshop:"织造一车间", start:"2026-07-29", duration:3,
-      status:"scheduled", material:100, risk:false, conflict:false, linkId:"LNK-260713-05",
-      beamDemandId:"ZXQ-260713-005", upstreamIds:["PC260713-23"], beamNeedAt:"2026-07-28 20:00",
-      beamReadyStatus:"计划齐套", techCardNo:"GYK-07058-PD", techCardVersion:"V2.3",
-      processCode:"PROC-PD-105", processType:"固定工艺", batchNo:"PC-01",
-      taskStage:"trialScheduled", softReserved:true, hardReserved:false,
-      notes:"排产计算已生成；MES临时故障发生在7月22日，当前任务时窗未受影响。"
-    });
-    upsertChain({
-      id:"LNK-260713-05", order:"MO2607058", sales:"SO2606242", product:"内衣面料", color:"浅杏",
-      qty:9800, orderContributionQty:9800, executionQty:9800, due:"2026-08-01", batchNo:"PC-01",
-      batchType:"正常批次", dyeIds:["PC260713-23"], beamDemandId:"ZXQ-260713-005", beamQty:2,
-      beamNeedAt:"2026-07-28 20:00", weaveId:"PC260713-15", techCardReedSpec:"2.3米 · 80# · 2穿",
-      handover:"2026-07-28 08:00", status:"normal", buffer:12, techCardNo:"GYK-07058-PD",
-      techCardVersion:"V2.3", processCode:"PROC-PD-105", processType:"固定工艺",
-      round:1, schemeGroupId:"SCH-MO2607058-01", schemeGroupNo:"第 1 轮确认方案"
-    });
-
-    upsertPlan({
-      id:"PC260713-24", order:"MO2607065", sales:"SO2606261", customer:"无锡工联",
-      product:"工业增强基布", color:"本白", qty:13400, due:"2026-08-04",
-      workshop:"片染二车间", machine:"PD2-01", start:"2026-07-27", duration:2,
-      status:"locked", material:100, beam:"JZ-250-148", reed:"—", priority:6,
-      risk:false, conflict:false, process:"片染", split:"PC-01 · 染色批次", sourceQty:13400,
-      notes:"已排产任务：片染、织轴交接与织造时窗均已锁定。",
-      linkId:"LNK-260713-06", beamDemandId:"ZXQ-260713-006", downstreamId:"PC260713-17",
-      beamNeedAt:"2026-07-29 20:00", beamOutputQty:2, techCardNo:"GYK-07065-PD",
-      techCardVersion:"V3.1", processCode:"PROC-PD-106", processType:"固定工艺",
-      batchNo:"PC-01", taskStage:"linkedScheduled", softReserved:false, hardReserved:true
-    });
-    Object.assign(getPlan("PC260713-17") || {}, {
-      due:"2026-08-04", machine:"W2-09", workshop:"织造二车间", start:"2026-07-30", duration:4,
-      status:"locked", material:100, reed:"TK-100-008", reedSpec:"2.5米 · 100# · 4穿", risk:false, conflict:false, linkId:"LNK-260713-06",
-      beamDemandId:"ZXQ-260713-006", upstreamIds:["PC260713-24"], beamNeedAt:"2026-07-29 20:00",
-      beamReadyStatus:"已齐套", techCardNo:"GYK-07065-PD", techCardVersion:"V3.1",
-      processCode:"PROC-PD-106", processType:"固定工艺", batchNo:"PC-01",
-      taskStage:"linkedScheduled", softReserved:false, hardReserved:true,
-      notes:"已排产任务：已排产并锁定备用织机W2-09及对应工装。"
-    });
-    upsertChain({
-      id:"LNK-260713-06", order:"MO2607065", sales:"SO2606261", product:"工业增强基布", color:"本白",
-      qty:13400, orderContributionQty:13400, executionQty:13400, due:"2026-08-04", batchNo:"PC-01",
-      batchType:"正常批次", dyeIds:["PC260713-24"], beamDemandId:"ZXQ-260713-006", beamQty:2,
-      beamNeedAt:"2026-07-29 20:00", weaveId:"PC260713-17", techCardReedSpec:"2.5米 · 100# · 4穿",
-      handover:"2026-07-29 08:00", status:"normal", buffer:12, techCardNo:"GYK-07065-PD",
-      techCardVersion:"V3.1", processCode:"PROC-PD-106", processType:"固定工艺",
-      round:1, schemeGroupId:"SCH-MO2607065-01", schemeGroupNo:"第 1 轮确认方案"
-    });
-
-    upsertPlan({
-      id:"PC260724-01", order:"MO2607112", sales:"SO2606402", customer:"嘉兴瑞禾", product:"有机棉府绸", color:"原白",
-      qty:9000, due:"2026-08-18", workshop:"片染一车间", machine:"", suggestedMachine:"PD1-01", candidateMachineIds:["PD1-01","PD1-02"],
-      start:"", duration:2, status:"unscheduled", material:58, beam:"JZ-230-168", reed:"—", priority:7, risk:false, conflict:false,
-      process:"片染", split:"PC-01 · 染色批次", sourceQty:9000, notes:"现货不足，采购订单PO26070112已确认发货，预计最迟到仓时间前到货。",
-      linkId:"LNK-260724-08", beamDemandId:"ZXQ-260724-008", downstreamId:"PC260724-02", beamNeedAt:"2026-08-09 20:00", beamOutputQty:2,
-      techCardNo:"GYK-07112-PD", techCardVersion:"V1.2", processCode:"PROC-PD-112", processType:"非固定工艺", batchNo:"PC-01", taskStage:"pending", softReserved:false, hardReserved:false
-    });
-    upsertPlan({
-      id:"PC260724-02", order:"MO2607112", sales:"SO2606402", customer:"嘉兴瑞禾", product:"有机棉府绸", color:"原白",
-      qty:9000, due:"2026-08-18", workshop:"织造一车间", machine:"", suggestedMachine:"W1-10", candidateMachineIds:["W1-10","W1-12"],
-      start:"", duration:3, status:"unscheduled", material:58, beam:"JZ-230-168", reed:"TK-84-061", techCardReedSpec:"2.3米 · 84# · 2穿",
-      priority:7, risk:false, conflict:false, process:"织造", split:"PC-01 · 织造批次", sourceQty:9000, notes:"待原纱入库后执行正式排产；织机、织轴和钢筘规格库存与目标时窗已完成预校验。",
-      linkId:"LNK-260724-08", beamDemandId:"ZXQ-260724-008", upstreamIds:["PC260724-01"], beamNeedAt:"2026-08-09 20:00", beamReadyStatus:"计划齐套",
-      techCardNo:"GYK-07112-PD", techCardVersion:"V1.2", processCode:"PROC-PD-112", processType:"非固定工艺", deviceMode:"recommended", batchNo:"PC-01", taskStage:"pending", softReserved:false, hardReserved:false
-    });
-    upsertChain({
-      id:"LNK-260724-08", order:"MO2607112", sales:"SO2606402", product:"有机棉府绸", spec:"OC40S×OC40S / 133×72", color:"原白",
-      qty:9000, orderContributionQty:9000, executionQty:9000, due:"2026-08-18", batchNo:"PC-01", batchType:"正常批次",
-      dyeIds:["PC260724-01"], beamDemandId:"ZXQ-260724-008", beamQty:2, beamNeedAt:"2026-08-09 20:00", weaveId:"PC260724-02",
-      techCardReedSpec:"2.3米 · 84# · 2穿", handover:"预计2026-08-09 08:00", status:"normal", buffer:12,
-      techCardNo:"GYK-07112-PD", techCardVersion:"V1.2", processCode:"PROC-PD-112", processType:"非固定工艺", round:1,
-      schemeGroupId:"SCH-MO2607112-01", schemeGroupNo:"第 1 轮确认方案", linkedScheduled:false, trialScheduled:false, softReserved:false, planConfirmed:false, stage:"pending"
-    });
-
-    upsertPlan({
-      id:"PC260724-03", order:"MO2607115", sales:"SO2606408", customer:"金华安盾", product:"阻燃防护布", color:"安全橙",
-      qty:7600, due:"2026-08-20", workshop:"束染车间", machine:"", suggestedMachine:"SD-01", candidateMachineIds:["SD-01","SD-02"],
-      start:"", duration:3, status:"unscheduled", material:0, beam:"JZ-230-172", reed:"—", priority:8, risk:false, conflict:false,
-      process:"束染", split:"PC-01 · 染色批次", sourceQty:7600, notes:"ERP订单已同步，但WMS尚未返回订单主纱物料挂接与库存快照。",
-      linkId:"LNK-260724-09", beamDemandId:"ZXQ-260724-009", downstreamId:"PC260724-04", beamNeedAt:"2026-08-11 20:00", beamOutputQty:2,
-      techCardNo:"GYK-07115-SD", techCardVersion:"V1.0", processCode:"PROC-SD-115", processType:"非固定工艺", batchNo:"PC-01", taskStage:"pending", softReserved:false, hardReserved:false
-    });
-    upsertPlan({
-      id:"PC260724-04", order:"MO2607115", sales:"SO2606408", customer:"金华安盾", product:"阻燃防护布", color:"安全橙",
-      qty:7600, due:"2026-08-20", workshop:"织造二车间", machine:"", suggestedMachine:"W2-03", candidateMachineIds:["W2-03","W2-07"],
-      start:"", duration:4, status:"unscheduled", material:0, beam:"JZ-230-172", reed:"TK-88-054", techCardReedSpec:"2.3米 · 88# · 2穿",
-      priority:8, risk:false, conflict:false, process:"织造", split:"PC-01 · 织造批次", sourceQty:7600, notes:"工艺卡、织轴、钢筘规格容量及织机资源完整；仅等待ERP/WMS物料挂接与库存同步。",
-      linkId:"LNK-260724-09", beamDemandId:"ZXQ-260724-009", upstreamIds:["PC260724-03"], beamNeedAt:"2026-08-11 20:00", beamReadyStatus:"计划齐套",
-      techCardNo:"GYK-07115-SD", techCardVersion:"V1.0", processCode:"PROC-SD-115", processType:"非固定工艺", deviceMode:"recommended", batchNo:"PC-01", taskStage:"pending", softReserved:false, hardReserved:false
-    });
-    upsertChain({
-      id:"LNK-260724-09", order:"MO2607115", sales:"SO2606408", product:"阻燃防护布", spec:"芳纶/阻燃粘胶混纺 / 120×64", color:"安全橙",
-      qty:7600, orderContributionQty:7600, executionQty:7600, due:"2026-08-20", batchNo:"PC-01", batchType:"正常批次",
-      dyeIds:["PC260724-03"], beamDemandId:"ZXQ-260724-009", beamQty:2, beamNeedAt:"2026-08-11 20:00", weaveId:"PC260724-04",
-      techCardReedSpec:"2.3米 · 88# · 2穿", handover:"预计2026-08-11 08:00", status:"normal", buffer:12,
-      techCardNo:"GYK-07115-SD", techCardVersion:"V1.0", processCode:"PROC-SD-115", processType:"非固定工艺", round:1,
-      schemeGroupId:"SCH-MO2607115-01", schemeGroupNo:"第 1 轮确认方案", linkedScheduled:false, trialScheduled:false, softReserved:false, planConfirmed:false, stage:"pending"
-    });
-
-    // V3.2.80：三个独立阻断样例，除目标阻断外其余资源均保持可排。
-    upsertPlan({id:"PC260727-01",order:"MO2607118",sales:"SO2606412",customer:"绍兴联盛",product:"高密礼服面料",color:"墨蓝",qty:8200,due:"2026-08-22",workshop:"片染一车间",machine:"PD1-01",start:"2026-07-30",duration:2,status:"scheduled",material:100,beam:"JZ-250-0122/JZ-250-0135",reed:"—",priority:8,risk:false,conflict:false,process:"片染",split:"PC-01 · 染色批次",sourceQty:8200,notes:"钢筘规格阻断演示：染色、设备、织轴和原纱均满足。",linkId:"LNK-260727-10",beamDemandId:"ZXQ-260727-010",downstreamId:"PC260727-02",beamNeedAt:"2026-08-02 20:00",beamOutputQty:2,techCardNo:"GYK-07118-PD",techCardVersion:"V1.0",processCode:"PROC-PD-118",processType:"非固定工艺",batchNo:"PC-01",taskStage:"trialScheduled",softReserved:true,hardReserved:false});
-    upsertPlan({id:"PC260727-02",order:"MO2607118",sales:"SO2606412",customer:"绍兴联盛",product:"高密礼服面料",color:"墨蓝",qty:8200,due:"2026-08-22",workshop:"织造二车间",machine:"W2-09",start:"2026-08-03",duration:3,status:"scheduled",material:100,beam:"JZ-250-0122/JZ-250-0135",beamType:"2.5米轴型",beamQty:2,reed:"—",techCardReedSpec:"2.5米 · 104# · 4穿",priority:8,risk:false,conflict:false,process:"织造",split:"PC-01 · 织造批次",sourceQty:8200,notes:"钢筘台账不存在2.5米·104#·4穿，其他正式排产条件均满足。",linkId:"LNK-260727-10",beamDemandId:"ZXQ-260727-010",upstreamIds:["PC260727-01"],beamNeedAt:"2026-08-02 20:00",beamReadyStatus:"计划齐套",techCardNo:"GYK-07118-PD",techCardVersion:"V1.0",processCode:"PROC-PD-118",processType:"非固定工艺",deviceMode:"recommended",batchNo:"PC-01",taskStage:"trialScheduled",softReserved:true,hardReserved:false});
-    upsertChain({id:"LNK-260727-10",order:"MO2607118",sales:"SO2606412",product:"高密礼服面料",spec:"JC50S×JC50S / 160×96",color:"墨蓝",qty:8200,orderContributionQty:8200,executionQty:8200,due:"2026-08-22",batchNo:"PC-01",batchType:"正常批次",dyeIds:["PC260727-01"],beamDemandId:"ZXQ-260727-010",beamQty:2,beamType:"2.5米轴型",beamNeedAt:"2026-08-02 20:00",weaveId:"PC260727-02",techCardReedSpec:"2.5米 · 104# · 4穿",handover:"2026-08-01 08:00",status:"normal",buffer:48,yarnLatestAt:"2026-07-29 18:00",techCardNo:"GYK-07118-PD",techCardVersion:"V1.0",processCode:"PROC-PD-118",processType:"非固定工艺",round:1,schemeGroupId:"SCH-MO2607118-01",schemeGroupNo:"第 1 轮确认方案",linkedScheduled:false,trialScheduled:true,softReserved:true,planConfirmed:false,stage:"trialScheduled"});
-
-    upsertPlan({id:"PC260727-03",order:"MO2607121",sales:"SO2606417",customer:"湖州森禾",product:"重磅工装斜纹布",color:"铁灰",qty:10800,due:"2026-08-24",workshop:"束染车间",machine:"SD-02",start:"2026-07-30",duration:3,status:"scheduled",material:100,beam:"JZ-230-0142/JZ-230-0148",reed:"—",priority:9,risk:false,conflict:false,process:"束染",split:"PC-01 · 染色批次",sourceQty:10800,notes:"设备阻断演示：固定织机W2-07在计划时窗内检修。",linkId:"LNK-260727-11",beamDemandId:"ZXQ-260727-011",downstreamId:"PC260727-04",beamNeedAt:"2026-08-03 20:00",beamOutputQty:2,techCardNo:"GYK-07121-SD",techCardVersion:"V1.1",processCode:"PROC-SD-121",processType:"固定工艺",batchNo:"PC-01",taskStage:"trialScheduled",softReserved:true,hardReserved:false});
-    upsertPlan({id:"PC260727-04",order:"MO2607121",sales:"SO2606417",customer:"湖州森禾",product:"重磅工装斜纹布",color:"铁灰",qty:10800,due:"2026-08-24",workshop:"织造二车间",machine:"W2-07",start:"2026-08-04",duration:4,status:"scheduled",material:100,beam:"JZ-230-0142/JZ-230-0148",beamType:"2.3米轴型",beamQty:2,reed:"TK-90-044",techCardReedSpec:"2.3米 · 90# · 2穿",priority:9,risk:false,conflict:false,process:"织造",split:"PC-01 · 织造批次",sourceQty:10800,notes:"固定工艺指定W2-07；2026/08/04—08/08主轴承检修，当前时窗不可执行。",linkId:"LNK-260727-11",beamDemandId:"ZXQ-260727-011",upstreamIds:["PC260727-03"],beamNeedAt:"2026-08-03 20:00",beamReadyStatus:"计划齐套",techCardNo:"GYK-07121-SD",techCardVersion:"V1.1",processCode:"PROC-SD-121",processType:"固定工艺",deviceMode:"fixed",batchNo:"PC-01",taskStage:"trialScheduled",softReserved:true,hardReserved:false});
-    upsertChain({id:"LNK-260727-11",order:"MO2607121",sales:"SO2606417",product:"重磅工装斜纹布",spec:"C21S×C16S / 108×58",color:"铁灰",qty:10800,orderContributionQty:10800,executionQty:10800,due:"2026-08-24",batchNo:"PC-01",batchType:"正常批次",dyeIds:["PC260727-03"],beamDemandId:"ZXQ-260727-011",beamQty:2,beamType:"2.3米轴型",beamNeedAt:"2026-08-03 20:00",weaveId:"PC260727-04",techCardReedSpec:"2.3米 · 90# · 2穿",handover:"2026-08-03 08:00",status:"risk",buffer:24,yarnLatestAt:"2026-07-29 18:00",techCardNo:"GYK-07121-SD",techCardVersion:"V1.1",processCode:"PROC-SD-121",processType:"固定工艺",round:1,schemeGroupId:"SCH-MO2607121-01",schemeGroupNo:"第 1 轮确认方案",linkedScheduled:false,trialScheduled:true,softReserved:true,planConfirmed:false,stage:"trialScheduled"});
-
-    upsertPlan({id:"PC260727-05",order:"MO2607124",sales:"SO2606421",customer:"宁波远帆",product:"耐磨户外帆布",color:"橄榄绿",qty:10000,due:"2026-08-26",workshop:"片染二车间",machine:"PD2-01",start:"2026-08-06",duration:2,status:"scheduled",material:17,beam:"JZ-230-0154/JZ-230-0136",reed:"—",priority:8,risk:true,conflict:false,process:"片染",split:"PC-01 · 染色批次",sourceQty:10000,notes:"原纱阻断演示：计划到货晚于最迟到仓节点。",linkId:"LNK-260727-12",beamDemandId:"ZXQ-260727-012",downstreamId:"PC260727-06",beamNeedAt:"2026-08-09 20:00",beamOutputQty:2,techCardNo:"GYK-07124-PD",techCardVersion:"V1.0",processCode:"PROC-PD-124",processType:"非固定工艺",batchNo:"PC-01",taskStage:"trialScheduled",softReserved:true,hardReserved:false});
-    upsertPlan({id:"PC260727-06",order:"MO2607124",sales:"SO2606421",customer:"宁波远帆",product:"耐磨户外帆布",color:"橄榄绿",qty:10000,due:"2026-08-26",workshop:"织造一车间",machine:"W1-10",start:"2026-08-10",duration:4,status:"scheduled",material:17,beam:"JZ-230-0154/JZ-230-0136",beamType:"2.3米轴型",beamQty:2,reed:"TK-94-032",techCardReedSpec:"2.3米 · 94# · 4穿",priority:8,risk:true,conflict:false,process:"织造",split:"PC-01 · 织造批次",sourceQty:10000,notes:"设备、织轴及钢筘均满足，仅原纱确认到货晚于最迟到仓。",linkId:"LNK-260727-12",beamDemandId:"ZXQ-260727-012",upstreamIds:["PC260727-05"],beamNeedAt:"2026-08-09 20:00",beamReadyStatus:"计划齐套",techCardNo:"GYK-07124-PD",techCardVersion:"V1.0",processCode:"PROC-PD-124",processType:"非固定工艺",deviceMode:"recommended",batchNo:"PC-01",taskStage:"trialScheduled",softReserved:true,hardReserved:false});
-    upsertChain({id:"LNK-260727-12",order:"MO2607124",sales:"SO2606421",product:"耐磨户外帆布",spec:"C16S×C16S / 96×48",color:"橄榄绿",qty:10000,orderContributionQty:10000,executionQty:10000,due:"2026-08-26",batchNo:"PC-01",batchType:"正常批次",dyeIds:["PC260727-05"],beamDemandId:"ZXQ-260727-012",beamQty:2,beamType:"2.3米轴型",beamNeedAt:"2026-08-09 20:00",weaveId:"PC260727-06",techCardReedSpec:"2.3米 · 94# · 4穿",handover:"2026-08-08 08:00",status:"risk",buffer:48,yarnLatestAt:"2026-08-04 18:00",techCardNo:"GYK-07124-PD",techCardVersion:"V1.0",processCode:"PROC-PD-124",processType:"非固定工艺",round:1,schemeGroupId:"SCH-MO2607124-01",schemeGroupNo:"第 1 轮确认方案",linkedScheduled:false,trialScheduled:true,softReserved:true,planConfirmed:false,stage:"trialScheduled"});
-
-    const lifecycleRows = [
-      ["LNK-260713-01", "trial"], ["LNK-260713-02", "trial"],
-      ["LNK-260713-03", "trial"], ["LNK-260713-04", "trial"],
-      ["LNK-260713-05", "trial"], ["LNK-260713-06", "formal"],
-    ];
-    lifecycleRows.forEach(([id, lifecycle]) => setLifecycle(E.find((row) => row.id === id), lifecycle));
-
-    // V3.3.13：备纱状态由后台/WMS业务反馈回写，总览页面只读展示，不提供人工确认入口。
-    Object.assign(E.find((row) => row.id === "LNK-260713-01") || {}, {
-      yarnPrepStatus: "preparing", yarnPreparedKg: 1850, yarnPrepUpdatedAt: "2026-07-20 15:20"
-    });
-    Object.assign(E.find((row) => row.id === "LNK-260713-03") || {}, {
-      yarnPrepStatus: "completed", yarnPrepCompletedAt: "2026-07-22 17:05", yarnPrepUpdatedAt: "2026-07-22 17:05"
-    });
-    Object.assign(E.find((row) => row.id === "LNK-260713-06") || {}, {
-      yarnPrepStatus: "completed", yarnPrepCompletedAt: "2026-07-26 16:40", yarnPrepUpdatedAt: "2026-07-26 16:40"
-    });
-
-    // 按最新排产时窗修正交接信息，避免链路卡片与甘特图出现两套日期。
-    Object.assign(E.find((row) => row.id === "LNK-260713-01") || {}, { beamNeedAt:"2026-07-26 20:00", handover:"2026-07-26 08:00", buffer:12, status:"normal" });
-    Object.assign(E.find((row) => row.id === "LNK-260713-02") || {}, { beamType:"2.5米轴型", techCardReedSpec:"2.5米 · 86# · 2穿", beamNeedAt:"2026-08-05 20:00", handover:"2026-08-05 08:00", buffer:24, status:"tight" });
-    Object.assign(E.find((row) => row.id === "LNK-260713-03") || {}, { beamNeedAt:"2026-07-26 20:00", handover:"2026-07-25 18:00", buffer:26, status:"normal" });
-    Object.assign(E.find((row) => row.id === "LNK-260713-04") || {}, { beamNeedAt:"2026-07-27 20:00", handover:"2026-07-26 18:00", buffer:26, status:"normal" });
-
-    // V3.1.45：MO2607037为已下发MES且正在生产的真实链路，不从甘特图删除。
-    upsertPlan({
-      id:"PC260713-25", order:"MO2607037", sales:"SO2606181", customer:"义乌凯瑞箱包",
-      product:"箱包帆布", color:"深灰", qty:8800, due:"2026-07-23",
-      workshop:"束染车间", machine:"SD-01", start:"2026-07-10", duration:2,
-      status:"completed", material:100, beam:"JZ-230-081", reed:"—", priority:8,
-      risk:false, conflict:false, process:"束染", split:"PC-01 · 染色批次", sourceQty:8800,
-      notes:"染色任务已完成并完成织轴交接，MES执行记录已回传。",
-      linkId:"LNK-260713-07", beamDemandId:"ZXQ-260713-007", downstreamId:"PC260713-07",
-      beamNeedAt:"2026-07-12 20:00", beamOutputQty:2, techCardNo:"GYK-07037-SD",
-      techCardVersion:"V2.2", processCode:"PROC-SD-107", processType:"固定工艺",
-      batchNo:"PC-01", taskStage:"completed", softReserved:false, hardReserved:true,
-      publishStatus:"received"
-    });
-    Object.assign(getPlan("PC260713-07") || {}, {
-      linkId:"LNK-260713-07", beamDemandId:"ZXQ-260713-007", upstreamIds:["PC260713-25"],
-      beamNeedAt:"2026-07-12 20:00", beamReadyStatus:"实物齐套", techCardNo:"GYK-07037-SD",
-      techCardVersion:"V2.2", processCode:"PROC-SD-107", processType:"固定工艺",
-      batchNo:"PC-01", taskStage:"running", softReserved:false, hardReserved:true,
-      publishStatus:"received", productionProgress:43, notes:"MES已下发，织造任务已上机生产。"
-    });
-    upsertChain({
-      id:"LNK-260713-07", order:"MO2607037", sales:"SO2606181", product:"箱包帆布", color:"深灰",
-      qty:8800, orderContributionQty:8800, executionQty:8800, due:"2026-07-23", batchNo:"PC-01",
-      batchType:"正常批次", dyeIds:["PC260713-25"], beamDemandId:"ZXQ-260713-007", beamQty:2,
-      beamNeedAt:"2026-07-12 20:00", weaveId:"PC260713-07", techCardReedSpec:"2.3米 · 82# · 2穿",
-      handover:"2026-07-12 08:00", status:"normal", buffer:12, techCardNo:"GYK-07037-SD",
-      techCardVersion:"V2.2", processCode:"PROC-SD-107", processType:"固定工艺",
-      round:1, schemeGroupId:"SCH-MO2607037-01", schemeGroupNo:"第 1 轮确认方案",
-      linkedScheduled:true, trialScheduled:false, softReserved:false, planConfirmed:true,
-      linkedScheduleRunId:"RUN-20260712-01", linkedScheduledAt:"2026/07/12 07:30:00", linkedScheduledBy:"admin",
-      stage:"linkedScheduled", published:true, dispatchStatus:"RECEIVED",
-      mesDispatched:true, productionStatus:"running", publishedAt:"2026/07/12 07:50:00"
-    });
-  })();
   E.forEach((chain) => xinlanEnsureMergedWeaveBranches(chain));
   window.XinlanMasterData?.registerPlanData({ plans: A, chains: E, orders: O });
-  const I = [
-      {
-        machine: "W2-03",
-        start: "2026-07-19",
-        duration: 2,
-        label: "计划保养",
-        kind: "planned",
-        source: "ERP设备保养计划（排产计算前已同步）",
-        planningRule: "排产计算自动避让",
-      },
-      {
-        machine: "W2-07",
-        start: "2026-07-13",
-        duration: 12,
-        label: "已知故障停机",
-        kind: "planned",
-        source: "MES设备状态（排产计算前已同步）",
-        planningRule: "排产计算自动避让",
-      },
-      {
-        machine: "PD1-02",
-        start: "2026-07-23",
-        duration: 1,
-        label: "清缸保养",
-        kind: "planned",
-        source: "ERP设备保养计划（排产计算前已同步）",
-        planningRule: "排产计算自动避让",
-      },
-      {
-        machine: "W1-08",
-        start: "2026-07-22",
-        duration: 1,
-        label: "MES临时故障",
-        kind: "dynamic",
-        source: "MES临时状态上报（排产计算后新增）",
-        reportedAt: "2026-07-21 14:30",
-        planningRule: "动态异常影响待处理",
-      },
-      {
-        machine: "W2-07",
-        start: "2026-08-04",
-        duration: 4,
-        label: "主轴承计划检修",
-        kind: "planned",
-        source: "ERP设备保养计划（2026/07/27已同步）",
-        planningRule: "固定设备任务形成正式排产阻断",
-      },
-    ],
-    Q = [
-      {
-        level: "red",
-        icon: "!",
-        title: "MO2607053 尚未排产",
-        desc: "交期为2026/07/21，基础标准周期已不足；请检查分批交付、工艺压缩、全厂兼容设备或委外方案。",
-        time: "5分钟前",
-      },
-      {
-        level: "orange",
-        icon: "料",
-        title: "MO2607049 物料齐套率68%",
-        desc: "竹纤维纬纱缺口620kg，确认排产前需完成物料处置。",
-        time: "18分钟前",
-      },
-      {
-        level: "red",
-        icon: "机",
-        title: "W1-08 排产计算后临时故障",
-        desc: "MES于7月21日14:30新增停机上报，影响待排产任务PC260713-15；计划内维护与已知停机均已在排产时自动避让。",
-        time: "32分钟前",
-      },
-      {
-        level: "blue",
-        icon: "锁",
-        title: "3个批次已自动进入冷冻期",
-        desc: "未来3天的待排产任务已视为锁定，不参与全局重排。",
-        time: "今天 08:05",
-      },
-    ];
+  const I = [],
+    Q = [];
   window.XinlanMasterData?.registerCalendarExceptions(I.map((row,index)=>({
     id:`CAL-BASE-${String(index+1).padStart(3,"0")}`,
     machineId:row.machine,
@@ -2613,12 +885,7 @@
     reportedAt:row.reportedAt || "",
     active:true
   })));
-  window.XinlanMasterData?.registerFixedMappings([
-    {id:"MAP-001",product:"高密斜纹布",spec:"C32×C32 / 128×60",dyeProcess:"片染",dyeMachineId:"PD1-02",weaveMachineId:"W1-08",priority:100,active:true,source:"技术工艺卡"},
-    {id:"MAP-002",product:"工装斜纹布",spec:"C32×C32 / 128×60",dyeProcess:"束染",dyeMachineId:"SD-02",weaveMachineId:"W2-03",priority:95,active:true,source:"技术工艺卡"},
-    {id:"MAP-003",product:"家纺平纹布",spec:"C32×C32 / 128×60",dyeProcess:"片染",dyeMachineId:"PD2-01",weaveMachineId:"W1-08",priority:90,active:true,source:"技术工艺卡"},
-    {id:"MAP-004",product:"轻薄面料",spec:"C40×C40 / 133×72",dyeProcess:"束染",dyeMachineId:"SD-02",weaveMachineId:"W2-03",priority:100,active:true,source:"技术工艺卡"}
-  ]);
+  window.XinlanMasterData?.registerFixedMappings([]);
   function j(e) {
     if (!e) return null;
     const [t, a, s] = e.split("-").map(Number);
@@ -2676,40 +943,41 @@
         })[e],
     );
   }
+  // 演示期遗留的"机台号→轴型"硬编码表已废弃：真实机台是数字编码，那张表永不命中，
+  // 命中不了又会退化成按工序/数量编一个 JZ-2xx 出来，导致轴型显示、一致性提示和台账空轴候选全部失真。
+  const xinlanBeamTypeMissing = "数据库未提供轴型";
+  function xinlanRealBeamValue(e) {
+    const t = String(e ?? "").trim();
+    return !t || /待分配|待预占|待生成|待维护|未提供|不适用|^—+$/.test(t) ? "" : t;
+  }
+  function xinlanBeamTypeFromLedger(e) {
+    const code = xinlanRealBeamValue(e);
+    if (!code) return "";
+    const ledger = window.XinlanMasterData?.getBeams?.() || [];
+    return xinlanRealBeamValue(ledger.find((row) => xinlanRealBeamValue(row.code) === code)?.type);
+  }
   function G(e) {
-    if (e.beam && "待分配" !== e.beam) {
-      const t = String(e.beam).match(/^(JZ-\d+)/);
-      if (t) return t[1];
-    }
-    const t = {
-      "PD1-01": "JZ-230",
-      "PD1-02": "JZ-230",
-      "PD2-01": "JZ-230",
-      "SD-01": "JZ-250",
-      "SD-02": "JZ-250",
-      "W1-08": "JZ-230",
-      "W1-12": "JZ-250",
-      "W2-03": "JZ-220",
-      "W2-07": "JZ-230",
-      "W2-09": "JZ-250",
-    };
-    return e.machine && t[e.machine]
-      ? t[e.machine]
-      : "束染" === e.process
-        ? "JZ-250"
-        : "织造" === e.process
-          ? e.qty <= 8e3
-            ? "JZ-220"
-            : e.qty >= 12e3
-              ? "JZ-250"
-              : "JZ-230"
-          : "JZ-230";
+    const own =
+      xinlanRealBeamValue(e?.dyeResources?.beam_output?.beam_type) ||
+      xinlanBeamTypeFromLedger(e?.beam) ||
+      xinlanRealBeamValue(e?.beamType);
+    if (own) return own;
+    if ("织造" !== e?.process) return "";
+    const chain = ne(e);
+    if (xinlanRealBeamValue(chain?.beamType)) return xinlanRealBeamValue(chain.beamType);
+    return (chain?.dyeIds || [])
+      .map((id) => A.find((item) => item.id === id))
+      .filter(Boolean)
+      .map((plan) => xinlanRealBeamValue(plan.dyeResources?.beam_output?.beam_type) || xinlanBeamTypeFromLedger(plan.beam))
+      .find(Boolean) || "";
   }
   function V(e) {
+    const code = String(e ?? "").trim();
+    if (!code) return xinlanBeamTypeMissing;
     return (
       { "JZ-220": "2.2米轴型", "JZ-230": "2.3米轴型", "JZ-250": "2.5米轴型" }[
-        e
-      ] || e
+        code
+      ] || code
     );
   }
   function Y(e) {
@@ -3555,7 +1823,7 @@
   }
   function pe(e) {
     const t = ue(e);
-    return `<div class="resource-explain"><div class="resource-explain-head"><div><div class="resource-explain-title">织轴产出与交接说明</div><div class="resource-explain-sub">本页说明染色任务需要预占哪些具体空轴编号，并跟踪这些织轴从染色、满轴、上织机、使用中直至了机周转后的完整状态。</div></div><span class="resource-result-tag ${t.resultClass}">${t.resultText}</span></div><div class="resource-step-grid"><div class="resource-step"><div class="resource-step-head"><span class="resource-step-no">1</span>下游需求</div><div class="resource-kv"><span>织轴需求单</span><b>${t.chain?.beamDemandId || e.beamDemandId || "待生成"}</b><span>来源织造任务</span><b>${t.chain ? xinlanChainWeaveIds(t.chain).join("、") : (Array.isArray(e.downstreamIds) ? e.downstreamIds.join("、") : e.downstreamId) || "待关联"}</b><span>需求数量</span><b>${t.qty} 轴</b><span>历史样本</span><b>${t.demand?.historyCount || 0} 条 · ${F(t.demand?.source || "—")}</b><span>最晚到位</span><b>${t.need}</b></div></div><div class="resource-step"><div class="resource-step-head"><span class="resource-step-no">2</span>产出方案</div><div class="resource-kv"><span>轴型</span><b>${t.type} · ${V(t.type)}</b><span>批次数量</span><b>${e.qty.toLocaleString()} 米</b><span>历史单轴均值</span><b>${t.demand?.avgMetersPerBeam ? Math.round(t.demand.avgMetersPerBeam).toLocaleString() + " 米/轴" : "待导入"}</b><span>预计完工</span><b>${t.finish}</b></div></div><div class="resource-step"><div class="resource-step-head"><span class="resource-step-no">3</span>交接结论</div><div class="resource-kv"><span>空轴准备</span><b class="${"待分配" === e.beam ? "warn" : "ok"}">${"待分配" === e.beam ? "待确认" : "已预匹配"}</b><span>质检缓冲</span><b>8 小时</b><span>转运缓冲</span><b>4 小时</b><span>当前结论</span><b class="${t.resultClass}">${t.resultText}</b></div></div></div><div class="resource-table-wrap"><div class="resource-table-title">织轴编号预占与交接清单 <span class="resource-table-note">每根织轴均绑定来源染色批次和目标织造任务</span></div><table class="resource-detail-table"><thead><tr><th>序号</th><th>织轴编号</th><th>轴型</th><th>计划米数</th><th>预计完成</th><th>目标织造任务</th><th>交接状态</th></tr></thead><tbody>${t.codes.map((a, s) => `<tr><td>${s + 1}</td><td><span class="resource-code">${F(a)}</span></td><td>${t.type}</td><td>${Math.ceil(e.qty / Math.max(1, t.qty)).toLocaleString()} 米</td><td>${t.finish}</td><td>${t.chain ? xinlanChainWeaveIds(t.chain).join("、") : (Array.isArray(e.downstreamIds) ? e.downstreamIds.join("、") : e.downstreamId) || "待关联"}</td><td><span class="resource-candidate-status ${t.resultClass}">${"locked" === e.status ? "编号已锁定" : "计划预占"}</span></td></tr>`).join("")}</tbody></table></div><div class="resource-rule"><b>需求计算：</b>${F(t.demand?.formula || "缺少历史数据")}。匹配同品种 + 同原纱规格的全部有效历史，每条历史先计算“染色米数÷实际使用空轴数”，再取单轴米数均值。<br/><b>锁定规则：</b>正式排产前必须明确具体厂内空轴编号；外协染色、外协织造同样占用厂内织轴。外协织造按预计返厂时间持续占用，实际返厂后纠偏释放；外协染色后继续外协织造时沿用同一批织轴，不先释放重分配。</div></div>`;
+    return `<div class="resource-explain"><div class="resource-explain-head"><div><div class="resource-explain-title">织轴产出与交接说明</div><div class="resource-explain-sub">本页说明染色任务需要预占哪些具体空轴编号，并跟踪这些织轴从染色、满轴、上织机、使用中直至了机周转后的完整状态。</div></div><span class="resource-result-tag ${t.resultClass}">${t.resultText}</span></div><div class="resource-step-grid"><div class="resource-step"><div class="resource-step-head"><span class="resource-step-no">1</span>下游需求</div><div class="resource-kv"><span>织轴需求单</span><b>${t.chain?.beamDemandId || e.beamDemandId || "待生成"}</b><span>来源织造任务</span><b>${t.chain ? xinlanChainWeaveIds(t.chain).join("、") : (Array.isArray(e.downstreamIds) ? e.downstreamIds.join("、") : e.downstreamId) || "待关联"}</b><span>需求数量</span><b>${t.qty} 轴</b><span>历史样本</span><b>${t.demand?.historyCount || 0} 条 · ${F(t.demand?.source || "—")}</b><span>最晚到位</span><b>${t.need}</b></div></div><div class="resource-step"><div class="resource-step-head"><span class="resource-step-no">2</span>产出方案</div><div class="resource-kv"><span>轴型</span><b>${V(t.type)}</b><span>批次数量</span><b>${e.qty.toLocaleString()} 米</b><span>历史单轴均值</span><b>${t.demand?.avgMetersPerBeam ? Math.round(t.demand.avgMetersPerBeam).toLocaleString() + " 米/轴" : "待导入"}</b><span>预计完工</span><b>${t.finish}</b></div></div><div class="resource-step"><div class="resource-step-head"><span class="resource-step-no">3</span>交接结论</div><div class="resource-kv"><span>空轴准备</span><b class="${"待分配" === e.beam ? "warn" : "ok"}">${"待分配" === e.beam ? "待确认" : "已预匹配"}</b><span>质检缓冲</span><b>8 小时</b><span>转运缓冲</span><b>4 小时</b><span>当前结论</span><b class="${t.resultClass}">${t.resultText}</b></div></div></div><div class="resource-table-wrap"><div class="resource-table-title">织轴编号预占与交接清单 <span class="resource-table-note">每根织轴均绑定来源染色批次和目标织造任务</span></div><table class="resource-detail-table"><thead><tr><th>序号</th><th>织轴编号</th><th>轴型</th><th>计划米数</th><th>预计完成</th><th>目标织造任务</th><th>交接状态</th></tr></thead><tbody>${t.codes.map((a, s) => `<tr><td>${s + 1}</td><td><span class="resource-code">${F(a)}</span></td><td>${V(t.type)}</td><td>${Math.ceil(e.qty / Math.max(1, t.qty)).toLocaleString()} 米</td><td>${t.finish}</td><td>${t.chain ? xinlanChainWeaveIds(t.chain).join("、") : (Array.isArray(e.downstreamIds) ? e.downstreamIds.join("、") : e.downstreamId) || "待关联"}</td><td><span class="resource-candidate-status ${t.resultClass}">${"locked" === e.status ? "编号已锁定" : "计划预占"}</span></td></tr>`).join("")}</tbody></table></div><div class="resource-rule"><b>需求计算：</b>${F(t.demand?.formula || "缺少历史数据")}。匹配同品种 + 同原纱规格的全部有效历史，每条历史先计算“染色米数÷实际使用空轴数”，再取单轴米数均值。<br/><b>锁定规则：</b>正式排产前必须明确具体厂内空轴编号；外协染色、外协织造同样占用厂内织轴。外协织造按预计返厂时间持续占用，实际返厂后纠偏释放；外协染色后继续外协织造时沿用同一批织轴，不先释放重分配。</div></div>`;
   }
   // V3.2.89：织轴齐套只依据织轴本身的需求、轴型、数量、排产与交接时间判断。
   // 原纱库存/WMS待同步属于原纱供给口径，不得再传导成“织轴风险”。
@@ -4700,7 +2968,7 @@
     ((e("planTableBody").innerHTML = a
       .map(
         (e) =>
-          `<tr><td><span class="code-link" data-detail="${e.id}">${e.id}</span></td><td>${e.order}<div style="color:#909399;font-size:11px">${e.sales}</div></td><td>${F(e.product)}<div style="color:#909399;font-size:11px">${F(e.color)}</div></td><td>${e.machine ? `${F(e.workshop)}<div style="color:#909399;font-size:11px">${me(e.machine)?.name || e.machine}</div>` : '<span style="color:#909399">未分配</span>'}</td><td>${e.qty.toLocaleString()}</td><td>${e.start ? xinlanFormatGanttDateTime(xinlanGanttStartDate(e)) : "—"}</td><td>${e.start ? xinlanFormatGanttDateTime(xinlanGanttEndDate(e)) : "—"}</td><td style="color:${be(e) ? "#f56c6c" : "#303133"}">${e.due.replaceAll("-", "/")}</td><td><div class="progress"><div class="progress-track"><div class="progress-bar ${e.material < 80 ? "bad" : e.material < 100 ? "warn" : ""}" style="width:${e.material}%"></div></div><span>${e.material}%</span></div></td><td>${F(e.beam)}<div style="color:#909399;font-size:11px">${"织造" === e.process ? F(U(e).assigned ? e.reed : U(e).ready ? `推荐 ${U(e).recommendedCode}` : U(e).resultText) : F(e.reed)}</div></td><td>${xinlanStatusPill(e)}${e.manualAdjusted ? `<span class="table-manual-tag">${F(e.manualAdjustmentLabel || "人工调整")}</span>` : ""}</td><td><span class="action-link" data-detail="${e.id}">详情</span>${xinlanGanttPlanNeedsUnlock(e) ? `<span class="action-link danger" data-gantt-unlock="${e.id}">解锁调整</span>` : ""}</td></tr>`,
+          `<tr><td><span class="code-link" data-detail="${e.id}">${e.id}</span></td><td>${e.order}<div style="color:#909399;font-size:11px">${e.sales}</div>${Array.isArray(e.mergeMembers) && e.mergeMembers.length >= 2 ? `<div style="color:#e6a23c;font-size:11px" title="合缸共享任务：同一条任务同时覆盖下列批次">合缸：${e.mergeMembers.map((m) => `${F(m.order)}/${F(m.batchNo)} ${Number(m.shareQuantity || 0).toLocaleString()}米`).join(" + ")}</div>` : ""}</td><td>${F(e.product)}<div style="color:#909399;font-size:11px">${F(e.color)}</div></td><td>${e.machine ? `${F(e.workshop)}<div style="color:#909399;font-size:11px">${me(e.machine)?.name || e.machine}</div>` : '<span style="color:#909399">未分配</span>'}</td><td>${e.qty.toLocaleString()}</td><td>${e.start ? xinlanFormatGanttDateTime(xinlanGanttStartDate(e)) : "—"}</td><td>${e.start ? xinlanFormatGanttDateTime(xinlanGanttEndDate(e)) : "—"}</td><td style="color:${be(e) ? "#f56c6c" : "#303133"}">${e.due.replaceAll("-", "/")}</td><td>${e.materialKnown === false ? '<span style="color:#909399">待同步</span>' : `<div class="progress"><div class="progress-track"><div class="progress-bar ${e.material < 80 ? "bad" : e.material < 100 ? "warn" : ""}" style="width:${e.material}%"></div></div><span>${e.material}%</span></div>`}</td><td>${F(e.beam)}<div style="color:#909399;font-size:11px">${"织造" === e.process ? F(U(e).assigned ? e.reed : U(e).ready ? `推荐 ${U(e).recommendedCode}` : U(e).resultText) : F(e.reed)}</div></td><td>${xinlanStatusPill(e)}${e.manualAdjusted ? `<span class="table-manual-tag">${F(e.manualAdjustmentLabel || "人工调整")}</span>` : ""}</td><td><span class="action-link" data-detail="${e.id}">详情</span>${xinlanGanttPlanNeedsUnlock(e) ? `<span class="action-link danger" data-gantt-unlock="${e.id}">解锁调整</span>` : ""}</td></tr>`,
       )
       .join("")),
       document
@@ -4738,7 +3006,7 @@
         ? `<div class="linked-chain-box"><div class="linked-chain-flow"><div class="linked-chain-node"><b>染色任务</b><span>${c.dyeIds.join("、")}</span><span>时间窗 ${xinlanChainDyeWindowText(c)}</span></div><div class="linked-chain-arrow">→</div><div class="linked-chain-node"><b>织轴交接</b><span>${c.beamDemandId} · 需求 ${c.beamQty} 轴，最晚 ${c.beamNeedAt}</span><span>${re(c)}</span></div><div class="linked-chain-arrow">→</div><div class="linked-chain-node"><b>织造任务</b><span>${xinlanChainWeaveIds(c).join("、")}</span><span>成品交期 ${c.due.replaceAll("-", "/")}</span></div></div></div>`
         : "",
       l = n
-        ? `<div class="check-card ${X(s).resultClass} active" role="tab" tabindex="0" aria-selected="true" data-resource-tab="material"><span class="tab-hint">点击查看</span><div class="label">纱线齐套</div><div class="value">${X(s).calculatedRate}%</div><div class="value-sub">${X(s).totals.shortage ? `缺口 ${X(s).totals.shortage.toLocaleString()} kg` : "关键纱线均已覆盖需求"}</div></div><div class="check-card ${te(s).resultClass}" role="tab" tabindex="-1" aria-selected="false" data-resource-tab="machine"><span class="tab-hint">点击查看</span><div class="label">染色线与工艺</div><div class="value">${te(s).resultText}</div><div class="value-sub">${te(s).current ? F(te(s).current.name) : "尚未分配染色线"}</div></div><div class="check-card ${ue(s).resultClass}" role="tab" tabindex="-1" aria-selected="false" data-resource-tab="output"><span class="tab-hint">点击查看</span><div class="label">织轴产出</div><div class="value">${ue(s).qty} 轴</div><div class="value-sub">${F(ue(s).type)} · ${ue(s).resultText}</div></div><div class="check-card ${c ? de(c) : "warn"}" role="tab" tabindex="-1" aria-selected="false" data-resource-tab="downstream"><span class="tab-hint">点击查看</span><div class="label">下游时间约束</div><div class="value">${c ? re(c, !0) : "待关联"}</div><div class="value-sub">${c ? c.beamDemandId : "织造任务尚未生成"}</div></div>`
+        ? `<div class="check-card ${X(s).resultClass} active" role="tab" tabindex="0" aria-selected="true" data-resource-tab="material"><span class="tab-hint">点击查看</span><div class="label">纱线齐套</div><div class="value">${X(s).calculatedRate}%</div><div class="value-sub">${X(s).totals.shortage ? `缺口 ${X(s).totals.shortage.toLocaleString()} kg` : "关键纱线均已覆盖需求"}</div></div><div class="check-card ${te(s).resultClass}" role="tab" tabindex="-1" aria-selected="false" data-resource-tab="machine"><span class="tab-hint">点击查看</span><div class="label">染色线与工艺</div><div class="value">${te(s).resultText}</div><div class="value-sub">${te(s).current ? F(te(s).current.name) : "尚未分配染色线"}</div></div><div class="check-card ${ue(s).resultClass}" role="tab" tabindex="-1" aria-selected="false" data-resource-tab="output"><span class="tab-hint">点击查看</span><div class="label">织轴产出</div><div class="value">${ue(s).qty} 轴</div><div class="value-sub">${F(V(ue(s).type))} · ${ue(s).resultText}</div></div><div class="check-card ${c ? de(c) : "warn"}" role="tab" tabindex="-1" aria-selected="false" data-resource-tab="downstream"><span class="tab-hint">点击查看</span><div class="label">下游时间约束</div><div class="value">${c ? re(c, !0) : "待关联"}</div><div class="value-sub">${c ? c.beamDemandId : "织造任务尚未生成"}</div></div>`
         : `<div class="check-card ${ve(s).resultClass} active" role="tab" tabindex="0" aria-selected="true" data-resource-tab="beamReady"><span class="tab-hint">点击查看</span><div class="label">织轴齐套</div><div class="value">${ve(s).resultText}</div><div class="value-sub">${ve(s).qty} 轴 · ${ve(s).need}</div></div><div class="check-card ${U(s).resultClass}" role="tab" tabindex="-1" aria-selected="false" data-resource-tab="reed"><span class="tab-hint">点击查看</span><div class="label">钢筘资源</div><div class="value">${U(s).resultText}</div><div class="value-sub">${F(U(s).spec)} · 需求 ${U(s).requiredQty}把 / 时窗可用 ${U(s).windowAvailable}把${U(s).shortage ? ` · 缺${U(s).shortage}把` : ""}</div></div><div class="check-card ${te(s).resultClass}" role="tab" tabindex="-1" aria-selected="false" data-resource-tab="machine"><span class="tab-hint">点击查看</span><div class="label">织机资源</div><div class="value">${te(s).resultText}</div><div class="value-sub">${te(s).current ? F(te(s).current.name) : "尚未分配织机"}</div></div><div class="check-card ${s.start && j(K(s)) <= W(j(s.due), -2) ? "ok" : "warn"}" role="tab" tabindex="-1" aria-selected="false" data-resource-tab="time"><span class="tab-hint">点击查看</span><div class="label">时间与交期</div><div class="value">${s.start ? K(s).replaceAll("-", "/") : "待排产"}</div><div class="value-sub">成品交期 ${s.due.replaceAll("-", "/")}</div></div>`,
       u = n
         ? `<div class="resource-detail-pane active" role="tabpanel" data-resource-pane="material">${z(s)}</div><div class="resource-detail-pane" role="tabpanel" data-resource-pane="machine">${ae(s)}</div><div class="resource-detail-pane" role="tabpanel" data-resource-pane="output">${pe(s)}</div><div class="resource-detail-pane" role="tabpanel" data-resource-pane="downstream">${(function (
@@ -4763,9 +3031,9 @@
                   ? e.beam.split("/")
                   : Array.from(
                       { length: t.qty },
-                      (t, a) => `${G(e)}-${String(180 + a).padStart(3, "0")}`,
+                      (t, a) => `编号待预占${a + 1}`,
                     );
-            return `<div class="resource-explain"><div class="resource-explain-head"><div><div class="resource-explain-title">织轴齐套与上游来源说明</div><div class="resource-explain-sub">区分实物齐套、计划齐套、风险齐套和未齐套，并逐根说明来源染色任务、预计到位时间及是否能在织机开工前完成交接。</div></div><span class="resource-result-tag ${t.resultClass}">${t.resultText}</span></div><div class="resource-step-grid"><div class="resource-step"><div class="resource-step-head"><span class="resource-step-no">1</span>织造需求</div><div class="resource-kv"><span>织轴需求单</span><b>${t.c?.beamDemandId || e.beamDemandId || "待生成"}</b><span>需求数量</span><b>${t.qty} 轴</b><span>要求轴型</span><b>${G(e)} · ${V(G(e))}</b><span>最晚到位</span><b>${t.need}</b></div></div><div class="resource-step"><div class="resource-step-head"><span class="resource-step-no">2</span>上游生产状态</div><div class="resource-kv"><span>关联染色任务</span><b>${t.ups.length ? t.ups.map((e) => e.id).join("、") : "无关联任务"}</b><span>已排产任务</span><b>${t.ups.filter((e) => "locked" === e.status || "running" === e.status).length} 个</b><span>存在风险</span><b class="${t.risk ? "warn" : "ok"}">${t.risk ? "是" : "否"}</b><span>预计交轴</span><b>${t.c?.handover || "按上游报工更新"}</b></div></div><div class="resource-step"><div class="resource-step-head"><span class="resource-step-no">3</span>锁定判断</div><div class="resource-kv"><span>齐套类型</span><b class="${t.resultClass}">${t.resultText}</b><span>允许计划锁定</span><b class="${t.lockable ? "ok" : "bad"}">${t.lockable ? "允许" : "不允许"}</b><span>开工放行</span><b>${t.actual ? "允许开工" : "必须等待实物入库与质检"}</b><span>异常动作</span><b>${t.risk ? "提前染色、后移织造或更换织机时段" : "按计划跟踪上游交轴"}</b></div></div></div><div class="resource-table-wrap"><div class="resource-table-title">逐根织轴齐套明细 <span class="resource-table-note">计划齐套只允许锁定未来计划，正式上机前必须转为实物齐套</span></div><table class="resource-detail-table"><thead><tr><th>序号</th><th>织轴编号</th><th>来源染色任务</th><th>当前状态</th><th>预计到位</th><th>最晚到位</th><th>是否满足</th></tr></thead><tbody>${a
+            return `<div class="resource-explain"><div class="resource-explain-head"><div><div class="resource-explain-title">织轴齐套与上游来源说明</div><div class="resource-explain-sub">区分实物齐套、计划齐套、风险齐套和未齐套，并逐根说明来源染色任务、预计到位时间及是否能在织机开工前完成交接。</div></div><span class="resource-result-tag ${t.resultClass}">${t.resultText}</span></div><div class="resource-step-grid"><div class="resource-step"><div class="resource-step-head"><span class="resource-step-no">1</span>织造需求</div><div class="resource-kv"><span>织轴需求单</span><b>${t.c?.beamDemandId || e.beamDemandId || "待生成"}</b><span>需求数量</span><b>${t.qty} 轴</b><span>要求轴型</span><b>${V(G(e))}</b><span>最晚到位</span><b>${t.need}</b></div></div><div class="resource-step"><div class="resource-step-head"><span class="resource-step-no">2</span>上游生产状态</div><div class="resource-kv"><span>关联染色任务</span><b>${t.ups.length ? t.ups.map((e) => e.id).join("、") : "无关联任务"}</b><span>已排产任务</span><b>${t.ups.filter((e) => "locked" === e.status || "running" === e.status).length} 个</b><span>存在风险</span><b class="${t.risk ? "warn" : "ok"}">${t.risk ? "是" : "否"}</b><span>预计交轴</span><b>${t.c?.handover || "按上游报工更新"}</b></div></div><div class="resource-step"><div class="resource-step-head"><span class="resource-step-no">3</span>锁定判断</div><div class="resource-kv"><span>齐套类型</span><b class="${t.resultClass}">${t.resultText}</b><span>允许计划锁定</span><b class="${t.lockable ? "ok" : "bad"}">${t.lockable ? "允许" : "不允许"}</b><span>开工放行</span><b>${t.actual ? "允许开工" : "必须等待实物入库与质检"}</b><span>异常动作</span><b>${t.risk ? "提前染色、后移织造或更换织机时段" : "按计划跟踪上游交轴"}</b></div></div></div><div class="resource-table-wrap"><div class="resource-table-title">逐根织轴齐套明细 <span class="resource-table-note">计划齐套只允许锁定未来计划，正式上机前必须转为实物齐套</span></div><table class="resource-detail-table"><thead><tr><th>序号</th><th>织轴编号</th><th>来源染色任务</th><th>当前状态</th><th>预计到位</th><th>最晚到位</th><th>是否满足</th></tr></thead><tbody>${a
               .map((e, a) => {
                 const s = t.ups[a % t.ups.length],
                   i = t.actual
@@ -6755,6 +5023,7 @@
                       a < 1 ||
                       a > 5e4 ||
                       ((e.batchCapacityOverride = a),
+                      xinlanBatchCapacityDrafts.set(String(e.order || ""), a),
                       (e.batchConfirmed = !1),
                       (e.tailConfirmed = !1),
                       (e.batchConfirmedBy = ""),
@@ -7004,6 +5273,7 @@
                     1)
                   : ((e.scheduleQtyOverride = t.scheduleQty),
                     (e.batchCapacityOverride = t.capacity),
+                    xinlanBatchCapacityDrafts.set(String(e.order || ""), Number(t.capacity) || 0),
                     (e.lastBatchDeleteUndo = null),
                     (e.batchConfirmed = !1),
                     (e.tailConfirmed = !1),
@@ -7037,6 +5307,7 @@
               (e.batchConfirmedAt = ""),
               (e.scheduleQtyOverride = null),
               (e.batchCapacityOverride = null),
+              xinlanBatchCapacityDrafts.delete(String(e.order || "")),
               (e.qty = e.unplannedQty),
               (e.batchDecision = tt(e, O.indexOf(e))),
               dt(e),
@@ -7193,18 +5464,9 @@
                   : "片染一车间",
             b = p ? e.techCard.fixedLoomWorkshop : v,
             f = p ? e.techCard.fixedDyeWorkshop : m,
-            g = p
-              ? e.techCard.fixedLoomCode
-              : "织造二车间" === b
-                ? "W2-03"
-                : "W1-08",
-            y = p
-              ? e.techCard.fixedDyeLineCode
-              : "束染车间" === f
-                ? "SD-02"
-                : "片染二车间" === f
-                  ? "PD2-01"
-                  : "PD1-02",
+            // 非固定工艺不再兜底成演示机台号：真实设备台账是数字编码，写死的 W1-08/SD-02 既选不出机台又会被当成推荐资源。
+            g = p ? e.techCard.fixedLoomCode : "",
+            y = p ? e.techCard.fixedDyeLineCode : "",
             w = t.candidates[t.selectedCandidate ?? 0],
             isMerged = "tail" === s.kind && "merge" === t.selectedOption,
             executionQty = isMerged ? s.qty + (Number(w?.qty) || 0) : s.qty,
@@ -7233,10 +5495,10 @@
                   : "",
             S = p
               ? `依据工艺 ${e.techCard.processCode}（固定工艺）生成任务骨架；固定织机为 ${e.techCard.fixedLoomCode}。`
-              : `依据工艺 ${e.techCard.processCode}（非固定工艺）生成任务骨架；系统推荐织机 ${g}，最终设备与时间由联动排产确定。`,
+              : `依据工艺 ${e.techCard.processCode}（非固定工艺）生成任务骨架；织机待联动排产按设备台账确定。`,
             x = p
               ? `由已确认批次倒推生成任务骨架${C}；固定染色线 ${e.techCard.fixedDyeLineCode}。`
-              : `由已确认批次倒推生成任务骨架${C}；系统推荐染色线 ${y}，最终产线与时间由联动排产确定。`;
+              : `由已确认批次倒推生成任务骨架${C}；产线待联动排产按设备台账确定。`;
           (A.push({
             id: c,
             order: e.order,
@@ -7254,14 +5516,10 @@
             machine: p ? g : "",
             start: "",
             suggestedMachine: g,
-            candidateMachineIds: p
-              ? [g]
-              : "织造二车间" === b
-                ? ["W2-03", "W2-07"]
-                : ["W1-08", "W1-12"],
+            candidateMachineIds: p ? [g] : [],
             deviceMode: p ? "fixed" : "candidate",
             deviceConfirmed: p,
-            deviceSource: p ? "固定工艺线路" : "工艺卡候选资源",
+            deviceSource: p ? "固定工艺线路" : "设备台账候选",
             suggestedStart: l,
             duration: window.XinlanMasterData?.calculateDurationDays?.({product:e.product,spec:e.spec||e.techCard?.spec,process:"织造",qty:executionQty},g,executionQty) || Math.max(2, Math.ceil(executionQty / 5200)),
             status: "unscheduled",
@@ -7305,16 +5563,10 @@
               machine: p ? y : "",
               start: "",
               suggestedMachine: y,
-              candidateMachineIds: p
-                ? [y]
-                : "束染" === e.route[0]
-                  ? ["SD-01", "SD-02"]
-                  : "片染二车间" === f
-                    ? ["PD2-01"]
-                    : ["PD1-01", "PD1-02"],
+              candidateMachineIds: p ? [y] : [],
               deviceMode: p ? "fixed" : "candidate",
               deviceConfirmed: p,
-              deviceSource: p ? "固定工艺线路" : "工艺卡候选资源",
+              deviceSource: p ? "固定工艺线路" : "设备台账候选",
               suggestedStart: u,
               duration: window.XinlanMasterData?.calculateDurationDays?.({product:e.product,spec:e.spec||e.techCard?.spec,process:e.route[0],qty:executionQty},y,executionQty) || Math.max(2, Math.ceil(executionQty / 7e3)),
               status: "unscheduled",
@@ -7906,15 +6158,10 @@
     return match ? Number(match[1]) : null;
   }
   function xinlanRequiredLoomWidth(plan) {
-    if (Number.isFinite(Number(plan?.requiredLoomWidth))) return Number(plan.requiredLoomWidth);
-    const beam = String(plan?.beam || "");
-    if (beam.includes("JZ-220")) return 2.2;
-    if (beam.includes("JZ-230")) return 2.3;
-    if (beam.includes("JZ-250")) return 2.5;
-    const product = String(plan?.product || "");
-    if (/轻薄|衬衫|运动/.test(product)) return 2.2;
-    if (/家纺|府绸|斜纹|工装|帆布/.test(product)) return 2.3;
-    return 2.3;
+    // 只认后端下发的需求门幅；设备台账与织轴台账目前都没有幅宽字段，
+    // 原先"按 JZ-2xx / 按产品名"猜出来的门幅是编造值，宁可返回未知也不参与机台筛选。
+    const width = Number(plan?.requiredLoomWidth);
+    return Number.isFinite(width) ? width : Number.NaN;
   }
   function xinlanMachineCompatible(plan, machine) {
     if (!plan || !machine) return false;
@@ -7922,7 +6169,7 @@
       if (!String(machine.workshop || "").startsWith("织造")) return false;
       const required = xinlanRequiredLoomWidth(plan), width = xinlanMachineWidth(machine);
       // 数据库设备台账不带幅宽信息（type 为“织机”），幅宽能力已由后端排产校核，前端按车间口径放行。
-      if (!Number.isFinite(width)) return String(machine.type || "").includes("织机");
+      if (!Number.isFinite(width) || !Number.isFinite(required)) return String(machine.type || "").includes("织机");
       return width + 1e-6 >= required && width <= required + 0.31;
     }
     if (plan.process === "束染") return machine.type === "束染";
@@ -8226,9 +6473,20 @@
       qty = plans.reduce((sum, plan) => sum + Math.max(0, Number(plan.qty || 0)), 0),
       batchRows = [...batchSet],
       quantityText = `${qty.toLocaleString()}米 · ${batchRows.length || plans.length || 0}个批次`,
-      durationHours = scheduled.length && earliestStart && latestEnd
-        ? Math.max(1, Z(latestEnd, earliestStart) + 1) * 24
-        : Math.max(1, plans.reduce((sum, plan) => sum + Math.max(1, Number(plan.duration || 1)), 0)) * 24,
+      // 已排产任务的真实甘特起止时间优先：按墙钟跨度算小时数，避免上午开工、午间完工的
+      // 试排被按“天”放大成 24 小时。拿不到精确时间时才退回原来的按天跨度估算。
+      ganttStarts = scheduled.map((plan) => xinlanParseGanttDateTime(plan.ganttStartAt || plan.start, 8)).filter(Boolean),
+      ganttEnds = scheduled
+        .map((plan) => xinlanParseGanttDateTime(plan.ganttEndAt, 8) || xinlanGanttEndDate(plan))
+        .filter(Boolean),
+      ganttSpanHours = ganttStarts.length === scheduled.length && ganttEnds.length === scheduled.length
+        ? (Math.max(...ganttEnds) - Math.min(...ganttStarts)) / 36e5
+        : NaN,
+      durationHours = Number.isFinite(ganttSpanHours) && ganttSpanHours > 0
+        ? Math.max(1, Math.round(ganttSpanHours))
+        : scheduled.length && earliestStart && latestEnd
+          ? Math.max(1, Z(latestEnd, earliestStart) + 1) * 24
+          : Math.max(1, plans.reduce((sum, plan) => sum + Math.max(1, Number(plan.duration || 1)), 0)) * 24,
       durationText = allPlanned ? `${durationHours.toLocaleString()}小时` : "正式排产后计算",
       taskBatchText = batchRows.length > 4
         ? `${batchRows.slice(0, 4).join("、")}等${batchRows.length}个批次`
@@ -8252,13 +6510,20 @@
               : isPending
                 ? "资源齐套，可排产"
                 : "资源齐套，可按计划执行",
+      // 前置条件按实际工艺路线方向描述：织造→片染这类路线织造在前，织轴/钢筘在整经后
+      // 交接即可，不能一律写成"染色完成后"；只有全部链路都能判定为织造在前时才换口径。
+      weaveFirstKnown = items.length > 0 && items.every(({ chain }) => xinlanChainWarpingWindow(chain).weaveFirst),
       prerequisiteText = toolClass === "bad"
         ? "织造资源存在阻断，需先处理"
         : toolClass === "warn"
           ? `${toolStatus}，待完成交接`
-          : allPlanned
-            ? "染色任务已排，织轴已锁定、钢筘时窗可用"
-            : "染色完成后，织轴与钢筘按时交接";
+          : weaveFirstKnown
+            ? allPlanned
+              ? "织造任务已排，织轴已锁定、钢筘时窗可用"
+              : "整经完成后，织轴与钢筘按时交接"
+            : allPlanned
+              ? "染色任务已排，织轴已锁定、钢筘时窗可用"
+              : "染色完成后，织轴与钢筘按时交接";
     return {
       html: `<div class="overview-weave-summary"><div class="overview-weave-summary-row" title="${F(machineFullText)}"><i>织机</i><b>${F(machineText)}</b></div><div class="overview-weave-summary-row" title="${F(windowText)}"><i>时窗</i><b>${F(windowText)}</b></div><div class="overview-weave-summary-row" title="${F(quantityText)}"><i>织造量</i><b>${F(quantityText)}</b></div><div class="overview-weave-summary-row result ${conclusionClass}" title="${F(conclusionText)}"><i>执行结论</i><b>${F(conclusionText)}</b></div></div>`,
       detailHtml: `<div class="overview-weave-detail-list"><div class="overview-weave-detail-row"><i>预计工时</i><b>${F(durationText)}</b></div><div class="overview-weave-detail-row" title="${F(batchRows.join("、"))}"><i>任务批次</i><b>${F(taskBatchText)}</b></div><div class="overview-weave-detail-row ${toolClass}"><i>前置条件</i><b>${F(prerequisiteText)}</b></div><div class="overview-weave-detail-row"><i>排产依据</i><b>${F(basisText)}</b></div></div>`,
@@ -9036,6 +7301,16 @@
       })
     );
   }
+  // 本地排产器只按“天”分派时窗，必须同步清掉后端来源的精确甘特时间戳。
+  // 否则关闭环冲突判定会拿“新日窗 + 旧分钟时间”两套口径混算，把首尾相接的
+  // 合法时窗误判成硬冲突（正式排产假阻断的直接来源）。
+  function xinlanApplyDaySlot(plan, slot, extra) {
+    Object.assign(plan, slot, extra);
+    delete plan.ganttStartAt;
+    delete plan.ganttEndAt;
+    delete plan.ganttDurationHours;
+    return plan;
+  }
   function xinlanToDate(value) {
     if (!value) return null;
     return value instanceof Date
@@ -9497,12 +7772,10 @@
             ]);
             const slot = Lt(dye, candidates, dyeBase, false, dyeIgnoreIds);
             if (!slot) throw new Error(`${dye.id}在候选染色线中无法获得可用时间窗口`);
-            Object.assign(dye, slot, {
+            xinlanApplyDaySlot(dye, slot, {
               deviceConfirmed: true,
               deviceSource: "fixed" === dye.deviceMode ? "固定工艺线路" : "联动排产系统推荐·交期优先",
             });
-            if ("待分配" === dye.beam)
-              dye.beam = `${"束染" === dye.process ? "JZ-250" : "JZ-230"}-${String(180 + kt).padStart(3, "0")}`;
             trace.dyeAttempts.push({
               taskId: dye.id,
               device: me(dye.machine)?.name || dye.machine,
@@ -9532,7 +7805,7 @@
             ]);
             const weaveSlot = Lt(branch, weaveCandidates, H(earliestWeave), false, branchIgnoreIds);
             if (!weaveSlot) throw new Error(`${branch.order}/${branch.id}织造设备池在目标时窗内无可用时间`);
-            Object.assign(branch, weaveSlot, {
+            xinlanApplyDaySlot(branch, weaveSlot, {
               deviceConfirmed: true,
               deviceSource: "fixed" === branch.deviceMode ? "固定工艺线路" : "联动排产系统推荐",
             });
@@ -9552,7 +7825,7 @@
             ]);
             const jitSlot = Lt(dye, candidates, latestDyeStart, true, jitIgnoreIds);
             if (jitSlot) {
-              Object.assign(dye, jitSlot, {
+              xinlanApplyDaySlot(dye, jitSlot, {
                 deviceConfirmed: true,
                 deviceSource: "fixed" === dye.deviceMode ? "固定工艺线路" : "联动排产系统推荐·交期优先准时化倒排",
               });
@@ -9593,7 +7866,7 @@
               ]),
               weaveSlot = Lt(branch, weaveCandidates, branch.suggestedStart || e.suggestedWeaveStart || fallbackStart, true, branchIgnoreIds) || Lt(branch, weaveCandidates, H(a), false, branchIgnoreIds);
             if (!weaveSlot) throw new Error(`${branch.order}/${branch.id}织造设备池在目标时窗内无可用时间`);
-            Object.assign(branch, weaveSlot, { deviceConfirmed: true, deviceSource: "fixed" === branch.deviceMode ? "固定工艺线路" : "联动排产系统推荐" });
+            xinlanApplyDaySlot(branch, weaveSlot, { deviceConfirmed: true, deviceSource: "fixed" === branch.deviceMode ? "固定工艺线路" : "联动排产系统推荐" });
             trace.weaveAttempts.push({ taskId: branch.id, order: branch.order, device: me(branch.machine)?.name || branch.machine, start: branch.start, end: K(branch) });
           }
           trace.weaveAttempt = trace.weaveAttempts[0] || null;
@@ -9606,12 +7879,10 @@
             const earliestBranchStart = weaves.map((plan) => j(plan.start)).sort((left, right) => left - right)[0];
             const slot = Lt(dye, candidates, H(W(earliestBranchStart, -dye.duration - 1)), true, ownTaskIds);
             if (!slot) throw new Error(`${dye.id}在候选染色线中无法于织造开工前完成`);
-            Object.assign(dye, slot, {
+            xinlanApplyDaySlot(dye, slot, {
               deviceConfirmed: true,
               deviceSource: "fixed" === dye.deviceMode ? "固定工艺线路" : "联动排产系统推荐",
             });
-            if ("待分配" === dye.beam)
-              dye.beam = `${"束染" === dye.process ? "JZ-250" : "JZ-230"}-${String(180 + kt).padStart(3, "0")}`;
             trace.dyeAttempts.push({
               taskId: dye.id,
               device: me(dye.machine)?.name || dye.machine,
@@ -10094,7 +8365,7 @@
   (e("helpBtn").addEventListener("click", function () {
     (Je(
       "染织联动计划排产操作帮助",
-      '<div class="help-tabs"><button class="help-tab active" data-help-tab="operation">操作帮助</button><button class="help-tab" data-help-tab="scheduleStep">排产结论 STEP</button><button class="help-tab" data-help-tab="batchRule">排单、尾量与历史规则</button><button class="help-tab" data-help-tab="scheduleLogic">排产逻辑</button></div>\n<div class="help-pane active" data-help-pane="operation"><div class="help-list">\n  <div class="help-item"><b>1. 同步订单与确认方案</b><p>同步订单后核对 ERP 数量、交期及技术工艺卡。在拆合缸方案页确认后，系统直接生成染色任务、织轴需求单和织造任务，无需再次点击生成链路。</p></div>\n  <div class="help-item"><b>2. 固定容量拆批</b><p>单批容量是固定值，不是范围值。正常批次必须等于固定容量，本次排单数量除以固定容量后的余数识别为尾量，不进行均衡拆批。方案确认前可删除不需要生产的建议批次；删除后，相应数量移回未排范围，系统重新合计本次排单数量、连续生成批次号，并刷新尾量与合缸推荐。删除后可使用标题栏“撤销上次删除”；“恢复初始方案”可恢复进入本轮时的排单数量和单批容量，再按当前候选池重新计算。尾量处理区固定保留5个选项；无尾量时自动选择“无尾量，按当前批次生产”，其余选项置灰。</p></div>\n  <div class="help-item"><b>3. 批量联动排产</b><p>计划员勾选原纱预校验通过的链路后点击“联动排产”，系统按批次计算，并将成功结果同步写入染色与织造甘特图。</p></div>\n  <div class="help-item"><b>4. 继续排单</b><p>一轮方案确认后，如果仍有无批次号未排数，订单显示“继续排单”。下一轮只能使用无批次号未排数，不能重复使用候选池尾量。</p></div>\n  <div class="help-item"><b>5. 车间甘特人工调整</b><p>染色与织造车间页默认处于浏览模式。计划员点击“调整计划”后，可按30分钟粒度移动任务、拉伸时长或更换兼容设备；可连续调整多条任务，并使用撤销、重做和恢复原计划。点击“确认调整”后统一执行整条生产批次的设备、纱线、织轴、钢筘、工序衔接和交期校验，硬约束冲突时整批不提交，风险约束可提示后确认。MES已下发任务需有权限人员填写原因后解锁；生产中、已完成任务完全只读。已确认人工计划成为新的正式计划，历史版本仅在调整记录中追溯。</p></div>\n</div></div>\n<div class="help-pane" data-help-pane="scheduleStep"><div class="help-rule-grid"><div class="help-rule-card"><span>完整流程</span><b>STEP 1 → STEP 7</b></div><div class="help-rule-card"><span>正式排产前</span><b>检查并确认可排产条件</b></div><div class="help-rule-card"><span>正式排产后</span><b>锁定资源并进入MES执行</b></div></div><div class="help-list">\n  <div class="help-item"><b>STEP 1｜待检查</b><p>尚未生成可检查的生产批次或排产链路。需要先完成拆合缸方案确认并生成染色、织轴和织造任务链路。</p></div>\n  <div class="help-item"><b>STEP 2｜前置检查</b><p>检查工艺、任务、原纱、设备、织轴、钢筘、任务时窗和资源占用。硬约束未满足时显示“不可排产”；仅存在可确认风险时，进入下一步风险确认。</p></div>\n  <div class="help-item"><b>STEP 3｜排产准备</b><p>根据前置检查结果显示“可排产”“有风险可排产／风险确认”或“部分可排产”。计划员只可选择满足正式排产条件的链路执行排产。</p></div>\n  <div class="help-item"><b>STEP 4｜正式排产</b><p>系统计算染色、织轴交接和织造时窗，并对机台、织轴等资源形成硬锁定，钢筘按规格数量形成穿综＋织造＋周转时窗硬预占。可能显示“已排产”“部分已排产”或“已排产异常”。</p></div>\n  <div class="help-item"><b>STEP 5｜MES下发</b><p>正式排产完成后进入MES下发与回执阶段。可能显示“待下发MES”“MES下发中”“已下发MES”“MES部分失败”“MES下发失败”或“MES已撤回”。</p></div>\n  <div class="help-item"><b>STEP 6｜生产中</b><p>MES已返回开工或报工记录，当前方案进入生产执行。生产中链路不再重复执行正式排产前置检查，只监控设备、物料、进度和MES执行异常。</p></div>\n  <div class="help-item"><b>STEP 7｜已完成</b><p>当前方案内全部生产任务均已完成，可查看实际完工、资源释放和执行记录。</p></div>\n  <div class="help-item"><b>流程说明</b><p>正常顺序为：待检查 → 前置检查 → 可排产／风险确认 → 已排产 → MES下发 → 生产中 → 已完成。若某一步出现硬阻断，系统停留在对应阶段并展示具体原因，处理后再重新执行。</p></div>\n</div></div>\n<div class="help-pane" data-help-pane="batchRule"><div class="help-rule-grid"><div class="help-rule-card"><span>数量守恒</span><b>订单量 = 已锁 + 未排 + 候选池</b></div><div class="help-rule-card"><span>下一轮可排</span><b>仅无批次号未排数</b></div><div class="help-rule-card"><span>确认结果</span><b>自动建链并写历史</b></div></div><div class="help-list">\n  <div class="help-item"><b>1. 尾量处理选项始终可见</b><p>尾量可与候选批次合缸、独立生产、进入合缸候选池或进入未排数。“进入未排数”固定显示但只允许计划员人工选择，系统永不将其作为推荐项；本轮无尾量时保持禁用并提示无需处理。</p></div>\n  <div class="help-item"><b>2. 合缸优先推荐</b><p>无论是否部分先排，系统都先搜索满足规格、颜色、工艺、交期与容量条件的合缸候选；存在候选时优先推荐合缸。没有候选时，才根据5,000米规划阈值和交期紧迫度推荐进入候选池或独立生产。</p></div>\n  <div class="help-item"><b>3. 全局候选匹配、拟方案与交期优先</b><p>系统同时遍历已确认候选池尾量和其他订单未确认方案中的拟尾量，按规格、颜色、染色工艺、7天交期差和固定容量筛选。系统可随状态变化重新判断最佳推荐，但页面候选方案首次生成后固定使用方案A、B、C等编号，并始终按字母顺序展示，不因预确认或推荐变化上下移动。默认展示前三个方案，其余方案通过“更多方案”展开；当前选择、预确认就绪或系统推荐位于方案D以后时自动展开，确保关键方案不被隐藏。选中“拟PC-XX / 预选方案”后，可在右侧抽屉预确认来源方案；预确认只保存一条单向占用关系，不生成链路、不增加已锁数量、不写有效历史。来源订单会优先自动选中包含当前订单的对应合缸方案；双方固定容量差超过20%且超过1,500米、合缸超容量或工艺条件不满足时，自动回退“进入合缸候选池”。该自动选择不是反向预占，撤销预确认后恢复来源订单原选择。切换或浏览其他方案不会自动撤销已建预方案；最终采用时一次性转为正式并生成双方链路，最终未采用时必须明确撤销后才能确认其他方案。</p></div>\n  <div class="help-item"><b>4. 批次号规则</b><p>确认前为拟批次号。正常生产、独立生产、合缸或进入候选池后正式占号；进入未排数则撤销拟号。下一轮从当前最大正式批次号加一开始。</p></div>\n  <div class="help-item"><b>5. 多轮方案</b><p>每次确认形成独立轮次。确认前未排、本次申请排单、实际建链、确认后未排、尾量去向及链路编号均保存为不可覆盖的方案快照。</p></div>\n  <div class="help-item"><b>6. 尾量长期显示</b><p>进入候选池的正式尾量批次在“尾量批次”页签长期保留。被其他订单合缸后只更新为“已合缸”并补充合缸对象、合缸单和链路，不从记录中删除。</p></div>\n  <div class="help-item"><b>7. 订单链路历史</b><p>“订单链路历史”按轮次展示有效确认方案。后续预占、合缸、转独立生产和作废作为事件追加，不覆盖原始确认快照；作废记录保留以便审计。</p></div>\n  <div class="help-item"><b>8. 事务校验</b><p>批次正式化、任务建链、三类数量更新和历史写入必须同时成功。任一步失败整轮回滚，禁止出现数量已扣但链路未生成的情况。</p></div>\n</div></div>\n<div class="help-pane" data-help-pane="scheduleLogic"><article class="help-logic-doc">\n  <p class="help-logic-lead">收到，<strong>总体方向是对的，但不是先判断交期、再依次挑资源，而是把订单、时间窗口和资源放在一起做全局联动优化。</strong></p>\n  <h3>正确的排产逻辑</h3>\n  <p>当存在多条待排订单或链路时，系统应一次性纳入本轮计算，综合考虑：</p>\n  <ul>\n    <li>客户交期、优先级、订单数量；</li>\n    <li>已锁计划和冷冻期；</li>\n    <li>工艺卡及固定生产线路；</li>\n    <li>原纱现货、采购保障量及最迟到仓时间；</li>\n    <li>染色设备能力和可用日历；</li>\n    <li>织轴编号、轴型、绑定车间、目标织机兼容、未来释放和交接周期；</li>\n    <li>钢筘工艺规格、库存数量及占用时窗；</li>\n    <li>织机能力、门幅、设备日历；</li>\n    <li>染色、织轴交接、织造的前后衔接；</li>\n    <li>同订单多批次连续性；</li>\n    <li>同色连续生产和换线、改机成本。</li>\n  </ul>\n  <p>然后<strong>同时确定</strong>：</p>\n  <pre>哪些订单先排\n每个订单分配到哪些批次\n使用哪条染色线\n染色安排在哪个时窗\n使用哪些具体织轴编号\n使用哪种钢筘规格及其时窗容量\n使用哪台织机\n织造安排在哪个时窗</pre>\n  <p>不能先把订单逐条排完，再看剩余资源，否则容易出现前面的订单占用了关键窗口，导致后面多个订单逾期。</p>\n\n  <h3>优化目标的优先顺序</h3>\n  <p>建议采用分层目标，而不是把所有目标简单相加。</p>\n\n  <h4>第一层：硬约束必须满足</h4>\n  <p>包括：</p>\n  <ul>\n    <li>工序顺序正确；</li>\n    <li>工艺与设备匹配；</li>\n    <li>固定线路不得自动变更；</li>\n    <li>原纱编码、需求与供给数据必须完整；已知数量缺口形成最迟到仓风险，生产开工前必须实际齐套；</li>\n    <li>织轴按具体编号从染色开始预占，不能重复占用，执行延期时保留原计划并形成红色资源冲突；钢筘按产品绑定规格，以同时织机数计算需求，并校验穿综＋织造＋下机周转时窗内的数量容量；</li>\n    <li>设备时间不能冲突；</li>\n    <li>正式排产但未下发MES的计划可在车间甘特“调整模式”中受控修改；MES已下发任务需有权限人员填写原因解锁后调整；生产中、已完成任务不可移动；</li>\n    <li>染色完成后才能交接织轴；</li>\n    <li>织轴必须完成染色成为满轴，并进入上织机流程后才能开始织造；了机后经过周转缓冲才重新成为空轴。</li>\n  </ul>\n  <p>违反硬约束的方案直接淘汰。</p>\n\n  <h4>第二层：尽最大可能满足交期</h4>\n  <p>核心目标不是只满足“订单条数”，而是综合考虑：</p>\n  <pre>最大化按期完成的订单数量\n最大化按期完成的生产数量\n最大化高优先级订单的按期完成率\n最小化总逾期时间\n最小化最大单笔逾期时间</pre>\n  <p>例如，一个低优先级订单提前两天，与三个急单全部逾期相比，系统应允许适当后移低优先级订单，从而保障更多急单按期完成。</p>\n  <p>但这种调整必须在允许的优先级规则和人工权限范围内进行。</p>\n\n  <h4>第三层：在交期尽量满足的前提下选择更优资源</h4>\n  <p>这时再比较资源方案：</p>\n  <ul>\n    <li>更合适的染色线；</li>\n    <li>更连续的染色窗口；</li>\n    <li>更少等待的织轴交接；</li>\n    <li>目标织造时窗内钢筘规格数量可用；</li>\n    <li>更早可用且效率更高的织机；</li>\n    <li>更少换色和改机；</li>\n    <li>更少中间等待；</li>\n    <li>更均衡的设备负荷。</li>\n  </ul>\n  <p>因此“最优资源”不是单独看设备效率最高，而是看它对<strong>整个订单集合</strong>的影响。</p>\n  <p>例如：</p>\n  <pre>织机A效率更高，但要等4天；\n织机B效率略低，但明天可以开机。</pre>\n  <p>若使用织机B可以保证订单交期，织机B才是当前全局方案中的最优选择。</p>\n\n  <h3>固定工艺和非固定工艺要区别处理</h3>\n  <h4>固定工艺</h4>\n  <p>工艺卡指定：</p>\n  <ul>\n    <li>染色线；</li>\n    <li>织机；</li>\n    <li>织轴类型；</li>\n    <li>钢筘规格。</li>\n  </ul>\n  <p>系统不能重新选择设备，只能优化：</p>\n  <ul>\n    <li>批次顺序；</li>\n    <li>染色时窗；</li>\n    <li>织轴交接；</li>\n    <li>织造时窗。</li>\n  </ul>\n  <p>固定设备没有可行窗口时，系统应提示：</p>\n  <blockquote>固定线路下无可行排产方案。</blockquote>\n  <p>需要在系统设置修改固定工艺映射并发布新规则版本，排产页面不能临时越过。</p>\n\n  <h4>非固定工艺</h4>\n  <p>系统先形成符合工艺能力的候选资源池，然后在全局排产中选择：</p>\n  <ul>\n    <li>最优染色设备和时窗；</li>\n    <li>目标织机兼容且目标时窗可用的具体织轴编号；</li>\n    <li>满足工艺要求且目标时窗数量可用的钢筘规格；</li>\n    <li>最优织机和时窗。</li>\n  </ul>\n\n  <h3>推荐的完整计算流程</h3>\n  <pre>读取本轮全部待排链路\n        ↓\n冻结已锁定计划和资源\n        ↓\n检查工艺卡、物料与资源基础数据\n        ↓\n为每个批次生成合法候选资源池\n        ↓\n按照交期倒推可行时间范围\n        ↓\n订单、批次、设备、时窗联合优化\n        ↓\n优先最大化整体按期完成率\n        ↓\n优化连续生产、资源切换和等待时间\n        ↓\n生成方案级排产结果\n        ↓\n按实际染色时窗进行原纱二次校验\n        ↓\n校验具体织轴编号、设备兼容、未来释放、钢筘规格数量及时窗与设备最终占用\n        ↓\n染色与织造任务同时保存并锁定</pre>\n\n  <h3>对当前原型逻辑的确认</h3>\n  <p>当前已经确定的“同一订单多个批次整体排程”是正确的一步，但最终正式排产引擎还应再提升一层：</p>\n  <blockquote><strong>不是只对MO2607072的5个批次整体优化，而是把本轮选中的所有待排方案放在一起进行全局优化。</strong></blockquote>\n  <p>页面上的选择框应决定本轮参与优化的方案范围。用户选择多条方案并点击“联动排产”后，系统对这些方案共同计算，而不是按勾选顺序逐条执行。</p>\n  <p>最终结论应分别提供：</p>\n  <ul>\n    <li>本轮整体按期完成率；</li>\n    <li>各生产订单结论；</li>\n    <li>各方案结论；</li>\n    <li>各批次资源与时窗；</li>\n    <li>未能按期完成的原因；</li>\n    <li>为了整体最优而发生的资源取舍；</li>\n    <li>可供计划员选择的替代方案。</li>\n  </ul>\n  <p>所以，更准确的业务表述是：</p>\n  <blockquote><strong>系统在满足工艺、物料、设备、织轴、钢筘规格数量与使用时窗、日历及锁定计划等约束的基础上，对本轮所有待排方案进行联合排程，优先最大化高优先级订单和生产数量的按期完成率，再优化染色窗口、织轴交接、钢筘规格数量及时窗、织机选择、同色连续性和设备负荷，最终形成整体最优或近似最优的联动排产方案。</strong></blockquote>\n</article></div>',
+      '<div class="help-tabs"><button class="help-tab active" data-help-tab="operation">操作帮助</button><button class="help-tab" data-help-tab="scheduleStep">排产结论 STEP</button><button class="help-tab" data-help-tab="batchRule">排单、尾量与历史规则</button><button class="help-tab" data-help-tab="scheduleLogic">排产逻辑</button></div>\n<div class="help-pane active" data-help-pane="operation"><div class="help-list">\n  <div class="help-item"><b>1. 同步订单与确认方案</b><p>同步订单后核对 ERP 数量、交期及技术工艺卡。在拆合缸方案页确认后，系统直接生成染色任务、织轴需求单和织造任务，无需再次点击生成链路。</p></div>\n  <div class="help-item"><b>2. 固定容量拆批</b><p>单批容量是固定值，不是范围值。正常批次必须等于固定容量，本次排单数量除以固定容量后的余数识别为尾量，不进行均衡拆批。方案确认前可删除不需要生产的建议批次；删除后，相应数量移回未排范围，系统重新合计本次排单数量、连续生成批次号，并刷新尾量与合缸推荐。删除后可使用标题栏“撤销上次删除”；“恢复初始方案”可恢复进入本轮时的排单数量和单批容量，再按当前候选池重新计算。尾量处理区固定保留5个选项；无尾量时自动选择“无尾量，按当前批次生产”，其余选项置灰。</p></div>\n  <div class="help-item"><b>3. 批量联动排产</b><p>计划员勾选原纱预校验通过的链路后点击“联动排产”，系统按批次计算，并将成功结果同步写入染色与织造甘特图。</p></div>\n  <div class="help-item"><b>4. 继续排单</b><p>一轮方案确认后，如果仍有无批次号未排数，订单显示“继续排单”。下一轮只能使用无批次号未排数，不能重复使用候选池尾量。</p></div>\n  <div class="help-item"><b>5. 车间甘特人工调整</b><p>染色与织造车间页默认处于浏览模式。计划员点击“调整计划”后，可按30分钟粒度移动任务、拉伸时长或更换兼容设备；可连续调整多条任务，并使用撤销、重做和恢复原计划。点击“确认调整”后统一执行整条生产批次的设备、纱线、织轴、钢筘、工序衔接和交期校验，硬约束冲突时整批不提交，风险约束可提示后确认。MES已下发任务需有权限人员填写原因后解锁；生产中、已完成任务完全只读。已确认人工计划成为新的正式计划，历史版本仅在调整记录中追溯。</p></div>\n</div></div>\n<div class="help-pane" data-help-pane="scheduleStep"><div class="help-rule-grid"><div class="help-rule-card"><span>完整流程</span><b>STEP 1 → STEP 7</b></div><div class="help-rule-card"><span>正式排产前</span><b>检查并确认可排产条件</b></div><div class="help-rule-card"><span>正式排产后</span><b>锁定资源并进入MES执行</b></div></div><div class="help-list">\n  <div class="help-item"><b>STEP 1｜待检查</b><p>尚未生成可检查的生产批次或排产链路。需要先完成拆合缸方案确认并生成染色、织轴和织造任务链路。</p></div>\n  <div class="help-item"><b>STEP 2｜前置检查</b><p>检查工艺、任务、原纱、设备、织轴、钢筘、任务时窗和资源占用。硬约束未满足时显示“不可排产”；仅存在可确认风险时，进入下一步风险确认。</p></div>\n  <div class="help-item"><b>STEP 3｜排产准备</b><p>根据前置检查结果显示“可排产”“有风险可排产／风险确认”或“部分可排产”。计划员只可选择满足正式排产条件的链路执行排产。</p></div>\n  <div class="help-item"><b>STEP 4｜正式排产</b><p>系统计算染色、织轴交接和织造时窗，并对机台、织轴等资源形成硬锁定，钢筘按规格数量形成穿综＋织造＋周转时窗硬预占。可能显示“已排产”“部分已排产”或“已排产异常”。</p></div>\n  <div class="help-item"><b>STEP 5｜MES下发</b><p>正式排产完成后进入MES下发与回执阶段。可能显示“待下发MES”“MES下发中”“已下发MES”“MES部分失败”“MES下发失败”或“MES已撤回”。</p></div>\n  <div class="help-item"><b>STEP 6｜生产中</b><p>MES已返回开工或报工记录，当前方案进入生产执行。生产中链路不再重复执行正式排产前置检查，只监控设备、物料、进度和MES执行异常。</p></div>\n  <div class="help-item"><b>STEP 7｜已完成</b><p>当前方案内全部生产任务均已完成，可查看实际完工、资源释放和执行记录。</p></div>\n  <div class="help-item"><b>流程说明</b><p>正常顺序为：待检查 → 前置检查 → 可排产／风险确认 → 已排产 → MES下发 → 生产中 → 已完成。若某一步出现硬阻断，系统停留在对应阶段并展示具体原因，处理后再重新执行。</p></div>\n</div></div>\n<div class="help-pane" data-help-pane="batchRule"><div class="help-rule-grid"><div class="help-rule-card"><span>数量守恒</span><b>订单量 = 已锁 + 未排 + 候选池</b></div><div class="help-rule-card"><span>下一轮可排</span><b>仅无批次号未排数</b></div><div class="help-rule-card"><span>确认结果</span><b>自动建链并写历史</b></div></div><div class="help-list">\n  <div class="help-item"><b>1. 尾量处理选项始终可见</b><p>尾量可与候选批次合缸、独立生产、进入合缸候选池或进入未排数。“进入未排数”固定显示但只允许计划员人工选择，系统永不将其作为推荐项；本轮无尾量时保持禁用并提示无需处理。</p></div>\n  <div class="help-item"><b>2. 合缸优先推荐</b><p>无论是否部分先排，系统都先搜索满足规格、颜色、工艺、交期与容量条件的合缸候选；存在候选时优先推荐合缸。没有候选时，才根据5,000米规划阈值和交期紧迫度推荐进入候选池或独立生产。</p></div>\n  <div class="help-item"><b>3. 全局候选匹配、拟方案与交期优先</b><p>系统同时遍历已确认候选池尾量和其他订单未确认方案中的拟尾量，按规格、颜色、染色工艺、7天交期差和固定容量筛选。系统可随状态变化重新判断最佳推荐，但页面候选方案首次生成后固定使用方案A、B、C等编号，并始终按字母顺序展示，不因预确认或推荐变化上下移动。默认展示前三个方案，其余方案通过“更多方案”展开；当前选择、预确认就绪或系统推荐位于方案D以后时自动展开，确保关键方案不被隐藏。选中“拟PC-XX / 预选方案”后，可在右侧抽屉预确认来源方案；预确认只保存一条单向占用关系，不生成链路、不增加已锁数量、不写有效历史。来源订单会优先自动选中包含当前订单的对应合缸方案；双方固定容量差超过20%且超过1,500米、合缸超容量或工艺条件不满足时，自动回退“进入合缸候选池”。该自动选择不是反向预占，撤销预确认后恢复来源订单原选择。切换或浏览其他方案不会自动撤销已建预方案；最终采用时一次性转为正式并生成双方链路，最终未采用时必须明确撤销后才能确认其他方案。</p></div>\n  <div class="help-item"><b>4. 批次号规则</b><p>确认前为拟批次号。正常生产、独立生产、合缸或进入候选池后正式占号；进入未排数则撤销拟号。下一轮从当前最大正式批次号加一开始。</p></div>\n  <div class="help-item"><b>5. 多轮方案</b><p>每次确认形成独立轮次。确认前未排、本次申请排单、实际建链、确认后未排、尾量去向及链路编号均保存为不可覆盖的方案快照。</p></div>\n  <div class="help-item"><b>6. 尾量长期显示</b><p>进入候选池的正式尾量批次在“尾量批次”页签长期保留。被其他订单合缸后只更新为“已合缸”并补充合缸对象、合缸单和链路，不从记录中删除。</p></div>\n  <div class="help-item"><b>7. 订单链路历史</b><p>“订单链路历史”按轮次展示有效确认方案。后续预占、合缸、转独立生产和作废作为事件追加，不覆盖原始确认快照；作废记录保留以便审计。</p></div>\n  <div class="help-item"><b>8. 事务校验</b><p>批次正式化、任务建链、三类数量更新和历史写入必须同时成功。任一步失败整轮回滚，禁止出现数量已扣但链路未生成的情况。</p></div>\n</div></div>\n<div class="help-pane" data-help-pane="scheduleLogic"><article class="help-logic-doc">\n  <p class="help-logic-lead">收到，<strong>总体方向是对的，但不是先判断交期、再依次挑资源，而是把订单、时间窗口和资源放在一起做全局联动优化。</strong></p>\n  <h3>正确的排产逻辑</h3>\n  <p>当存在多条待排订单或链路时，系统应一次性纳入本轮计算，综合考虑：</p>\n  <ul>\n    <li>客户交期、优先级、订单数量；</li>\n    <li>已锁计划和冷冻期；</li>\n    <li>工艺卡及固定生产线路；</li>\n    <li>原纱现货、采购保障量及最迟到仓时间；</li>\n    <li>染色设备能力和可用日历；</li>\n    <li>织轴编号、轴型、绑定车间、目标织机兼容、未来释放和交接周期；</li>\n    <li>钢筘工艺规格、库存数量及占用时窗；</li>\n    <li>织机能力、门幅、设备日历；</li>\n    <li>染色、织轴交接、织造的前后衔接；</li>\n    <li>同订单多批次连续性；</li>\n    <li>同色连续生产和换线、改机成本。</li>\n  </ul>\n  <p>然后<strong>同时确定</strong>：</p>\n  <pre>哪些订单先排\n每个订单分配到哪些批次\n使用哪条染色线\n染色安排在哪个时窗\n使用哪些具体织轴编号\n使用哪种钢筘规格及其时窗容量\n使用哪台织机\n织造安排在哪个时窗</pre>\n  <p>不能先把订单逐条排完，再看剩余资源，否则容易出现前面的订单占用了关键窗口，导致后面多个订单逾期。</p>\n\n  <h3>优化目标的优先顺序</h3>\n  <p>建议采用分层目标，而不是把所有目标简单相加。</p>\n\n  <h4>第一层：硬约束必须满足</h4>\n  <p>包括：</p>\n  <ul>\n    <li>工序顺序正确；</li>\n    <li>工艺与设备匹配；</li>\n    <li>固定线路不得自动变更；</li>\n    <li>原纱编码、需求与供给数据必须完整；已知数量缺口形成最迟到仓风险，生产开工前必须实际齐套；</li>\n    <li>织轴按具体编号从染色开始预占，不能重复占用，执行延期时保留原计划并形成红色资源冲突；钢筘按产品绑定规格，以同时织机数计算需求，并校验穿综＋织造＋下机周转时窗内的数量容量；</li>\n    <li>设备时间不能冲突；</li>\n    <li>正式排产但未下发MES的计划可在车间甘特“调整模式”中受控修改；MES已下发任务需有权限人员填写原因解锁后调整；生产中、已完成任务不可移动；</li>\n    <li>染色完成后才能交接织轴；</li>\n    <li>织轴必须完成染色成为满轴，并进入上织机流程后才能开始织造；了机后经过周转缓冲才重新成为空轴。</li>\n  </ul>\n  <p>违反硬约束的方案直接淘汰。</p>\n\n  <h4>第二层：尽最大可能满足交期</h4>\n  <p>核心目标不是只满足“订单条数”，而是综合考虑：</p>\n  <pre>最大化按期完成的订单数量\n最大化按期完成的生产数量\n最大化高优先级订单的按期完成率\n最小化总逾期时间\n最小化最大单笔逾期时间</pre>\n  <p>例如，一个低优先级订单提前两天，与三个急单全部逾期相比，系统应允许适当后移低优先级订单，从而保障更多急单按期完成。</p>\n  <p>但这种调整必须在允许的优先级规则和人工权限范围内进行。</p>\n\n  <h4>第三层：在交期尽量满足的前提下选择更优资源</h4>\n  <p>这时再比较资源方案：</p>\n  <ul>\n    <li>更合适的染色线；</li>\n    <li>更连续的染色窗口；</li>\n    <li>更少等待的织轴交接；</li>\n    <li>目标织造时窗内钢筘规格数量可用；</li>\n    <li>更早可用且效率更高的织机；</li>\n    <li>更少换色和改机；</li>\n    <li>更少中间等待；</li>\n    <li>更均衡的设备负荷。</li>\n  </ul>\n  <p>因此“最优资源”不是单独看设备效率最高，而是看它对<strong>整个订单集合</strong>的影响。</p>\n  <p>例如：</p>\n  <pre>织机A效率更高，但要等4天；\n织机B效率略低，但明天可以开机。</pre>\n  <p>若使用织机B可以保证订单交期，织机B才是当前全局方案中的最优选择。</p>\n\n  <h3>固定工艺和非固定工艺要区别处理</h3>\n  <h4>固定工艺</h4>\n  <p>工艺卡指定：</p>\n  <ul>\n    <li>染色线；</li>\n    <li>织机；</li>\n    <li>织轴类型；</li>\n    <li>钢筘规格。</li>\n  </ul>\n  <p>系统不能重新选择设备，只能优化：</p>\n  <ul>\n    <li>批次顺序；</li>\n    <li>染色时窗；</li>\n    <li>织轴交接；</li>\n    <li>织造时窗。</li>\n  </ul>\n  <p>固定设备没有可行窗口时，系统应提示：</p>\n  <blockquote>固定线路下无可行排产方案。</blockquote>\n  <p>需要在系统设置修改固定工艺映射并发布新规则版本，排产页面不能临时越过。</p>\n\n  <h4>非固定工艺</h4>\n  <p>系统先形成符合工艺能力的候选资源池，然后在全局排产中选择：</p>\n  <ul>\n    <li>最优染色设备和时窗；</li>\n    <li>目标织机兼容且目标时窗可用的具体织轴编号；</li>\n    <li>满足工艺要求且目标时窗数量可用的钢筘规格；</li>\n    <li>最优织机和时窗。</li>\n  </ul>\n\n  <h3>推荐的完整计算流程</h3>\n  <pre>读取本轮全部待排链路\n        ↓\n冻结已锁定计划和资源\n        ↓\n检查工艺卡、物料与资源基础数据\n        ↓\n为每个批次生成合法候选资源池\n        ↓\n按照交期倒推可行时间范围\n        ↓\n订单、批次、设备、时窗联合优化\n        ↓\n优先最大化整体按期完成率\n        ↓\n优化连续生产、资源切换和等待时间\n        ↓\n生成方案级排产结果\n        ↓\n按实际染色时窗进行原纱二次校验\n        ↓\n校验具体织轴编号、设备兼容、未来释放、钢筘规格数量及时窗与设备最终占用\n        ↓\n染色与织造任务同时保存并锁定</pre>\n\n  <h3>对当前原型逻辑的确认</h3>\n  <p>当前已经确定的“同一订单多个批次整体排程”是正确的一步，但最终正式排产引擎还应再提升一层：</p>\n  <blockquote><strong>不是只对某一个订单的几个批次整体优化，而是把本轮选中的所有待排方案放在一起进行全局优化。</strong></blockquote>\n  <p>页面上的选择框应决定本轮参与优化的方案范围。用户选择多条方案并点击“联动排产”后，系统对这些方案共同计算，而不是按勾选顺序逐条执行。</p>\n  <p>最终结论应分别提供：</p>\n  <ul>\n    <li>本轮整体按期完成率；</li>\n    <li>各生产订单结论；</li>\n    <li>各方案结论；</li>\n    <li>各批次资源与时窗；</li>\n    <li>未能按期完成的原因；</li>\n    <li>为了整体最优而发生的资源取舍；</li>\n    <li>可供计划员选择的替代方案。</li>\n  </ul>\n  <p>所以，更准确的业务表述是：</p>\n  <blockquote><strong>系统在满足工艺、物料、设备、织轴、钢筘规格数量与使用时窗、日历及锁定计划等约束的基础上，对本轮所有待排方案进行联合排程，优先最大化高优先级订单和生产数量的按期完成率，再优化染色窗口、织轴交接、钢筘规格数量及时窗、织机选择、同色连续性和设备负荷，最终形成整体最优或近似最优的联动排产方案。</strong></blockquote>\n</article></div>',
       () => !0,
       "我知道了",
     ),
@@ -10614,11 +8885,10 @@
         weave: { label: "织造任务时窗", start: "linkageWeaveWindowStart", end: "linkageWeaveWindowEnd" },
         due: { label: "订单交期", start: "linkageDueStart", end: "linkageDueEnd", dateOnly: true },
       };
+      // 染色线候选与织机同源：从设备台账取染色类资源，不再写死演示编码；"外协染色线"是
+      // xinlanDyePlanMatchesLine 认得的虚拟筛选项（匹配外协/委外任务），不是机台数据。
       const dyeOptions = [
-        ["PD1-01", "片染线 1#", "片染一车间"], ["PD1-02", "片染线 2#", "片染一车间"],
-        ["PD1-03", "片染线 3#", "片染一车间"], ["PD1-04", "片染线 4#", "片染一车间"],
-        ["PD2-01", "片染线 5#", "片染二车间"], ["PD2-02", "片染线 6#", "片染二车间"],
-        ["SD-01", "束染线 1#", "束染车间"], ["SD-02", "束染线 2#", "束染车间"],
+        ...D.filter((item) => /染/.test(`${item.type || ""}${item.workshop || ""}`)).map((item) => [item.id, item.name || item.id, item.workshop || ""]),
         ["OUTSOURCE_DYE", "外协染色线", "外协/委外"],
       ];
       const workshopOptions = [...new Set(D.map((item) => item.workshop).filter(Boolean))].map((name) => [name, name, ""]);
@@ -11757,9 +10027,12 @@
       action: "查看库存预警",
     };
   }
-  function xinlanYarnCardLatestAt(yarn, planned = false) {
+  // 已排产时优先用排产倒算出的最迟到仓节点（整经开工日），与备纱/整经窗口保持同一口径；
+  // 没有锚点时才退回交期倒算的估算值。
+  function xinlanYarnCardLatestAt(yarn, planned = false, scheduleLatestAt = "") {
     if (!planned) return "正式排产后倒算";
-    const value = yarn?.latestAt && yarn.latestAt !== "—" ? yarn.latestAt : yarn?.estimatedUseAt;
+    const anchor = scheduleLatestAt && scheduleLatestAt !== "—" ? scheduleLatestAt : "";
+    const value = anchor || (yarn?.latestAt && yarn.latestAt !== "—" ? yarn.latestAt : yarn?.estimatedUseAt);
     return value && value !== "—" ? String(value).replaceAll("-", "/") : "待正式排产倒算";
   }
   // V3.3.49：方案级批次结果按“原纱齐套 → 前置任务 → 染色 → 资源 → 织造”展示。
@@ -11773,6 +10046,23 @@
       return value !== undefined && value !== null && String(value).trim() !== "";
     });
   }
+  // 整经窗口：织造→片染 这类路线织造排在染色之前，织轴必须早于织造开工到位，整经时限不能
+  // 取染色完成日；这种路线按“织造开工前一天”向前倒算，只有染色在前的路线才从染色开工起算。
+  // 已排产时返回真实时窗，未排产返回空串。原纱/备纱时限也取这里的起点（备纱必须早于整经开工）。
+  function xinlanChainWarpingWindow(chain) {
+    if (!chain || !xinlanChainPlanned(chain)) return { start: "", end: "", weaveFirst: false };
+    const lead = xinlanYarnSupplyLeadConfig(),
+      dyes = (chain.dyeIds || []).map((id) => A.find((plan) => plan.id === id)).filter(Boolean),
+      weaves = xinlanChainWeaves(chain),
+      dateOnly = (value) => String(value || "").replaceAll("/", "-").match(/\d{4}-\d{2}-\d{2}/)?.[0] || "",
+      dyeEnd = dyes.map((plan) => xinlanGanttEndDate(plan)).filter(Boolean).sort((left, right) => right - left)[0],
+      dyeStart = dyes.map((plan) => xinlanGanttStartDate(plan)).filter(Boolean).sort((left, right) => left - right)[0],
+      weaveStarts = weaves.map((plan) => xinlanGanttStartDate(plan)).filter(Boolean).sort((left, right) => left - right),
+      weaveFirst = Boolean(dyeStart && weaveStarts[0] && weaveStarts[0] < dyeStart),
+      end = dateOnly(chain.handover || chain.beamNeedAt) || (weaveFirst ? H(W(weaveStarts[0], -1)) : dyeEnd ? H(dyeEnd) : ""),
+      start = (weaveFirst ? "" : dyeStart ? H(dyeStart) : "") || (end && j(end) ? H(W(j(end), -lead.warpingDays)) : "");
+    return { start, end, weaveFirst };
+  }
   function xinlanChainPreparationTasks(chain) {
     if (!chain) return { yarn: null, warping: null };
     const planned = xinlanChainPlanned(chain),
@@ -11780,6 +10070,7 @@
       feedback = xinlanYarnPrepFeedback(chain),
       lead = xinlanYarnSupplyLeadConfig(),
       dyes = (chain.dyeIds || []).map((id) => A.find((plan) => plan.id === id)).filter(Boolean),
+      weaves = xinlanChainWeaves(chain),
       dateOnly = (value) => String(value || "").replaceAll("/", "-").match(/\d{4}-\d{2}-\d{2}/)?.[0] || "",
       formatWindow = (start, end) => {
         const left = dateOnly(start), right = dateOnly(end);
@@ -11788,7 +10079,13 @@
         if (!right || left === right) return xinlanCompactResourceDate(left);
         return `${xinlanCompactResourceDate(left)}—${xinlanCompactResourceDate(right)}`;
       },
-      latestYarnAt = planned ? dateOnly(chain.yarnLatestAt || yarn.latestAt || yarn.estimatedUseAt || xinlanEstimatedYarnNeedAt(chain)) : "",
+      warping = xinlanChainWarpingWindow(chain),
+      warpingStart = warping.start,
+      warpingEnd = warping.end,
+      weaveFirst = warping.weaveFirst,
+      // 备纱与整经同一口径：原纱必须在整经开工前到齐，已排产时用真实整经起点倒算，
+      // 拿不到真实时窗才退回交期倒算的估算值，避免“备纱晚于织造开工”的两套口径。
+      latestYarnAt = planned ? warpingStart || dateOnly(chain.yarnLatestAt || yarn.latestAt || yarn.estimatedUseAt || xinlanEstimatedYarnNeedAt(chain)) : "",
       yarnStart = latestYarnAt && j(latestYarnAt) ? H(W(j(latestYarnAt), -lead.prepDays)) : "",
       yarnStatus = yarn.displayStatus || yarn.status || "待同步",
       yarnState = feedback.status === "completed"
@@ -11798,11 +10095,9 @@
           : /缺料|采购延期|供应待落实|待同步/.test(yarnStatus)
             ? { text: "待处理", className: /缺料|采购延期/.test(yarnStatus) ? "bad" : "warn" }
             : { text: "待执行", className: "scheduled" },
-      dyeEnd = planned ? dyes.map((plan) => xinlanGanttEndDate(plan)).filter(Boolean).sort((left, right) => right - left)[0] : "",
-      dyeStart = planned ? dyes.map((plan) => xinlanGanttStartDate(plan)).filter(Boolean).sort((left, right) => left - right)[0] : "",
-      warpingEnd = planned ? dateOnly(chain.handover || chain.beamNeedAt) || (dyeEnd ? H(dyeEnd) : "") : "",
-      warpingStart = planned ? dyeStart || (warpingEnd && j(warpingEnd) ? H(W(j(warpingEnd), -lead.warpingDays)) : "") : "",
-      warp = xinlanOverviewWarpHandover({ chains: [chain] }, dyes, yarn),
+      // 链路级纱线对象没有 stockReady（那是方案级 zt() 的口径），不补这里整经会恒判“原纱未就绪”，
+      // 状态永远停在“待整经/等待备纱完成”，hover 也永远走不到按路线方向计算的那一句。
+      warp = xinlanOverviewWarpHandover({ chains: [chain] }, dyes, { ...yarn, stockReady: yarn.known && Number(yarn.preShortage || 0) === 0 }),
       warpState = warp.status === "整经完成"
         ? { text: "已完成", className: "ok" }
         : warp.status === "整经中"
@@ -11831,7 +10126,7 @@
         className: planned && warp.realtime ? warpState.className : "scheduled",
         quantity: `${Number(warp.requiredQty || chain.beamQty || 0)}轴`,
         window: planned ? formatWindow(warpingStart, warpingEnd) : "正式排产时倒算",
-        prerequisite: planned && warp.realtime ? `第三方回传：${warpState.text}` : planned ? (warp.yarnGateBlocked ? `逻辑倒算：前置原纱${yarnStatus}` : dyes.length ? `逻辑倒算：${dyes.map((plan) => plan.id).join("、")}完成后整经` : "逻辑倒算：染色任务待生成") : "待正式排产后倒算",
+        prerequisite: planned && warp.realtime ? `第三方回传：${warpState.text}` : planned ? (warp.yarnGateBlocked ? `逻辑倒算：前置原纱${yarnStatus}` : weaveFirst ? (weaves.length ? `逻辑倒算：${weaves.map((plan) => plan.id).join("、")}开工前完成整经` : "逻辑倒算：织造任务待生成") : dyes.length ? `逻辑倒算：${dyes.map((plan) => plan.id).join("、")}完成后整经` : "逻辑倒算：染色任务待生成") : "待正式排产后倒算",
       },
     };
   }
@@ -11870,7 +10165,8 @@
       transitKg: Number(yarn.inTransitKg || 0),
       purchaseGuardKg: Number((yarn.purchaseGuardKg ?? yarn.inTransitKg) || 0),
       shortageKg: Number(yarn.supplyShortage || yarn.shortage || 0),
-      latestAt: xinlanYarnCardLatestAt(yarn, xinlanChainPlanned(chain)),
+      // 最迟到仓按排产倒算（整经开工日），采购计划要覆盖的是这个节点，不是交期倒算的估算值。
+      latestAt: xinlanYarnCardLatestAt(yarn, xinlanChainPlanned(chain), xinlanChainWarpingWindow(chain).start),
       status: yarn.status || "待同步",
     };
   }
@@ -12141,6 +10437,9 @@
           // 与后端口径一致：缺少历史用轴数据只影响"按历史倒算轴数"，不作为硬阻断，
           // 正式排产仍按排产参数的织轴选可用编号并预占（readiness _check_beam 同口径）。
           state: beamReady ? "ok" : beamDemandReady ? "bad" : "warn",
+          // "历史数据待导入"是不阻断的过程提示，标记为 advisory：它仍会显示为提示，
+          // 但不再计入方案风险数量，否则每条链路都会恒定多出一条假风险。
+          advisory: !beamReady && !beamDemandReady,
           status: beamReady
             ? `${chain.beamDemandId} / ${chain.beamQty}轴`
             : beamDemandReady
@@ -13549,6 +11848,9 @@
         const check = xinlanChainPreScheduleCheck(chain);
         (check?.checks || []).forEach((item) => {
           if (!item || item.state === "ok") return;
+          // advisory 是"不阻断"的过程提示（如织轴历史数据待导入），与后端口径一致，
+          // 只做展示，不计入风险数量与风险筛选。
+          if (item.advisory) return;
           const type = xinlanRiskTypeFromCheck(item);
           if (type) mark(type, item.state === "bad" ? "red" : "yellow");
         });
@@ -13836,7 +12138,8 @@
                 ? `、另${e.chains.length - 2}个`
                 : "",
               yarnInfo = xinlanYarnCardInfo(a, e.chains.some((chain) => xinlanChainPlanned(chain))),
-              yarnLatestAt = xinlanYarnCardLatestAt(a, e.chains.some((chain) => xinlanChainPlanned(chain))),
+              // 多链路汇总取最早的整经开工日，作为整个方案的原纱最迟到仓节点。
+              yarnLatestAt = xinlanYarnCardLatestAt(a, e.chains.some((chain) => xinlanChainPlanned(chain)), e.chains.map((chain) => xinlanChainWarpingWindow(chain).start).filter(Boolean).sort()[0] || ""),
               yarnDisplayStatus = a.displayStatus || a.status,
               yarnDisplayClass = a.displayClassName || a.className,
               yarnPrepActive = ["备纱中", "备纱完成"].includes(yarnDisplayStatus),
@@ -14408,7 +12711,7 @@
               planned = xinlanChainPlanned(chain),
               yarn = St(chain),
               yarnInfo = xinlanYarnCardInfo(yarn, planned),
-              yarnLatestAt = xinlanYarnCardLatestAt(yarn, planned),
+              yarnLatestAt = xinlanYarnCardLatestAt(yarn, planned, xinlanChainWarpingWindow(chain).start),
               contribution = xinlanOrderContributionQty(chain),
               executionQty = xinlanExecutionQty(chain),
               formalIssue = chain.formalScheduleException,
@@ -14700,7 +13003,7 @@
           lastWeave = weaves.filter((plan) => plan.start).sort((left, right) => xinlanFormalDateValue(right.start) - xinlanFormalDateValue(left.start))[0],
           yarn = St(chain) || {};
         const rows = [
-          { node: "原纱最迟到仓", time: xinlanYarnCardLatestAt(yarn, xinlanChainPlanned(chain)), source: "供应约束" },
+          { node: "原纱最迟到仓", time: xinlanYarnCardLatestAt(yarn, xinlanChainPlanned(chain), xinlanChainWarpingWindow(chain).start), source: "供应约束" },
           { node: "染色开始", time: maxDye?.start ? String(maxDye.start).replaceAll("-", "/") : "—", source: maxDye?.id || "—" },
           { node: "染色完成", time: maxDye ? xinlanFormalPlanEndText(maxDye) : "—", source: maxDye?.machine || "—" },
           { node: "织造开始", time: lastWeave?.start ? String(lastWeave.start).replaceAll("-", "/") : "—", source: lastWeave?.id || "—" },
@@ -15908,108 +14211,6 @@
             ));
         }));
     })(),
-    A.filter((e) => e.linkId).forEach((e) => {
-      const t =
-          "fixed" === e.deviceMode ||
-          "固定工艺" === e.processType ||
-          String(e.deviceSource || "").includes("固定"),
-        a =
-          e.suggestedMachine && me(e.suggestedMachine)
-            ? e.suggestedMachine
-            : "织造" === e.process
-              ? "织造二车间" === e.workshop
-                ? "W2-03"
-                : "W1-08"
-              : "束染" === e.process
-                ? "SD-02"
-                : "片染二车间" === e.workshop
-                  ? "PD2-01"
-                  : "PD1-02";
-      if (t)
-        return (
-          (e.deviceMode = "fixed"),
-          (e.machine = e.machine && me(e.machine) ? e.machine : a),
-          (e.suggestedMachine = e.machine),
-          (e.candidateMachineIds = [e.machine]),
-          (e.deviceConfirmed = !0),
-          void (e.deviceSource = e.deviceSource || "固定工艺线路")
-        );
-      ((e.deviceMode = "candidate"),
-        (e.suggestedMachine = e.suggestedMachine || a),
-        (e.candidateMachineIds =
-          Array.isArray(e.candidateMachineIds) && e.candidateMachineIds.length
-            ? e.candidateMachineIds
-            : "织造" === e.process
-              ? "织造二车间" === e.workshop
-                ? ["W2-03", "W2-07"]
-                : ["W1-08", "W1-12"]
-              : "束染" === e.process
-                ? ["SD-01", "SD-02"]
-                : "片染二车间" === e.workshop
-                  ? ["PD2-01"]
-                  : ["PD1-01", "PD1-02"]),
-        e.start && e.machine && me(e.machine)
-          ? ((e.deviceConfirmed = !0), (e.deviceSource = "联动排产系统推荐"))
-          : ((e.machine = ""),
-            (e.deviceConfirmed = !1),
-            (e.deviceSource = "工艺卡候选资源")));
-    }),
-    (function xinlanNormalizeInitialOverviewDemoData() {
-      const orderBatchSeq = new Map();
-      E.filter((chain) => !chain.schemeGroupId).forEach((chain, index) => {
-        const seq = (orderBatchSeq.get(chain.order) || 0) + 1,
-          orderDigits = String(chain.order || "MO0000000").replace(/\D/g, "").slice(-7),
-          cardNo = chain.techCardNo || `GY-${orderDigits || String(index + 1).padStart(7, "0")}`,
-          cardVersion = chain.techCardVersion || "V1.0",
-          bindAt = chain.techCardBindAt || `2026/07/${String(8 + (index % 5)).padStart(2, "0")} 09:00`;
-        orderBatchSeq.set(chain.order, seq);
-        chain.batchNo = chain.batchNo || `PC-${String(seq).padStart(2, "0")}`;
-        chain.techCardNo = cardNo;
-        chain.techCardVersion = cardVersion;
-        chain.techCardStatus = "已生效";
-        chain.techCardBindAt = bindAt;
-        chain.spec = chain.spec || xinlanInferSpec(chain.product);
-        chain.sales = chain.sales || A.find((plan) => plan.order === chain.order)?.sales || "—";
-        chain.orderContributionQty = Number(chain.orderContributionQty ?? chain.qty) || 0;
-        chain.executionQty = Number(chain.executionQty ?? chain.qty) || 0;
-        chain.status = "generated";
-        chain.stage = "generated";
-        chain.linkedScheduled = false;
-        delete chain.linkedScheduledAt;
-        delete chain.linkedScheduleException;
-        chain.buffer = null;
-        chain.beamNeedAt = "待联动排产后倒算";
-        chain.handover = "待染色排产后计算";
-        chain.suggestedDyeStart = "";
-        chain.suggestedWeaveStart = "";
-        Ct(chain).forEach((plan) => {
-          plan.techCardNo = cardNo;
-          plan.techCardVersion = cardVersion;
-          plan.techCardStatus = "已生效";
-          plan.techCardBindAt = bindAt;
-          plan.spec = plan.spec || chain.spec;
-          plan.batchNo = chain.batchNo;
-          plan.orderContributionQty = Number(plan.orderContributionQty ?? chain.orderContributionQty ?? plan.qty) || 0;
-          plan.executionQty = Number(plan.executionQty ?? chain.executionQty ?? plan.qty) || 0;
-          plan.start = "";
-          plan.status = "unscheduled";
-          plan.taskStage = "generated";
-          plan.material = 100;
-          plan.risk = false;
-          plan.conflict = false;
-          plan.suggestedStart = "";
-          if (plan.deviceMode === "fixed") {
-            plan.deviceConfirmed = true;
-            plan.deviceSource = "技术工艺卡固定设备";
-          } else {
-            if (!plan.suggestedMachine && plan.machine) plan.suggestedMachine = plan.machine;
-            plan.machine = "";
-            plan.deviceConfirmed = false;
-            plan.deviceSource = "技术工艺卡候选资源";
-          }
-        });
-      });
-    })(),
     (function () {
       (e("poolCollapseBtn").addEventListener("click", () => {
         ((C = "collapsed"), L());
@@ -16145,6 +14346,12 @@
         const exactHours = startDate && endDate ? Math.max(0.5, (endDate - startDate) / 36e5) : 24;
         const duration = start && end ? Math.max(1, Z(end, start) + 1) : 1;
         const quantity = Number(task.batch_quantity ?? task.production_quantity ?? 0) || 0;
+        // 物料齐套率是批次级口径：后端对织造与染色任务都回 material_coverage_rate，
+        // 历史接口只给染色任务回 dye_resources.totals。两者都没有时必须标成未知，
+        // 不能按 0% 处理，否则织造页会把"取不到数据"显示成"完全不齐套"。
+        const coverageRate = task.material_coverage_rate ?? task.dye_resources?.totals?.coverage_rate;
+        const materialKnown =
+          coverageRate !== undefined && coverageRate !== null && Number.isFinite(Number(coverageRate));
         return {
           id: `DB-TASK-${task.id}`,
           backendTaskId: task.id,
@@ -16176,8 +14383,9 @@
           status: task.lock_state === "LOCKED" ? "locked" :
             status === "RUNNING" ? "running" :
             ["COMPLETED", "DONE"].includes(status) ? "completed" : "scheduled",
-          // 齐套率来自后端染色资源：min(现货+余料+待到-预占, 需求) / 需求。
-          material: Number(task.dye_resources?.totals?.coverage_rate ?? 0) || 0,
+          // 齐套率来自后端：min(现货+余料+待到-预占, 需求) / 需求，按批次计算。
+          material: materialKnown ? Number(coverageRate) : 0,
+          materialKnown,
           beam: isWeaving ? (task.parameter_beam_code || "数据库织轴信息未提供") : "数据库织轴信息不适用",
           reed: isWeaving ? (task.parameter_comb_specification || "数据库钢筘信息未提供") : "数据库钢筘信息不适用",
           beamQty: isWeaving && task.parameter_beam_id ? 1 : 0,
@@ -16188,6 +14396,18 @@
           process: isWeaving ? "织造" : "染色",
           split: task.batch_no || "数据库批次未提供",
           batchNo: task.batch_no || "数据库批次未提供",
+          // 合缸共享任务（后端 merge_members）覆盖多个生产批次，任务自身的 batch_no
+          // 只是主批次。链路骨架必须按覆盖批次扇出，否则其余批次会误报“任务链不完整、
+          // 数量不闭合、主纱挂接缺失”。
+          mergeMembers: Array.isArray(task.merge_members)
+            ? task.merge_members
+                .map((member) => ({
+                  order: member.production_order_no || "",
+                  batchNo: member.batch_no || "",
+                  shareQuantity: Number(member.share_quantity || 0) || 0,
+                }))
+                .filter((member) => member.order && member.batchNo)
+            : [],
           routeCode: task.route_code || "数据库工艺路线未提供",
           routeVersion: task.route_version || "V1.0",
           operation: task.operation_name || "数据库工序未提供",
@@ -16202,30 +14422,46 @@
         rebuildBackendMachines(tasks);
         alignGanttWindowToBackendTasks(mapped);
         const groups = new Map();
+        const ensureChain = (order, batchNo) => {
+          const key = `${order}::${batchNo}`;
+          let chain = groups.get(key);
+          if (!chain) {
+            chain = {
+              id: `DB-LINK-${order}-${batchNo}`,
+              source: "backend",
+              order,
+              sales: "数据库销售订单号未提供",
+              customer: "数据库客户未提供",
+              product: "数据库产品未提供",
+              color: "数据库颜色未提供",
+              spec: "数据库规格未提供",
+              qty: 0,
+              due: "数据库交期未提供",
+              batchNo,
+              dyeIds: [],
+              weaveIds: [],
+              beamDemandId: "数据库织轴需求未提供",
+              beamQty: 0,
+              beamNeedAt: "数据库到位时间未提供",
+              handover: "数据库交接时间未提供",
+              status: "normal",
+              buffer: null,
+              techCardBound: true,
+            };
+            groups.set(key, chain);
+          }
+          return chain;
+        };
+        // 合缸共享任务按 merge_members 落到它覆盖的每条链路，并在链路上记录本批次承担的
+        // 份额数量（share_quantity）。链路数量闭合、任务完整性都以链级份额为准。
+        const attachMergedTask = (chain, plan, shareQuantity) => {
+          const ids = plan.process === "织造" ? chain.weaveIds : chain.dyeIds;
+          if (!ids.includes(plan.id)) ids.push(plan.id);
+          if (Number(shareQuantity) > 0) chain.qty = Math.max(Number(chain.qty) || 0, Number(shareQuantity));
+          if (plan.risk) chain.status = "risk";
+        };
         mapped.forEach((plan) => {
-          const key = `${plan.order}::${plan.batchNo}`;
-          const chain = groups.get(key) || {
-            id: `DB-LINK-${plan.order}-${plan.batchNo}`,
-            source: "backend",
-            order: plan.order,
-            sales: plan.sales,
-            customer: plan.customer,
-            product: plan.product,
-            color: plan.color,
-            spec: plan.spec,
-            qty: plan.qty,
-            due: plan.due,
-            batchNo: plan.batchNo,
-            dyeIds: [],
-            weaveIds: [],
-            beamDemandId: "数据库织轴需求未提供",
-            beamQty: 0,
-            beamNeedAt: "数据库到位时间未提供",
-            handover: "数据库交接时间未提供",
-            status: "normal",
-            buffer: null,
-            techCardBound: true,
-          };
+          const chain = ensureChain(plan.order, plan.batchNo);
           // 后端任务中的工艺路线就是该生产批次已绑定的技术工艺卡。
           // 总览链路必须保留这组字段，否则前置检查会把真实已绑定路线误报为“技术工艺卡未绑定”。
           if (!chain.techCardNo && plan.routeCode && !String(plan.routeCode).startsWith("数据库")) {
@@ -16238,11 +14474,25 @@
           if (plan.beamQty > 0) chain.beamQty = Math.max(Number(chain.beamQty) || 0, plan.beamQty);
           if (plan.beam && !String(plan.beam).startsWith("数据库")) chain.beam = plan.beam;
           if (plan.reed && !String(plan.reed).startsWith("数据库")) chain.reed = plan.reed;
+          // 订单级字段取该批次自己任务的值；已有值时不再覆盖（合缸任务带的是主批次口径）。
+          ["sales", "customer", "product", "color", "spec", "due"].forEach((field) => {
+            if (String(chain[field] || "").startsWith("数据库") && !String(plan[field] || "").startsWith("数据库")) chain[field] = plan[field];
+          });
           chain.qty = Math.max(Number(chain.qty) || 0, Number(plan.qty) || 0);
           if (plan.process === "织造") chain.weaveIds.push(plan.id);
           else chain.dyeIds.push(plan.id);
           if (plan.risk) chain.status = "risk";
-          groups.set(key, chain);
+        });
+        // 合缸共享任务扇出：task 316 这类任务的 batch_no 只是主批次（如 2101-P03），
+        // 但它同时服务 PB-MO-DEMO-2102-P02；按 merge_members 把它挂到每条覆盖链路上。
+        mapped.forEach((plan) => {
+          if (plan.mergeMembers.length < 2) return;
+          plan.mergeMembers.forEach((member) => {
+            const chain = ensureChain(member.order, member.batchNo);
+            if (!chain.mergedTaskShares) chain.mergedTaskShares = {};
+            chain.mergedTaskShares[plan.id] = member.shareQuantity;
+            attachMergedTask(chain, plan, member.shareQuantity);
+          });
         });
         // 后端 CONFIRMED 方案的任务在库里已是锁定态，等同页面的“已正式排产”。
         // MES 下发范围按 chain.linkedScheduled 计算，缺这个标记会让下发入口永久置灰。

@@ -18,7 +18,34 @@
   const chainWeaves=c=>chainWeaveIds(c).map(id=>plans().find(p=>p.id===id)).filter(Boolean);
   const chainPlans=c=>[...(c?.dyeIds||[]).map(id=>plans().find(p=>p.id===id)).filter(Boolean),...chainWeaves(c)].filter(Boolean);
   const chainDyes=c=>(c?.dyeIds||[]).map(id=>plans().find(p=>p.id===id)).filter(Boolean);
+  // 合缸共享任务由后端 merge_members 扇出到多条链路，每条链路只承担自己的份额数量；
+  // 拿整任务数量做数量闭合或回写 plan.qty，会让共享任务在两个批次之间来回被改写。
+  const mergedTaskShare=(chain,plan)=>Number(chain?.mergedTaskShares?.[plan?.id]);
+  const chainPlanQty=(chain,plan)=>{const share=mergedTaskShare(chain,plan);return Number.isFinite(share)?Math.max(0,share):Math.max(0,Number(plan?.qty||0))};
   const chainWeave=c=>chainWeaves(c)[0]||null;
+  // 工序先后必须以工艺路线的 seq 为准：覆盖层原先写死“染色先于织造”，但路线可能是
+  // 织造→片染→预缩，此时织造本就在前。先按 routeCode 命中路线，再依次用 operation
+  // 与 process 匹配步骤名（染色任务 process 是“染色”，路线里写的是“片染”）。
+  function routeStepsOf(plan){
+    const cs=master()?.state?.processRoutes;
+    if(!plan||!Array.isArray(cs))return null;
+    const code=String(plan.routeCode||'').split('/')[0].trim();
+    let route=code?cs.find(row=>String(row.id||'').split('/')[0].trim()===code):null;
+    if(!route)route=master()?.getProcessRoute?.(plan)||null;
+    return Array.isArray(route?.steps)&&route.steps.length?route.steps:null;
+  }
+  function routeStepOf(plan){
+    const steps=routeStepsOf(plan);if(!steps)return null;
+    const names=[plan?.operation,plan?.process].map(v=>String(v||'').trim()).filter(Boolean);
+    for(const name of names){const step=steps.find(row=>String(row.process||'').trim()===name);if(step)return step}
+    return null;
+  }
+  // 取不到路线（纯演示数据）时按“染色在前”沿用原有口径，不用本地推断替代未知的路线。
+  function isDyeBeforeWeave(chain){
+    const dyeSeq=Number(routeStepOf(chainDyes(chain)[0])?.seq),weaveSeq=Number(routeStepOf(chainWeaves(chain)[0])?.seq);
+    if(!Number.isFinite(dyeSeq)||!Number.isFinite(weaveSeq))return true;
+    return dyeSeq<weaveSeq;
+  }
   const isOutsourcePlan=plan=>{
     if(!plan)return false;
     const machine=plan.machine?master()?.getMachine?.(plan.machine):null,text=[plan.workshop,plan.process,plan.notes,plan.source,plan.supplier,plan.machine,machine?.name,machine?.workshop].filter(Boolean).join(' ');
@@ -30,7 +57,20 @@
     const as=parseDate(a.start),ae=parseDate(endExclusive(a)),bs=parseDate(b.start),be=parseDate(endExclusive(b));
     return !!(as&&ae&&bs&&be&&as<be&&bs<ae);
   };
+  const preciseTime=v=>{const t=Date.parse(String(v||''));return Number.isFinite(t)?t:null};
+  // 后端任务同时带有精确到分钟的 gantt 起止，而 start/duration 只到“天”。按天比对会把
+  // 首尾相接的相邻任务（如 03:00 结束、03:43 开始）误判成时窗冲突，因此双方都有精确
+  // 时间戳时以它为准；只有本地演示数据没有精确时间戳时才退回按天比对。
+  const overlapPrecise=(a,b)=>{
+    if(!a?.start||!b?.start||!a.machine||a.machine!==b.machine||a.id===b.id)return false;
+    const as=preciseTime(a.ganttStartAt),ae=preciseTime(a.ganttEndAt),bs=preciseTime(b.ganttStartAt),be=preciseTime(b.ganttEndAt);
+    if(as===null||ae===null||bs===null||be===null)return overlap(a,b);
+    return as<be&&bs<ae;
+  };
   const activeForConflict=p=>p&&p.start&&p.machine&&!['unscheduled','completed','cancelled'].includes(p.status);
+  // 本地按天重排后必须清掉后端精确甘特时间戳，冲突判定才会回到与排产同源的按天口径
+  // （与 plan-schedule.js 的 xinlanApplyDaySlot 是同一约定）。
+  const clearPreciseGantt=plan=>{if(!plan)return plan;delete plan.ganttStartAt;delete plan.ganttEndAt;delete plan.ganttDurationHours;return plan};
   function machineAvailable(plan,start){
     const api=master();
     if(!api?.isMachineAvailableOn)return true;
@@ -76,17 +116,22 @@
     });
   }
   function closeQuantities(chain){
-    const target=Math.max(0,Number(chain.executionQty??chain.qty)||0),dyes=chainDyes(chain),weaves=chainWeaves(chain);
-    distributeQty(dyes,target);
-    if(weaves.length===1)weaves[0].qty=target;
-    else if(weaves.length){
+    const target=Math.max(0,Number(chain.executionQty??chain.qty)||0),dyes=chainDyes(chain),weaves=chainWeaves(chain),
+      shares=chain?.mergedTaskShares||{},
+      mergedQty=rows=>rows.reduce((sum,plan)=>sum+(Number(shares[plan.id])||0),0),
+      writable=rows=>rows.filter(plan=>shares[plan.id]==null);
+    const dyeWritable=writable(dyes),dyeRest=Math.max(0,target-mergedQty(dyes));
+    distributeQty(dyeWritable,dyeRest);
+    const weaveWritable=writable(weaves),weaveRest=Math.max(0,target-mergedQty(weaves));
+    if(weaveWritable.length===1)weaveWritable[0].qty=weaveRest;
+    else if(weaveWritable.length){
       const branchRows=Array.isArray(chain.weaveBranches)?chain.weaveBranches:[];
-      weaves.forEach(plan=>{const row=branchRows.find(item=>item.weaveId===plan.id);if(row&&Number(row.qty)>=0)plan.qty=Number(row.qty)});
-      const weaveTotal=weaves.reduce((sum,plan)=>sum+Math.max(0,Number(plan.qty||0)),0);
-      if(weaveTotal!==target)distributeQty(weaves,target);
+      weaveWritable.forEach(plan=>{const row=branchRows.find(item=>item.weaveId===plan.id);if(row&&Number(row.qty)>=0)plan.qty=Number(row.qty)});
+      const weaveTotal=weaveWritable.reduce((sum,plan)=>sum+Math.max(0,Number(plan.qty||0)),0);
+      if(weaveTotal!==weaveRest)distributeQty(weaveWritable,weaveRest);
     }
     chain.executionQty=target;
-    chain.quantityClosure={target,dyeQty:dyes.reduce((s,p)=>s+Number(p.qty||0),0),weaveQty:weaves.reduce((s,p)=>s+Number(p.qty||0),0),weaveTaskCount:weaves.length,checkedAt:new Date().toLocaleString('zh-CN',{hour12:false})};
+    chain.quantityClosure={target,dyeQty:dyes.reduce((s,p)=>s+chainPlanQty(chain,p),0),weaveQty:weaves.reduce((s,p)=>s+chainPlanQty(chain,p),0),weaveTaskCount:weaves.length,checkedAt:new Date().toLocaleString('zh-CN',{hour12:false})};
     return chain.quantityClosure;
   }
   function mappedMachine(plan){return master()?.getMappedMachineId?.(plan)||''}
@@ -105,7 +150,7 @@
       // 只忽略当前任务和尚未重算任务的旧时窗，已经完成重算的兄弟任务继续参与占用校验。
       const ignoreIds=new Set([plan.id,...rows.slice(index+1).map(row=>row.id)]);
       const slot=findSlot(plan,plan.start||today(),ignoreIds);
-      if(slot){plan.start=slot;plan.conflict=false;delete plan.fixedMappingError;plan.fixedMappingApplied=true;}
+      if(slot){plan.start=slot;plan.conflict=false;delete plan.fixedMappingError;plan.fixedMappingApplied=true;clearPreciseGantt(plan);}
       else{plan.conflict=true;plan.fixedMappingError=`固定设备${mapped}未来180天无完整可用时窗`;}
     });
   }
@@ -114,20 +159,25 @@
     const dyeEnds=dyes.filter(p=>p.start).map(p=>endInclusive(p)).sort();
     if(!dyeEnds.length)return;
     const dyeEnd=dyeEnds.at(-1),handoverDate=addDays(dyeEnd,1),ignore=new Set(chainPlans(chain).map(p=>p.id));
+    // 工序先后以工艺路线 seq 为准：织造→片染→预缩 这类路线织造本就在染色之前，
+    // 不能被“染色完成后才交接、织造才开工”的规则推到染色之后。
+    const dyeFirst=isDyeBeforeWeave(chain);
     weaves.forEach(weave=>{
-      if(isUnstarted(weave)&&(!weave.start||dateOnly(weave.start)<handoverDate)){
+      if(dyeFirst&&isUnstarted(weave)&&(!weave.start||dateOnly(weave.start)<handoverDate)){
         const slot=findSlot(weave,handoverDate,ignore);
-        if(slot){weave.start=slot;weave.conflict=false;}else{weave.conflict=true;}
+        if(slot){weave.start=slot;weave.conflict=false;clearPreciseGantt(weave);}else{weave.conflict=true;}
       }
       weave.beamNeedAt=weave.start?`${addDays(dateOnly(weave.start),-1)} 20:00`:'待织造时窗确定';
     });
     const starts=weaves.map(weave=>dateOnly(weave.start)).filter(Boolean).sort(),finishes=weaves.filter(weave=>weave.start).map(endInclusive).sort();
-    const earliestWeaveStart=starts[0]||'',hand=parseDate(handoverDate),ws=parseDate(earliestWeaveStart);
-    chain.handover=`${handoverDate.replaceAll('-','/')} 08:00`;
+    // 织造在前时交接锚点改为织造开工日，且不存在“染色完成后交接”的等待缓冲。
+    const earliestWeaveStart=starts[0]||'',anchorDate=dyeFirst?handoverDate:earliestWeaveStart;
+    const hand=parseDate(anchorDate),ws=parseDate(earliestWeaveStart);
+    chain.handover=anchorDate?`${anchorDate.replaceAll('-','/')} 08:00`:'待织造时窗确定';
     chain.beamNeedAt=earliestWeaveStart?`${addDays(earliestWeaveStart,-1)} 20:00`:'待织造时窗确定';
     chain.expectedFinish=finishes.at(-1)||'待排产';
     chain.plannedFinish=chain.expectedFinish;
-    chain.buffer=hand&&ws?Math.round((ws-hand)/3600000):null;
+    chain.buffer=dyeFirst&&hand&&ws?Math.round((ws-hand)/3600000):null;
     chain.precedenceCheckedAt=new Date().toLocaleString('zh-CN',{hour12:false});
   }
   function normalizePastPlans(){
@@ -136,7 +186,7 @@
       const chain=chains().find(c=>chainPlans(c).some(p=>p.id===plan.id));
       const ignore=new Set(chain?chainPlans(chain).map(p=>p.id):[plan.id]);
       const start=findSlot(plan,t,ignore);
-      if(start){plan.start=start;plan.conflict=false;plan.autoShiftReason='未开工任务不得排入过去时段';}
+      if(start){plan.start=start;plan.conflict=false;plan.autoShiftReason='未开工任务不得排入过去时段';clearPreciseGantt(plan);}
     });
     chains().forEach(c=>{closeQuantities(c);recalcChain(c)});
     return affected.length;
@@ -154,7 +204,7 @@
       chainPlans(chain).forEach(plan=>{
         if(isUnstarted(plan)&&plan.start&&dateOnly(plan.start)<today()){
           const slot=findSlot(plan,today(),new Set(chainPlans(chain).map(p=>p.id)));
-          if(slot){plan.start=slot;plan.conflict=false;}
+          if(slot){plan.start=slot;plan.conflict=false;clearPreciseGantt(plan);}
         }
       });
       recalcChain(chain);
@@ -186,8 +236,13 @@
   function resolveBeamType(chain,weave,branch){
     const explicit=beamTypeFromText(branch?.beamType||weave?.beamType||chain?.beamType);
     if(explicit)return explicit;
-    const beamCodes=[String(weave?.beam||''),...chainDyes(chain).map(plan=>String(plan?.beam||''))].join('/');
-    const assigned=beamTypeFromText(beamCodes);
+    // 已分配轴号必须回主数据台账查真实轴型：台账用的是“必佳乐/必佳乐新/宽必佳乐”
+    // 这类实际口径，不是演示用的“2.3米轴型”，只按正则猜文本会全部落到兜底值，
+    // 结果任何一轴都匹配不上，织轴校验恒报“可分配0轴”的假缺口。
+    const beamCodes=[String(weave?.beam||''),...chainDyes(chain).map(plan=>String(plan?.beam||''))].flatMap(text=>text.split('/')).map(x=>x.trim()).filter(Boolean);
+    const fromMaster=beamCodes.map(code=>(master()?.state?.beams||[]).find(beam=>String(beam.code)===code)?.type).find(Boolean);
+    if(fromMaster)return fromMaster;
+    const assigned=beamTypeFromText(beamCodes.join('/'));
     if(assigned)return assigned;
     const machine=master()?.getMachine?.(weave?.machine),machineType=beamTypeFromText(machine?.type);
     return machineType||'2.3米轴型';
@@ -360,7 +415,9 @@
       const branch=Array.isArray(chain.weaveBranches)?chain.weaveBranches.find(row=>row.weaveId===weave.id):null,
         type=resolveBeamType(chain,weave,branch),
         demand=window.XinlanBeamDemandBridge?.calculate?.({order:weave.order||chain.order,product:weave.product||branch?.product||chain.product,spec:weave.spec||chain.spec,qty:Number(branch?.qty??weave.qty??0)})||{},
-        beamCount=demand.ready?Number(demand.qty||0):0,
+        // 缺少历史用轴数据只影响「按历史倒算轴数」，不作为硬阻断。与后端 readiness
+        // _check_beam 同口径：按排产参数织轴选出可用编号并预占，每个织造分支至少 1 轴。
+        beamCount=demand.ready?Number(demand.qty||0):(Number(branch?.qty??weave.qty??0)>0?1:0),
         reedCheck=window.XinlanReedCapacityCheck?.(weave,chain)||null,
         spec=branch?.techCardReedSpec||chain.techCardReedSpec||weave.techCardReedSpec||weave.reedSpec||weave.reed||(reedCheck?.specKnown?reedCheck.spec:''),
         needAt=weave.beamNeedAt||chain.beamNeedAt||(weave.start?`${addDays(dateOnly(weave.start),-1)} 20:00`:''),
@@ -416,7 +473,7 @@
         ['product','due'].forEach(k=>{if(source[k]&&chain[k]!==source[k])issues.push({level:'bad',title:`${chain.order}跨模块主数据不一致`,detail:`${k==='product'?'产品':'交期'}应为${source[k]}，当前链路为${chain[k]||'空'}`})});
       }
       if(!dyes.length||!weaves.length)issues.push({level:'bad',title:`${chain.order}/${id}任务链不完整`,detail:'共享染色任务和各生产订单的独立织造任务必须同时存在。'});
-      const dyeQty=dyes.reduce((s,p)=>s+Number(p.qty||0),0),weaveQty=weaves.reduce((s,p)=>s+Number(p.qty||0),0);
+      const dyeQty=dyes.reduce((s,p)=>s+chainPlanQty(chain,p),0),weaveQty=weaves.reduce((s,p)=>s+chainPlanQty(chain,p),0);
       if(dyeQty!==target||weaveQty!==target)issues.push({level:'bad',title:`${chain.order}/${id}数量不闭合`,detail:`链路${target}米，染色${dyeQty}米，织造${weaveQty}米。`});
       rows.forEach(plan=>{
         const machine=master()?.getMachine?.(plan.machine);
@@ -426,16 +483,26 @@
         const mapped=mappedMachine(plan);
         if(mapped&&plan.machine!==mapped)issues.push({level:'bad',title:`${plan.id}偏离固定工艺映射`,detail:`已发布工艺要求${mapped}，当前为${plan.machine||'未分配'}。`});
         if(plan.start&&!machineAvailable(plan,plan.start))issues.push({level:'bad',title:`${plan.id}落入设备不可用日历`,detail:`${plan.machine}在${plan.start}至${endInclusive(plan)}存在停机、保养或非工作日。`});
-        const conflict=plans().find(other=>other.id!==plan.id&&activeForConflict(other)&&overlap(plan,other));
+        const conflict=plans().find(other=>other.id!==plan.id&&activeForConflict(other)&&overlapPrecise(plan,other));
         if(conflict){
           const diag=machineAvailability(plan),nearestText=diag.nearest?`；最近兼容设备${diag.nearest.machine.id}可从${diag.nearest.slot.replaceAll('-','/')}开始`:(diag.nextOnSelected?`；当前设备最早可从${diag.nextOnSelected.replaceAll('-','/')}开始`:'；未找到未来180天可用时窗');
           issues.push({level:'bad',title:`${plan.id}与${conflict.id}设备时窗冲突`,detail:`设备${plan.machine}在${plan.start}至${endInclusive(plan)}被${conflict.order||'其他订单'}/${conflict.id}占用${nearestText}。`});
         }
         if(plan.conflict)issues.push({level:'bad',title:`${plan.id}仍标记资源冲突`,detail:plan.fixedMappingError||'请重新计算合法设备时窗。'});
       });
+      // 只有工艺路线把染色工序排在织造之前时，才要求织造晚于染色完成并预留交接。
+      // 织造→片染→预缩这类路线织造本来就在前，套用该规则会把后端已按真实路线生成的
+      // 合法时窗误报成“工序前后关系错误”；无法取得路线时不作本地推断。
       if(dyes.length&&weaves.length){
-        const maxDyeEnd=dyes.filter(p=>p.start).map(endInclusive).sort().at(-1);
-        weaves.filter(weave=>weave.start).forEach(weave=>{if(maxDyeEnd&&dateOnly(weave.start)<=maxDyeEnd)issues.push({level:'bad',title:`${weave.order||chain.order}/${weave.id}工序前后关系错误`,detail:`共享染色最晚完成${maxDyeEnd}，织造不得在${weave.start}开始；必须预留交接时间。`})});
+        const dyeStep=routeStepOf(dyes[0]);
+        if(dyeStep&&Number.isFinite(Number(dyeStep.seq))){
+          const maxDyeEnd=dyes.filter(p=>p.start).map(endInclusive).sort().at(-1);
+          weaves.filter(weave=>weave.start).forEach(weave=>{
+            const weaveStep=routeStepOf(weave);
+            if(!weaveStep||Number(dyeStep.seq)>=Number(weaveStep.seq))return;
+            if(maxDyeEnd&&dateOnly(weave.start)<=maxDyeEnd)issues.push({level:'bad',title:`${weave.order||chain.order}/${weave.id}工序前后关系错误`,detail:`共享染色最晚完成${maxDyeEnd}，织造不得在${weave.start}开始；必须预留交接时间。`});
+          });
+        }
       }
       const pre=dbg()?.precheckChain?.(id);
       if(pre&&!pre.runnable){
@@ -445,9 +512,9 @@
       }
       if(stage==='lock'||stage==='dispatch'){
         const rc=allocation.get(id)||resourceCandidates(chain);
-        const beamDemandRows=(rc.branchRows||[]).filter(row=>!row.demand?.ready||Number(row.beamCount||0)<=0);
+        const beamDemandRows=(rc.branchRows||[]).filter(row=>Number(row.beamCount||0)<=0);
         if(beamDemandRows.length){
-          issues.push({level:'bad',title:`${chain.order}/${id}织轴需求历史数据不足`,detail:'缺少同品种、同原纱规格有效历史数据，无法可靠计算需求轴数；请先导入并校验历史用轴数据，不得按默认单轴米数或固定基准继续锁定。'});
+          issues.push({level:'bad',title:`${chain.order}/${id}织轴需求无法确定`,detail:`${beamDemandRows.map(row=>row.weave?.id||'织造分支').join('、')}缺少有效织造数量或轴型主数据，无法形成织轴预占；请核对批次数量与织轴类型。缺少历史用轴数据本身不阻断正式排产。`});
         }
         if(rc.beams.length<rc.beamCount){
           const shortageRow=(rc.branchRows||[]).find(row=>(row.beamOptions||[]).length<row.beamCount)||(rc.branchRows||[])[0],needAt=shortageRow?.reserveAt||shortageRow?.needAt||chain.beamNeedAt||'—',sameType=(master()?.state?.beams||[]).filter(beam=>beam.type===shortageRow?.type),nearest=sameType.map(beam=>({beam,availability:beamAvailability(beam,needAt,chain.order,shortageRow?.weave?.machine,shortageRow?.targetWorkshop,shortageRow?.weave?.batchNo||chain.batchNo,shortageRow?.releaseAt)})).filter(row=>!row.availability.availableByNeed&&!row.availability.blockedStatus&&Number.isFinite(row.availability.expectedMs)).sort((a,b)=>a.availability.expectedMs-b.availability.expectedMs)[0];

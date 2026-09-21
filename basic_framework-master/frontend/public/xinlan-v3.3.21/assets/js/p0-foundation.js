@@ -4,65 +4,8 @@
   if(!root||!md)return;
   const $=(s,p=root)=>p.querySelector(s), $$=(s,p=root)=>[...p.querySelectorAll(s)];
   const STORAGE_KEY="xinlan-p0-foundation-v1";
-  const clone=value=>JSON.parse(JSON.stringify(value));
   const escapeHtml=value=>String(value??"").replace(/[&<>"']/g,ch=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[ch]);
   const today=()=>new Date().toISOString().slice(0,10);
-  const defaults={
-    processRoutes:[
-      {id:"ROUTE-001",version:"V2.1",product:"高密斜纹布",spec:"C32×C32 / 128×60",effectiveFrom:"2026-07-01",active:true,steps:[
-        {process:"片染",standardHours:6,minTransferQty:5000,maxBatchQty:6200,lossRate:3,waitAfterHours:8},
-        {process:"织造",standardHours:4,minTransferQty:1200,maxBatchQty:6200,lossRate:1.5,waitAfterHours:0}
-      ]},
-      {id:"ROUTE-002",version:"V1.4",product:"工装斜纹布",spec:"C32×C32 / 128×60",effectiveFrom:"2026-07-01",active:true,steps:[
-        {process:"束染",standardHours:7,minTransferQty:5000,maxBatchQty:6200,lossRate:3.2,waitAfterHours:10},
-        {process:"织造",standardHours:4,minTransferQty:1200,maxBatchQty:6200,lossRate:1.6,waitAfterHours:0}
-      ]},
-      {id:"ROUTE-003",version:"V1.8",product:"家纺平纹布",spec:"C32×C32 / 128×60",effectiveFrom:"2026-07-01",active:true,steps:[
-        {process:"片染",standardHours:6,minTransferQty:4800,maxBatchQty:7200,lossRate:2.8,waitAfterHours:8},
-        {process:"织造",standardHours:5,minTransferQty:1400,maxBatchQty:7200,lossRate:1.4,waitAfterHours:0}
-      ]},
-      {id:"ROUTE-004",version:"V1.3",product:"轻薄面料",spec:"C40×C40 / 133×72",effectiveFrom:"2026-07-01",active:true,steps:[
-        {process:"束染",standardHours:5,minTransferQty:4200,maxBatchQty:6200,lossRate:2.5,waitAfterHours:6},
-        {process:"织造",standardHours:3,minTransferQty:1000,maxBatchQty:6200,lossRate:1.2,waitAfterHours:0}
-      ]},
-      {id:"ROUTE-005",version:"V1.1",product:"高密弹力斜纹布",spec:"C32×C32 / 128×60",effectiveFrom:"2026-07-01",active:true,steps:[
-        {process:"片染",standardHours:7,minTransferQty:5000,maxBatchQty:6200,lossRate:3.5,waitAfterHours:12},
-        {process:"织造",standardHours:5,minTransferQty:1200,maxBatchQty:6200,lossRate:1.8,waitAfterHours:0}
-      ]},
-      {id:"ROUTE-006",version:"V1.0",product:"再生棉工装布",spec:"C21×C21 / 108×58",effectiveFrom:"2026-07-01",active:true,steps:[
-        {process:"片染",standardHours:7,minTransferQty:4500,maxBatchQty:5400,lossRate:4,waitAfterHours:10},
-        {process:"织造",standardHours:5,minTransferQty:1000,maxBatchQty:5400,lossRate:2,waitAfterHours:0}
-      ]}
-    ],
-    capacityMatrix:[
-      ["高密斜纹布","片染","PD1-01",24000,22800,95,5000],["高密斜纹布","片染","PD1-02",22000,21600,98,5000],
-      ["高密斜纹布","织造","W1-08",9000,8850,96,1200],["高密斜纹布","织造","W1-10",8800,8500,95,1200],["高密斜纹布","织造","W2-07",9200,9000,96,1200],
-      ["工装斜纹布","束染","SD-01",30000,28600,95,5000],["工装斜纹布","束染","SD-02",28000,27400,98,5000],
-      ["工装斜纹布","织造","W2-03",8500,8280,96,1200],["工装斜纹布","织造","W1-08",9000,8460,94,1200],
-      ["家纺平纹布","片染","PD2-01",26000,25200,97,4800],["家纺平纹布","片染","PD1-02",22000,20900,95,4800],
-      ["家纺平纹布","织造","W1-08",9000,8720,96,1400],["家纺平纹布","织造","W1-10",8800,8400,95,1400],
-      ["轻薄面料","束染","SD-02",28000,27800,99,4200],["轻薄面料","束染","SD-01",30000,27600,92,4200],
-      ["轻薄面料","织造","W2-03",8500,8420,98,1000],["轻薄面料","织造","W2-05",8200,7900,94,1000],
-      ["高密弹力斜纹布","片染","PD1-02",22000,21000,96,5000],["高密弹力斜纹布","片染","PD2-01",26000,23800,94,5000],
-      ["高密弹力斜纹布","织造","W1-08",9000,8600,95,1200],["高密弹力斜纹布","织造","W1-10",8800,8420,96,1200],["高密弹力斜纹布","织造","W2-07",9200,8840,96,1200],
-      ["再生棉工装布","片染","PD1-01",24000,21800,94,4500],["再生棉工装布","片染","PD1-02",22000,20500,95,4500],
-      ["再生棉工装布","织造","W2-03",8500,8000,94,1000],["再生棉工装布","织造","W1-08",9000,8200,93,1000]
-    ].map((row,index)=>({id:`CAP-${String(index+1).padStart(3,"0")}`,product:row[0],process:row[1],machineId:row[2],standardCapacity:row[3],actualCapacity:row[4],efficiency:row[5],minRunQty:row[6],unit:"米/日",source:"临时演示；正式值读取 xinlan_product_resource_mapping / xinlan_machine.batch_capacity",effectiveFrom:"2026-07-01",active:true})),
-    shiftTemplates:[
-      {id:"SHIFT-1A",name:"常白班（8小时）",active:true,shifts:[{name:"白班",start:"08:00",end:"17:00",breakMinutes:60}]},
-      {id:"SHIFT-2A",name:"两班制（16小时）",active:true,shifts:[{name:"早班",start:"08:00",end:"16:00",breakMinutes:0},{name:"晚班",start:"16:00",end:"00:00",breakMinutes:0}]},
-      {id:"SHIFT-3A",name:"三班连续（24小时）",active:true,shifts:[{name:"早班",start:"08:00",end:"16:00",breakMinutes:0},{name:"中班",start:"16:00",end:"00:00",breakMinutes:0},{name:"夜班",start:"00:00",end:"08:00",breakMinutes:0}]}
-    ],
-    resourceCalendars:[
-      {id:"RCAL-001",scope:"factory",resourceId:"XL-FACTORY",resourceName:"鑫兰工厂",shiftTemplateId:"SHIFT-2A",weekdays:[1,2,3,4,5,6],inherit:false,effectiveFrom:"2026-07-01",active:true},
-      {id:"RCAL-002",scope:"workshop",resourceId:"片染一车间",resourceName:"片染一车间",shiftTemplateId:"SHIFT-3A",weekdays:[1,2,3,4,5,6],inherit:true,effectiveFrom:"2026-07-01",active:true},
-      {id:"RCAL-003",scope:"workshop",resourceId:"片染二车间",resourceName:"片染二车间",shiftTemplateId:"SHIFT-3A",weekdays:[1,2,3,4,5,6],inherit:true,effectiveFrom:"2026-07-01",active:true},
-      {id:"RCAL-004",scope:"workshop",resourceId:"束染车间",resourceName:"束染车间",shiftTemplateId:"SHIFT-3A",weekdays:[1,2,3,4,5,6],inherit:true,effectiveFrom:"2026-07-01",active:true},
-      {id:"RCAL-005",scope:"workshop",resourceId:"织造一车间",resourceName:"织造一车间",shiftTemplateId:"SHIFT-2A",weekdays:[1,2,3,4,5,6],inherit:true,effectiveFrom:"2026-07-01",active:true},
-      {id:"RCAL-006",scope:"workshop",resourceId:"织造二车间",resourceName:"织造二车间",shiftTemplateId:"SHIFT-2A",weekdays:[1,2,3,4,5,6],inherit:true,effectiveFrom:"2026-07-01",active:true},
-      {id:"RCAL-007",scope:"machine",resourceId:"W2-05",resourceName:"织机 2-05",shiftTemplateId:"SHIFT-1A",weekdays:[1,2,3,4,5,6],inherit:false,effectiveFrom:"2026-07-01",active:true}
-    ]
-  };
   function load(){
     if(!md.state.processRoutes.length)md.registerProcessRoutes([]);
     if(!md.state.capacityMatrix.length)md.registerCapacityMatrix([]);
@@ -156,5 +99,5 @@
     $("#saveBtn")?.addEventListener("click",()=>persist(),true);
   }
   load();renderAll();bind();
-  window.XinlanP0Foundation={defaults:clone(defaults),render:renderAll,validate:()=>({process:processIssues(),capacity:capacityIssues(),calendar:calendarIssues()}),persist};
+  window.XinlanP0Foundation={render:renderAll,validate:()=>({process:processIssues(),capacity:capacityIssues(),calendar:calendarIssues()}),persist};
 })();
