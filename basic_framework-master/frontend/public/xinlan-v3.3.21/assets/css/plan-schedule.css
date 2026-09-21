@@ -792,6 +792,13 @@ body[data-plan-mode="dye"] .module-head {
   background: #ecf5ff;
   color: #409eff;
 }
+/* 生成链路只产出试排方案，尚未正式排产，用琥珀色+虚线与正式"已排产"区分。 */
+.status-pill.scheduled.trial {
+  background: #fdf6ec;
+  color: #e6a23c;
+  border: 1px dashed #e6a23c;
+  height: 24px;
+}
 .status-pill.locked {
   background: #f2f0ff;
   color: #6b5bd2;

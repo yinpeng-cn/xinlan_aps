@@ -243,7 +243,14 @@
     return !state.calendarExceptions.some(row=>row.active!==false&&(row.machineId===machine.id||(!row.machineId&&row.workshop===machine.workshop))&&dayKey>=String(row.start||"").slice(0,10)&&dayKey<String(row.end||"").slice(0,10));
   }
   function calculateDurationDays(plan,machineOrId,qtyValue){
-    const machine=typeof machineOrId==="string"?getMachine(machineOrId):machineOrId,qty=Math.max(0,Number(qtyValue??plan?.qty)||0),baseCap=Math.max(1,getCapacityForPlan(plan,machine)||Number(machine?.capacity||1)),step=getProcessStep(plan),hours=Math.max(1,getWorkingHours(machine,new Date())),cap=Math.max(1,baseCap*(hours/16));
+    const machine=typeof machineOrId==="string"?getMachine(machineOrId):machineOrId,qty=Math.max(0,Number(qtyValue??plan?.qty)||0),configuredCap=getCapacityForPlan(plan,machine)||Number(machine?.capacity||0),step=getProcessStep(plan),hours=Math.max(1,getWorkingHours(machine,new Date()));
+    // 设备未维护产能时按"数量÷1"会把 1800 米算成 1800 天，整台设备被占满后
+    // 误报"时间窗口不足"；此时改用后端方案已算好的工序时长（天）。
+    if(!(configuredCap>0)){
+      const backendDays=Math.ceil(Number(plan?.duration)||0);
+      if(backendDays>0)return backendDays;
+    }
+    const baseCap=Math.max(1,configuredCap||1),cap=Math.max(1,baseCap*(hours/16));
     const runDays=qty/cap,setupDays=Number(step?.standardHours||0)/hours;return Math.max(1,Math.ceil(runDays+setupDays));
   }
   function getAffectedTasks(machineId){

@@ -10,14 +10,29 @@ class ScheduleQuery:  # noqa: B903 - FastAPI 通过 Depends 收集查询参数
     def __init__(
         self,
         plan_id: int | None = Query(default=None, description="排产方案 ID"),
+        plan_ids: str | None = Query(
+            default=None, description="排产方案 ID 列表，逗号分隔；用于跨方案汇总视图"
+        ),
         status: str | None = Query(default=None, description="方案或任务状态"),
         workshop: str | None = Query(default=None, description="织造或染色"),
         include: str | None = Query(default=None, description="附加数据，目前支持 dye_resources"),
     ) -> None:
         self.plan_id = plan_id
+        self.plan_ids = plan_ids
         self.status = status
         self.workshop = workshop
         self.include = include
+
+    def plan_id_list(self, limit: int = 100) -> list[int]:
+        """把逗号分隔的 plan_ids 解析成去重后的正整数列表，非法片段忽略。"""
+        ids: list[int] = []
+        for part in str(self.plan_ids or "").split(","):
+            token = part.strip()
+            if token.isdigit():
+                value = int(token)
+                if value > 0 and value not in ids:
+                    ids.append(value)
+        return ids[:limit]
 
 
 class ScheduleGenerateSchema(BaseModel):

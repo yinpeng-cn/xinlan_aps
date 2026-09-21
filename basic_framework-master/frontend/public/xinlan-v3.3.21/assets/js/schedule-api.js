@@ -60,13 +60,36 @@
     }));
   }
 
+  function overviewPlans(overview) {
+    const plans = Array.isArray(overview?.plans) ? overview.plans : [];
+    if (plans.length) return plans;
+    return overview?.current_plan ? [overview.current_plan] : [];
+  }
+
+  // 总览展示的是"全部已建链方案"的汇总，车间任务必须按同一批方案取，
+  // 否则会出现总览 8 个批次、车间页只有 1 个方案任务的对不上的情况。
+  function visiblePlanIds(overview = latestOverview) {
+    const ids = Array.isArray(overview?.plan_ids)
+      ? overview.plan_ids
+      : overviewPlans(overview).map((plan) => plan?.id);
+    return [...new Set(ids.map(Number).filter((id) => Number.isInteger(id) && id > 0))];
+  }
+
   function applyBackendOverview(overview) {
-    backendTasks = overview?.current_plan?.tasks || [];
+    backendTasks = Array.isArray(overview?.tasks)
+      ? overview.tasks
+      : overviewPlans(overview).flatMap((plan) => plan?.tasks || []);
     // 页面任务不能按数组顺序覆盖原型对象；真实任务由车间接口补齐后再统一映射。
     // 左侧“联动排产总览”按生产批次统计，不按染色/织造工序任务数统计。
-    const batchCount = new Set(backendTasks.map((task) => task.batch_id).filter(Boolean)).size;
+    const batchIds = new Set();
+    backendTasks.forEach((task) => {
+      if (task?.batch_id != null) batchIds.add(String(task.batch_id));
+      for (const id of task?.batch_ids || []) {
+        if (id != null) batchIds.add(String(id));
+      }
+    });
     const node = document.getElementById("overviewTabCount");
-    if (node) node.textContent = String(batchCount);
+    if (node) node.textContent = String(batchIds.size);
   }
 
   function queryString(params = {}) {
@@ -102,19 +125,23 @@
        latestOverviewAt = Date.now();
       applyBackendOverview(latestOverview);
       const current = latestOverview?.current_plan;
+      const planIds = visiblePlanIds(latestOverview);
+      const taskTotal = Array.isArray(latestOverview?.tasks)
+        ? latestOverview.tasks.length
+        : current?.tasks?.length || 0;
+      const trialCount = overviewPlans(latestOverview).filter((plan) => plan?.status !== "CONFIRMED").length;
       showStatus(
-        current
-          ? `后端已连接：${current.plan_no}，${current.tasks?.length || 0} 个任务`
-          : "后端已连接：当前没有已持久化排产方案",
+        planIds.length
+          ? `后端已连接：${planIds.length} 个已建链方案，共 ${taskTotal} 个任务（其中 ${trialCount} 个为试排待确认）`
+          : "后端已连接：当前没有已确认建链的排产方案",
       );
       window.dispatchEvent(
         new CustomEvent("xinlan:schedule-backend-loaded", {
           detail: latestOverview,
         }),
       );
-      // 总览和两个车间页都必须使用同一方案的数据库任务，不能混入其他方案。
-      const planId = current?.id;
-      await Promise.all([syncWorkshop("织造", planId), syncWorkshop("染色", planId)]);
+      // 总览和两个车间页必须使用同一批方案的数据库任务，不能混入未建链的历史方案。
+      await Promise.all([syncWorkshop("织造", planIds), syncWorkshop("染色", planIds)]);
       return latestOverview;
       } catch (error) {
         showStatus(`后端排产数据加载失败：${error.message}`, true);
@@ -131,28 +158,41 @@
     return overviewRequest;
   }
 
-  async function syncWorkshop(workshop, planId = latestOverview?.current_plan?.id) {
+  async function syncWorkshop(workshop, planIds = visiblePlanIds()) {
     if (!workshop) return [];
-    // 同一车间切换方案后，旧请求不能复用，否则页面会显示上一个方案的任务。
-    const requestKey = `${planId || "current"}:${workshop}`;
+    const ids = (Array.isArray(planIds) ? planIds : [planIds])
+      .map(Number)
+      .filter((id) => Number.isInteger(id) && id > 0);
+    // 没有方案就绝不带全库条件查询，否则历史残留方案会重新污染页面。
+    if (!ids.length) {
+      latestWorkshopTasks = [];
+      window.dispatchEvent(new CustomEvent("xinlan:schedule-workshop-loaded", {
+        detail: { workshop, plan_ids: [], plan_no: "", plan_count: 0, tasks: [] },
+      }));
+      return latestWorkshopTasks;
+    }
+    const current = latestOverview?.current_plan;
+    const planNo = ids.length > 1 ? `${ids.length} 个已建链方案汇总` : current?.plan_no || "";
+    // 同一车间切换方案集合后，旧请求不能复用，否则页面会显示上一个方案的任务。
+    const requestKey = `${ids.join(",")}:${workshop}`;
     if (workshopRequests.has(requestKey)) return workshopRequests.get(requestKey);
     const requestPromise = (async () => {
       try {
       // 染色详情页的纱线、织轴和下游关系必须来自后端，不能继续使用原型计算值。
       // 资源详情随任务列表一次取回，不再逐任务发请求，避免任务数增长后
       // 请求数线性膨胀、连接池排队。
-      const params = { workshop, plan_id: planId };
+      const params = { workshop, plan_ids: ids.join(",") };
       if (workshop === "染色") params.include = "dye_resources";
       latestWorkshopTasks = await request("/xinlan/schedules/tasks" + queryString(params));
       window.dispatchEvent(new CustomEvent("xinlan:schedule-workshop-loaded", {
-        detail: { workshop, plan_id: planId, plan_no: latestOverview?.current_plan?.plan_no, tasks: latestWorkshopTasks },
+        detail: { workshop, plan_ids: ids, plan_no: planNo, plan_count: ids.length, tasks: latestWorkshopTasks },
       }));
       return latestWorkshopTasks;
       } catch (error) {
         showStatus(`${workshop}车间排产数据加载失败：${error.message}`, true);
         // 失败也要发送空结果，让当前车间移除旧的数据库任务和原型任务。
         window.dispatchEvent(new CustomEvent("xinlan:schedule-workshop-loaded", {
-          detail: { workshop, plan_id: planId, plan_no: latestOverview?.current_plan?.plan_no, tasks: [] },
+          detail: { workshop, plan_ids: ids, plan_no: planNo, plan_count: ids.length, tasks: [] },
         }));
         return [];
       } finally {
@@ -166,6 +206,8 @@
   window.XinlanScheduleApi = {
     sync: syncOverview,
     overview: () => latestOverview,
+    // 其他页面（设备负荷等）必须和总览用同一批方案，避免各页口径不一致。
+    planIds: () => visiblePlanIds(),
     workshopTasks: () => latestWorkshopTasks,
     syncWorkshop,
     // 原型先展示本地试算，再把同一次操作保存为可刷新读取的后端试排方案。
@@ -216,12 +258,26 @@
       .map((plan) => plan.backendTaskId);
   }
 
+  // 页面勾选的排产行各自属于某个后端方案；多方案汇总视图里的单方案操作
+  // （如正式排产确认）必须按勾选行所属方案执行，不能固定打在某个方案上。
+  function selectedBackendPlanIds() {
+    const selected = new Set(window.XinlanDebug?.selectedTaskIds?.() || []);
+    return [
+      ...new Set(
+        localPlans()
+          .filter((plan) => selected.has(plan.id) && Number.isInteger(plan.backendPlanId))
+          .map((plan) => plan.backendPlanId),
+      ),
+    ];
+  }
+
   async function runAction(key, action, successText) {
     if (inFlightActions.has(key)) return;
     inFlightActions.add(key);
     try {
-      await action();
-      showStatus(successText);
+      const result = await action();
+      // 动作可以返回更具体的文案（例如逐单确认后的成功/失败明细）。
+      showStatus(typeof result === "string" ? result : successText);
       await syncOverview();
     } catch (error) {
       showStatus(`后端排产操作失败：${error.message}`, true);
@@ -236,10 +292,10 @@
 
     // 在原型处理完成后再同步后端，保留既有页面演示效果。
     document.addEventListener("click", (event) => {
-      const target = event.target.closest?.("#autoScheduleBtn, #apsGenerateTrialBtn, #apsConfirmTrialBtn, #lockBtn, #unlockBtn, [data-confirm-current-trial]");
+      const target = event.target.closest?.("#apsGenerateTrialBtn, #apsConfirmTrialBtn, #lockBtn, #unlockBtn, [data-confirm-current-trial]");
       if (!target) return;
       window.setTimeout(() => {
-        if (target.matches("#autoScheduleBtn, #apsGenerateTrialBtn")) {
+        if (target.matches("#apsGenerateTrialBtn")) {
           runAction(
             "generate",
             async () => {
@@ -250,11 +306,10 @@
           );
           return;
         }
-        const planId = latestOverview?.current_plan?.id;
-        if (target.matches("#apsConfirmTrialBtn, [data-confirm-current-trial]")) {
-          if (planId) runAction(`confirm:${planId}`, () => window.XinlanScheduleApi.confirm(planId, "页面正式排产确认"), "后端已确认排产方案");
-          return;
-        }
+        // 总览的"正式排产"（#apsConfirmTrialBtn 与结果弹窗内的确认）由页面自己的
+        // 联合排产流程负责生成与确认。桥接层再确认一次会带上用户没有勾选的历史
+        // TRIAL 方案，并对同一方案重复确认报"不能重复确认"，所以这里不再介入。
+        if (target.matches("#apsConfirmTrialBtn, [data-confirm-current-trial]")) return;
         const taskIds = selectedBackendTaskIds();
         if (!taskIds.length) {
           showStatus("当前选中的页面任务没有对应后端任务，请先同步排产数据", true);

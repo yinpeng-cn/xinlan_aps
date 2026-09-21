@@ -1,3 +1,4 @@
+import json
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from math import ceil
@@ -787,11 +788,16 @@ class ScheduleService:
         status: str | None = None,
         workshop: str | None = None,
         include: str | None = None,
+        plan_ids: list[int] | None = None,
     ) -> list[dict]:
+        # plan_ids 供联动总览的"多方案汇总视图"使用；两者同时传入时以 plan_ids 为准。
+        selected_plan_ids = [int(value) for value in (plan_ids or []) if int(value) > 0] or None
         workshop_kind = cls._workshop_kind(workshop)
         if workshop_kind is None:
             statement = select(ScheduleTaskModel).where(ScheduleTaskModel.tenant_id == tenant_id)
-            if plan_id is not None:
+            if selected_plan_ids:
+                statement = statement.where(ScheduleTaskModel.plan_id.in_(selected_plan_ids))
+            elif plan_id is not None:
                 statement = statement.where(ScheduleTaskModel.plan_id == plan_id)
             if status:
                 statement = statement.where(ScheduleTaskModel.status == status)
@@ -831,13 +837,21 @@ class ScheduleService:
             await cls._attach_task_links(session, task_rows)
             return task_rows
 
-        # 车间执行页以任务实际分配的设备为准；未分配设备时才用工序名称兜底。
-        # 这样可避免历史试排中“工序名称”和设备所属车间不一致时显示到错误页面。
+        # 车间执行页以任务实际分配的设备为准：machine_type 与 WS-WV/WS-DY 车间编码
+        # 是权威口径；ERP 机台编码多为数字短码，不能只按 WEAVE/DYE 前缀匹配。
+        # 设备信息缺失时再按工序名称兜底。
         # PostgreSQL cannot infer the type of a NULL bind parameter used only
         # in ``:param IS NULL``. Build optional filters only when requested.
         filters = ["st.tenant_id = :tenant_id"]
         params: dict[str, object] = {"tenant_id": tenant_id}
-        if plan_id is not None:
+        if selected_plan_ids:
+            placeholders = []
+            for index, selected_plan_id in enumerate(selected_plan_ids):
+                key = f"selected_plan_id_{index}"
+                placeholders.append(f":{key}")
+                params[key] = selected_plan_id
+            filters.append(f"st.plan_id IN ({', '.join(placeholders)})")
+        elif plan_id is not None:
             filters.append("st.plan_id = :plan_id")
             params["plan_id"] = plan_id
         if status:
@@ -874,17 +888,28 @@ class ScheduleService:
                         machine.machine_type, machine.machine_model,
                         machine.status AS machine_status, machine.batch_capacity,
                         workshop.workshop_code, workshop.workshop_name,
+                        -- 后端正式排产门槛要求订单存在 ACTIVE 工艺卡绑定，页面必须拿到同一口径，
+                        -- 否则只能按批次路线判断，会出现"界面通过、后端拒绝"。
+                        EXISTS (
+                            SELECT 1
+                            FROM public.xinlan_production_order_process_binding binding
+                            WHERE binding.tenant_id = pord.tenant_id
+                              AND binding.production_order_id = pord.id
+                              AND binding.status = 'ACTIVE'
+                        ) AS tech_card_bound,
                         CASE
-                            WHEN machine.machine_code ILIKE 'WEAVE%%'
-                              OR workshop.workshop_code ILIKE 'WEAVE%%' THEN 'weaving'
-                            WHEN machine.machine_code ILIKE 'DYE%%'
-                              OR workshop.workshop_code ILIKE 'DYE%%' THEN 'dye'
-                            WHEN st.machine_id IS NULL AND op.operation_name ILIKE '%%织造%%' THEN 'weaving'
-                            WHEN st.machine_id IS NULL AND (
-                                op.operation_name ILIKE '%%染色%%'
-                                OR op.operation_name ILIKE '%%片染%%'
-                                OR op.operation_name ILIKE '%%束染%%'
-                            ) THEN 'dye'
+                            WHEN machine.machine_type = 'WEAVING'
+                              OR machine.machine_code ILIKE 'WEAVE%%'
+                              OR workshop.workshop_code ILIKE 'WEAVE%%'
+                              OR workshop.workshop_code ILIKE 'WS-WV%%' THEN 'weaving'
+                            WHEN machine.machine_type = 'DYEING'
+                              OR machine.machine_code ILIKE 'DYE%%'
+                              OR workshop.workshop_code ILIKE 'DYE%%'
+                              OR workshop.workshop_code ILIKE 'WS-DY%%' THEN 'dye'
+                            WHEN op.operation_name ILIKE '%%织造%%' THEN 'weaving'
+                            WHEN op.operation_name ILIKE '%%染色%%'
+                              OR op.operation_name ILIKE '%%片染%%'
+                              OR op.operation_name ILIKE '%%束染%%' THEN 'dye'
                             ELSE 'other'
                         END AS workshop_kind
                     FROM public.xinlan_schedule_task AS st
@@ -1520,15 +1545,18 @@ class ScheduleService:
                 continue
             covered_batch_ids |= batch_ids
             selected.append(plan)
-        plans = sorted(selected, key=_rank)
-        current = (
-            next((plan for plan in plans if plan.get("status") == "CONFIRMED"), None)
-            or (plans[0] if plans else None)
-        )
+        # 总览是"全部已建链批次"的汇总视图：去重后保留的方案全部返回给前端渲染。
+        # current_plan 只作为"最新的那一个方案"保留（供单方案操作使用），不能再让
+        # 旧的 CONFIRMED 方案长期占据视图——否则后建的接口链路永远被挡在后面。
+        plans = sorted(selected, key=lambda plan: -int(plan.get("id") or 0))
+        merged_tasks = [task for plan in plans for task in plan.get("tasks", [])]
+        current = plans[0] if plans else None
         return {
             "current_plan": current,
+            "plan_ids": [int(plan["id"]) for plan in plans],
+            "tasks": merged_tasks,
             "plan_count": len(plans),
-            "task_count": len(current["tasks"]) if current else 0,
+            "task_count": len(merged_tasks),
             "plans": plans,
             "mode": "LOCAL_DATABASE",
         }
@@ -1866,6 +1894,9 @@ class ScheduleService:
             if row.get("production_order_no")
         })
         resolved_batch_ids = {int(row["id"]) for row in batch_rows}
+        # 重排会作废旧方案；这些旧方案身上的"已确认建链"审计必须转到新方案，
+        # 否则总览（只认该审计）会突然丢掉这条链路，页面表现为"链路又没了"。
+        superseded_plan_ids: list[int] = []
 
         # 清扫「与本次排产范围有交集」的游离 TRIAL 方案，再检查复用——否则脏 TRIAL
         # 会永远被复用短路，后续 generate/CP-SAT 永远跑不到。CONFIRMED 方案锁了资源，
@@ -1891,6 +1922,7 @@ class ScheduleService:
                 {"tenant_id": tenant_id, "resolved_batch_ids": sorted(resolved_batch_ids)},
             )
         ).scalars().all()
+        superseded_plan_ids.extend(int(plan_id) for plan_id in stale_trial_ids)
         if stale_trial_ids:
             await session.execute(
                 text(
@@ -2013,6 +2045,7 @@ class ScheduleService:
                         )
                     ).scalars().all()
                     partial_cancel_task_ids.extend(int(task_id) for task_id in in_scope_task_ids)
+                superseded_plan_ids.extend(full_cancel_plan_ids)
                 full_cancel_task_ids = (
                     await session.execute(
                         select(ScheduleTaskModel.id).where(
@@ -2473,7 +2506,75 @@ class ScheduleService:
             SchedulePlanMetricModel(tenant_id=tenant_id, plan_id=plan.id, metric_code="TOTAL_MINUTES", metric_name="计划工时", metric_value=Decimal(str(total_minutes)), metric_unit="分钟", created_time=now),
         ])
         await session.flush()
+        await cls._carry_chain_audit(session, tenant_id, superseded_plan_ids, plan)
         return (await cls._plans_out(session, [plan]))[0]
+
+    @classmethod
+    async def _carry_chain_audit(
+        cls, session: AsyncSession, tenant_id: str, source_plan_ids: list[int], plan: SchedulePlanModel
+    ) -> None:
+        """把本次重排作废的旧方案上的"已确认建链"审计转记到新方案。
+
+        总览只认 BATCH_SCHEME_CONFIRMED 审计；重排取消旧方案却不补审计的话，
+        链路会在页面上凭空消失（同一订单重复生成链路时必然踩到）。
+        """
+        unique_source_ids = sorted({int(pid) for pid in source_plan_ids if int(pid) != int(plan.id)})
+        if not unique_source_ids:
+            return
+        rows = (
+            await session.execute(
+                text(
+                    """
+                    SELECT DISTINCT ON (a.plan_id)
+                           a.plan_id AS source_plan_id, a.tenant_name,
+                           a.before_json, a.after_json, a.reason_text, a.operated_by
+                    FROM public.xinlan_schedule_change_audit AS a
+                    WHERE a.tenant_id = :tenant_id
+                      AND a.change_type = 'BATCH_SCHEME_CONFIRMED'
+                      AND a.plan_id = ANY(:source_plan_ids)
+                    ORDER BY a.plan_id, a.id DESC
+                    """
+                ),
+                {"tenant_id": tenant_id, "source_plan_ids": unique_source_ids},
+            )
+        ).mappings().all()
+        now = datetime.now(timezone.utc)
+        for row in rows:
+            after = row["after_json"]
+            if isinstance(after, str):
+                after = json.loads(after)
+            await session.execute(
+                text(
+                    """
+                    INSERT INTO public.xinlan_schedule_change_audit (
+                        tenant_id, tenant_name, plan_id, task_id, change_type,
+                        before_json, after_json, reason_text, operated_by, operated_at, created_time
+                    ) VALUES (
+                        :tenant_id, :tenant_name, :plan_id, NULL, 'BATCH_SCHEME_CONFIRMED',
+                        CAST(:before_json AS JSONB), CAST(:after_json AS JSONB),
+                        :reason, :operated_by, :now, :now
+                    )
+                    """
+                ),
+                {
+                    "tenant_id": tenant_id,
+                    "tenant_name": row["tenant_name"],
+                    "plan_id": plan.id,
+                    "before_json": json.dumps(row["before_json"] or {}, ensure_ascii=False, default=str),
+                    "after_json": json.dumps(
+                        {**(after or {}), "no": plan.plan_no, "supersededPlanId": row["source_plan_id"]},
+                        ensure_ascii=False,
+                        default=str,
+                    ),
+                    "reason": (
+                        f"{row['reason_text'] or '确认方案并生成排产链路'}"
+                        f"（重排后审计跟随新方案 #{row['source_plan_id']}）"
+                    ),
+                    "operated_by": row["operated_by"],
+                    "now": now,
+                },
+            )
+        await session.flush()
 
     @classmethod
     async def confirm_plan(

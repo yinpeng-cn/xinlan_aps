@@ -438,29 +438,50 @@ def test_schedule_workshop_query_normalizes_supported_values() -> None:
         raise AssertionError("未知车间参数必须被拒绝")
 
 
-def test_schedule_overview_uses_confirmed_plans_only(monkeypatch) -> None:
-    """联动总览不能把未取消但未确认的试排方案当成正式链路。"""
+def test_schedule_overview_aggregates_all_chain_plans(monkeypatch) -> None:
+    """联动总览必须汇总全部已建链方案，不能被旧的已确认方案独占视图。"""
 
-    calls = []
+    class _FakeScalars:
+        def __init__(self, ids) -> None:
+            self._ids = ids
 
-    async def fake_list_plans(cls, session, tenant_id, plan_id=None, status=None):
-        calls.append(status)
-        assert status == "CONFIRMED"
-        return [
-            {
-                "id": 12,
-                "status": "CONFIRMED",
-                "tasks": [{"id": 146, "batch_id": 1}],
-            }
-        ]
+        def scalars(self):
+            return self
 
-    monkeypatch.setattr(ScheduleService, "list_plans", classmethod(fake_list_plans))
-    result = asyncio.run(ScheduleService.overview(object(), "1"))
+        def all(self):
+            return self._ids
 
-    assert calls == ["CONFIRMED"]
-    assert result["plan_count"] == 1
-    assert result["current_plan"]["id"] == 12
-    assert result["task_count"] == 1
+    class _FakeSession:
+        async def execute(self, statement, params=None):
+            return _FakeScalars([12, 21])
+
+        async def scalars(self, statement):
+            return _FakeScalars([object(), object()])
+
+    plans = [
+        {
+            "id": 12,
+            "status": "CONFIRMED",
+            "tasks": [{"id": 146, "batch_id": 18}, {"id": 147, "batch_id": 19}],
+        },
+        {
+            "id": 21,
+            "status": "TRIAL",
+            "tasks": [{"id": 200, "batch_id": 1}],
+        },
+    ]
+
+    async def fake_plans_out(cls, session, plan_models):
+        return plans
+
+    monkeypatch.setattr(ScheduleService, "_plans_out", classmethod(fake_plans_out))
+    result = asyncio.run(ScheduleService.overview(_FakeSession(), "1"))
+
+    assert result["plan_ids"] == [21, 12]
+    assert result["current_plan"]["id"] == 21
+    assert result["plan_count"] == 2
+    assert result["task_count"] == 3
+    assert [task["id"] for task in result["tasks"]] == [200, 146, 147]
 
 
 def test_xinlan_openapi_uses_unified_response_schema() -> None:

@@ -7,7 +7,7 @@
     n = "gantt",
     d = "overview",
     r = "linkage",
-    c = "pending",
+    c = "all",
     overviewPendingStage = "all",
     overviewAdjustMode = !1,
     overviewManualOrder = [],
@@ -2644,6 +2644,11 @@
     return e.start ? H(W(j(e.start), e.duration - 1)) : "";
   }
   function J(e) {
+    const plan = e && typeof e === "object" ? e : null;
+    const status = plan ? plan.status : e;
+    // 后端"生成链路"只产出试排方案（plan_status=TRIAL）：时窗已经算出但尚未正式排产，
+    // 不能和确认后的正式计划显示成同一个"已排产"。
+    if (plan && status === "scheduled" && plan.backendPlanStatus === "TRIAL") return "试排待确认";
     return (
       {
         unscheduled: "待排产",
@@ -2651,8 +2656,12 @@
         locked: "已排产",
         running: "生产中",
         completed: "已完成",
-      }[e] || e
+      }[status] || status
     );
+  }
+  function xinlanStatusPill(e) {
+    const trial = e && e.status === "scheduled" && e.backendPlanStatus === "TRIAL" ? " trial" : "";
+    return `<span class="status-pill ${e?.status || ""}${trial}">${J(e)}</span>`;
   }
   function F(e) {
     return String(e ?? "").replace(
@@ -3700,6 +3709,8 @@
   function $e(e) {
     // 后端任务带有明确的 workshop_kind，优先使用它，避免仅凭工序名称误判车间。
     if (e.source === "backend" && e.workshopKind) {
+      // 车间排产页只展示正式排产（CONFIRMED）结果；试排任务仅在总览可见。
+      if (d !== "overview" && String(e.backendPlanStatus || "").toUpperCase() !== "CONFIRMED") return false;
       return d === "dye" ? e.workshopKind === "dye" : d !== "weaving" || e.workshopKind === "weaving";
     }
     return "dye" === d
@@ -3708,7 +3719,8 @@
   }
   function xinlanPlanMatchesCurrentWorkshop(plan) {
     if (!plan || d === "overview") return true;
-    if (plan.source === "backend" && plan.workshopKind) return plan.workshopKind === d;
+    if (plan.source === "backend" && plan.workshopKind)
+      return plan.workshopKind === d && String(plan.backendPlanStatus || "").toUpperCase() === "CONFIRMED";
     return d === "dye" ? plan.process !== "织造" : plan.process === "织造";
   }
   function fe(e) {
@@ -3846,7 +3858,7 @@
                     ? `<span class="resource-tag ${s}">纱线齐套 ${e.material}%</span><span class="resource-tag ${e.machine ? "ok" : "warn"}">${e.machine ? "染色线已排" : "染色线待排"}</span>${e.conflict ? '<span class="resource-tag bad">资源冲突</span>' : ""}`
                     : `<span class="resource-tag ${ve(e).resultClass}">织轴${ve(e).resultText}</span><span class="resource-tag ${U(e).resultClass}">${U(e).ready ? "钢筘时窗可用" : U(e).resultText}</span><span class="resource-tag ${e.machine ? "ok" : "warn"}">${e.machine ? "织机已排" : "织机待排"}</span>${e.conflict ? '<span class="resource-tag bad">资源冲突</span>' : ""}`;
               return `<article class="order-card ${M.has(e.id) ? "selected" : ""} ${ganttFocusedTaskId === e.id ? "gantt-focused" : ""} ${t ? "risk" : ""}" data-id="${e.id}" title="点击定位甘特任务">
-      <div class="order-top"><input class="order-check" type="checkbox" ${M.has(e.id) ? "checked" : ""}/><div class="order-title-wrap"><div class="order-primary-row"><span class="order-no" data-detail="${e.id}">${e.order}</span><span class="order-split">${e.split}</span><span class="priority-pill">P${e.priority}</span></div><div class="order-product">${F(e.product)} · ${F(e.color)}</div></div><div class="order-top-actions"><span class="status-pill ${e.status}">${J(e.status)}</span>${"unscheduled" === e.status ? `<button class="card-top-action" data-quick="${e.id}">排产</button>` : `<button class="card-top-action" data-detail="${e.id}">查看</button>`}</div></div>
+      <div class="order-top"><input class="order-check" type="checkbox" ${M.has(e.id) ? "checked" : ""}/><div class="order-title-wrap"><div class="order-primary-row"><span class="order-no" data-detail="${e.id}">${e.order}</span><span class="order-split">${e.split}</span><span class="priority-pill">P${e.priority}</span></div><div class="order-product">${F(e.product)} · ${F(e.color)}</div></div><div class="order-top-actions">${xinlanStatusPill(e)}${"unscheduled" === e.status ? `<button class="card-top-action" data-quick="${e.id}">排产</button>` : `<button class="card-top-action" data-detail="${e.id}">查看</button>`}</div></div>
       <div class="order-compact-line"><span><b>${e.qty.toLocaleString()}</b> 米</span><span class="${i < 2 ? "due-risk" : ""}">${"dye" === d && n ? "织轴最晚 " + n.beamNeedAt.replace("2026-", "").replace("-", "/") : "交期 " + e.due.replaceAll("-", "/")}</span></div>
       <div class="order-resource">${r}</div>
     </article>`;
@@ -4688,7 +4700,7 @@
     ((e("planTableBody").innerHTML = a
       .map(
         (e) =>
-          `<tr><td><span class="code-link" data-detail="${e.id}">${e.id}</span></td><td>${e.order}<div style="color:#909399;font-size:11px">${e.sales}</div></td><td>${F(e.product)}<div style="color:#909399;font-size:11px">${F(e.color)}</div></td><td>${e.machine ? `${F(e.workshop)}<div style="color:#909399;font-size:11px">${me(e.machine)?.name || e.machine}</div>` : '<span style="color:#909399">未分配</span>'}</td><td>${e.qty.toLocaleString()}</td><td>${e.start ? xinlanFormatGanttDateTime(xinlanGanttStartDate(e)) : "—"}</td><td>${e.start ? xinlanFormatGanttDateTime(xinlanGanttEndDate(e)) : "—"}</td><td style="color:${be(e) ? "#f56c6c" : "#303133"}">${e.due.replaceAll("-", "/")}</td><td><div class="progress"><div class="progress-track"><div class="progress-bar ${e.material < 80 ? "bad" : e.material < 100 ? "warn" : ""}" style="width:${e.material}%"></div></div><span>${e.material}%</span></div></td><td>${F(e.beam)}<div style="color:#909399;font-size:11px">${"织造" === e.process ? F(U(e).assigned ? e.reed : U(e).ready ? `推荐 ${U(e).recommendedCode}` : U(e).resultText) : F(e.reed)}</div></td><td><span class="status-pill ${e.status}">${J(e.status)}</span>${e.manualAdjusted ? `<span class="table-manual-tag">${F(e.manualAdjustmentLabel || "人工调整")}</span>` : ""}</td><td><span class="action-link" data-detail="${e.id}">详情</span>${xinlanGanttPlanNeedsUnlock(e) ? `<span class="action-link danger" data-gantt-unlock="${e.id}">解锁调整</span>` : ""}</td></tr>`,
+          `<tr><td><span class="code-link" data-detail="${e.id}">${e.id}</span></td><td>${e.order}<div style="color:#909399;font-size:11px">${e.sales}</div></td><td>${F(e.product)}<div style="color:#909399;font-size:11px">${F(e.color)}</div></td><td>${e.machine ? `${F(e.workshop)}<div style="color:#909399;font-size:11px">${me(e.machine)?.name || e.machine}</div>` : '<span style="color:#909399">未分配</span>'}</td><td>${e.qty.toLocaleString()}</td><td>${e.start ? xinlanFormatGanttDateTime(xinlanGanttStartDate(e)) : "—"}</td><td>${e.start ? xinlanFormatGanttDateTime(xinlanGanttEndDate(e)) : "—"}</td><td style="color:${be(e) ? "#f56c6c" : "#303133"}">${e.due.replaceAll("-", "/")}</td><td><div class="progress"><div class="progress-track"><div class="progress-bar ${e.material < 80 ? "bad" : e.material < 100 ? "warn" : ""}" style="width:${e.material}%"></div></div><span>${e.material}%</span></div></td><td>${F(e.beam)}<div style="color:#909399;font-size:11px">${"织造" === e.process ? F(U(e).assigned ? e.reed : U(e).ready ? `推荐 ${U(e).recommendedCode}` : U(e).resultText) : F(e.reed)}</div></td><td>${xinlanStatusPill(e)}${e.manualAdjusted ? `<span class="table-manual-tag">${F(e.manualAdjustmentLabel || "人工调整")}</span>` : ""}</td><td><span class="action-link" data-detail="${e.id}">详情</span>${xinlanGanttPlanNeedsUnlock(e) ? `<span class="action-link danger" data-gantt-unlock="${e.id}">解锁调整</span>` : ""}</td></tr>`,
       )
       .join("")),
       document
@@ -4781,7 +4793,7 @@
             return `<div class="resource-explain"><div class="resource-explain-head"><div><div class="resource-explain-title">织造时间与成品交期校验</div><div class="resource-explain-sub">从成品交期扣除坯检、后整理和成品检验预留时间，判断当前织造时窗以及织轴、钢筘的最晚准备时间。</div></div><span class="resource-result-tag ${d}">${null === n ? "待排产" : n < 0 ? "交期风险" : n <= 1 ? "交期余量偏紧" : "交期可满足"}</span></div><div class="resource-step-grid"><div class="resource-step"><div class="resource-step-head"><span class="resource-step-no">1</span>成品交期倒推</div><div class="resource-kv"><span>客户交期</span><b>${e.due.replaceAll("-", "/")}</b><span>后续预留</span><b>2 天</b><span>织造最晚完工</span><b>${R(i, !0)}</b><span>织造最晚开工</span><b>${R(W(i, 1 - e.duration), !0)}</b></div></div><div class="resource-step"><div class="resource-step-head"><span class="resource-step-no">2</span>当前织造计划</div><div class="resource-kv"><span>计划织机</span><b>${e.machine ? me(e.machine)?.name || e.machine : "待分配"}</b><span>计划开工</span><b>${e.start ? e.start.replaceAll("-", "/") : "待排产"}</b><span>计划完工</span><b>${e.start ? K(e).replaceAll("-", "/") : "待排产"}</b><span>交期余量</span><b class="${d}">${null === n ? "待计算" : n < 0 ? `逾期 ${Math.abs(n)} 天` : `${n} 天`}</b></div></div><div class="resource-step"><div class="resource-step-head"><span class="resource-step-no">3</span>资源最晚准备</div><div class="resource-kv"><span>织轴最晚到位</span><b>${a.need}</b><span>钢筘最晚到位</span><b>${e.start ? e.start.replaceAll("-", "/") + " 06:00" : "待排产"}</b><span>上轴与穿综</span><b>2 小时</b><span>锁定结论</span><b class="${d}">${"bad" === d ? "记录交期风险并给出最早可执行方案" : "warn" === d ? "允许锁定但列入重点跟踪" : "满足时间约束"}</b></div></div></div><div class="resource-rule ${"bad" === d ? "danger" : "info"}"><b>联动规则：</b>织造任务拖动后，系统自动更新织轴需求时间并推送至染色车间；若上游染色任务已生产中或已完成，不允许反向调整染色；织造任务可顺延、更换兼容织机或采纳系统建议的可行时窗。</div></div>`;
           })(s)}</div>`;
     ((e("drawerBody").innerHTML =
-      `${o}<div class="detail-grid"><div class="detail-label">产品名称</div><div class="detail-value">${F(s.product)}</div><div class="detail-label">颜色</div><div class="detail-value">${F(s.color)}</div><div class="detail-label">批次数量</div><div class="detail-value">${s.qty.toLocaleString()} 米</div><div class="detail-label">订单交期</div><div class="detail-value">${s.due.replaceAll("-", "/")}</div><div class="detail-label">车间类型</div><div class="detail-value">${n ? "染色车间" : "织造车间"}</div><div class="detail-label">优先级</div><div class="detail-value">P${s.priority}</div><div class="detail-label">计划车间</div><div class="detail-value">${s.workshop || "未分配"}</div><div class="detail-label">计划设备</div><div class="detail-value">${i ? i.name : "未分配"}</div><div class="detail-label">计划状态</div><div class="detail-value"><span class="status-pill ${s.status}">${J(s.status)}</span></div><div class="detail-label">计划开工</div><div class="detail-value">${s.start ? s.start.replaceAll("-", "/") : "未排产"}</div><div class="detail-label">计划完工</div><div class="detail-value">${s.start ? K(s).replaceAll("-", "/") : "未排产"}</div><div class="detail-label">标准周期</div><div class="detail-value">${s.duration} 天</div></div><div class="section-title">锁定前资源校验</div><div class="resource-check-grid" role="tablist" aria-label="锁定前资源校验页签">${l}</div><div class="resource-detail-panels">${u}</div><div class="section-title">工序衔接与资源占用</div><table class="mini-table"><thead><tr><th>环节</th><th>计划时间</th><th>资源</th><th>状态</th></tr></thead><tbody>${n ? `<tr><td>纱线备料</td><td>${s.start ? R(W(j(s.start), -1), !0) : "待排产"}</td><td>原纱、筒脚料</td><td>${100 === s.material ? "已满足" : "待补齐"}</td></tr><tr><td>${s.process}</td><td>${s.start ? s.start.replaceAll("-", "/") + " 至 " + K(s).replaceAll("-", "/") : "待排产"}</td><td>${i ? i.name : "待分配染色线"}</td><td>${J(s.status)}</td></tr><tr><td>织轴交接</td><td>${c?.beamNeedAt || "待下游确定"}</td><td>${c?.beamDemandId || "织轴需求单待生成"}</td><td>${"risk" === c?.status ? "预计晚到" : "tight" === c?.status ? "缓冲偏紧" : "可衔接"}</td></tr>` : `<tr><td>织轴到位</td><td>${ve(s).need}</td><td>${s.beam}</td><td>${ve(s).resultText}</td></tr><tr><td>钢筘与上机</td><td>${U(s).usageWindow?.known ? `${F(U(s).usageWindow.startText)} 至 ${F(U(s).usageWindow.releaseText)}` : s.start ? s.start.replaceAll("-", "/") : "待排产"}</td><td>${F(U(s).spec)} · 需求${U(s).requiredQty}把 / 时窗可用${U(s).windowAvailable}把 / ${i ? i.name : "待分配织机"}</td><td>${U(s).ready ? "规格数量与时窗满足" : `${U(s).resultText}${U(s).shortage ? ` · 缺${U(s).shortage}把` : ""}`}</td></tr><tr><td>织造完成</td><td>${s.start ? K(s).replaceAll("-", "/") : "待排产"}</td><td>成品布 ${s.qty.toLocaleString()} 米</td><td>${be(s) ? "需关注" : "可衔接后道"}</td></tr>`}</tbody></table><div class="section-title">排产依据与备注</div><div style="padding:11px 13px;border:1px solid #ebeef5;border-radius:7px;background:#fafbfc;line-height:20px;color:#606266">${F(s.notes)}<br/>${n ? "染色建议以织轴需求时间为约束，综合纱线齐套、颜色连续性、染色线能力和空轴准备生成。" : "织造建议综合成品交期、织轴到位、钢筘规格、织机能力及后道预留时间生成。"}</div>`),
+      `${o}<div class="detail-grid"><div class="detail-label">产品名称</div><div class="detail-value">${F(s.product)}</div><div class="detail-label">颜色</div><div class="detail-value">${F(s.color)}</div><div class="detail-label">批次数量</div><div class="detail-value">${s.qty.toLocaleString()} 米</div><div class="detail-label">订单交期</div><div class="detail-value">${s.due.replaceAll("-", "/")}</div><div class="detail-label">车间类型</div><div class="detail-value">${n ? "染色车间" : "织造车间"}</div><div class="detail-label">优先级</div><div class="detail-value">P${s.priority}</div><div class="detail-label">计划车间</div><div class="detail-value">${s.workshop || "未分配"}</div><div class="detail-label">计划设备</div><div class="detail-value">${i ? i.name : "未分配"}</div><div class="detail-label">计划状态</div><div class="detail-value">${xinlanStatusPill(s)}</div><div class="detail-label">计划开工</div><div class="detail-value">${s.start ? s.start.replaceAll("-", "/") : "未排产"}</div><div class="detail-label">计划完工</div><div class="detail-value">${s.start ? K(s).replaceAll("-", "/") : "未排产"}</div><div class="detail-label">标准周期</div><div class="detail-value">${s.duration} 天</div></div><div class="section-title">锁定前资源校验</div><div class="resource-check-grid" role="tablist" aria-label="锁定前资源校验页签">${l}</div><div class="resource-detail-panels">${u}</div><div class="section-title">工序衔接与资源占用</div><table class="mini-table"><thead><tr><th>环节</th><th>计划时间</th><th>资源</th><th>状态</th></tr></thead><tbody>${n ? `<tr><td>纱线备料</td><td>${s.start ? R(W(j(s.start), -1), !0) : "待排产"}</td><td>原纱、筒脚料</td><td>${100 === s.material ? "已满足" : "待补齐"}</td></tr><tr><td>${s.process}</td><td>${s.start ? s.start.replaceAll("-", "/") + " 至 " + K(s).replaceAll("-", "/") : "待排产"}</td><td>${i ? i.name : "待分配染色线"}</td><td>${J(s)}</td></tr><tr><td>织轴交接</td><td>${c?.beamNeedAt || "待下游确定"}</td><td>${c?.beamDemandId || "织轴需求单待生成"}</td><td>${"risk" === c?.status ? "预计晚到" : "tight" === c?.status ? "缓冲偏紧" : "可衔接"}</td></tr>` : `<tr><td>织轴到位</td><td>${ve(s).need}</td><td>${s.beam}</td><td>${ve(s).resultText}</td></tr><tr><td>钢筘与上机</td><td>${U(s).usageWindow?.known ? `${F(U(s).usageWindow.startText)} 至 ${F(U(s).usageWindow.releaseText)}` : s.start ? s.start.replaceAll("-", "/") : "待排产"}</td><td>${F(U(s).spec)} · 需求${U(s).requiredQty}把 / 时窗可用${U(s).windowAvailable}把 / ${i ? i.name : "待分配织机"}</td><td>${U(s).ready ? "规格数量与时窗满足" : `${U(s).resultText}${U(s).shortage ? ` · 缺${U(s).shortage}把` : ""}`}</td></tr><tr><td>织造完成</td><td>${s.start ? K(s).replaceAll("-", "/") : "待排产"}</td><td>成品布 ${s.qty.toLocaleString()} 米</td><td>${be(s) ? "需关注" : "可衔接后道"}</td></tr>`}</tbody></table><div class="section-title">排产依据与备注</div><div style="padding:11px 13px;border:1px solid #ebeef5;border-radius:7px;background:#fafbfc;line-height:20px;color:#606266">${F(s.notes)}<br/>${n ? "染色建议以织轴需求时间为约束，综合纱线齐套、颜色连续性、染色线能力和空轴准备生成。" : "织造建议综合成品交期、织轴到位、钢筘规格、织机能力及后道预留时间生成。"}</div>`),
       (e("drawerPrimary").textContent =
         "locked" === s.status
           ? "解锁计划"
@@ -7081,6 +7093,7 @@
           const selectedOrderNo = n.order;
           try {
             if (n.batchDecision?.databaseBacked) {
+              const batchBefore = await xinlanOrderBatchSnapshot(n.order);
               await window.XinlanBackend?.productionBatches?.confirmAndGenerateScheduleChain(
                 n.order,
                 `生产订单 ${n.order} 排产链路`,
@@ -7096,6 +7109,9 @@
                 console.warn("联动排产总览刷新失败", error);
               });
               he("方案已确认并生成排产链路，请在联动排产总览中执行排产", "success");
+              const batchAfter = await xinlanOrderBatchSnapshot(n.order);
+              const splitNotice = xinlanSplitMergeNotice(batchBefore, batchAfter);
+              if (splitNotice) he(splitNotice, "warn");
               return;
             }
             Ze(n);
@@ -7113,6 +7129,25 @@
             if (confirmButton) confirmButton.disabled = false;
           }
         }));
+  }
+  // 后端确认拆合缸会按固定单批容量重排批次并作废多余批次，页面必须如实提示，
+  // 否则用户看到的是"勾选两条链路后排产只剩一条"且没有任何说明。
+  async function xinlanOrderBatchSnapshot(orderNo) {
+    try {
+      const context = await window.XinlanBackend?.productionBatches?.context?.(orderNo);
+      const rows = Array.isArray(context?.batches) ? context.batches : [];
+      return rows.filter((row) => String(row?.status || "").toUpperCase() !== "CANCELLED");
+    } catch (error) {
+      return null;
+    }
+  }
+  function xinlanSplitMergeNotice(before, after) {
+    if (!Array.isArray(before) || !Array.isArray(after) || !before.length || !after.length) return "";
+    if (before.length === after.length) return "";
+    const kept = after
+      .map((row) => `${row.batch_no}｜${Number(row.quantity || 0).toLocaleString()}米`)
+      .join("、");
+    return `订单 ${after[0]?.production_order_no || ""}本轮按固定单批容量重新拆分：${before.length} 个批次调整为 ${after.length} 个批次（${kept}），未保留的批次已作废，链路数量随之变化`;
   }
   function $t(e) {
     const t = e.map((e) => O.find((t) => t.id === e)).filter(Boolean);
@@ -9997,7 +10032,7 @@
             t.start,
             K(t),
             t.due,
-            J(t.status),
+            J(t),
           ]
             .map((e) => `"${String(e).replaceAll('"', '""')}"`)
             .join(","),
@@ -11380,6 +11415,9 @@
       bindAt = source?.techCard?.bindAt || chain.techCardBindAt || plan?.techCardBindAt || "2026/07/13 09:00";
     return {
       bound: Boolean(cardNo),
+      // 后端正式排产校验的是"订单有 ACTIVE 工艺卡绑定"，比批次上的路线更权威；
+      // 只有后端明确回传未绑定时才判否，字段缺失（历史数据源）时不改变原判定。
+      backendBound: ![plan, ...chains].some((row) => row && row.techCardBound === false),
       cardNo,
       version,
       status,
@@ -12025,7 +12063,7 @@
       const blockers = checks.filter((item) => item.state === "bad"),
         warnings = checks.filter((item) => item.state === "warn"),
         dueRisks = warnings.filter((item) => item.key === "due"),
-        blockingWarnings = warnings.filter((item) => !["due", "yarn"].includes(item.key));
+        blockingWarnings = warnings.filter((item) => !["due", "yarn", "beam"].includes(item.key));
       return {
         ready: blockers.length === 0 && warnings.length === 0,
         runnable: blockers.length === 0 && blockingWarnings.length === 0,
@@ -12066,11 +12104,17 @@
         {
           key: "tech",
           label: "技术工艺卡",
-          state: tech.bound && String(tech.status).includes("生效") ? "ok" : "bad",
-          status: tech.bound ? `${tech.cardNo} / ${tech.version}` : "未绑定",
-          detail: tech.bound
-            ? `${tech.status}，绑定时间${tech.bindAt}`
-            : "只有已绑定并生效工艺卡的生产订单才允许联动排产",
+          state: tech.bound && tech.backendBound !== false && String(tech.status).includes("生效") ? "ok" : "bad",
+          status:
+            !tech.bound || tech.backendBound === false
+              ? "未绑定"
+              : `${tech.cardNo} / ${tech.version}`,
+          detail:
+            tech.backendBound === false
+              ? "生产订单没有 ACTIVE 状态的工艺卡绑定（xinlan_production_order_process_binding），后端会直接拒绝正式排产"
+              : tech.bound
+                ? `${tech.status}，绑定时间${tech.bindAt}`
+                : "只有已绑定并生效工艺卡的生产订单才允许联动排产",
         },
         {
           key: "task",
@@ -12094,19 +12138,21 @@
         {
           key: "beam",
           label: "织轴需求",
-          state: beamReady ? "ok" : "bad",
+          // 与后端口径一致：缺少历史用轴数据只影响"按历史倒算轴数"，不作为硬阻断，
+          // 正式排产仍按排产参数的织轴选可用编号并预占（readiness _check_beam 同口径）。
+          state: beamReady ? "ok" : beamDemandReady ? "bad" : "warn",
           status: beamReady
             ? `${chain.beamDemandId} / ${chain.beamQty}轴`
             : beamDemandReady
               ? "需求单未生成"
-              : "历史数据待导入/校验",
+              : "历史数据待导入（不阻断）",
           detail: beamReady
             ? chain.linkedScheduled
               ? `织轴需求已锁定；最晚到位${chain.beamNeedAt}，预计交接${chain.handover}`
               : "轴型与最晚到位时间将在联动排产中倒算，具体空轴在排产成功时预占"
             : beamDemandReady
               ? "缺少织轴需求单或需求数量"
-              : `${beamDemandBasis?.formula || "缺少同品种、同原纱规格有效历史数据"}；不得按默认单轴米数或固定基准生成织轴需求。`,
+              : `${beamDemandBasis?.formula || "缺少同品种、同原纱规格有效历史数据"}；本次按排产参数织轴选择可用编号并预占，不阻断正式排产，历史数据导入后再按倒算口径核对轴数。`,
         },
         {
           key: "reed",
@@ -12141,7 +12187,7 @@
     const blockers = checks.filter((item) => item.state === "bad"),
       warnings = checks.filter((item) => item.state === "warn"),
       dueRisks = warnings.filter((item) => item.key === "due"),
-      blockingWarnings = warnings.filter((item) => !["due", "yarn"].includes(item.key));
+      blockingWarnings = warnings.filter((item) => !["due", "yarn", "beam"].includes(item.key));
     return {
       ready: blockers.length === 0 && warnings.length === 0,
       runnable: blockers.length === 0 && blockingWarnings.length === 0,
@@ -12266,7 +12312,7 @@
       blockers = checks.filter((item) => item.state === "bad"),
       warnings = checks.filter((item) => item.state === "warn"),
       dueRisks = warnings.filter((item) => item.key === "due"),
-      blockingWarnings = warnings.filter((item) => !["due", "yarn"].includes(item.key));
+      blockingWarnings = warnings.filter((item) => !["due", "yarn", "beam"].includes(item.key));
     return {
       ready: blockers.length === 0 && warnings.length === 0,
       runnable: blockers.length === 0 && blockingWarnings.length === 0,
@@ -14230,7 +14276,7 @@
       d = `<div class="chain-selection-note"><b>滚动分配规则：</b>正式排产/锁定优先；其余链路按排产优先级降序、最迟到仓时间正序，使用当前净可用现货及计划到货不晚于最迟到仓时间的采购保障量。联动排产确定染色时窗后，再按最迟到仓时间二次校验。</div><div class="yarn-allocation-title">同规格原纱全局占用顺序 <span class="resource-table-note">当前方案行已高亮</span></div>${allocationSections}${auditPanel}<div class="review-rule"><b>说明：</b>只有已有采购单且维护了分批计划到货的采购待到，且计划到货不晚于本链路最迟到仓时间，才进入联动前测算；联动排产后若计划到货晚于最迟实际到仓时间，仍允许正式排产，但标记红色物料风险并持续跟踪。</div>`;
     } else if ("dye" === a) {
       n = "染色任务组详情";
-      d = `${i}<div style="overflow:auto"><table class="scheme-detail-table"><thead><tr><th>染色任务</th><th>来源批次</th><th>数量</th><th>工艺类型</th><th>固定/推荐产线</th><th>计划时窗</th><th>状态</th></tr></thead><tbody>${s.dyes.map((e) => `<tr><td>${e.id}</td><td>${xinlanBatchDisplay(e.batchNo || e.split || "—", !0)}</td><td>${e.qty.toLocaleString()}米</td><td>${"fixed" === e.deviceMode ? "固定工艺" : "非固定工艺"}</td><td>${F(xinlanDeviceText(e))}</td><td>${e.start ? `${xinlanFormatGanttDateTime(xinlanGanttStartDate(e))} 至 ${xinlanFormatGanttDateTime(xinlanGanttEndDate(e))}` : "联动排产时计算"}</td><td>${J(e.status)}</td></tr>`).join("")}</tbody></table></div>`;
+      d = `${i}<div style="overflow:auto"><table class="scheme-detail-table"><thead><tr><th>染色任务</th><th>来源批次</th><th>数量</th><th>工艺类型</th><th>固定/推荐产线</th><th>计划时窗</th><th>状态</th></tr></thead><tbody>${s.dyes.map((e) => `<tr><td>${e.id}</td><td>${xinlanBatchDisplay(e.batchNo || e.split || "—", !0)}</td><td>${e.qty.toLocaleString()}米</td><td>${"fixed" === e.deviceMode ? "固定工艺" : "非固定工艺"}</td><td>${F(xinlanDeviceText(e))}</td><td>${e.start ? `${xinlanFormatGanttDateTime(xinlanGanttStartDate(e))} 至 ${xinlanFormatGanttDateTime(xinlanGanttEndDate(e))}` : "联动排产时计算"}</td><td>${J(e)}</td></tr>`).join("")}</tbody></table></div>`;
     } else if ("beam" === a) {
       n = "织造资源需求与交接详情";
       d = `<div class="resource-handover-list">${s.chains
@@ -14246,7 +14292,7 @@
         .join("")}</div>`;
     } else if ("weave" === a) {
       n = "织造任务组详情";
-      d = `${i}<div style="overflow:auto"><table class="scheme-detail-table"><thead><tr><th>织造任务</th><th>来源批次</th><th>数量</th><th>工艺类型</th><th>固定/推荐织机</th><th>钢筘</th><th>计划时窗</th><th>状态</th></tr></thead><tbody>${s.weaves.map((e) => `<tr><td>${e.id}</td><td>${xinlanBatchDisplay(e.batchNo || e.split || "—", !0)}</td><td>${e.qty.toLocaleString()}米</td><td>${"fixed" === e.deviceMode ? "固定工艺" : "非固定工艺"}</td><td>${F(xinlanDeviceText(e))}</td><td>${F(U(e).ready ? `${U(e).spec} · 时窗可用${U(e).windowAvailable}把` : U(e).resultText)}</td><td>${e.start ? `${xinlanFormatGanttDateTime(xinlanGanttStartDate(e))} 至 ${xinlanFormatGanttDateTime(xinlanGanttEndDate(e))}` : "联动排产时计算"}</td><td>${J(e.status)}</td></tr>`).join("")}</tbody></table></div>`;
+      d = `${i}<div style="overflow:auto"><table class="scheme-detail-table"><thead><tr><th>织造任务</th><th>来源批次</th><th>数量</th><th>工艺类型</th><th>固定/推荐织机</th><th>钢筘</th><th>计划时窗</th><th>状态</th></tr></thead><tbody>${s.weaves.map((e) => `<tr><td>${e.id}</td><td>${xinlanBatchDisplay(e.batchNo || e.split || "—", !0)}</td><td>${e.qty.toLocaleString()}米</td><td>${"fixed" === e.deviceMode ? "固定工艺" : "非固定工艺"}</td><td>${F(xinlanDeviceText(e))}</td><td>${F(U(e).ready ? `${U(e).spec} · 时窗可用${U(e).windowAvailable}把` : U(e).resultText)}</td><td>${e.start ? `${xinlanFormatGanttDateTime(xinlanGanttStartDate(e))} 至 ${xinlanFormatGanttDateTime(xinlanGanttEndDate(e))}` : "联动排产时计算"}</td><td>${J(e)}</td></tr>`).join("")}</tbody></table></div>`;
     } else if ("conclusion" === a) {
       n = "方案级排产结论";
       const precheck = xinlanSchemeFormalReadinessCheck(s),
@@ -14977,9 +15023,15 @@
   function xinlanPendingFormalChainIds() {
     const selected = xinlanSelectedFormalChainIds();
     if (selected.length) return selected;
-    return (apsCurrentVersion?.successChainIds || []).filter((chainId) => {
+    const fromVersion = (apsCurrentVersion?.successChainIds || []).filter((chainId) => {
       const chain = E.find((row) => row.id === chainId);
       return Boolean(chain && xinlanChainFormalSelectable(chain) && (chain.trialScheduled || chain.planConfirmed || xinlanChainLifecycleState(chain) === "trial"));
+    });
+    if (fromVersion.length) return fromVersion;
+    // 运行结束会清空页面勾选，结果弹窗的确认按钮改用本次运行的参与链路兜底。
+    return (xinlanLastRunParticipantIds || []).filter((chainId) => {
+      const chain = E.find((row) => row.id === chainId);
+      return Boolean(chain && !chain.linkedScheduled && "locked" !== gt(chain));
     });
   }
   function xinlanEnsureFormalVersion(chainIds) {
@@ -15110,16 +15162,6 @@
       return chain && !chain.linkedScheduled && "locked" !== gt(chain);
     });
     if (!pendingIds.length) { he("当前勾选链路没有待正式排产的数据", "error"); return false; }
-    try {
-      for (const backendPlan of (xinlanBackendSchedulePlans || [])) {
-        if (backendPlan?.status === "TRIAL" && backendPlan?.id && window.XinlanBackend?.schedule?.confirm) {
-          await window.XinlanBackend.schedule.confirm(backendPlan.id, "前端确认 CP-SAT 排产结果");
-        }
-      }
-    } catch (error) {
-      he(`后端方案确认失败：${error?.message || "请检查后端服务"}`, "error");
-      return false;
-    }
 
     const clone = (value) => JSON.parse(JSON.stringify(value));
     const restore = (target, snapshot) => {
@@ -15163,6 +15205,27 @@
     const currentPolicyVersion = window.XinlanAPSPolicy?.getConfig?.().version || "默认规则";
     if (version.policyVersion !== currentPolicyVersion) return markAllGlobalBlock("排产规则版本已变化", `系统设置已从${version.policyVersion}变更为${currentPolicyVersion}，请重新执行正式排产。`);
     if (version.foundationStale || version.foundationHash !== xinlanFoundationHash()) return markAllGlobalBlock("基础数据已变化", "工艺、产能或资源日历已变化，请重新执行正式排产。 ");
+
+    // 只确认本轮联合排产生成的试排方案；历史遗留方案不由这里处置。
+    // 后端硬约束未通过时如实阻断，不能在页面上假装锁定造成与数据库不一致。
+    const backendPlans = (version.backendPlans?.length ? version.backendPlans : xinlanBackendSchedulePlans).filter(
+      (plan) => plan?.id && String(plan.status || "").toUpperCase() === "TRIAL",
+    );
+    if (backendPlans.length && window.XinlanBackend?.schedule?.confirm) {
+      const backendFailures = [];
+      for (const backendPlan of backendPlans) {
+        try {
+          await window.XinlanBackend.schedule.confirm(backendPlan.id, "前端确认 CP-SAT 排产结果");
+        } catch (error) {
+          // 方案已是确认态时后端拒绝重复确认，这属于已达目标，不算失败。
+          if (String(error?.message || "").includes("不能重复确认")) continue;
+          backendFailures.push(error?.message || "后端确认失败");
+        }
+      }
+      if (backendFailures.length) {
+        return markAllGlobalBlock("后端正式排产未通过", backendFailures.join("；"));
+      }
+    }
 
     const masterState = window.XinlanMasterData?.state;
     const locked = [], blocked = [], failed = [];
@@ -15283,6 +15346,13 @@
     if (locked.length && !blocked.length && !failed.length) he(`${locked.length}条链路已正式排产并锁定资源`, "success");
     else if (locked.length) he(`正式排产完成：成功${locked.length}条，阻断${blocked.length}条，失败${failed.length}条；详情见“失败计算过程与处理建议”`, "warning");
     else he(`本次没有链路完成正式排产；${blocked.length + failed.length}条详情见“失败计算过程与处理建议”`, "error");
+    if (locked.length) {
+      // 后端已把方案置为 CONFIRMED、任务置为锁定，页面按数据库真实状态重绘，
+      // 车间排产页与总览才不会依赖本地临时标记。
+      void Promise.resolve(window.XinlanScheduleApi?.sync?.(true)).catch((error) => {
+        console.warn("正式排产后刷新联动排产数据失败", error);
+      });
+    }
     return locked.length ? version : false;
   }
   function xinlanLockCurrentVersion() {
@@ -15466,12 +15536,23 @@
       if (index === stages.length) {
         try {
           xinlanBackendSchedulePlans = [];
-          if (window.XinlanBackend?.schedule?.generate) {
-            for (const orderNo of selectedOrders) {
-              const backendPlan = await window.XinlanBackend.schedule.generate(orderNo, `正式排产 CP-SAT · ${versionNo}`);
-              if (backendPlan) xinlanBackendSchedulePlans.push(backendPlan);
+          if (window.XinlanBackend?.schedule?.generate && selectedOrders.length) {
+            try {
+              // 一次联合排产覆盖全部勾选订单。逐单生成会得到多个互不占用的试排方案，
+              // 逐条确认时后一个必然撞上前一个刚锁定的设备时窗（machine_window 硬阻断）。
+              const backendPlan = await window.XinlanBackend.schedule.generate(
+                selectedOrders,
+                `正式排产 CP-SAT · ${versionNo}`,
+              );
+              if (backendPlan) xinlanBackendSchedulePlans = [backendPlan];
+            } catch (error) {
+              // 勾选订单本轮没有 READY 批次（已排产或还没确认备料）时只提示，不中断页面预排。
+              if (!String(error?.message || "").includes("没有可生成链路的生产批次")) throw error;
+              he(`${selectedOrders.join("、")} 本轮没有可排批次，仅完成页面预排计算`, "warn");
             }
-            if (xinlanBackendSchedulePlans.length) he(`后端 CP-SAT 已完成 ${xinlanBackendSchedulePlans.length} 个方案计算，尚未锁定资源`, "success");
+            if (xinlanBackendSchedulePlans.length) {
+              he(`后端 CP-SAT 已完成 ${xinlanBackendSchedulePlans.length} 个联合方案计算，尚未锁定资源`, "success");
+            }
           }
           const result = Dt(mode, scope, { trialMode: true, planVersionNo: versionNo, snapshotId: snapshot.id });
           const version = xinlanBuildPlanVersion(result, snapshot, beforeSchedule, versionNo);
@@ -15528,6 +15609,22 @@
         const blocked = pending
           .filter((chain) => !targets.includes(chain))
           .map((chain) => ({ chain, check: xinlanChainPreScheduleCheck(chain) }));
+        // 已正式排产/已锁定的链路不在 pending 里，若不补说明就会从运行结果中
+        // 静默消失（用户视角"凭空少一个"）。这里显式列为前置阻断并给出原因。
+        if (!targets.length && !blocked.length && scheme.chains.length &&
+          scheme.chains.every((chain) => chain.linkedScheduled || "locked" === gt(chain)))
+          blocked.push(...scheme.chains.map((chain) => ({
+            chain,
+            check: {
+              ready: false,
+              runnable: false,
+              blockers: [{
+                label: "已正式排产",
+                status: "资源已锁定，本轮不重复参与",
+                detail: "该链路已确认并锁定设备、织轴、钢筘时窗；如需重排请先回滚或解锁。",
+              }],
+            },
+          })));
         return {
           scheme,
           targets: targets.sort((x, y) => xinlanBatchSequence(x) - xinlanBatchSequence(y)),
@@ -15632,6 +15729,7 @@
       wholeFinish: allComplete ? linkedFinishDates.at(-1) || "—" : "待剩余批次排产后确定",
     };
   }
+  let xinlanLastRunParticipantIds = [];
   function Dt(mode = "all", scope = "scheme", executionOptions = {}) {
     const selectedGroups = xinlanSchemesForRun(mode, scope),
       runId = `RUN-${xinlanExecutionCompactDate()}-${String(kt++).padStart(2, "0")}`,
@@ -15667,6 +15765,7 @@
       };
     const runnableGroups = groups.filter((row) => row.targets.length > 0),
       rankedSchemes = window.XinlanAPSPolicy?.rankSchemes(runnableGroups.map((row) => row.scheme), { baseDate: H(a) }) || [];
+    xinlanLastRunParticipantIds = runnableGroups.flatMap((row) => row.targets.map((chain) => chain.id));
     const rankMap = new Map(rankedSchemes.map((row) => [row.scheme.id, row.trace]));
     rankedSchemes.forEach((row) => row.scheme.chains.forEach((chain) => {
       chain.apsPriorityTrace = row.trace;
@@ -16051,6 +16150,10 @@
           backendTaskId: task.id,
           backendTaskNo: task.task_no || "数据库任务号未提供",
           backendPlanId: task.plan_id,
+          // 方案状态决定页面措辞：TRIAL 是"生成链路"的试排结果，CONFIRMED 才是正式排产。
+          backendPlanStatus: task.plan_status || "",
+          // 后端正式排产要求订单有 ACTIVE 工艺卡绑定，页面必须用同一口径判断。
+          techCardBound: task.tech_card_bound !== false,
           source: "backend",
           workshopKind: task.workshop_kind || (isWeaving ? "weaving" : "dye"),
           dyeResources: task.dye_resources || null,
@@ -16073,7 +16176,8 @@
           status: task.lock_state === "LOCKED" ? "locked" :
             status === "RUNNING" ? "running" :
             ["COMPLETED", "DONE"].includes(status) ? "completed" : "scheduled",
-          material: 0,
+          // 齐套率来自后端染色资源：min(现货+余料+待到-预占, 需求) / 需求。
+          material: Number(task.dye_resources?.totals?.coverage_rate ?? 0) || 0,
           beam: isWeaving ? (task.parameter_beam_code || "数据库织轴信息未提供") : "数据库织轴信息不适用",
           reed: isWeaving ? (task.parameter_comb_specification || "数据库钢筘信息未提供") : "数据库钢筘信息不适用",
           beamQty: isWeaving && task.parameter_beam_id ? 1 : 0,
@@ -16120,6 +16224,7 @@
             handover: "数据库交接时间未提供",
             status: "normal",
             buffer: null,
+            techCardBound: true,
           };
           // 后端任务中的工艺路线就是该生产批次已绑定的技术工艺卡。
           // 总览链路必须保留这组字段，否则前置检查会把真实已绑定路线误报为“技术工艺卡未绑定”。
@@ -16129,6 +16234,7 @@
             chain.techCardStatus = "已生效";
             chain.techCardBindAt = "数据库已绑定";
           }
+          if (plan.techCardBound === false) chain.techCardBound = false;
           if (plan.beamQty > 0) chain.beamQty = Math.max(Number(chain.beamQty) || 0, plan.beamQty);
           if (plan.beam && !String(plan.beam).startsWith("数据库")) chain.beam = plan.beam;
           if (plan.reed && !String(plan.reed).startsWith("数据库")) chain.reed = plan.reed;
@@ -16137,6 +16243,28 @@
           else chain.dyeIds.push(plan.id);
           if (plan.risk) chain.status = "risk";
           groups.set(key, chain);
+        });
+        // 后端 CONFIRMED 方案的任务在库里已是锁定态，等同页面的“已正式排产”。
+        // MES 下发范围按 chain.linkedScheduled 计算，缺这个标记会让下发入口永久置灰。
+        const mappedById = new Map(mapped.map((plan) => [plan.id, plan]));
+        groups.forEach((chain) => {
+          const chainPlans = [...chain.dyeIds, ...chain.weaveIds]
+            .map((id) => mappedById.get(id))
+            .filter(Boolean);
+          const formal =
+            chainPlans.length > 0 &&
+            chainPlans.every(
+              (plan) => String(plan.backendPlanStatus || "").toUpperCase() === "CONFIRMED",
+            );
+          chain.backendPlanStatus = formal
+            ? "CONFIRMED"
+            : String(chainPlans[0]?.backendPlanStatus || "");
+          if (!formal) return;
+          chain.linkedScheduled = true;
+          chain.planConfirmed = true;
+          chain.trialScheduled = false;
+          chain.softReserved = false;
+          chain.stage = "linkedScheduled";
         });
         E.splice(0, E.length, ...groups.values());
       }
@@ -16180,10 +16308,12 @@
       const tasks = Array.isArray(event.detail?.tasks) ? event.detail.tasks : [];
       const workshop = event.detail?.workshop === "染色" ? "染色" : "织造";
       const workshopKey = workshop === "染色" ? "dye" : "weaving";
-      xinlanBackendWorkshopTaskCounts[workshopKey] = tasks.length;
+      // 车间页只展示正式排产结果，徽标同样只统计 CONFIRMED 方案的任务。
+      const formalTasks = tasks.filter((task) => String(task.plan_status || "").toUpperCase() === "CONFIRMED");
+      xinlanBackendWorkshopTaskCounts[workshopKey] = formalTasks.length;
       const countId = workshop === "染色" ? "dyeTabCount" : "weavingTabCount";
       const countNode = e(countId);
-      if (countNode) countNode.textContent = String(tasks.length);
+      if (countNode) countNode.textContent = String(formalTasks.length);
 
       const subtitle = e("poolSubtitle");
       // 两个车间请求会并行返回。只有当前打开的车间可以更新说明，
