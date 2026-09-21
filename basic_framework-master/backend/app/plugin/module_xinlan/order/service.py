@@ -380,7 +380,8 @@ class OriginalOrderService:
     - 表名：public.xinlan_original_order
     - sync_status：1=待推送（接口只返回这部分）
     - id：递增主键，返回顺序按 id
-    其余列不做假设，按表结构原样返回。本服务为只读，不修改任何数据。
+    原始订单字段按表结构原样返回，并尝试通过 order_no 关联本地销售订单和客户；
+    客户关联不存在时 customer_id/customer_name 返回 null。本服务为只读，不修改任何数据。
     """
 
     TABLE = "public.xinlan_original_order"
@@ -396,10 +397,17 @@ class OriginalOrderService:
         """查询最多 limit 条待推送的原始订单，只读不改状态。"""
         stmt = text(
             f"""
-            SELECT *
-            FROM {cls.TABLE}
-            WHERE sync_status = :pending
-            ORDER BY id
+            SELECT
+                o.*,
+                so.customer_id AS customer_id,
+                c.customer_name AS customer_name
+            FROM {cls.TABLE} AS o
+            LEFT JOIN public.xinlan_sales_order AS so
+                ON so.sales_order_no = o.order_no
+            LEFT JOIN public.xinlan_customer AS c
+                ON c.id = so.customer_id
+            WHERE o.sync_status = :pending
+            ORDER BY o.id
             LIMIT :limit
             """
         )
