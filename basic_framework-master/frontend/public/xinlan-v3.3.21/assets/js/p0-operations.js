@@ -83,7 +83,7 @@
   }
   function reedToast(text){const root=getReedRoot(),el=root?.getElementById("reedToast");if(!el)return;el.textContent=text;el.classList.add("show");setTimeout(()=>el.classList.remove("show"),1800)}
   let apiReedRows=[];
-  function reedRows(){return apiReedRows.length?apiReedRows:(window.XinlanMasterData?.getReeds?.()||[])}
+  function reedRows(){return apiReedRows}
   const resourceToken=()=>{
     for(const storage of [window.localStorage,window.sessionStorage]){
       const raw=storage.getItem('access_token');if(!raw)continue;
