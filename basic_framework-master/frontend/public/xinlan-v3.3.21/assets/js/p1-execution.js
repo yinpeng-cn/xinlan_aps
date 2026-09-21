@@ -5,12 +5,12 @@
   const pad=n=>String(n).padStart(2,"0");
   const now=()=>{const d=new Date();return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`};
   const store=(()=>{try{const s=localStorage,k="__p1_dispatch_probe";s.setItem(k,"1");s.removeItem(k);return{get:(key,f)=>{try{return JSON.parse(s.getItem(key))??clone(f)}catch{return clone(f)}},set:(key,v)=>s.setItem(key,JSON.stringify(v)),remove:key=>s.removeItem(key)}}catch(_){const m={};return{get:(k,f)=>m[k]??clone(f),set:(k,v)=>m[k]=clone(v),remove:k=>delete m[k]}}})();
-  const KEYS={exceptions:"xinlan_p1_exceptions_v2",dispatch:"xinlan_p1_dispatch_v3",upstream:"xinlan_p1_upstream_order_signals_v2"};
-  // 旧键中存放的是原型演示阶段的异常、下发与上游信号缓存，统一清理后不再读取。
-  ["xinlan_p1_exceptions_v1","xinlan_p1_dispatch_v1","xinlan_p1_dispatch_v2","xinlan_p1_upstream_order_signals_v1","xinlan_p1_feedback_v1","xinlan_p1_order_changes_v1"].forEach(key=>store.remove(key));
+  const KEYS={exceptions:"xinlan_p1_exceptions_v1",dispatch:"xinlan_p1_dispatch_v2",upstream:"xinlan_p1_upstream_order_signals_v1"};
   let exceptions=store.get(KEYS.exceptions,[]).filter(x=>x.type!=="ORDER"&&!/^EX-CHG-/.test(String(x.id||"")));
-  let dispatches=store.get(KEYS.dispatch,[]);
+  let dispatches=store.get(KEYS.dispatch,store.get("xinlan_p1_dispatch_v1",[]));
   let upstreamSignals=store.get(KEYS.upstream,[]);
+  store.remove("xinlan_p1_feedback_v1");
+  store.remove("xinlan_p1_order_changes_v1");
 
   const dbg=()=>window.XinlanDebug;
   const plans=()=>dbg()?.plans||[];
@@ -55,7 +55,8 @@
     const add=row=>{const prev=existing.get(row.id);existing.set(row.id,{status:"OPEN",createdAt:now(),...prev,...row,updatedAt:now()})};
     (state.faults||[]).filter(f=>!/[复机|recovered|closed]/i.test(String(f.status))).forEach(f=>add({id:`EX-${f.id}`,type:"DEVICE",title:`${f.deviceName||f.device}设备故障`,resourceId:f.device,resourceName:f.deviceName||f.device,sourceId:f.id,risk:"HIGH",reason:f.description||f.faultDesc||"设备故障停机",recommended:"优先改派同能力机台；仅对未开工受影响任务执行局部重排。"}));
     const delayed=(state.transits||[]).filter(t=>/delay|延期/i.test(String(t.status)));
-    delayed.slice(0,4).forEach((t,i)=>add({id:`EX-MAT-${t.id||i+1}`,type:"MATERIAL",title:`${t.materialCode||t.yarnCode||"纱线"}预计到货延期`,resourceId:t.materialCode||t.yarnCode||"YARN",resourceName:t.spec||t.materialName||"纱线供应",order:t.order||"",risk:"HIGH",reason:`预计到货${t.arrival||t.eta||t.expectedArrival||"待确认"}，无法满足原计划用料时间`,recommended:"先校验物理库存、采购待到保障和实际到货时间；未齐套时仅阻断或后移受影响批次。"}));
+    delayed.slice(0,4).forEach((t,i)=>add({id:`EX-MAT-${t.id||i+1}`,type:"MATERIAL",title:`${t.materialCode||t.yarnCode||"纱线"}预计到货延期`,resourceId:t.materialCode||t.yarnCode||"YARN",resourceName:t.spec||t.materialName||"纱线供应",order:t.order||"MO2607078",risk:"HIGH",reason:`预计到货${t.arrival||t.eta||t.expectedArrival||"待确认"}，无法满足原计划用料时间`,recommended:"先校验物理库存、采购待到保障和实际到货时间；未齐套时仅阻断或后移受影响批次。"}));
+    add({id:"EX-MAT-MO2607078",type:"MATERIAL",title:"MO2607078 / PC-03主纱短缺280kg",resourceId:"YARN-RC21-MG",resourceName:"再生棉21支军绿主纱",order:"MO2607078",risk:"HIGH",reason:"排产前置检查确认净缺口280kg",recommended:"由ERP/采购系统补充有效供应或加急到货；到货前仅阻断PC-03。"});
     (state.calendarExceptions||[]).filter(x=>x.active!==false).slice(0,3).forEach(x=>add({id:`EX-${x.id}`,type:"CALENDAR",title:`${x.machineName||x.machineId}临时不可用`,resourceId:x.machineId,resourceName:x.machineName||x.machineId,risk:"MEDIUM",reason:`不可用时段 ${x.start||"—"} 至 ${x.end||"—"}`,recommended:"后移或改派与停机时窗重叠的未开工任务。"}));
     upstreamSignals.filter(x=>x.status==="OPEN").forEach(x=>add({id:`EX-${x.id}`,type:"UPSTREAM",title:`${x.order||"上游订单"}数据版本已更新`,resourceId:x.order||x.id,resourceName:x.order||"上游订单",order:x.order,risk:"HIGH",reason:`${x.summary}；来源${x.source}，版本${x.sourceVersion}`,recommended:x.action||"查看同步差异并重新校验计划。"}));
     exceptions=[...existing.values()].map(x=>{const tasks=affectedTasks(x);return{...x,taskIds:tasks.map(p=>p.id),affectedCount:tasks.length}}).sort((a,b)=>(a.status==="OPEN"?-1:1)-(b.status==="OPEN"?-1:1)||b.affectedCount-a.affectedCount);

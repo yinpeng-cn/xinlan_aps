@@ -74,7 +74,7 @@
 <button aria-label="消息与待办" class="bell" id="noticeBell" type="button">
 <svg fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" viewbox="0 0 24 24">
 <path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9"></path>
-<path d="M13.73 21a2 2 0 0 1-3.46 0"></path></svg><span class="notice-count" style="display:none"></span>
+<path d="M13.73 21a2 2 0 0 1-3.46 0"></path></svg><span class="notice-count">4</span>
 </button>
 <label class="top-role-control" title="切换角色验证按钮级权限"><span>当前角色</span><select id="currentRoleSelect"><option value="SYSTEM_ADMIN">系统管理员</option><option value="PLAN_SUPERVISOR">计划主管</option><option value="PLANNER">计划员</option><option value="SALES">销售员</option><option value="WORKSHOP">车间主任</option><option value="MAINTENANCE">维修员</option></select></label>
 <div class="admin-static"><div class="avatar">A</div><span id="currentUserName">admin</span></div>
@@ -484,6 +484,7 @@
 <svg aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" viewbox="0 0 24 24">
 <path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9"></path><path d="M13.73 21a2 2 0 0 1-3.46 0"></path>
 </svg>
+<span class="notice-count">3</span>
 </div>
 <div class="admin" id="adminBox">
 <div class="avatar">A</div><span>admin</span>
@@ -513,7 +514,7 @@
 <button class="btn primary" data-role="beam-add" id="addBtn">＋ 新增织轴</button>
 </section>
 <section class="content">
-<div class="warning-strip" id="forecastWarning"><div class="warning-icon">!</div><div class="warning-text"><div class="warning-main" id="beamAlertTitle">织轴占用以正式排产预占为准</div><div class="warning-sub" id="beamAlertDesc">织轴按编号预占；正式排产同时校验轴型、目标织机兼容、染色前空轴可用和未来了机释放，缺口属于硬约束。</div></div><button class="btn small primary warning-action" data-open-tab="forecast" id="beamAlertAction" type="button">查看需求预测</button></div>
+<div class="warning-strip" id="forecastWarning"><div class="warning-icon">!</div><div class="warning-text"><div class="warning-main" id="beamAlertTitle">未来两天存在织轴时窗缺口</div><div class="warning-sub" id="beamAlertDesc">2.3 米轴型目标时窗需求 40 轴，兼容空轴与预计释放合计 30 轴，缺口 10 轴。建议调整时窗、拆批错峰或调拨通用织轴。</div></div><button class="btn small primary warning-action" data-open-tab="forecast" id="beamAlertAction" type="button">查看需求预测</button></div>
 <div class="workspace">
 <!-- 织轴台账 -->
 <section class="module-panel active" id="panel-ledger">
@@ -554,7 +555,7 @@
 <section class="module-panel" id="panel-plan">
 <div class="plan-toolbar">
 <button class="btn small">上一周</button>
-<div class="date-range">—</div>
+<div class="date-range">2026/07/06 — 2026/07/12</div>
 <button class="btn small">下一周</button>
 <button class="btn small">本周</button>
 <select class="select"><option>全部轴型</option><option>2.2米轴型</option><option>2.3米轴型</option><option>2.5米轴型</option></select>
@@ -567,7 +568,14 @@
 </div>
 </div>
 <div class="gantt-shell">
-<div style="border:1px dashed #dcdfe6;border-radius:6px;background:#fff;padding:36px 20px;text-align:center;color:#909399">占用计划按正式排产形成的织轴编号级预占结果生成；当前暂无占用计划数据，请先完成正式排产并同步织轴台账。</div>
+<div class="gantt">
+<div class="gantt-head"><div>织轴</div><div>07/06 周一</div><div>07/07 周二</div><div>07/08 周三</div><div>07/09 周四</div><div>07/10 周五</div><div>07/11 周六</div><div>07/12 周日</div></div>
+<div class="gantt-row"><div class="gantt-label"><span class="gantt-code">JZ-230-0018</span><span class="gantt-type">2.3米轴型 · 织造一车间</span></div><div><span class="task-bar using">使用中 · W1-08</span></div><div><span class="task-bar using">MO2607018 / PC-01</span></div><div><span class="task-bar using">预计了机 15:30</span></div><div><span class="task-bar repair">周转 2h</span></div><div><span class="task-bar free">空轴</span></div><div></div><div></div></div>
+<div class="gantt-row"><div class="gantt-label"><span class="gantt-code">JZ-230-0032</span><span class="gantt-type">2.3米轴型 · 通用</span></div><div><span class="task-bar free">空轴</span></div><div><span class="task-bar reserved">染色中 · MO2607041</span></div><div><span class="task-bar reserved">满轴</span></div><div><span class="task-bar reserved">上织机中 · W2-07</span></div><div><span class="task-bar using">使用中</span></div><div></div><div></div></div>
+<div class="gantt-row"><div class="gantt-label"><span class="gantt-code">JZ-220-0116</span><span class="gantt-type">2.2米轴型 · 织造二车间</span></div><div><span class="task-bar free">空轴</span></div><div><span class="task-bar free">空轴</span></div><div><span class="task-bar reserved">染色中</span></div><div><span class="task-bar reserved">满轴</span></div><div><span class="task-bar reserved">上织机中</span></div><div><span class="task-bar using">使用中</span></div><div></div></div>
+<div class="gantt-row"><div class="gantt-label"><span class="gantt-code">JZ-250-0007</span><span class="gantt-type">2.5米轴型 · 织造二车间</span></div><div><span class="task-bar using">使用中 · W2-09</span></div><div><span class="task-bar using">续作中</span></div><div><span class="task-bar using">续作中</span></div><div><span class="task-bar repair">了机待周转</span></div><div><span class="task-bar free">空轴</span></div><div><span class="task-bar reserved">下一计划染色</span></div><div></div></div>
+<div class="gantt-row"><div class="gantt-label"><span class="gantt-code">JZ-230-0073</span><span class="gantt-type">2.3米轴型 · 织造一车间</span></div><div><span class="task-bar free">空轴</span></div><div><span class="task-bar free">空轴</span></div><div><span class="task-bar reserved">正式预占 · MO2607052</span></div><div><span class="task-bar reserved">染色中</span></div><div><span class="task-bar reserved">满轴</span></div><div></div><div></div></div>
+</div>
 </div>
 </section>
 <!-- 需求预测 -->
@@ -579,7 +587,43 @@
 <button class="btn small">重新测算</button>
 </div>
 <div class="forecast-body">
-<div style="border:1px dashed #dcdfe6;border-radius:6px;background:#fff;padding:36px 20px;text-align:center;color:#909399">需求预测按正式排产锁定计划、织轴预计释放和周转缓冲滚动测算；当前暂无预测数据。</div>
+<div class="forecast-top">
+<div class="forecast-card">
+<div class="card-head">未来 7 天织轴供需趋势 <span class="sub">按锁定计划、预计释放和待排任务测算</span></div>
+<div class="forecast-chart">
+<div class="chart-y"><span>60</span><span>45</span><span>30</span><span>15</span><span>0</span></div>
+<div class="bar-group"><div class="bar demand" style="height:63%"><span>38</span></div><div class="bar available" style="height:78%"><span>47</span></div><div class="bar-label">07/06</div></div>
+<div class="bar-group"><div class="bar demand" style="height:68%"><span>41</span></div><div class="bar available" style="height:72%"><span>43</span></div><div class="bar-label">07/07</div></div>
+<div class="bar-group"><div class="bar demand" style="height:67%"><span>40</span></div><div class="bar available" style="height:50%"><span>30</span></div><div class="bar-label">07/08</div></div>
+<div class="bar-group"><div class="bar demand" style="height:73%"><span>44</span></div><div class="bar available" style="height:60%"><span>36</span></div><div class="bar-label">07/09</div></div>
+<div class="bar-group"><div class="bar demand" style="height:58%"><span>35</span></div><div class="bar available" style="height:70%"><span>42</span></div><div class="bar-label">07/10</div></div>
+<div class="bar-group"><div class="bar demand" style="height:48%"><span>29</span></div><div class="bar available" style="height:75%"><span>45</span></div><div class="bar-label">07/11</div></div>
+<div class="bar-group"><div class="bar demand" style="height:43%"><span>26</span></div><div class="bar available" style="height:82%"><span>49</span></div><div class="bar-label">07/12</div></div>
+</div>
+<div style="display:flex;justify-content:center;gap:20px;padding-bottom:12px;color:#606266;font-size:12px"><span class="legend-item"><span class="legend-dot" style="background:#6d78b9"></span>预计需求</span><span class="legend-item"><span class="legend-dot" style="background:#7ec9ab"></span>预计可用</span></div>
+</div>
+<div class="forecast-card">
+<div class="card-head">预测摘要</div>
+<div class="forecast-metrics">
+<div class="metric-row"><span class="metric-name">未来 7 天峰值需求</span><span class="metric-value">44</span></div>
+<div class="metric-row"><span class="metric-name">最低可用数量</span><span class="metric-value orange">30</span></div>
+<div class="metric-row"><span class="metric-name">最大预测缺口</span><span class="metric-value red">10</span></div>
+<div class="metric-row"><span class="metric-name">预计释放织轴</span><span class="metric-value green">36</span></div>
+<div class="metric-row"><span class="metric-name">需人工确认预留</span><span class="metric-value orange">6</span></div>
+</div>
+</div>
+</div>
+<div class="forecast-table">
+<table>
+<thead><tr><th>日期</th><th>轴型</th><th>期初空闲</th><th>预计释放</th><th>锁定任务需求</th><th>待排任务需求</th><th>预计可用</th><th>预测缺口</th><th>建议</th></tr></thead>
+<tbody>
+<tr><td>2026/07/08</td><td>2.3米轴型</td><td>18</td><td>12</td><td>28</td><td>12</td><td>30</td><td class="gap-positive">10</td><td>优先释放低优先级预留，调拨通用织轴或拆批错峰</td></tr>
+<tr><td>2026/07/09</td><td>2.3米轴型</td><td>16</td><td>20</td><td>31</td><td>13</td><td>36</td><td class="gap-positive">8</td><td>调整部分批次上机时间</td></tr>
+<tr><td>2026/07/10</td><td>2.2米轴型</td><td>22</td><td>20</td><td>24</td><td>11</td><td>42</td><td class="gap-zero">0</td><td>资源充足</td></tr>
+<tr><td>2026/07/11</td><td>2.5米轴型</td><td>28</td><td>17</td><td>20</td><td>9</td><td>45</td><td class="gap-zero">0</td><td>资源充足</td></tr>
+</tbody>
+</table>
+</div>
 </div>
 </section>
 </div>
@@ -588,26 +632,26 @@
 </div>
 <div class="mask" id="drawerMask"></div>
 <aside class="drawer" id="detailDrawer">
-<div class="drawer-head"><div><div class="drawer-title" id="drawerTitle">—</div><div class="drawer-sub">织轴详情</div></div><button class="close-btn" id="closeDrawer">×</button></div>
+<div class="drawer-head"><div><div class="drawer-title" id="drawerTitle">JZ-230-0018</div><div class="drawer-sub">织轴详情</div></div><button class="close-btn" id="closeDrawer">×</button></div>
 <div class="drawer-body">
 <div class="detail-section">
 <div class="detail-head">基本信息</div>
 <div class="detail-grid">
-<div class="detail-label">织轴编号</div><div class="detail-value" id="detailCode">—</div>
-<div class="detail-label">轴型</div><div class="detail-value" id="detailType">—</div>
-<div class="detail-label">绑定车间</div><div class="detail-value" id="detailArea">—</div>
-<div class="detail-label">通用属性</div><div class="detail-value" id="detailUniversal">—</div>
-<div class="detail-label">当前状态</div><div class="detail-value" id="detailStatus">—</div>
-<div class="detail-label">累计使用</div><div class="detail-value" id="detailUsage">—</div>
+<div class="detail-label">织轴编号</div><div class="detail-value" id="detailCode">JZ-230-0018</div>
+<div class="detail-label">轴型</div><div class="detail-value" id="detailType">2.3米轴型</div>
+<div class="detail-label">绑定车间</div><div class="detail-value" id="detailArea">织造一车间</div>
+<div class="detail-label">通用属性</div><div class="detail-value" id="detailUniversal">否</div>
+<div class="detail-label">当前状态</div><div class="detail-value" id="detailStatus"><span class="status using">使用中</span></div>
+<div class="detail-label">累计使用</div><div class="detail-value" id="detailUsage">218 天</div>
 </div>
 </div>
 <div class="detail-section">
 <div class="detail-head">当前占用</div>
 <div class="detail-grid">
-<div class="detail-label">绑定织机</div><div class="detail-value" id="detailMachine">—</div>
-<div class="detail-label">订单批次</div><div class="detail-value" id="detailOrder">—</div>
-<div class="detail-label">占用开始</div><div class="detail-value" id="detailStart">—</div>
-<div class="detail-label">预计/实际了机</div><div class="detail-value" id="detailRelease">—</div>
+<div class="detail-label">绑定织机</div><div class="detail-value" id="detailMachine">ZJ-023</div>
+<div class="detail-label">订单批次</div><div class="detail-value" id="detailOrder">PO2607018-01</div>
+<div class="detail-label">占用开始</div><div class="detail-value" id="detailStart">2026/07/05 08:00</div>
+<div class="detail-label">预计/实际了机</div><div class="detail-value" id="detailRelease">2026/07/08 15:30</div>
 <div class="detail-label">下一计划</div><div class="detail-value" id="detailNextPlan">—</div>
 <div class="detail-label">下一计划开始</div><div class="detail-value" id="detailNextStart">—</div>
 </div>
@@ -615,10 +659,10 @@
 <div class="detail-section">
 <div class="detail-head">适配关系</div>
 <div class="detail-grid">
-<div class="detail-label">适配机型</div><div class="detail-value" id="detailMachineType">—</div>
-<div class="detail-label">允许织机</div><div class="detail-value" id="detailCompatibleMachines">—</div>
-<div class="detail-label">调拨规则</div><div class="detail-value" id="detailTransferRule">—</div>
-<div class="detail-label">最近校验</div><div class="detail-value">—</div>
+<div class="detail-label">适配机型</div><div class="detail-value" id="detailMachineType">2.3米织机</div>
+<div class="detail-label">允许织机</div><div class="detail-value" id="detailCompatibleMachines">W1-08、W1-10</div>
+<div class="detail-label">调拨规则</div><div class="detail-value" id="detailTransferRule">非通用：仅绑定车间</div>
+<div class="detail-label">最近校验</div><div class="detail-value">2026/06/28</div>
 </div>
 </div>
 </div>
@@ -676,7 +720,7 @@
   <div class="fault-page-body">
     <div class="equipment-source-strip">
       <div><b>事实来源：</b>ERP设备台账 / MES设备状态与维修计划</div>
-      <div><b>最近同步：</b><span id="faultLastSync">暂无同步记录</span></div>
+      <div><b>最近同步：</b><span id="faultLastSync">2026/07/19 16:30:00</span></div>
       <div><b>APS处理：</b>转换为不可用时窗、识别受影响任务、触发消息与局部重排</div>
     </div>
     <div class="fault-stats">
@@ -750,6 +794,7 @@
 <path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9"></path>
 <path d="M13.73 21a2 2 0 0 1-3.46 0"></path>
 </svg>
+<span class="notice-count">3</span>
 </div>
 <div aria-expanded="false" aria-haspopup="menu" class="admin" id="adminMenuTrigger" role="button" tabindex="0">
 <div class="avatar">A</div><span>admin</span>
@@ -1267,6 +1312,7 @@
 <path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9"></path>
 <path d="M13.73 21a2 2 0 0 1-3.46 0"></path>
 </svg>
+<span class="notice-count">3</span>
 </div>
 <div aria-expanded="false" aria-haspopup="menu" class="admin" id="adminMenuTrigger" role="button" tabindex="0">
 <div class="avatar">A</div><span>admin</span>
