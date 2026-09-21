@@ -14,53 +14,11 @@
   };
 
   const TURNAROUND_HOURS = 2;
-  let beams = [
-    {code:'JZ-230-0018',type:'2.3米轴型',workshop:'织造一车间',area:'织造一车间',universal:false,compatibleMachines:['W1-08','W1-10'],status:'使用中',machine:'W1-08',order:'MO2607018',batchNo:'PC-01',start:'2026/08/10 08:00',release:'2026/08/13 15:30',actualOffMachineAt:'—',nextPlan:'MO2607065 / PC-01',nextStart:'2026/08/14 08:00',nextRelease:'2026/08/18 18:00',usage:'218 天'},
-    {code:'JZ-230-0032',type:'2.3米轴型',workshop:'织造一车间',area:'片染一车间',universal:true,compatibleMachines:['W1-08','W1-10','W2-07'],status:'染色中',machine:'—',order:'MO2607041',batchNo:'PC-02',start:'2026/08/12 08:00',release:'2026/08/17 18:00',actualOffMachineAt:'—',nextPlan:'MO2607041 / PC-02',nextStart:'2026/08/14 08:00',nextRelease:'2026/08/17 18:00',usage:'166 天'},
-    {code:'JZ-230-0065',type:'2.3米轴型',workshop:'织造一车间',area:'织轴库A区',universal:false,compatibleMachines:['W1-08','W1-10'],status:'空轴',machine:'—',order:'—',batchNo:'—',start:'—',release:'—',actualOffMachineAt:'—',nextPlan:'MO2607072 / PC-05',nextStart:'2026/08/15 08:00',nextRelease:'2026/08/20 18:00',usage:'194 天'},
-    {code:'JZ-230-0073',type:'2.3米轴型',workshop:'织造一车间',area:'织轴库B区',universal:true,compatibleMachines:['W1-08','W1-10','W2-07'],status:'空轴',machine:'—',order:'—',batchNo:'—',start:'—',release:'—',actualOffMachineAt:'—',nextPlan:'MO2607052 / PC-01',nextStart:'2026/08/16 08:00',nextRelease:'2026/08/21 18:00',usage:'121 天'},
-    {code:'JZ-230-0091',type:'2.3米轴型',workshop:'织造二车间',area:'织造二车间',universal:true,compatibleMachines:['W2-07','W1-08','W1-10'],status:'上织机中',machine:'W2-07',order:'MO2607008',batchNo:'PC-01',start:'2026/08/12 07:00',release:'2026/08/16 20:00',actualOffMachineAt:'—',nextPlan:'—',nextStart:'—',nextRelease:'—',usage:'88 天'},
-    {code:'JZ-230-0105',type:'2.3米轴型',workshop:'织造二车间',area:'织轴库B区',universal:false,compatibleMachines:['W2-07'],status:'空轴',machine:'—',order:'—',batchNo:'—',start:'—',release:'—',actualOffMachineAt:'—',nextPlan:'—',nextStart:'—',nextRelease:'—',usage:'56 天'},
-    {code:'JZ-230-0112',type:'2.3米轴型',workshop:'织造一车间',area:'束染车间',universal:true,compatibleMachines:['W1-08','W1-10','W2-07'],status:'满轴',machine:'—',order:'MO2607075',batchNo:'PC-01',start:'2026/08/11 08:00',release:'2026/08/18 18:00',actualOffMachineAt:'—',nextPlan:'MO2607075 / PC-01',nextStart:'2026/08/13 08:00',nextRelease:'2026/08/18 18:00',usage:'42 天'},
-    {code:'JZ-230-0118',type:'2.3米轴型',workshop:'织造一车间',area:'织造一车间',universal:false,compatibleMachines:['W1-08','W1-10'],status:'了机待周转',machine:'W1-10',order:'MO2607068',batchNo:'PC-01',start:'2026/08/08 08:00',release:'2026/08/12 18:30',actualOffMachineAt:'2026/08/12 16:30',nextPlan:'—',nextStart:'—',nextRelease:'—',usage:'31 天'},
-    {code:'JZ-230-0124',type:'2.3米轴型',workshop:'织造二车间',area:'织轴库B区',universal:true,compatibleMachines:['W2-07','W1-08','W1-10'],status:'空轴',machine:'—',order:'—',batchNo:'—',start:'—',release:'—',actualOffMachineAt:'—',nextPlan:'MO2607090 / PC-01',nextStart:'2026/08/18 08:00',nextRelease:'2026/08/23 18:00',usage:'18 天'},
-    {code:'JZ-230-0136',type:'2.3米轴型',workshop:'织造一车间',area:'片染二车间',universal:false,compatibleMachines:['W1-08','W1-10'],status:'染色中',machine:'—',order:'MO2607124',batchNo:'PC-01',start:'2026/08/12 08:00',release:'2026/08/17 18:00',actualOffMachineAt:'—',nextPlan:'MO2607124 / PC-01',nextStart:'2026/08/14 08:00',nextRelease:'2026/08/17 18:00',usage:'22 天'},
-    {code:'JZ-230-0142',type:'2.3米轴型',workshop:'织造二车间',area:'织轴库A区',universal:true,compatibleMachines:['W2-07','W1-08','W1-10'],status:'空轴',machine:'—',order:'—',batchNo:'—',start:'—',release:'—',actualOffMachineAt:'—',nextPlan:'MO2607121 / PC-01',nextStart:'2026/08/13 08:00',nextRelease:'2026/08/18 18:00',usage:'15 天'},
-    {code:'JZ-230-0148',type:'2.3米轴型',workshop:'织造二车间',area:'织轴库B区',universal:true,compatibleMachines:['W2-07','W1-08','W1-10'],status:'空轴',machine:'—',order:'—',batchNo:'—',start:'—',release:'—',actualOffMachineAt:'—',nextPlan:'MO2607121 / PC-01',nextStart:'2026/08/13 08:00',nextRelease:'2026/08/18 18:00',usage:'11 天'},
-    {code:'JZ-230-0154',type:'2.3米轴型',workshop:'织造一车间',area:'织轴库B区',universal:false,compatibleMachines:['W1-08','W1-10'],status:'空轴',machine:'—',order:'—',batchNo:'—',start:'—',release:'—',actualOffMachineAt:'—',nextPlan:'MO2607124 / PC-01',nextStart:'2026/08/15 08:00',nextRelease:'2026/08/20 18:00',usage:'4 天'},
-
-    {code:'JZ-220-0046',type:'2.2米轴型',workshop:'织造二车间',area:'织轴库A区',universal:false,compatibleMachines:['W2-03','W2-05'],status:'空轴',machine:'—',order:'—',batchNo:'—',start:'—',release:'—',actualOffMachineAt:'—',nextPlan:'—',nextStart:'—',nextRelease:'—',usage:'351 天'},
-    {code:'JZ-220-0084',type:'2.2米轴型',workshop:'织造二车间',area:'织造二车间',universal:false,compatibleMachines:['W2-03','W2-05'],status:'使用中',machine:'W2-03',order:'MO2607026',batchNo:'PC-02',start:'2026/08/09 13:00',release:'2026/08/13 10:30',actualOffMachineAt:'—',nextPlan:'MO2607130 / PC-01',nextStart:'2026/08/14 12:30',nextRelease:'2026/08/18 18:00',usage:'277 天'},
-    {code:'JZ-220-0116',type:'2.2米轴型',workshop:'织造二车间',area:'周转区',universal:false,compatibleMachines:['W2-03','W2-05'],status:'了机待周转',machine:'W2-05',order:'MO2607102',batchNo:'PC-01',start:'2026/08/09 08:00',release:'2026/08/12 12:00',actualOffMachineAt:'2026/08/12 10:00',nextPlan:'—',nextStart:'—',nextRelease:'—',usage:'302 天'},
-    {code:'JZ-220-0128',type:'2.2米轴型',workshop:'织造二车间',area:'织轴库A区',universal:false,compatibleMachines:['W2-03','W2-05'],status:'空轴',machine:'—',order:'—',batchNo:'—',start:'—',release:'—',actualOffMachineAt:'—',nextPlan:'MO2607142 / PC-01',nextStart:'2026/08/16 08:00',nextRelease:'2026/08/20 18:00',usage:'25 天'},
-    {code:'JZ-220-0130',type:'2.2米轴型',workshop:'织造二车间',area:'染色车间',universal:false,compatibleMachines:['W2-03','W2-05'],status:'染色中',machine:'—',order:'MO2607145',batchNo:'PC-01',start:'2026/08/12 08:00',release:'2026/08/19 18:00',actualOffMachineAt:'—',nextPlan:'MO2607145 / PC-01',nextStart:'2026/08/14 08:00',nextRelease:'2026/08/19 18:00',usage:'16 天'},
-    {code:'JZ-220-0132',type:'2.2米轴型',workshop:'织造二车间',area:'织轴库B区',universal:false,compatibleMachines:['W2-03','W2-05'],status:'空轴',machine:'—',order:'—',batchNo:'—',start:'—',release:'—',actualOffMachineAt:'—',nextPlan:'—',nextStart:'—',nextRelease:'—',usage:'9 天'},
-
-    {code:'JZ-250-0007',type:'2.5米轴型',workshop:'织造二车间',area:'织造二车间',universal:false,compatibleMachines:['W2-09'],status:'使用中',machine:'W2-09',order:'MO2607018',batchNo:'PC-02',start:'2026/08/10 08:00',release:'2026/08/13 20:00',actualOffMachineAt:'—',nextPlan:'—',nextStart:'—',nextRelease:'—',usage:'246 天'},
-    {code:'JZ-250-0122',type:'2.5米轴型',workshop:'织造二车间',area:'织轴库B区',universal:true,compatibleMachines:['W2-09','W1-12'],status:'空轴',machine:'—',order:'—',batchNo:'—',start:'—',release:'—',actualOffMachineAt:'—',nextPlan:'MO2607072 / PC-05',nextStart:'2026/08/14 08:00',nextRelease:'2026/08/19 18:00',usage:'1 天'},
-    {code:'JZ-250-0135',type:'2.5米轴型',workshop:'织造一车间',area:'织轴库A区',universal:true,compatibleMachines:['W1-12','W2-09'],status:'空轴',machine:'—',order:'—',batchNo:'—',start:'—',release:'—',actualOffMachineAt:'—',nextPlan:'MO2607118 / PC-01',nextStart:'2026/08/13 08:00',nextRelease:'2026/08/17 18:00',usage:'28 天'},
-    {code:'JZ-250-0138',type:'2.5米轴型',workshop:'织造二车间',area:'束染车间',universal:true,compatibleMachines:['W2-09','W1-12'],status:'满轴',machine:'—',order:'MO2607072',batchNo:'PC-05',start:'2026/08/11 08:00',release:'2026/08/18 18:00',actualOffMachineAt:'—',nextPlan:'MO2607072 / PC-05',nextStart:'2026/08/13 08:00',nextRelease:'2026/08/18 18:00',usage:'14 天'},
-    {code:'JZ-250-0140',type:'2.5米轴型',workshop:'织造一车间',area:'织造一车间',universal:false,compatibleMachines:['W1-12'],status:'上织机中',machine:'W1-12',order:'MO2607041',batchNo:'PC-01',start:'2026/08/12 08:00',release:'2026/08/16 18:00',actualOffMachineAt:'—',nextPlan:'—',nextStart:'—',nextRelease:'—',usage:'6 天'},
-    {code:'JZ-250-0142',type:'2.5米轴型',workshop:'织造二车间',area:'织造二车间',universal:false,compatibleMachines:['W2-09'],status:'使用中',machine:'W2-09',order:'MO2607049',batchNo:'PC-01',start:'2026/08/11 14:00',release:'2026/08/15 08:00',actualOffMachineAt:'—',nextPlan:'MO2607162 / PC-01',nextStart:'2026/08/15 10:00',nextRelease:'2026/08/20 18:00',usage:'11 天'},
-    {code:'JZ-250-0144',type:'2.5米轴型',workshop:'织造一车间',area:'染色车间',universal:false,compatibleMachines:['W1-12'],status:'染色中',machine:'—',order:'MO2607053',batchNo:'PC-01',start:'2026/08/12 10:00',release:'2026/08/18 16:00',actualOffMachineAt:'—',nextPlan:'MO2607053 / PC-01',nextStart:'2026/08/14 08:00',nextRelease:'2026/08/18 16:00',usage:'19 天'},
-    {code:'JZ-250-0146',type:'2.5米轴型',workshop:'织造二车间',area:'织轴库B区',universal:true,compatibleMachines:['W2-09','W1-12'],status:'空轴',machine:'—',order:'—',batchNo:'—',start:'—',release:'—',actualOffMachineAt:'—',nextPlan:'MO2607058 / PC-01',nextStart:'2026/08/14 08:00',nextRelease:'2026/08/19 08:00',usage:'23 天'},
-    {code:'JZ-250-0148',type:'2.5米轴型',workshop:'织造一车间',area:'织轴库A区',universal:false,compatibleMachines:['W1-12'],status:'空轴',machine:'—',order:'—',batchNo:'—',start:'—',release:'—',actualOffMachineAt:'—',nextPlan:'MO2607065 / PC-01',nextStart:'2026/08/14 08:00',nextRelease:'2026/08/18 12:00',usage:'31 天'},
-    {code:'JZ-250-0150',type:'2.5米轴型',workshop:'织造二车间',area:'束染车间',universal:true,compatibleMachines:['W2-09','W1-12'],status:'染色中',machine:'—',order:'MO2607072',batchNo:'PC-05',start:'2026/08/12 08:00',release:'2026/08/19 08:00',actualOffMachineAt:'—',nextPlan:'MO2607072 / PC-05',nextStart:'2026/08/14 08:00',nextRelease:'2026/08/19 08:00',usage:'8 天'},
-    {code:'JZ-250-0152',type:'2.5米轴型',workshop:'织造一车间',area:'织轴库A区',universal:true,compatibleMachines:['W1-12','W2-09'],status:'空轴',machine:'—',order:'—',batchNo:'—',start:'—',release:'—',actualOffMachineAt:'—',nextPlan:'MO2607075 / PC-01',nextStart:'2026/08/15 08:00',nextRelease:'2026/08/20 18:00',usage:'17 天'},
-    {code:'JZ-250-0154',type:'2.5米轴型',workshop:'织造二车间',area:'周转区',universal:true,compatibleMachines:['W2-09','W1-12'],status:'了机待周转',machine:'W2-09',order:'MO2607150',batchNo:'PC-01',start:'2026/08/08 08:00',release:'2026/08/12 17:00',actualOffMachineAt:'2026/08/12 15:00',nextPlan:'—',nextStart:'—',nextRelease:'—',usage:'532 天'}
-  ];
-
-  // 织轴台账只接受后端接口结果，静态数组仅保留作历史原型参考，不注册到页面状态。
-  beams = [];
-  beams.forEach(item=>{
-    item.machine=window.XinlanMasterData?.normalizeMachineId(item.machine)||item.machine;
-    item.order=window.XinlanMasterData?.normalizeOrderNo(item.order)||item.order;
-    item.turnaroundHours=Math.max(0,Number(item.turnaroundHours??TURNAROUND_HOURS));
-    item.compatibleMachines=Array.isArray(item.compatibleMachines)?item.compatibleMachines:[];
-  });
+  // 织轴台账只接受后端接口结果，页面不再内置演示数据。
+  let beams = [];
   window.XinlanMasterData?.registerBeams(beams);
 
-  // 织轴台账以 PostgreSQL 为准；原型数组只作为接口暂时不可用时的展示兜底。
+  // 织轴台账以 PostgreSQL 为准；接口不可用时页面显示空态。
   const beamToken=()=>{
     for(const storage of [window.localStorage,window.sessionStorage]){
       const raw=storage.getItem('access_token');if(!raw)continue;
@@ -134,7 +92,7 @@
     ledger: {
       title:'织轴台账',
       subtitle:'按编号维护轴型、绑定车间、兼容织机、执行状态、实际了机与下一计划占用。',
-      alertTitle:'未来两天存在织轴时窗缺口',
+      alertTitle:'织轴占用以正式排产预占为准',
       alertDesc:'织轴按编号预占；正式排产同时校验轴型、目标织机兼容、染色前空轴可用和未来了机释放，缺口属于硬约束。',
       alertAction:'查看需求预测',
       syncText:'同步织轴台账', exportText:'导出织轴台账', showAdd:true
@@ -142,7 +100,7 @@
     plan: {
       title:'占用计划',
       subtitle:'按编号查看空轴→染色中→满轴→上织机中→使用中→了机待周转→空轴的全生命周期占用。',
-      alertTitle:'正式排产已形成织轴编号级预占',
+      alertTitle:'占用计划展示正式排产的织轴预占',
       alertDesc:'染色任务开始前即锁定具体空轴编号；执行延期不自动取消正式计划，而是形成红色织轴冲突等待计划员调整。',
       alertAction:'查看需求预测',
       syncText:'同步占用计划', exportText:'导出占用计划', showAdd:false
@@ -150,7 +108,7 @@
     forecast: {
       title:'需求预测',
       subtitle:'结合目标织机兼容、当前空轴、预计了机、正式预占与周转缓冲滚动测算未来可用织轴。',
-      alertTitle:'2.3 米轴型存在目标时窗缺口',
+      alertTitle:'需求预测按锁定计划滚动测算',
       alertDesc:'优先调整染色/织造时窗、拆批错峰或调拨通用织轴；第一阶段不生成新增织轴采购建议。',
       alertAction:'重新测算',
       syncText:'同步排产数据', exportText:'导出需求预测', showAdd:false
@@ -269,7 +227,7 @@
     if(!b)return;
     if(machine&&!b.compatibleMachines.includes(machine)){showToast('目标织机与该织轴不兼容');return;}
     const orderText=document.getElementById('bindOrder').value||'待指定';
-    b.nextPlan=orderText;b.nextStart='2026/08/14 08:00';b.nextRelease='2026/08/18 18:00';
+    b.nextPlan=orderText;b.nextStart='待正式排产';b.nextRelease='待正式排产';
     applyFilters();window.XinlanMasterData?.registerBeams(beams);closeModals();showToast('下一计划预占已更新；当前执行状态未被人工改写');
   });
 
