@@ -61,6 +61,7 @@ class InTransitStockModel(MappedBase):
     tenant_name: Mapped[str | None] = mapped_column(String(64), nullable=True)
     shipment_no: Mapped[str] = mapped_column(String(64), nullable=False)
     purchase_order_no: Mapped[str] = mapped_column(String(64), nullable=False)
+    order_no: Mapped[str | None] = mapped_column(String(255), nullable=True)
     material_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
     supplier_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
     quantity: Mapped[Decimal] = mapped_column(Numeric(18, 3), nullable=False)

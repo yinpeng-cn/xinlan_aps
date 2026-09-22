@@ -44,6 +44,26 @@ from .schema import (
     ScheduleLockSchema,
 )
 
+# 折单耗按 6 位小数四舍五入、库存按计量单位取整，会让「需求 − 可用」出现极小残差
+# （如 0.531663 × 8000 = 4253.304 对现货 4253.3）。这类取整残差不构成缺料，
+# 否则 0.004KG 就会把整单正式排产判定为阻断。绝对 0.5KG 与需求 0.1% 取大值。
+SHORTAGE_TOLERANCE_ABS = Decimal("0.5")
+SHORTAGE_TOLERANCE_RATIO = Decimal("0.001")
+
+
+def shortage_tolerance(required_qty: Decimal | None) -> Decimal:
+    """需求量的允许残差：绝对 0.5 与需求量的 0.1% 取其大。"""
+    if required_qty is None or required_qty <= 0:
+        return SHORTAGE_TOLERANCE_ABS
+    return max(SHORTAGE_TOLERANCE_ABS, required_qty * SHORTAGE_TOLERANCE_RATIO)
+
+
+def is_effective_shortage(shortage_qty: Decimal | None, required_qty: Decimal | None) -> bool:
+    """缺口是否算真缺口；低于容差的取整残差不计入。"""
+    if shortage_qty is None:
+        return False
+    return Decimal(str(shortage_qty)) > shortage_tolerance(required_qty)
+
 
 class ScheduleService:
     """计划排产服务：读取已持久化方案，并管理确认、锁定和调整状态。"""
@@ -185,6 +205,27 @@ class ScheduleService:
             )
         # 没有映射时不猜测设备能力；调用方会把它作为数据维护告警返回。
         return False
+
+    @staticmethod
+    def _has_machine_capability(
+        operation: ProcessOperationModel,
+        product_id: int,
+        mappings: list[ProductResourceMappingModel],
+    ) -> bool:
+        """该产品的这道工序是否维护过设备能力映射。
+
+        ERP 里有些工序不落在编号机台上（整经、球经在车间按单组织，穿综在穿综架
+        完成，只登记车间和筘号），因此不会有产品-工序设备映射。这类工序按「不占
+        用设备」跳过，不参与设备分配也不阻断后续工序；与「有映射但当前无可用
+        设备」区分开，后者仍按数据/产能问题处理。
+        """
+        return any(
+            mapping.product_id == product_id
+            and mapping.operation_id == operation.operation_id
+            and mapping.resource_type == operation.resource_type
+            and mapping.status == "ACTIVE"
+            for mapping in mappings
+        )
 
     @staticmethod
     def _has_reservation_conflict(
@@ -490,7 +531,7 @@ class ScheduleService:
                             msg=f"任务 {task.task_no} 的纱线 {yarn['material_code']} 缺少有效 BOM 定额，不能锁定",
                             status_code=400,
                         )
-                    if Decimal(str(yarn["shortage_qty"] or 0)) > 0:
+                    if yarn.get("has_shortage"):
                         raise CustomException(
                             msg=(
                                 f"任务 {task.task_no} 的纱线 {yarn['material_code']} 缺口 "
@@ -771,6 +812,13 @@ class ScheduleService:
                 ]
                 eligible = [machine for machine in machines if cls._machine_matches_operation(machine, operation, operation_mappings)]
                 if not eligible:
+                    if not cls._has_machine_capability(operation, batch["product_id"], mappings):
+                        # 未维护设备能力的工序不占设备，CP-SAT 直接跳过该工序；
+                        # 整条路线已有无设备工序时不应放弃建模退回顺序启发式。
+                        print(f"[CP-SAT] 跳过无设备能力工序: 批次 {batch['batch_no']}({batch['id']}) "
+                              f"route={batch['route_id']} 工序 op_id={operation.operation_id} "
+                              f"seq={operation.seq_no} (product_id={batch['product_id']})", flush=True)
+                        continue
                     print(f"[CP-SAT] 跳过: 批次 {batch['batch_no']}({batch['id']}) route={batch['route_id']} "
                           f"工序 op_id={operation.operation_id} seq={operation.seq_no} "
                           f"无可用设备 (product_id={batch['product_id']}, mappings={len(operation_mappings)})", flush=True)
@@ -1552,6 +1600,7 @@ class ScheduleService:
             required_qty = required_by_material.get(material_id)
             net = max(net, Decimal(0))
             shortage_qty = max(Decimal(0), required_qty - net) if required_qty is not None else None
+            has_shortage = is_effective_shortage(shortage_qty, required_qty)
             coverage_rate = (
                 min(Decimal(100), (net / required_qty) * Decimal(100))
                 if required_qty is not None and required_qty > 0
@@ -1573,6 +1622,7 @@ class ScheduleService:
                     "reserved_qty": reserved or 0,
                     "net_available_qty": net,
                     "shortage_qty": shortage_qty,
+                    "has_shortage": has_shortage,
                     "coverage_rate": coverage_rate,
                     "data_status": "BOM 已计算" if required_qty is not None else "需求定额未提供",
                 }
@@ -1630,6 +1680,7 @@ class ScheduleService:
                 "reserved_qty": sum((Decimal(str(item["reserved_qty"] or 0)) for item in yarns), Decimal(0)),
                 "net_available_qty": total_available,
                 "shortage_qty": total_shortage if requirements_known else None,
+                "has_shortage": any(item["has_shortage"] for item in yarns),
                 "coverage_rate": coverage_rate,
                 "requirement_known": requirements_known,
             },
@@ -2454,6 +2505,9 @@ class ScheduleService:
         task_batch_links: list[tuple[ScheduleTaskModel, int, Decimal]] = []
         warnings: list[str] = []
         merge_meta: list[dict] = []
+        # 无设备能力工序的返回值标记：与 None（排产失败）区分，表示该工序按
+        # 「不占用设备」跳过，链路上继续排下一道工序。
+        skip_marker = object()
 
         def _eligible_machines(batch: dict, operation: ProcessOperationModel) -> list:
             operation_mappings = [
@@ -2530,8 +2584,12 @@ class ScheduleService:
             return machine, start_at, end_at
 
         def _schedule_operation(batch: dict, operation: ProcessOperationModel,
-                                operation_tasks: dict, earliest, *, allow_cp: bool = True) -> datetime | None:
-            """为单个批次的单道工序排任务，返回下一工序的最早开始时间。"""
+                                operation_tasks: dict, earliest, *, allow_cp: bool = True):
+            """为单个批次的单道工序排任务。
+
+            返回下一工序的最早开始时间；无设备能力时返回 skip_marker（跳过该工序）；
+            有设备能力但排不下时返回 None（由调用方中断该批次的后续工序）。
+            """
             duration = cls._operation_minutes(operation, Decimal(str(batch["quantity"])))
             operation_precedence = [
                 relation for relation in precedence_rows
@@ -2542,9 +2600,15 @@ class ScheduleService:
             )
             eligible_machines = _eligible_machines(batch, operation)
             if not eligible_machines:
+                if not cls._has_machine_capability(operation, batch["product_id"], mappings):
+                    warnings.append(
+                        f"批次 {batch['batch_no']} 的工序 {operation.seq_no} "
+                        "未维护产品-工序设备映射（ERP 无对应机台），按无设备工序跳过，不占用设备"
+                    )
+                    return skip_marker
                 warnings.append(
                     f"批次 {batch['batch_no']} 的工序 {operation.seq_no} "
-                    "没有产品-工序设备映射，未生成任务"
+                    "映射的设备当前不可用，未生成任务"
                 )
                 return None
             assignment = _assign_window(
@@ -2567,6 +2631,8 @@ class ScheduleService:
             operation_tasks: dict[int, ScheduleTaskModel] = {}
             for operation in operations:
                 next_earliest = _schedule_operation(batch, operation, operation_tasks, earliest)
+                if next_earliest is skip_marker:
+                    continue
                 if next_earliest is None:
                     break
                 earliest = next_earliest
@@ -2592,6 +2658,9 @@ class ScheduleService:
             for member in members:
                 batch = member["batch"]
                 for operation in operations_by_route.get(batch["route_id"], []):
+                    # 无设备能力工序本来就不占设备，不参与合缸可行性预检。
+                    if not cls._has_machine_capability(operation, batch["product_id"], mappings):
+                        continue
                     if not _eligible_machines(batch, operation):
                         warnings.append(
                             f"合缸方案 {group['proposal_no']} 的成员批次 {batch['batch_no']} "
@@ -2612,6 +2681,8 @@ class ScheduleService:
                     if operation.seq_no >= dye_seq:
                         break
                     next_earliest = _schedule_operation(batch, operation, operation_tasks, earliest)
+                    if next_earliest is skip_marker:
+                        continue
                     if next_earliest is None:
                         return
                     earliest = next_earliest
@@ -2679,6 +2750,8 @@ class ScheduleService:
                     next_earliest = _schedule_operation(
                         batch, operation, operation_tasks, earliest, allow_cp=False,
                     )
+                    if next_earliest is skip_marker:
+                        continue
                     if next_earliest is None:
                         break
                     earliest = next_earliest
@@ -3842,12 +3915,22 @@ class ScheduleService:
                 if cls._machine_matches_operation(machine, operation, operation_mappings)
             ]
             if not eligible_machines:
+                if not cls._has_machine_capability(operation, batch["product_id"], mappings):
+                    steps.append({
+                        "process_operation_id": operation.id,
+                        "seq_no": operation.seq_no,
+                        "operation_name": operation_name,
+                        "operation_role": cls._operation_role(operation_code, operation_name),
+                        "status": "SKIPPED",
+                        "reason": "该工序在 ERP 中没有对应机台，不占用设备，试算时跳过",
+                    })
+                    continue
                 steps.append({
                     "process_operation_id": operation.id,
                     "seq_no": operation.seq_no,
                     "operation_name": operation_name,
                     "status": "INFEASIBLE",
-                    "reason": "没有产品-工序设备映射，不能进行插单试算",
+                    "reason": "映射的设备当前不可用，不能进行插单试算",
                 })
                 break
             candidates = []
@@ -3889,7 +3972,8 @@ class ScheduleService:
             cursor = end_at + timedelta(minutes=operation.min_transfer_minutes or 0)
 
         feasible = len(steps) == len(operations)
-        final_end = steps[-1].get("end_at") if steps else None
+        # 末道工序可能是被跳过的无设备工序（没有时间窗），取最后一道真正排入的工序。
+        final_end = next((step["end_at"] for step in reversed(steps) if step.get("end_at")), None)
 
         # 织轴自染色起持续占用到织造结束（§10.2），钢筘只占用织造时窗（§11.2）。
         beam_span: tuple[datetime, datetime] | None = None

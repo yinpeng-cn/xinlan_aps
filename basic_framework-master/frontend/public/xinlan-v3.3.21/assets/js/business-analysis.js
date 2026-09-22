@@ -293,12 +293,13 @@
       // 工序时间轴节点（原型图6个节点，后端 steps 数可能不同）
       const timelineHtml=steps.length?steps.map((step,i)=>{
         const isLast=i===steps.length-1;
-        const infeasible=step.status==="INFEASIBLE";
+        const skipped=step.status==="SKIPPED";
+        const infeasible=step.status==="INFEASIBLE"||skipped;
         return `<div class="rush-timeline-node">
           <div class="rush-timeline-bar ${isLast?"end":""}"></div>
           <div class="rush-timeline-card">
             <div class="rush-timeline-label">${esc(stepName(step))}</div>
-            <div class="rush-timeline-time">${infeasible?"未排入":`${dateShort(step.start_at)} ~ ${dateShort(step.end_at)}`}</div>
+            <div class="rush-timeline-time">${skipped?"不占用设备":infeasible?"未排入":`${dateShort(step.start_at)} ~ ${dateShort(step.end_at)}`}</div>
             <div class="rush-timeline-note">${infeasible?esc(step.reason||"该工序无法试算"):processNote(step)}</div>
           </div>
         </div>`;

@@ -25,11 +25,11 @@ class YarnService:
 
     @staticmethod
     def _front_yarn_type(material_code: str) -> str:
-        # 原前端用 warp/weft/both 控制标签颜色；后端暂时没有经纱/纬纱字段，默认 both。
-        code = material_code.upper()
-        if "WARP" in code:
+        """用途按纱线编码前缀判定：01 = 经纱，02 = 纬纱，其余归经纬通用。"""
+        code = (material_code or "").upper()
+        if code.startswith("01"):
             return "warp"
-        if "WEFT" in code:
+        if code.startswith("02"):
             return "weft"
         return "both"
 
@@ -92,7 +92,7 @@ class YarnService:
                 code=material.material_code,
                 name=material.material_name,
                 spec=material.specification,
-                type=profile.yarn_type if profile else cls._front_yarn_type(material.material_code),
+                type=cls._front_yarn_type(material.material_code),
                 supplier=supplier,
                 stock=stock,
                 reserved=demand7,
@@ -129,6 +129,7 @@ class YarnService:
                     eta=cls._date(transit.expected_arrival_at),
                     latestDate=cls._date(transit.expected_arrival_at),
                     status=front_status,
+                    orderNo=transit.order_no,
                 ).model_dump(mode="json")
             )
         return result

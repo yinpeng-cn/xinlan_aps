@@ -35,6 +35,10 @@ sync();select.addEventListener('change',sync);
 const leftovers=[];
 let onlyRisk=false,currentMaterial=null,modalAction='',inventoryPage=1,inventoryPageSize=20;
 let purchasePlans=[],pcOnlyUrgent=false;
+// 采购待到 / 筒脚料 / 采购计划三张表复用共用翻页控件，样式与库存预警页保持一致。
+const transitPager=window.XinlanPager?.create({bar:()=>$('transitPagination'),counter:()=>$('transitCount'),unit:'条',onChange:()=>renderTransits()})||{slice:rows=>rows,reset(){}};
+const leftoverPager=window.XinlanPager?.create({bar:()=>$('leftoverPagination'),counter:()=>$('leftoverCount'),unit:'条',onChange:()=>renderLeftovers()})||{slice:rows=>rows,reset(){}};
+const pcPager=window.XinlanPager?.create({bar:()=>$('pcPagination'),counter:()=>$('pcVisibleCount'),unit:'条',onChange:()=>renderPurchasePlans()})||{slice:rows=>rows,reset(){}};
 const purchasePlanUpdating=new Set();
 let purchasePlansLoadedFromBackend=false,yarnBackendLoading=false;
 const DAY_MS=24*60*60*1000;
@@ -491,18 +495,17 @@ return urgentB-urgentA||pcDaysTo(a.latestDate)-pcDaysTo(b.latestDate)||String(a.
 function renderPurchasePlans(){
 if(!$('pcPlanBody'))return;
 renderPurchaseSupplierFilter();
-const data=pcFilteredPlans();
-$('pcVisibleCount').textContent=`当前 ${data.length} 条`;
+const all=pcFilteredPlans(),data=pcPager.slice(all);
 if(!data.length){
   $('pcPlanBody').innerHTML='<tr><td colspan="12"><div class="empty">没有符合条件的采购计划</div></td></tr>';
   return;
 }
-$('pcPlanBody').innerHTML=data.map((p,index)=>{
+$('pcPlanBody').innerHTML=data.map((p)=>{
   const days=pcDaysTo(p.latestDate),remain=Math.max(0,p.qty-p.received),rate=p.qty?Math.min(100,Math.round(p.received/p.qty*100)):0,barClass=p.status==='overdue'||days<0?'danger':days<=2?'warn':'';
   const canCancel=p.status!=='received'&&p.status!=='cancelled';
   const canEdit=p.status!=='cancelled';
   return `<tr>
-    <td class="number">${index+1}</td>
+    <td class="number">${all.indexOf(p)+1}</td>
     <td><span class="code-link" data-pc-action="detail" data-plan="${p.planNo}">${p.planNo}</span><div class="pc-kpi-note">${p.urgency==='urgent'?'<span class="pc-tag red">加急</span>':'<span class="pc-tag blue">常规</span>'}</div></td>
     <td><span class="purchase-order-no">${escapeHtml(pcPurchaseOrderNoOf(p))}</span></td>
     <td>${p.documentDate?pcDateText(p.documentDate):'—'}</td>
@@ -1105,8 +1108,9 @@ $('pcExportBtn')?.addEventListener('click',()=>downloadCsv([['计划号','采购
 }
 function closeModal(){$('modalMask').classList.remove('open');resetActionModal()}
 function renderForecast(){}
-function renderTransits(){const kw=$('transitSearch').value.trim().toLowerCase(),st=$('transitStatus').value,data=transits.filter(t=>(!kw||[t.po,t.code,t.supplier].join(' ').toLowerCase().includes(kw))&&(!st||t.status===st));if($('transitCount'))$('transitCount').textContent=`当前 ${data.length} 条`;$('transitBody').innerHTML=data.length?data.map((t,index)=>{const m=materials.find(x=>x.code===t.code);return `<tr><td class="number">${index+1}</td><td>${t.po}${t.line?`-${t.line}`:""}</td><td><span class="code-link">${t.code}</span></td><td>${m?.spec||''}</td><td>${t.supplier}</td><td>${fmt(t.qty)} kg</td><td>${fmt(t.received)} kg</td><td>${transitDateText(t,true)}</td><td>${daysUntilEta(t)} 天</td><td><span class="stock-status ${t.status==='delayed'?'shortage':t.status==='received'?'sufficient':'tight'}">${transitText[t.status]}</span></td></tr>`}).join(''):'<tr><td colspan="10"><div class="empty">没有符合条件的ERP采购待到记录</div></td></tr>'}
-function renderLeftovers(){const q=($('leftoverSearch')?.value||'').toLowerCase();const data=leftovers.filter(x=>{const m=materials.find(m=>m.code===x.code);return !q||[x.no,x.code,m?.spec,x.order,x.result].join(' ').toLowerCase().includes(q)});if($('leftoverCount'))$('leftoverCount').textContent=`当前 ${data.length} 条`;$('leftoverBody').innerHTML=data.length?data.map((x,index)=>{const m=materials.find(m=>m.code===x.code);return `<tr><td class="number">${index+1}</td><td>${x.no}</td><td>${x.code}</td><td>${m?.spec||''}</td><td>${fmt(x.qty)} kg</td><td><span class="stock-status sufficient">${x.result}</span></td><td>${fmt(x.available)} kg</td><td>${dateText(x.offset,true)}</td><td>${x.order}</td></tr>`}).join(''):'<tr><td colspan="9"><div class="empty">没有符合条件的ERP筒脚料记录</div></td></tr>'}
+function renderTransits(){const kw=$('transitSearch').value.trim().toLowerCase(),st=$('transitStatus').value,all=transits.filter(t=>(!kw||[t.po,t.code,t.supplier].join(' ').toLowerCase().includes(kw))&&(!st||t.status===st)),data=transitPager.slice(all);$('transitBody').innerHTML=data.length?data.map(t=>{const m=materials.find(x=>x.code===t.code);return `<tr><td class="number">${all.indexOf(t)+1}</td><td>${t.po}${t.line?`-${t.line}`:""}</td><td><span class="code-link">${t.code}</span></td><td>${m?.spec||''}</td><td>${t.supplier}</td><td>${fmt(t.qty)} kg</td><td>${fmt(t.received)} kg</td><td>${transitDateText(t,true)}</td><td>${daysUntilEta(t)} 天</td><td><span class="stock-status ${t.status==='delayed'?'shortage':t.status==='received'?'sufficient':'tight'}">${transitText[t.status]}</span></td></tr>`}).join(''):'<tr><td colspan="10"><div class="empty">没有符合条件的ERP采购待到记录</div></td></tr>'}
+function leftoverDateText(x){const d=parseDateOnly(x&&x.snapshotAt);return isNaN(d.getTime())?'—':`${d.getFullYear()}/${String(d.getMonth()+1).padStart(2,'0')}/${String(d.getDate()).padStart(2,'0')}`}
+function renderLeftovers(){const q=($('leftoverSearch')?.value||'').toLowerCase();const all=leftovers.filter(x=>{const m=materials.find(m=>m.code===x.code);return !q||[x.no,x.code,m?.spec,x.order,x.result].join(' ').toLowerCase().includes(q)}),data=leftoverPager.slice(all);$('leftoverBody').innerHTML=data.length?data.map(x=>{const m=materials.find(m=>m.code===x.code);return `<tr><td class="number">${all.indexOf(x)+1}</td><td>${x.no}</td><td>${x.code}</td><td>${m?.spec||''}</td><td>${fmt(x.qty)} kg</td><td><span class="stock-status sufficient">${x.result}</span></td><td>${fmt(x.available)} kg</td><td>${leftoverDateText(x)}</td><td>${x.order||'—'}</td></tr>`}).join(''):'<tr><td colspan="9"><div class="empty">没有符合条件的ERP筒脚料记录</div></td></tr>'}
 function downloadCsv(rows,name){const blob=new Blob(['\ufeff'+rows.map(r=>r.map(v=>`"${String(v??'').replaceAll('"','""')}"`).join(',')).join('\n')],{type:'text/csv;charset=utf-8'});const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)}
 function syncHorizon(v,source){['horizonFilter','defaultHorizon','pcHorizonFilter'].forEach(id=>{if($(id)&&id!==source)$(id).value=String(v)});renderInventory();renderForecast();if(typeof renderPurchasePage==='function')renderPurchasePage();if(currentMaterial&&$('drawerMask').classList.contains('open')&&currentMaterial.code)openDrawer(currentMaterial)}
 function syncSupplierFilterOptions(){const select=$('supplierFilter');if(!select)return;select.querySelectorAll('option:not(:first-child)').forEach(el=>el.remove());knownSuppliers().forEach(s=>select.insertAdjacentHTML('beforeend',`<option>${escapeHtml(s)}</option>`))}

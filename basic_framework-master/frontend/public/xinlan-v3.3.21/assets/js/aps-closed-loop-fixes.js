@@ -324,15 +324,19 @@
   // 不能回退到仅覆盖原型订单的静态 orderMaterialMap，否则数据库订单会被误判为“主纱挂接缺失”。
   function backendChainPrimaryYarn(chain){
     if(chain?.source!=='backend')return null;
-    const merged=new Map();
+    const merged=new Map(),countedRequirements=new Set();
     chainDyes(chain).forEach(plan=>{
+      // 需求量是批次级定额，同一批次的多条任务（片染、浆纱……）上报同一个数字，
+      // 只能按批次计一次，否则需求会随任务数翻倍；不同批次仍要累加。
+      const batchText=String(plan?.batchNo||plan?.split||'').trim();
+      const batchKey=!batchText||batchText.startsWith('数据库')?('#'+(plan?.id??'')):batchText;
       (Array.isArray(plan?.dyeResources?.yarns)?plan.dyeResources.yarns:[]).forEach(y=>{
         if(!y||y.requirement_known!==true||!Number.isFinite(Number(y.required_qty)))return;
         const code=String(y.material_code||'');
         const cur=merged.get(code)||{code,name:'',spec:'',required:0,stock:0,leftover:0,inbound:0,reserved:0};
-        // 需求量是每条染色任务各自的，要累加；库存/回用纱/在途/预占是物料级口径，
-        // 同一物料在多个任务里会重复上报同一个数字，只能取一次，累加会把供应放大数倍。
-        cur.required+=Number(y.required_qty)||0;
+        // 库存/回用纱/在途/预占是物料级口径，同一物料在多个任务里会重复上报同一个数字，只能取一次。
+        const countedKey=batchKey+'@@'+code;
+        if(!countedRequirements.has(countedKey)){countedRequirements.add(countedKey);cur.required+=Number(y.required_qty)||0;}
         cur.stock=Math.max(cur.stock,Number(y.stock_qty)||0);
         cur.leftover=Math.max(cur.leftover,Number(y.leftover_qty)||0);
         cur.inbound=Math.max(cur.inbound,Number(y.inbound_qty)||0);
