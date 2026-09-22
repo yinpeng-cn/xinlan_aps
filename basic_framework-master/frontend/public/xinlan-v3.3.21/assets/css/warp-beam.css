@@ -395,8 +395,7 @@ tbody td{height:56px;padding-top:8px;padding-bottom:8px}
   .page-title-wrap{flex:1 1 100%}.page-desc{white-space:normal}
   .summary-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
   .warning-strip{height:auto!important;min-height:58px!important;flex-wrap:wrap}.warning-action{margin-left:42px!important}
-  .content{padding:10px!important;overflow:auto!important}
-  .workspace{min-height:620px!important}
+  .content{padding:10px!important}
 }
 
 
@@ -453,7 +452,6 @@ tbody td{height:56px;padding-top:8px;padding-bottom:8px}
 
 @media(max-width:980px){
   .warning-strip{height:auto!important;min-height:58px!important;flex:0 0 auto!important}
-  .workspace{min-height:600px!important}
 }
 
 

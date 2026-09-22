@@ -16,4 +16,12 @@
 .order-form-grid{display:grid;grid-template-columns:90px 1fr 90px 1fr;gap:12px 14px;align-items:center}.order-form-grid label{text-align:right;color:#606266}.order-form-grid textarea{height:72px;padding-top:8px;resize:vertical}.order-dialog h3{font-size:14px;margin:20px 0 10px}
 .order-line-row{display:grid;grid-template-columns:60px 1fr 1fr 1fr 70px 28px;gap:8px;margin-bottom:8px}.order-line-row input{height:32px;border:1px solid #dcdfe6;border-radius:4px;padding:0 8px}.order-line-remove{border:0;background:transparent;color:#f56c6c;font-size:18px}
 .order-toast{position:fixed;top:76px;left:50%;transform:translate(-50%,-12px);padding:10px 16px;background:#fff;border:1px solid #dcdfe6;border-radius:6px;box-shadow:0 7px 22px rgba(0,0,0,.14);opacity:0;pointer-events:none;transition:.2s;z-index:1100}.order-toast.show{opacity:1;transform:translate(-50%,0)}
+/* 列表内部滚动：工具栏和翻页条固定，只有表格区域滚动（与纱线库存预警页一致） */
+.order-page .order-body{overflow:hidden;display:flex;flex-direction:column}
+.order-page .order-notice{flex:0 0 auto}
+.order-page .order-panel{flex:1 1 auto;min-height:0;display:flex;flex-direction:column}
+.order-page .order-toolbar{flex:0 0 auto}
+.order-page .order-table-wrap{flex:1 1 auto;min-height:0;overflow:auto}
+.order-page .order-table-wrap thead th{position:sticky;top:0;z-index:3;box-shadow:0 1px 0 #ebeef5}
+.order-page .order-panel>.pagination-bar{flex:0 0 auto;margin:0}
 @media(max-width:760px){.order-form-grid{grid-template-columns:80px 1fr}.order-line-row{grid-template-columns:50px 1fr 1fr 1fr 60px 28px}.order-head{align-items:flex-start;flex-wrap:wrap}.order-actions{width:100%;margin-left:0}}
