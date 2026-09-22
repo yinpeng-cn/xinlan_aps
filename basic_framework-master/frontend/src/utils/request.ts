@@ -55,7 +55,7 @@ function clearResponseCache() {
  * 创建 HTTP 请求实例
  */
 const httpRequest: AxiosInstance = axios.create({
-  baseURL: "http://127.0.0.1:8002/api/v1",
+  baseURL: "/api/v1",
   timeout: import.meta.env.VITE_TIMEOUT,
   headers: { "Content-Type": "application/json;charset=utf-8" },
   paramsSerializer: (params) => qs.stringify(params, { indices: false }),

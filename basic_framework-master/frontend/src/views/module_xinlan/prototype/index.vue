@@ -289,7 +289,7 @@ function installCustomerBridge() {
         // 多订单联合排产：一次请求覆盖全部选中订单，避免按订单循环生成
         // 把合缸共享批次重复排进多个方案（确认第二个方案时必然资源冲突）。
         const orderNos = (Array.isArray(productionOrderNo) ? productionOrderNo : [productionOrderNo]).filter(Boolean);
-        const resp = await fetch("http://127.0.0.1:8002/api/v1/xinlan/schedules/generate", {
+        const resp = await fetch("/api/v1/xinlan/schedules/generate", {
           method: "POST",
           headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
           body: JSON.stringify({
@@ -304,7 +304,7 @@ function installCustomerBridge() {
       },
       async confirm(planId: number, reason?: string) {
         const token = readStoredToken();
-        const resp = await fetch(`http://127.0.0.1:8002/api/v1/xinlan/schedules/plans/${planId}/confirm`, {
+        const resp = await fetch(`/api/v1/xinlan/schedules/plans/${planId}/confirm`, {
           method: "POST",
           headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
           body: JSON.stringify({ reason: reason || "前端结果确认" }),
