@@ -82,7 +82,8 @@ class CustomerCRUD:
     {
         "tenant_id": tenant_id,
         "tenant_name": tenant_name,
-        "status": "ACTIVE",
+        # 状态由请求传入（生效 ACTIVE / 停用 INACTIVE），未传时保持默认生效。
+        "status": customer_data.get("status") or "ACTIVE",
         "created_time": datetime.now(timezone.utc),
         "updated_time": datetime.now(timezone.utc),
         "version": 1,

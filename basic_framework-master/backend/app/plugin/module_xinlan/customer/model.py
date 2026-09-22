@@ -21,6 +21,9 @@ class CustomerModel(MappedBase):
     region_code: Mapped[str | None] = mapped_column(String, nullable=True)
     priority_score: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
+    # 特殊质量要求：客户主数据页人工维护，Oracle 无来源
+    quality_requirement: Mapped[str | None] = mapped_column(String(500), nullable=True)
+
     # 合缸开关：前端 canCombineOrders 逐对判定合缸候选时读的就是这两列
     allow_cross_order_combine: Mapped[bool] = mapped_column(
         Boolean, nullable=False, server_default=text("true")
