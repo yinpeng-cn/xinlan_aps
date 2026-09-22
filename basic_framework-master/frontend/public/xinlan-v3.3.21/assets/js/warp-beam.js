@@ -209,9 +209,24 @@
   }
   document.getElementById('bindFromDrawer').addEventListener('click',()=>{const code=document.getElementById('detailCode').textContent;closeDrawer();openBind(code);});
 
+  // 下拉选项改为取台账真实取值：原型内置的「2.2/2.3/2.5米轴型、织造一/二车间、织轴库A区」
+  // 跟 ERP 口径（必佳乐新、4/13 这类）完全不是一个词，回填时选不中 → select 变空 →
+  // 一次保存就把轴型/库位写成空字符串。
+  function fillBeamSelect(id, values, current){
+    const el=document.getElementById(id);if(!el)return;
+    const options=[...new Set([current,...(values||[])].map(value=>String(value??'').trim()).filter(Boolean))];
+    el.innerHTML=options.map(value=>`<option${value===String(current??'').trim()?' selected':''}>${escapeHtml(value)}</option>`).join('');
+    el.value=String(current??'').trim();
+  }
   function openBeamEditor(code){
     const item=beams.find(row=>row.code===code);if(!item)return;
-    beamEditingId=item.id;document.getElementById('newCode').value=item.code;document.getElementById('newCode').disabled=true;document.getElementById('newType').value=item.type;document.getElementById('newWorkshop').value=item.workshop;document.getElementById('newArea').value=item.area;document.getElementById('newStatus').value=item.status;openModal('addModal');
+    beamEditingId=item.id;
+    document.getElementById('newCode').value=item.code;document.getElementById('newCode').disabled=true;
+    const ledgerWorkshops=[...beams.map(row=>row.workshop),...(window.XinlanMasterData?.getMachines?.()||[]).map(row=>row.workshop)];
+    fillBeamSelect('newType',beams.map(row=>row.type),item.type);
+    fillBeamSelect('newWorkshop',ledgerWorkshops,item.workshop);
+    fillBeamSelect('newArea',beams.map(row=>row.area),item.area);
+    document.getElementById('newStatus').value=item.status;openModal('addModal');
   }
   async function deleteBeam(code){
     const item=beams.find(row=>row.code===code);if(!item||!confirm(`确认删除织轴 ${code} 吗？`))return;
@@ -221,10 +236,23 @@
     const code=document.getElementById('newCode').value.trim();
     if(!code){showToast('请填写织轴编号');return;}
     if(!beamEditingId&&beams.some(b=>b.code===code)){showToast('织轴编号已存在');return;}
-    const type=document.getElementById('newType').value, workshop=document.getElementById('newWorkshop').value;
-    const workshopName=document.getElementById('newWorkshop').value;
+    const type=document.getElementById('newType').value, workshopName=document.getElementById('newWorkshop').value;
+    const area=document.getElementById('newArea').value, status=backendBeamStatus(document.getElementById('newStatus').value);
     const workshopId=beams.find(item=>item.workshop===workshopName&&item.workshopId)?.workshopId||null;
-    const payload={beam_code:code,beam_type:type,specification:type,capacity:null,capacity_unit:'M',width:null,workshop_id:workshopId,location_code:document.getElementById('newArea').value,status:backendBeamStatus(document.getElementById('newStatus').value)};
+    const editing=beamEditingId?beams.find(item=>item.id===beamEditingId):null;
+    let payload;
+    if(editing){
+      // 只发改动过的列：后端 BeamUpdate 是 exclude_unset，未提交的列保持原值。
+      // 原来固定提交 capacity/width/specification，等于每改一次状态就把容量、门幅、规格清成空值。
+      payload={};
+      if(String(type).trim()!==String(editing.type).trim())payload.beam_type=type;
+      if(String(area).trim()!==String(editing.area).trim())payload.location_code=area;
+      if(status!==editing.status)payload.status=status;
+      if(workshopId!==editing.workshopId)payload.workshop_id=workshopId;
+      if(!Object.keys(payload).length){closeModals();beamEditingId=null;document.getElementById('newCode').disabled=false;showToast('没有需要保存的改动');return;}
+    }else{
+      payload={beam_code:code,beam_type:type,specification:type,capacity:null,capacity_unit:'M',width:null,workshop_id:workshopId,location_code:area,status};
+    }
     try{const row=await beamApi(beamEditingId?`/xinlan/beams/${beamEditingId}`:'/xinlan/beams',{method:beamEditingId?'PUT':'POST',body:JSON.stringify(payload)});const mapped=mapBeamRow(row);if(beamEditingId){beams=beams.map(item=>item.id===beamEditingId?mapped:item);}else{beams.unshift(mapped);}filteredBeams=[...beams];window.XinlanMasterData?.registerBeams(beams);renderBeams();closeModals();beamEditingId=null;document.getElementById('newCode').disabled=false;showToast('织轴已保存到后端');}catch(error){showToast(`织轴保存失败：${error.message}`);}
   });
 

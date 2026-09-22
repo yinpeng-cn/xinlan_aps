@@ -1369,7 +1369,7 @@ class ScheduleService:
                 await session.execute(
                     text(
                         """
-                        SELECT material_id, planned_use_at, reserved_qty
+                        SELECT material_id, planned_use_at, reserved_qty, production_order_no
                         FROM public.xinlan_yarn_reservation
                         WHERE tenant_id = :tenant_id AND material_id = ANY(:material_ids)
                           AND COALESCE(status, 'ACTIVE') IN ('ACTIVE', 'HELD', 'RESERVED', 'LOCKED', '已预占', '已锁定')
@@ -1513,6 +1513,9 @@ class ScheduleService:
     ) -> dict:
         """把批量取回的数据组装成单个染色任务的资源上下文。"""
         cutoff = context["start_at"] or now
+        # ERP 的订单备纱既登记成预占、又体现为该订单的车间已领料批次，
+        # 算本订单可用量时再扣一次会让库存与预占相互抵消成 0；其他订单的预占照常扣减。
+        own_order_no = str(context["production_order_no"] or "").strip().casefold()
         # 同一物料可能同时承担经纱和纬纱角色，详情中只展示一次并合并角色。
         material_roles: dict[int, list[str]] = {}
         if context["warp_material_id"] is not None:
@@ -1539,7 +1542,9 @@ class ScheduleService:
                 (
                     row["reserved_qty"]
                     for row in reserved_rows_by_material.get(material_id, [])
-                    if row["planned_use_at"] is not None and row["planned_use_at"] <= cutoff
+                    if row["planned_use_at"] is not None
+                    and row["planned_use_at"] <= cutoff
+                    and str(row["production_order_no"] or "").strip().casefold() != own_order_no
                 ),
                 Decimal(0),
             )
@@ -1803,7 +1808,17 @@ class ScheduleService:
                                    JOIN public.xinlan_schedule_task t3 ON t3.id = tb2.task_id
                                    WHERE t3.plan_id = p.id AND t3.status <> 'CANCELLED'
                                ))
-                           ) AS latest_batch_updated_at
+                           ) AS latest_batch_updated_at,
+                           (
+                               SELECT COUNT(*)
+                               FROM public.xinlan_schedule_task t5
+                               WHERE t5.plan_id = p.id
+                                 AND t5.status <> 'CANCELLED'
+                                 AND NOT EXISTS (
+                                     SELECT 1 FROM public.xinlan_process_operation po5
+                                     WHERE po5.id = t5.process_operation_id
+                                 )
+                           ) AS dangling_operation_count
                     FROM public.xinlan_schedule_plan p
                     WHERE p.tenant_id = :tenant_id
                       AND p.status IN ('TRIAL', 'CONFIRMED')
@@ -1837,6 +1852,11 @@ class ScheduleService:
                 continue
             latest_updated = row["latest_batch_updated_at"]
             if latest_updated is not None and plan.generated_at < latest_updated:
+                continue
+            # 迁移 22 段会删掉清洗层已不存在的路线工序行，任务身上的 process_operation_id
+            # 随之悬空。这种方案不能复用：页面会显示没有工序的任务，readiness 也会报
+            # "缺少织造任务"，看起来像资源不足，其实是引用断了。让它重新算一轮。
+            if int(row["dangling_operation_count"] or 0) > 0:
                 continue
             plans = await cls.list_plans(session, tenant_id, plan_id=plan.id)
             return plans[0] if plans else None
@@ -2816,7 +2836,7 @@ class ScheduleService:
         if blocked_chains:
             reasons = "；".join(
                 f"{chain.get('production_order_no')}/{chain.get('batch_no')} "
-                f"未通过 {','.join(chain.get('blocked_by') or [])}"
+                f"未通过 {ReadinessService.blocked_check_names(chain)}"
                 for chain in blocked_chains[:5]
             )
             raise CustomException(

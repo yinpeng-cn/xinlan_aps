@@ -233,6 +233,20 @@
     if(/JZ-230|2\.3米|2300/.test(text))return '2.3米轴型';
     return '';
   };
+  // 台账轴型是「必佳乐新 / 宽必佳乐」这类机型名，候选池要的是「2.x米轴型」。两套口径换算不到
+  // 一起时不做轴型过滤，否则任何织轴都匹配不上，卡片恒报「目标时窗可用 0 轴」的假缺口。
+  const beamTypesCompatible=(ledgerType,requiredType)=>{
+    const left=String(ledgerType||'').trim(),right=String(requiredType||'').trim();
+    if(!left||!right||left===right)return true;
+    const ledgerMeters=beamTypeFromText(left),requiredMeters=beamTypeFromText(right);
+    return !ledgerMeters||!requiredMeters||ledgerMeters===requiredMeters;
+  };
+  // 「未指定车间」只是空值的展示写法，不能当成一个真实车间名参与匹配：台账 workshop_id 全空时，
+  // 这样判定会让每一只轴都判为车间不兼容。
+  const knownWorkshopName=value=>{
+    const text=String(value??'').trim();
+    return text&&!/^(未指定车间|未指定|待维护|未维护|—|-|\/)$/.test(text)?text:'';
+  };
   function resolveBeamType(chain,weave,branch){
     const explicit=beamTypeFromText(branch?.beamType||weave?.beamType||chain?.beamType);
     if(explicit)return explicit;
@@ -255,7 +269,8 @@
       machineCompatible=externalTarget||!machineId||!compatibleMachines.length||compatibleMachines.includes(machineId),
       machineBeamType=beamTypeFromText(machine?.type),
       typeCompatible=!machine?.type||!beam?.type||!machineBeamType||machineBeamType===String(beam.type||''),
-      workshopCompatible=externalTarget||!workshop||Boolean(beam?.universal)||!beam?.workshop||String(beam.workshop)===String(workshop),compatible=machineCompatible&&typeCompatible&&workshopCompatible,
+      targetWorkshopName=knownWorkshopName(workshop),ledgerWorkshopName=knownWorkshopName(beam?.workshop),
+      workshopCompatible=externalTarget||!targetWorkshopName||Boolean(beam?.universal)||!ledgerWorkshopName||ledgerWorkshopName===targetWorkshopName,compatible=machineCompatible&&typeCompatible&&workshopCompatible,
       startMs=parseDateTime(startAt),requestedEndMs=parseDateTime(endAt),turnaroundHours=Math.max(0,Number(beam?.turnaroundHours??2)),
       actualReturnMs=parseDateTime(beam?.actualReturnAt),actualOffMs=parseDateTime(beam?.actualOffMachineAt),plannedReleaseMs=parseDateTime(beam?.release),
       releaseMs=Number.isFinite(actualReturnMs)?actualReturnMs:Number.isFinite(actualOffMs)?actualOffMs:plannedReleaseMs,
@@ -430,7 +445,7 @@
         .sort((a,b)=>String(a.reed.code).localeCompare(String(b.reed.code)));
       const exact=master()?.getReed?.(weave.reed);
       let reed=exact&&exact.spec===spec?exact:(reedPool[0]?.reed||null);
-      const beamOptions=(state.beams||[]).filter(beam=>beam.type===type).map(beam=>({beam,assigned:assignedCodes.has(beam.code),availability:beamAvailability(beam,reserveAt,chain.order,weave.machine,targetWorkshop,weave.batchNo||chain.batchNo,releaseAt)})).filter(row=>row.availability.availableByNeed).sort((a,b)=>Number(b.assigned)-Number(a.assigned)||Number(b.availability.currentOwned)-Number(a.availability.currentOwned)||Number(b.availability.immediate)-Number(a.availability.immediate)||(a.availability.expectedMs||0)-(b.availability.expectedMs||0)||String(a.beam.code).localeCompare(String(b.beam.code)));
+      const beamOptions=(state.beams||[]).filter(beam=>beamTypesCompatible(beam.type,type)).map(beam=>({beam,assigned:assignedCodes.has(beam.code),availability:beamAvailability(beam,reserveAt,chain.order,weave.machine,targetWorkshop,weave.batchNo||chain.batchNo,releaseAt)})).filter(row=>row.availability.availableByNeed).sort((a,b)=>Number(b.assigned)-Number(a.assigned)||Number(b.availability.currentOwned)-Number(a.availability.currentOwned)||Number(b.availability.immediate)-Number(a.availability.immediate)||(a.availability.expectedMs||0)-(b.availability.expectedMs||0)||String(a.beam.code).localeCompare(String(b.beam.code)));
       return {weave,type,beamCount,demand,reed,reedPool,spec,needAt,reserveAt,releaseAt,targetWorkshop,external,externalExpectedReturnAt,assignedCodes:[...assignedCodes],beamOptions};
     });
     const beams=[];
@@ -517,7 +532,7 @@
           issues.push({level:'bad',title:`${chain.order}/${id}织轴需求无法确定`,detail:`${beamDemandRows.map(row=>row.weave?.id||'织造分支').join('、')}缺少有效织造数量或轴型主数据，无法形成织轴预占；请核对批次数量与织轴类型。缺少历史用轴数据本身不阻断正式排产。`});
         }
         if(rc.beams.length<rc.beamCount){
-          const shortageRow=(rc.branchRows||[]).find(row=>(row.beamOptions||[]).length<row.beamCount)||(rc.branchRows||[])[0],needAt=shortageRow?.reserveAt||shortageRow?.needAt||chain.beamNeedAt||'—',sameType=(master()?.state?.beams||[]).filter(beam=>beam.type===shortageRow?.type),nearest=sameType.map(beam=>({beam,availability:beamAvailability(beam,needAt,chain.order,shortageRow?.weave?.machine,shortageRow?.targetWorkshop,shortageRow?.weave?.batchNo||chain.batchNo,shortageRow?.releaseAt)})).filter(row=>!row.availability.availableByNeed&&!row.availability.blockedStatus&&Number.isFinite(row.availability.expectedMs)).sort((a,b)=>a.availability.expectedMs-b.availability.expectedMs)[0];
+          const shortageRow=(rc.branchRows||[]).find(row=>(row.beamOptions||[]).length<row.beamCount)||(rc.branchRows||[])[0],needAt=shortageRow?.reserveAt||shortageRow?.needAt||chain.beamNeedAt||'—',sameType=(master()?.state?.beams||[]).filter(beam=>beamTypesCompatible(beam.type,shortageRow?.type)),nearest=sameType.map(beam=>({beam,availability:beamAvailability(beam,needAt,chain.order,shortageRow?.weave?.machine,shortageRow?.targetWorkshop,shortageRow?.weave?.batchNo||chain.batchNo,shortageRow?.releaseAt)})).filter(row=>!row.availability.availableByNeed&&!row.availability.blockedStatus&&Number.isFinite(row.availability.expectedMs)).sort((a,b)=>a.availability.expectedMs-b.availability.expectedMs)[0];
           const nearestText=nearest?`；最近可用${nearest.beam.code}，预计${nearest.availability.expectedAt}可用${nearest.availability.lateHours?`，晚于需求${nearest.availability.lateHours}小时`:''}`:'；当前没有可确认且与目标织机兼容的后续释放织轴';
           issues.push({level:'bad',title:`${chain.order}/${id}织轴不足`,detail:`需要${rc.beamCount}轴${shortageRow?.type||rc.type}，染色预占时点${String(needAt).replaceAll('-','/')}，按目标织机${shortageRow?.weave?.machine||'待分配'}兼容、绑定车间与未来释放校验后可分配${rc.beams.length}轴，缺口${Math.max(0,rc.beamCount-rc.beams.length)}轴${nearestText}。`});
         }

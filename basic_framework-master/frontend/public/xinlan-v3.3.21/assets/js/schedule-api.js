@@ -129,10 +129,12 @@
       const taskTotal = Array.isArray(latestOverview?.tasks)
         ? latestOverview.tasks.length
         : current?.tasks?.length || 0;
-      const trialCount = overviewPlans(latestOverview).filter((plan) => plan?.status !== "CONFIRMED").length;
+      const unconfirmedPlans = overviewPlans(latestOverview).filter((plan) => plan?.status !== "CONFIRMED").length;
       showStatus(
         planIds.length
-          ? `后端已连接：${planIds.length} 个已建链方案，共 ${taskTotal} 个任务（其中 ${trialCount} 个为试排待确认）`
+          ? `后端已连接：${planIds.length} 个已建链方案，共 ${taskTotal} 个任务${
+              unconfirmedPlans > 0 ? `（其中 ${unconfirmedPlans} 个方案正式排产未通过）` : ""
+            }`
           : "后端已连接：当前没有已确认建链的排产方案",
       );
       window.dispatchEvent(

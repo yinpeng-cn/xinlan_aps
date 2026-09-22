@@ -1325,5 +1325,20 @@ class ReadinessService:
             "chains": chains,
         }
 
+    @classmethod
+    def blocked_check_names(cls, chain: dict) -> str:
+        """把 blocked_by 的英文检查项翻译成人能读的中文名。
+
+        名称只取检查自带的 label（`_check` 是唯一来源），不再另建一份 key→中文映射，
+        否则同一件事又会出现两套真值。
+        """
+        blocked = set(chain.get("blocked_by") or [])
+        names = [
+            str(item.get("label") or item.get("key") or "")
+            for item in chain.get("checks") or []
+            if item.get("key") in blocked
+        ]
+        return "、".join(name for name in names if name) or "、".join(sorted(blocked)) or "未知检查项"
+
 
 __all__ = ["ReadinessService"]

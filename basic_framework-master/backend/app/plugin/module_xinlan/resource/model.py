@@ -1,7 +1,8 @@
 from datetime import datetime
 from decimal import Decimal
 
-from sqlalchemy import BigInteger, DateTime, Numeric, String
+from sqlalchemy import BigInteger, Boolean, DateTime, Integer, Numeric, String, text
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.base_model import MappedBase
@@ -25,6 +26,17 @@ class BeamModel(MappedBase):
     workshop_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     location_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
     status: Mapped[str] = mapped_column(String(32), nullable=False)
+    is_universal: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))
+    compatible_machine_types: Mapped[list | None] = mapped_column(
+        JSONB, nullable=False, server_default=text("'[]'::jsonb")
+    )
+    current_machine_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    current_batch_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    expected_off_machine_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    actual_off_machine_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    expected_return_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    actual_return_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    turnover_buffer_minutes: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
     created_time: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     updated_time: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)

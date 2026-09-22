@@ -3319,7 +3319,6 @@ body[data-plan-mode="weaving"] .pool-panel .panel-head .pool-status-pills{
 .linkage-panel.readable .linkage-row.has-weave-expanded > .weave-overview-stage.is-expanded{
   position:relative !important;
   align-self:stretch !important;
-  width:100% !important;
   min-width:0 !important;
   height:100% !important;
   min-height:0 !important;
@@ -3619,7 +3618,7 @@ body[data-plan-mode="weaving"] .pool-panel .panel-head .pool-status-pills{
   z-index:300 !important;
 }
 .linkage-panel.readable .linkage-row.has-weave-expanded > .weave-overview-stage.is-expanded{
-  width:150% !important;
+  /* 宽度由 JS 按锚点列宽以 inline !important 写入（fixed 后 150% 会按视口算） */
   max-width:none !important;
   transform-origin:left top !important;
   z-index:330 !important;
@@ -5983,7 +5982,7 @@ body[data-plan-mode="weaving"] .pool-panel .panel-head .pool-status-pills{
   gap:10px !important;
   padding:10px 12px 16px !important;
 }
-.linkage-panel.readable .linkage-row:not(.has-dye-expanded):not(.has-weave-expanded){
+.linkage-panel.readable .linkage-row:not(.has-dye-expanded):not(.has-weave-expanded):not(.has-stage-expanded){
   height:154px !important;
   min-height:154px !important;
   max-height:154px !important;
@@ -6421,4 +6420,76 @@ body[data-plan-mode="weaving"] .pool-panel .panel-head .pool-status-pills{
 }
 .linkage-panel.readable .overview-preparation-group {
   gap: 3px !important;
+}
+
+/* ===== 总览列统一点击展开：任务清单 / 染色任务 / 织造任务 =====
+   链路列表本身是 position:relative + z-index:1 + overflow:auto 的层叠上下文和滚动框，
+   卡片留在网格里无论怎么加大 z-index 都会被它裁掉、也会被列表外的白底条压住。
+   因此展开改成 position:fixed 浮层：left/top/width/max-height 由 JS 按卡片折叠时的
+   锚点矩形以 inline !important 写入（宽度 1.5 倍列宽，向下延展）。fixed 后代的包含块会
+   被带 transform 的祖先抢走并重新被裁切，所以展开中的链路行必须关掉 hover 的 translateY。 */
+.linkage-panel.readable .linkage-stage[data-stage-expand],
+.linkage-panel.readable .linkage-stage[data-weave-overview-expand]{
+  cursor:pointer;
+}
+.linkage-panel.readable .linkage-row.has-stage-expanded,
+.linkage-panel.readable .linkage-row.has-weave-expanded{
+  height:154px !important;
+  min-height:154px !important;
+  max-height:none !important;
+  transform:none !important;
+  /* content-visibility:auto 隐含 contain:layout paint：既裁溢出，又抢走 fixed 的包含块 */
+  content-visibility:visible !important;
+  contain:none !important;
+  overflow:visible !important;
+  z-index:300 !important;
+}
+.linkage-panel.readable .linkage-row.has-stage-expanded > .linkage-stage:not(.is-expanded),
+.linkage-panel.readable .linkage-row.has-weave-expanded > .linkage-stage:not(.is-expanded){
+  z-index:1 !important;
+}
+.linkage-panel.readable .linkage-row.has-stage-expanded > .linkage-stage[data-stage-expand].is-expanded,
+.linkage-panel.readable .linkage-row.has-weave-expanded > .weave-overview-stage.is-expanded{
+  position:fixed !important;
+  z-index:1000000 !important;
+  margin:0 !important;
+  height:auto !important;
+  min-height:0 !important;
+  max-width:none !important;
+  overflow:auto !important;
+  background:#fff !important;
+  border:1px solid #9ec5ff !important;
+  border-radius:8px !important;
+  box-shadow:0 12px 28px rgba(0,21,41,.2) !important;
+  box-sizing:border-box !important;
+}
+/* 织造明细原来靠 absolute 挂在卡片下沿，卡片脱离网格后改回正常流内联排布。 */
+.linkage-panel.readable .linkage-row.has-weave-expanded > .weave-overview-stage.is-expanded .overview-weave-inline-detail{
+  position:static !important;
+  top:auto !important;
+  left:auto !important;
+  right:auto !important;
+  width:auto !important;
+  margin:6px 0 0 !important;
+  padding:6px 0 0 !important;
+  border:0 !important;
+  border-top:1px solid #eef1f6 !important;
+  border-radius:0 !important;
+  box-shadow:none !important;
+}
+.linkage-panel.readable .linkage-row.has-stage-expanded .overview-preparation-task-list,
+.linkage-panel.readable .linkage-row.has-stage-expanded .dye-task-overview-main{
+  height:auto !important;
+  max-height:none !important;
+  overflow:visible !important;
+}
+.linkage-panel.readable .linkage-row.has-stage-expanded .dye-task-overview-main .scheme-recommendation-list{
+  max-height:none !important;
+  overflow:visible !important;
+}
+.linkage-panel.readable .linkage-row.has-stage-expanded .dye-task-overview-main > b,
+.linkage-panel.readable .linkage-row.has-stage-expanded .dye-task-overview-main .scheme-recommendation-row > span{
+  overflow:visible !important;
+  text-overflow:clip !important;
+  white-space:normal !important;
 }

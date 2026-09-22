@@ -524,7 +524,7 @@
           processCode: String(processCard.route_code || ""),
           processName: String(processCard.route_code || ""),
           isFixedProcess: false,
-          processType: "生产订单已绑定路线",
+          processType: processBinding.route_id ? "生产订单已绑定路线" : "未绑定（技术部待登记）",
           processJudgeBasis: "生产订单关联的工艺路线",
           // 非固定工艺没有预先指定具体资源，正式排产时再由资源能力和日历计算。
           candidateDyeLines: dyeLine || (hasDyeOperation ? "待维护候选染色设备" : "本路线不涉及染色工序"),
@@ -6414,49 +6414,127 @@
       detailHtml: `<div class="overview-weave-detail-list"><div class="overview-weave-detail-row"><i>预计工时</i><b>${F(durationText)}</b></div><div class="overview-weave-detail-row" title="${F(batchRows.join("、"))}"><i>任务批次</i><b>${F(taskBatchText)}</b></div><div class="overview-weave-detail-row ${toolClass}"><i>前置条件</i><b>${F(prerequisiteText)}</b></div><div class="overview-weave-detail-row"><i>排产依据</i><b>${F(basisText)}</b></div></div>`,
     };
   }
-  let xinlanWeaveOverviewExpandedCard = null,
-    xinlanWeaveOverviewOutsideHandler = null,
-    xinlanWeaveOverviewKeyHandler = null;
+  // 链路列表本身是 position:relative + z-index:1 + overflow:auto 的层叠上下文，
+  // 卡片留在网格里时无论把 z-index 抬到多大都出不了这个上下文，所以三类展开
+  // （任务清单 / 染色任务 / 织造任务）共用同一套 fixed 浮层实现。
+  const xinlanOverviewOverlays = [],
+    xinlanOverviewOverlayKeys = ["position", "left", "top", "width", "max-height"];
+  function xinlanCreateOverviewOverlay(stateClass) {
+    const overlay = {
+      stateClass,
+      card: null,
+      anchor: null,
+      outsideHandler: null,
+      keyHandler: null,
+      followHandler: null,
+    };
+    overlay.place = () => {
+      const card = overlay.card;
+      if (!card || !overlay.anchor) return;
+      const anchor = overlay.anchor;
+      const rowRect = anchor.row.getBoundingClientRect();
+      let left = anchor.left + (rowRect.left - anchor.rowRect.left);
+      let top = anchor.top + (rowRect.top - anchor.rowRect.top);
+      const width = Math.max(
+        220,
+        Math.min(Math.round(anchor.width * 1.5), Math.round(innerWidth - 24))
+      );
+      // 列表被横向滚动后锚点可能已在视口外，把浮层夹回可视范围。
+      left = Math.max(12, Math.min(left, Math.max(12, innerWidth - width - 12)));
+      top = Math.max(10, top);
+      card.style.setProperty("left", Math.round(left) + "px", "important");
+      card.style.setProperty("top", Math.round(top) + "px", "important");
+      card.style.setProperty("width", width + "px", "important");
+      // 卡片下方放不下时整体上移，避免出现浮层内滚动条。
+      const overflow = top + card.offsetHeight - (innerHeight - 10);
+      if (overflow > 0) top = Math.max(10, top - overflow);
+      card.style.setProperty("top", Math.round(top) + "px", "important");
+      card.style.setProperty(
+        "max-height",
+        Math.max(160, Math.round(innerHeight - top - 10)) + "px",
+        "important"
+      );
+    };
+    overlay.close = () => {
+      if (overlay.card) {
+        const row = overlay.card.closest(".linkage-row");
+        xinlanOverviewOverlayKeys.forEach((key) => overlay.card.style.removeProperty(key));
+        overlay.card.classList.remove("is-expanded");
+        overlay.card.setAttribute("aria-expanded", "false");
+        row?.classList.remove(overlay.stateClass);
+        overlay.card = null;
+      }
+      overlay.anchor = null;
+      if (overlay.outsideHandler) {
+        document.removeEventListener("mousedown", overlay.outsideHandler, true);
+        overlay.outsideHandler = null;
+      }
+      if (overlay.keyHandler) {
+        document.removeEventListener("keydown", overlay.keyHandler, true);
+        overlay.keyHandler = null;
+      }
+      if (overlay.followHandler) {
+        window.removeEventListener("scroll", overlay.followHandler, true);
+        window.removeEventListener("resize", overlay.followHandler);
+        overlay.followHandler = null;
+      }
+    };
+    overlay.open = (card) => {
+      if (!card) return;
+      if (overlay.card === card) {
+        overlay.close();
+        return;
+      }
+      xinlanOverviewOverlays.forEach((other) => other.close());
+      const row = card.closest(".linkage-row");
+      if (!row) return;
+      const rect = card.getBoundingClientRect();
+      overlay.anchor = {
+        row,
+        width: rect.width,
+        left: rect.left,
+        top: rect.top,
+        rowRect: row.getBoundingClientRect(),
+      };
+      card.classList.add("is-expanded");
+      card.setAttribute("aria-expanded", "true");
+      row.classList.add(overlay.stateClass);
+      overlay.card = card;
+      overlay.place();
+      overlay.followHandler = () => overlay.place();
+      window.addEventListener("scroll", overlay.followHandler, true);
+      window.addEventListener("resize", overlay.followHandler);
+      setTimeout(() => {
+        overlay.outsideHandler = (event) => {
+          if (!card.contains(event.target)) overlay.close();
+        };
+        overlay.keyHandler = (event) => {
+          if (event.key === "Escape") overlay.close();
+        };
+        document.addEventListener("mousedown", overlay.outsideHandler, true);
+        document.addEventListener("keydown", overlay.keyHandler, true);
+      }, 0);
+    };
+    xinlanOverviewOverlays.push(overlay);
+    return overlay;
+  }
+  const xinlanWeaveOverviewOverlay = xinlanCreateOverviewOverlay("has-weave-expanded");
   function xinlanCloseWeaveOverviewCard() {
-    if (xinlanWeaveOverviewExpandedCard) {
-      const row = xinlanWeaveOverviewExpandedCard.closest(".linkage-row");
-      xinlanWeaveOverviewExpandedCard.classList.remove("is-expanded");
-      xinlanWeaveOverviewExpandedCard.setAttribute("aria-expanded", "false");
-      row?.classList.remove("has-weave-expanded");
-      xinlanWeaveOverviewExpandedCard = null;
-    }
-    if (xinlanWeaveOverviewOutsideHandler) {
-      document.removeEventListener("mousedown", xinlanWeaveOverviewOutsideHandler, true);
-      xinlanWeaveOverviewOutsideHandler = null;
-    }
-    if (xinlanWeaveOverviewKeyHandler) {
-      document.removeEventListener("keydown", xinlanWeaveOverviewKeyHandler, true);
-      xinlanWeaveOverviewKeyHandler = null;
-    }
+    xinlanWeaveOverviewOverlay.close();
   }
   function xinlanOpenWeaveOverviewCard(card, schemeId) {
     if (!card || !schemeId) return;
-    if (xinlanWeaveOverviewExpandedCard === card) {
-      xinlanCloseWeaveOverviewCard();
-      return;
-    }
     xinlanCloseDyeOverviewPopover();
-    xinlanCloseWeaveOverviewCard();
-    const row = card.closest(".linkage-row");
-    card.classList.add("is-expanded");
-    card.setAttribute("aria-expanded", "true");
-    row?.classList.add("has-weave-expanded");
-    xinlanWeaveOverviewExpandedCard = card;
-    setTimeout(() => {
-      xinlanWeaveOverviewOutsideHandler = (event) => {
-        if (!card.contains(event.target)) xinlanCloseWeaveOverviewCard();
-      };
-      xinlanWeaveOverviewKeyHandler = (event) => {
-        if (event.key === "Escape") xinlanCloseWeaveOverviewCard();
-      };
-      document.addEventListener("mousedown", xinlanWeaveOverviewOutsideHandler, true);
-      document.addEventListener("keydown", xinlanWeaveOverviewKeyHandler, true);
-    }, 0);
+    xinlanWeaveOverviewOverlay.open(card);
+  }
+  const xinlanStageOverviewOverlay = xinlanCreateOverviewOverlay("has-stage-expanded");
+  function xinlanCloseStageOverviewCard() {
+    xinlanStageOverviewOverlay.close();
+  }
+  function xinlanOpenStageOverviewCard(card) {
+    if (!card) return;
+    xinlanCloseDyeOverviewPopover();
+    xinlanStageOverviewOverlay.open(card);
   }
   // 后端链路的主纱需求与库存以染色任务 dye-resources 接口（BOM 定额 + 批次净库存）为准。
   // 只依赖静态 orderMaterialMap 的 getMaterialForOrder 仅覆盖原型订单，数据库订单会被
@@ -11008,6 +11086,7 @@
       return;
     }
     xinlanCloseDyeOverviewPopover();
+    xinlanCloseStageOverviewCard();
     const row = card.closest(".linkage-row");
     card.classList.add("is-expanded");
     card.setAttribute("aria-expanded", "true");
@@ -11272,15 +11351,31 @@
     if (/JZ-230|2\.3米|2300|Φ800×2200|Φ800x2200/i.test(text)) return "2.3米轴型";
     return String(value || "轴型待维护").trim();
   }
+  function xinlanBeamTypeCompatible(ledgerType, requiredType) {
+    const left = xinlanBeamLedgerType(ledgerType), right = xinlanBeamLedgerType(requiredType);
+    const isMeters = (value) => /^2\.\d米轴型$/.test(value);
+    if (!String(ledgerType || "").trim() || !String(requiredType || "").trim() || left === right) return true;
+    // 台账用「必佳乐新/宽必佳乐」这类机型名，需求轴型只是兜底米数 → 口径不可比，不按轴型过滤
+    return !isMeters(left) || !isMeters(right);
+  }
+  // 「未指定车间」只是台账 workshop 为空时的展示写法，当成真实车间名会让所有轴都判为车间不兼容
+  function xinlanKnownWorkshop(value) {
+    const text = String(value ?? "").trim();
+    return text && !/^(未指定车间|未指定|待维护|未维护|—|-|\/)$/.test(text) ? text : "";
+  }
   function xinlanBeamCandidateRows(requiredType, preferredCodes = [], limit = 3, machineId = "", workshop = "") {
     const type = xinlanBeamLedgerType(requiredType),
       ledger = window.XinlanMasterData?.getBeams?.() || window.XinlanMasterData?.state?.beams || [],
       preferred = new Set((preferredCodes || []).filter(Boolean)),
+      targetWorkshop = xinlanKnownWorkshop(workshop),
       statusRank = { "空轴": 0, "满轴": 1, "染色中": 2, "上织机中": 3, "使用中": 4, "了机待周转": 5 };
     const rows = ledger
-      .filter((row) => xinlanBeamLedgerType(row.type) === type)
+      .filter((row) => xinlanBeamTypeCompatible(row.type, type))
       .filter((row) => !machineId || !Array.isArray(row.compatibleMachines) || !row.compatibleMachines.length || row.compatibleMachines.includes(machineId))
-      .filter((row) => !workshop || row.universal || !row.workshop || row.workshop === workshop)
+      .filter((row) => {
+        const ledgerWorkshop = xinlanKnownWorkshop(row.workshop);
+        return !targetWorkshop || row.universal || !ledgerWorkshop || ledgerWorkshop === targetWorkshop;
+      })
       .sort((left, right) => Number(!preferred.has(left.code)) - Number(!preferred.has(right.code)) || (statusRank[left.status] ?? 8) - (statusRank[right.status] ?? 8) || String(left.code).localeCompare(String(right.code), "zh-CN"))
       .slice(0, Math.max(1, limit))
       .map((row) => ({ code: row.code, spec: row.type || type, status: row.status, source: "织轴台账" }));
@@ -11333,7 +11428,14 @@
           reedSourceText = techCard.isFixedProcess ? "固定工艺" : "系统推荐",
           beamDemand = xinlanBeamDemandFromHistory({ order: orderNo, product: plan.product || chain?.product, yarnSpec: techCard.warpYarn, spec: plan.spec || chain?.spec, qty: Number(branch?.qty ?? plan.qty ?? 0) }),
           beamDemandReady = Boolean(beamDemand.ready && Number(beamDemand.qty || 0) > 0),
-          beamQty = beamDemandReady ? Number(beamDemand.qty) : 0,
+          // 缺同品种同纱支历史时「按历史倒算轴数」算不出来，但每个织造分支至少要占 1 轴 ——
+          // 与闭环层 resourceCandidates 和后端 _check_beam 同口径。这里若算成 0，
+          // 下面的 Math.min(beamQty, 候选数) 会把可用量压成 0 轴，报出假阻断。
+          beamQty = beamDemandReady
+            ? Number(beamDemand.qty)
+            : Number(branch?.qty ?? plan.qty ?? 0) > 0
+              ? 1
+              : 0,
           rawBeamType = String(techCard.beamType || plan.beamType || chain?.beamType || (dyePlan ? ue(dyePlan).type : "") || "织轴规格待工艺卡").trim(),
           beamType = xinlanBeamLedgerType(rawBeamType),
           beamCodes = dyePlan ? ue(dyePlan).codes : [],
@@ -11397,7 +11499,9 @@
         current.allPlanned = current.allPlanned && planned;
         current.reedReady = current.reedReady && Boolean(reed.ready);
         current.reedMatched = current.reedMatched && Boolean(reed.matched);
-        current.hasMissingResource = current.hasMissingResource || !beamDemandReady || beamType.includes("待") || reedSpec.includes("缺少") || reedSpec.includes("待工艺卡") || !reed.ready;
+        // 缺织轴使用历史只影响"按历史倒算轴数"，按既定口径降级为提示、不算资源缺失
+        // （与同文件另一处织轴卡片 state=warn / advisory=true 的处理保持一致）。
+        current.hasMissingResource = current.hasMissingResource || beamType.includes("待") || reedSpec.includes("缺少") || reedSpec.includes("待工艺卡") || !reed.ready;
         if (sourceText === "固定工艺") current.sourceText = sourceText;
         groupMap.set(key, current);
       });
@@ -12127,8 +12231,8 @@
             return `<article class="linkage-row status-${t} ${a.className === "bad" || toolClass === "bad" || d.className === "bad" ? "chain-risk" : a.className === "warn" || toolClass === "warn" || d.className === "warn" ? "chain-warning" : "chain-ready"} ${o ? "generated" : ""} ${s ? "chain-selected" : ""} ${e.chains.some((chain) => $ === chain.id) ? "new-chain-flash" : ""}" data-chain-row="${l.id}" data-scheme-row="${e.id}" draggable="${overviewAdjustMode && c === "pending" && !overviewOrderSaving ? "true" : "false"}">
        <div class="linkage-seq" title="${overviewAdjustMode && c === "pending" ? "拖动整条链路调整订单顺序" : "选择当前方案并查看链路排序序号"}"><input class="linkage-order-checkbox linkage-seq-checkbox" type="checkbox" data-scheme-select="${e.id}" ${s ? "checked" : ""} ${i ? `title="${rowSelectableChains.every((chain) => xinlanChainLifecycleState(chain) === "formal") ? "勾选已排产链路后可下发MES" : `勾选${rowSelectableChains.length}条可排产链路；硬阻断链路不会被选中`}"` : `disabled title="当前方案没有可操作链路；硬阻断链路不可选择"`}/><span class="linkage-order-drag-handle" aria-hidden="true">::</span><span class="linkage-seq-label">链路</span><b class="linkage-seq-number">${h + overviewVirtualStart + 1}</b></div><div class="linkage-order"><div class="linkage-order-main ${mergedOrderMembers.length > 1 ? "has-merged-orders" : ""}">${mergedOrderCard}${mergedOrderMembers.length > 1 ? "" : `<div class="scheme-batch-summary compact"><span class="scheme-batch-plain">${batchPreview || "待生成"}${batchMore}</span></div>`}</div></div>
       <div class="linkage-stage yarn-stage clickable ${yarnCompactReady ? "yarn-ready-compact" : ""}" data-scheme-node="yarn" data-scheme-id="${e.id}"><div class="linkage-stage-head"><span class="linkage-stage-title">方案原纱齐套</span><span class="linkage-status ${yarnDisplayClass}" title="备纱状态由后台数据回传，本页面仅展示">${F(yarnDisplayStatus)}</span></div><div class="overview-yarn-grid">${yarnGridHtml}</div><div class="overview-yarn-conclusion ${yarnDisplayClass}" title="${F(yarnInfo.conclusion)}">结论：${F(yarnInfo.conclusion)}</div><button class="overview-yarn-bridge" type="button" data-scheme-yarn-warning="${e.id}" title="进入纱线库存预警并定位当前方案最紧急的原纱需求"><span>${F(yarnInfo.footer)}</span><b class="${yarnInfo.action === "查看预占明细" ? "normal-weight" : ""}">${F(yarnInfo.action)} →</b></button></div>
-      <div class="linkage-stage preparation-task-stage" title="任务状态仅在第三方系统实时回传时显示；未接入回传时仅展示逻辑倒算时间窗"><div class="linkage-stage-head"><span class="linkage-stage-title">任务清单</span><span class="linkage-status generated">${e.chains.length}批</span></div><div class="overview-preparation-task-list">${preparationTaskHtml || '<div class="overview-preparation-empty">任务待生成</div>'}</div></div>
-      <div class="linkage-stage dye-task-overview-stage"><div class="linkage-stage-head"><span class="linkage-stage-title">染色任务</span><span class="linkage-status ${n.all ? "locked" : o ? "generated" : "scheduled"}">${n.all ? "已排" : o ? "待排" : "待确认"}</span></div><div class="dye-task-overview-main"><b>${F(dyeTaskSummary.main)}</b>${dyeTaskSummary.subHtml}</div></div>
+      <div class="linkage-stage preparation-task-stage" data-stage-expand="${e.id}" aria-expanded="false" title="点击展开完整任务清单；任务状态仅在第三方系统实时回传时显示，未接入回传时仅展示逻辑倒算时间窗"><div class="linkage-stage-head"><span class="linkage-stage-title">任务清单</span><span class="linkage-status generated">${e.chains.length}批</span></div><div class="overview-preparation-task-list">${preparationTaskHtml || '<div class="overview-preparation-empty">任务待生成</div>'}</div></div>
+      <div class="linkage-stage dye-task-overview-stage" data-stage-expand="${e.id}" aria-expanded="false" title="点击展开完整染色任务"><div class="linkage-stage-head"><span class="linkage-stage-title">染色任务</span><span class="linkage-status ${n.all ? "locked" : o ? "generated" : "scheduled"}">${n.all ? "已排" : o ? "待排" : "待确认"}</span></div><div class="dye-task-overview-main"><b>${F(dyeTaskSummary.main)}</b>${dyeTaskSummary.subHtml}</div></div>
       <div class="linkage-stage resource-summary-stage"><div class="linkage-stage-head"><span class="linkage-stage-title">织造资源需求与交接</span><span class="linkage-status ${toolClass}">${toolStatus}</span></div>${resourceGroupHtml}</div>
       <div class="linkage-stage weave-overview-stage" data-weave-overview-expand="${e.id}" aria-expanded="false" title="点击向下并向右展开完整织造任务信息"><div class="linkage-stage-head"><span class="linkage-stage-title">织造任务</span><span class="linkage-status ${n.all ? "locked" : o ? "generated" : "scheduled"}">${n.all ? xinlanChainLifecycleText(e.chains[0]).title : o ? "待正式排产" : "待排产"}</span></div><div class="linkage-stage-main weave-overview-main">${weaveOverviewCard.html}</div><div class="overview-weave-inline-detail">${weaveOverviewCard.detailHtml}</div></div>
       <div class="linkage-due clickable" data-scheme-node="conclusion" data-scheme-id="${e.id}"><div class="linkage-step-badge" title="当前链路节点"><span>STEP ${step.no}</span><b>${F(step.label)}</b></div><div class="readiness-conclusion ${d.className}">${F(d.text)}</div><div class="linkage-due-sub ${d.className === "bad" ? "bad" : d.className === "warn" ? "warn" : ""}">${F(d.sub)}</div>${d.nextLabel ? `<div class="conclusion-next-step ${d.className}"><span>下一步</span><b>${F(d.nextLabel)}</b></div>` : ""}${e.chains.some((chain) => chain.ganttAdjustedAt) ? `<div class="linkage-due-sub gantt-writeback-note">已从甘特图回写 · ${F(e.chains.map((chain) => chain.ganttAdjustedAt).filter(Boolean).sort().slice(-1)[0])}</div>` : ""}<div class="linkage-due-sub conclusion-due-footer">方案交期 ${e.due.replaceAll("-", "/")}</div></div>
@@ -12163,6 +12267,13 @@
           (card.onclick = (event) => {
             event.stopPropagation();
             xinlanOpenWeaveOverviewCard(card, card.dataset.weaveOverviewExpand);
+          }),
+      ),
+      document.querySelectorAll("[data-stage-expand]").forEach(
+        (card) =>
+          (card.onclick = (event) => {
+            event.stopPropagation();
+            xinlanOpenStageOverviewCard(card);
           }),
       ),
       document
@@ -13367,6 +13478,13 @@
     ce();
     return version;
   }
+  // 后端闸门文案是「订单号/批次号 未通过 检查项」的分号拼接，按批次号或订单号
+  // 归属筛出属于本链路的行；一行都对不上时调用方退回全量，保证失败卡片不会空着原因。
+  function xinlanBackendBlockLineMatches(line, chain) {
+    const batchNo = String(xinlanChainBatchNo(chain) || "").trim();
+    const orderNo = String(chain?.order || "").trim();
+    return Boolean((batchNo && line.includes(batchNo)) || (orderNo && line.includes(orderNo)));
+  }
   async function xinlanConfirmCurrentTrial() {
     const requestedIds = xinlanPendingFormalChainIds();
     if (!requestedIds.length) { he("请先勾选待排产链路", "error"); return false; }
@@ -13427,6 +13545,9 @@
     const backendPlans = (version.backendPlans?.length ? version.backendPlans : xinlanBackendSchedulePlans).filter(
       (plan) => plan?.id && String(plan.status || "").toUpperCase() === "TRIAL",
     );
+    // 后端门槛未通过时按分号拆成逐链路的原因条目，交给下面的循环按批次归属分发，
+    // 不再压成一条所有链路共用的全局文案（那样看不出这条链路到底卡在哪一项）。
+    const backendBlockLines = [];
     if (backendPlans.length && window.XinlanBackend?.schedule?.confirm) {
       const backendFailures = [];
       for (const backendPlan of backendPlans) {
@@ -13439,7 +13560,13 @@
         }
       }
       if (backendFailures.length) {
-        return markAllGlobalBlock("后端正式排产未通过", backendFailures.join("；"));
+        backendBlockLines.push(
+          ...backendFailures
+            .join("；")
+            .split("；")
+            .map((line) => line.replace(/^存在硬约束未通过，不能正式排产：/, "").trim())
+            .filter(Boolean),
+        );
       }
     }
 
@@ -13463,12 +13590,30 @@
         lockedBy: xinlanCurrentGanttUser(),
       };
       const readiness = xinlanChainFormalReadinessCheck(chain);
+      const readinessIssues = [...readiness.blockers, ...readiness.blockingWarnings].map((item) => ({
+        title: item.label || item.key || "正式排产前置条件未满足",
+        detail: item.detail || item.status || "请处理当前硬阻断后重新正式排产",
+      }));
+      // 后端闸门没过时本轮一条都不锁。把本页前置检查的阻断项与后端自己的结论并排列进
+      // 「失败计算过程与处理建议」，两处口径不一致时用户能直接看出该信哪一处。
+      if (backendBlockLines.length) {
+        const ownLines = backendBlockLines.filter((line) => xinlanBackendBlockLineMatches(line, chain));
+        chain.formalScheduleException = issueRecord(
+          chain,
+          [
+            ...readinessIssues,
+            {
+              title: "后端正式排产闸门",
+              detail: `${(ownLines.length ? ownLines : backendBlockLines).join("；")}（后端按数据库真实资源占用复核，未通过即不锁资源）`,
+            },
+          ],
+          "后端正式排产未通过",
+        );
+        blocked.push(chainId);
+        return;
+      }
       if (!readiness.runnable) {
-        const issues = [...readiness.blockers, ...readiness.blockingWarnings].map((item) => ({
-          title: item.label || item.key || "正式排产前置条件未满足",
-          detail: item.detail || item.status || "请处理当前硬阻断后重新正式排产",
-        }));
-        chain.formalScheduleException = issueRecord(chain, issues.length ? issues : [{ title: "正式排产前置条件未满足", detail: "当前链路存在硬阻断，未参与本次正式排产。" }]);
+        chain.formalScheduleException = issueRecord(chain, readinessIssues.length ? readinessIssues : [{ title: "正式排产前置条件未满足", detail: "当前链路存在硬阻断，未参与本次正式排产。" }]);
         blocked.push(chainId);
         return;
       }
@@ -14443,11 +14588,12 @@
       // 两个车间请求会并行返回。只有当前打开的车间可以更新说明，
       // 否则较慢的另一个请求会把本页任务数量覆盖掉。
       if (subtitle && d === workshopKey) {
-        subtitle.dataset.backendTaskCount = String(tasks.length);
+        const unpromoted = tasks.length - formalTasks.length;
         const planNo = event.detail?.plan_no || "当前方案";
-        subtitle.textContent = `${planNo} 当前方案任务 ${tasks.length} 条 · 当前页面展示已排产任务与资源状态`;
+        subtitle.textContent = `${planNo} 已排产任务 ${formalTasks.length} 条${
+          unpromoted > 0 ? `，另有 ${unpromoted} 条未通过正式排产（不计入本页）` : ""
+        } · 当前页面展示已排产任务与资源状态`;
       }
-      if (countNode) countNode.textContent = String(tasks.length);
     }),
     (window.XinlanDebug = {
       plans: A,
