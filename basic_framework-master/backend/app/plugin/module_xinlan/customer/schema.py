@@ -34,6 +34,10 @@ class CustomerOutSchema(BaseModel):
     region_code: str | None = None
     priority_score: int | None = None
 
+    # 合缸开关：客户主数据弹窗维护，供前端拆合缸判定使用
+    allow_cross_order_combine: bool = True
+    allow_cross_customer_combine: bool = False
+
     # 客户状态、来源系统、来源版本
     # 常见用途是：记录这条客户数据来自哪个系统、当前是什么状态
     status: str | None = None
@@ -93,6 +97,10 @@ class CustomerCreateSchema(BaseModel):
     # 也就是说，如果创建客户时没有传这个值，系统会自动给它设成 0
     priority_score: int = Field(default=0, description="客户优先级")
 
+    # 合缸开关，不传时用初始口径：同客户允许、跨客户不允许
+    allow_cross_order_combine: bool = Field(default=True, description="允许同客户跨订单合缸")
+    allow_cross_customer_combine: bool = Field(default=False, description="允许跨客户合缸")
+
     # source_system 默认写成 MANUAL
     # 一般表示这条数据是“人工录入”的，而不是从其他系统同步过来的
     source_system: str = Field(default="MANUAL", description="数据来源系统")
@@ -108,6 +116,9 @@ class CustomerUpdateSchema(BaseModel):
     customer_level: str | None = Field(default=None, description="客户等级，例如 A/B/C")
     region_code: str | None = Field(default=None, description="区域编码")
     priority_score: int | None = Field(default=None, description="优先级分数")
+    # 合缸开关：不传即不修改；显式传 false 表示关闭
+    allow_cross_order_combine: bool | None = Field(default=None, description="允许同客户跨订单合缸")
+    allow_cross_customer_combine: bool | None = Field(default=None, description="允许跨客户合缸")
     source_system: str | None = Field(default=None, description="来源系统")
     source_version: str | None = Field(default=None, description="来源版本")
     # str | None =

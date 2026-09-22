@@ -591,7 +591,9 @@
         // 返回的 workshop_name 归属到车间，不能在这里直接过滤掉 MACHINE。
         const workshop=row.workshop_name||row.resource_code||'未指定车间',start=calendarDate(row.start_at);
         const type=String(row.calendar_type||'WORK').toLowerCase(),label=row.reason||row.shift_name||typeLabel[type]||'特殊日历';
-        if(type.includes('stop')||type.includes('shutdown'))nextShutdowns.push({id:row.id,workshop,start: String(row.start_at||'').replace('T',' ').slice(0,16),end:String(row.end_at||'').replace('T',' ').slice(0,16),shifts:row.shift_name||'全部班次',reason:row.reason||'计划停产',affected:0,status:row.status==='ACTIVE'?'待生效':'已结束'});
+        // 排产引擎用的设备级派生日历（后端 WSFAN: 前缀）不在停产计划列表里重复展开，
+        // 否则一次车间停机会按设备数显示几十条同样的记录。
+        if((type.includes('stop')||type.includes('shutdown'))&&!String(row.source_version||'').startsWith('WSFAN:'))nextShutdowns.push({id:row.id,workshop,start: String(row.start_at||'').replace('T',' ').slice(0,16),end:String(row.end_at||'').replace('T',' ').slice(0,16),shifts:row.shift_name||'全部班次',reason:row.reason||'计划停产',affected:0,status:row.status==='ACTIVE'?'待生效':'已结束'});
         nextExceptions[workshop]??={};nextExceptions[workshop][start]={type:type==='holiday'?'holiday':type==='stop'?'stop':'special',label,shifts:row.shift_name?[row.shift_name]:[],remark:row.reason||''};
       });
       exceptions=nextExceptions;

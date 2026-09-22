@@ -33,12 +33,19 @@
     if(!response.ok)throw new Error(body.detail||body.msg||`请求失败（${response.status}）`);
     return body.data;
   }
+  function fmtBeamTime(value){
+    if(!value)return '—';
+    const date=new Date(value);
+    if(Number.isNaN(date.getTime()))return String(value).slice(0,16).replace('T',' ');
+    const pad=(n)=>String(n).padStart(2,'0');
+    return `${date.getFullYear()}-${pad(date.getMonth()+1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  }
   function mapBeamRow(row){
     const statusMap={AVAILABLE:'空轴',OCCUPIED:'使用中',DYEING:'染色中',FULL:'满轴',MOUNTING:'上织机中',TURNAROUND:'了机待周转'};
     const spec=String(row.specification||'');
     const widthMatch=spec.match(/(\d+(?:\.\d+)?)\s*米/);
     const type=widthMatch?`${widthMatch[1]}米轴型`:(row.beam_type||spec||'未维护轴型');
-    return {id:row.id,code:row.beam_code,type,workshop:row.workshop_name||'未指定车间',area:row.location_code||'—',universal:true,compatibleMachines:[],status:statusMap[row.status]||row.status||'空轴',machine:'—',order:'—',batchNo:'—',start:'—',release:'—',actualOffMachineAt:'—',nextPlan:'—',nextStart:'—',nextRelease:'—',usage:'—',capacity:row.capacity,capacityUnit:row.capacity_unit,width:row.width,workshopId:row.workshop_id};
+    return {id:row.id,code:row.beam_code,type,workshop:row.workshop_name||'未指定车间',area:row.location_code||'—',universal:row.is_universal!==false,compatibleMachines:Array.isArray(row.compatible_machine_types)?row.compatible_machine_types:[],status:statusMap[row.status]||row.status||'空轴',machine:row.current_machine_code||'—',order:row.current_order_no||'—',batchNo:row.current_batch_no||'—',start:'—',release:fmtBeamTime(row.expected_off_machine_at),actualOffMachineAt:fmtBeamTime(row.actual_off_machine_at),nextPlan:'—',nextStart:'—',nextRelease:'—',usage:'—',capacity:row.capacity,capacityUnit:row.capacity_unit,width:row.width,workshopId:row.workshop_id};
   }
   function backendBeamStatus(value){return ({'空轴':'AVAILABLE','染色中':'DYEING','满轴':'FULL','上织机中':'MOUNTING','使用中':'OCCUPIED','了机待周转':'TURNAROUND'})[value]||'AVAILABLE';}
   async function loadBeams(){

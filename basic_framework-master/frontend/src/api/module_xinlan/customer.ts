@@ -11,6 +11,8 @@ export interface XinlanCustomer {
   customer_level?: string | null;
   region_code?: string | null;
   priority_score?: number | null;
+  allow_cross_order_combine?: boolean | null;
+  allow_cross_customer_combine?: boolean | null;
   status?: string | null;
   source_system?: string | null;
   source_version?: string | null;
@@ -29,6 +31,8 @@ export interface CustomerCreateForm {
   customer_level?: string;
   region_code?: string;
   priority_score?: number;
+  allow_cross_order_combine?: boolean;
+  allow_cross_customer_combine?: boolean;
   source_system?: string;
   source_version?: string;
 }
@@ -38,6 +42,8 @@ export interface CustomerUpdateForm {
   customer_level?: string;
   region_code?: string;
   priority_score?: number;
+  allow_cross_order_combine?: boolean;
+  allow_cross_customer_combine?: boolean;
   source_system?: string;
   source_version?: string;
 }

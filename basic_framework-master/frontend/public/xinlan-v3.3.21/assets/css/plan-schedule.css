@@ -7774,6 +7774,20 @@ button.scheme-batch-more {
 .batch-result-task span { margin-top:3px; color:#5361a8; font-size:10px; line-height:15px; }
 .batch-result-task small { margin-top:3px; color:#909399; font-size:10px; line-height:15px; }
 .batch-result-task.empty { color:#909399; background:#fafafa; }
+.batch-result-stage.prerequisite { border-top:3px solid #e6a23c; }
+.batch-result-stage.prerequisite .batch-result-stage-head > small { flex:0 0 auto; color:#b26a00; font-size:9px; line-height:15px; }
+.prerequisite-task-card { border-color:#f2dfb8; background:#fffaf0; }
+.prerequisite-task-card .task-inline-primary > strong { color:#6b531f; }
+.prerequisite-task-card .task-inline-primary > em,
+.prerequisite-task-card .prerequisite-logic-tag { display:inline-flex; align-items:center; justify-content:center; flex:0 0 auto; min-height:19px; padding:0 6px; border-radius:9px; font-size:9px; font-style:normal; font-weight:700; line-height:19px; white-space:nowrap; }
+.prerequisite-task-card .prerequisite-logic-tag { color:#8b6b2e; background:#f7ebc9; }
+.prerequisite-task-metrics { grid-template-columns:repeat(2,minmax(0,1fr)); }
+.prerequisite-task-metrics > span { min-width:0; padding:4px 5px; border-radius:4px; background:#fffdf7; }
+.prerequisite-task-metrics > span.wide { grid-column:1 / -1; }
+.prerequisite-task-metrics i,.prerequisite-task-metrics b { display:block; }
+.prerequisite-task-metrics i { color:#9b8962; font-size:9px; font-style:normal; line-height:12px; }
+.prerequisite-task-metrics b { margin-top:1px; color:#5d5544; font-size:10px; font-weight:650; line-height:14px; overflow-wrap:anywhere; }
+.prerequisite-task-metrics .decision b { color:#837451; font-weight:500; }
 .batch-result-outcome { margin-top:10px; display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:8px; }
 .batch-result-outcome > div { min-width:0; padding:8px 9px; border:1px solid #e6e9f0; border-radius:6px; background:#fafbfc; }
 .batch-result-outcome span { display:block; color:#909399; font-size:10px; }
@@ -9674,7 +9688,7 @@ button.scheme-batch-more {
 
 /* ===== V3.2.18 方案级结论列宽、资源三列与织造任务无滚动条 ===== */
 .drawer.conclusion-detail-drawer .batch-result-flow{
-  grid-template-columns:minmax(0,1fr) minmax(0,.9fr) minmax(0,1.2fr) minmax(0,.9fr);
+  grid-template-columns:minmax(0,1fr) minmax(0,.95fr) minmax(0,.95fr) minmax(0,1.2fr) minmax(0,.95fr);
 }
 .drawer.conclusion-detail-drawer .scheme-resource-two-column{
   grid-template-columns:repeat(3,minmax(0,1fr));

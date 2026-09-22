@@ -11,7 +11,7 @@
 </template>
 
 <script setup lang="ts">
-import { XinlanCustomerAPI, type XinlanCustomer } from "@/api/module_xinlan/customer";
+import { XinlanCustomerAPI, type CustomerUpdateForm, type XinlanCustomer } from "@/api/module_xinlan/customer";
 import { XinlanProductionBatchAPI, type XinlanProductionBatch } from "@/api/module_xinlan/productionBatch";
 import { XinlanScheduleAPI } from "@/api/module_xinlan/schedule";
 
@@ -141,6 +141,15 @@ function toCustomerPayload(customer: LegacyCustomer) {
   };
 }
 
+/**
+ * 页面用兜底值显示空字段（等级 "B"、地区 "-"），
+ * 比较时须与数据库空值等价，否则只是打开弹窗点保存就会把兜底值写成业务数据。
+ */
+function comparableText(value: string | null | undefined, displayFallback: string) {
+  const text = (value ?? "").trim();
+  return text === "" || text === displayFallback ? "" : text;
+}
+
 async function syncCustomerChanges(event: Event) {
   if (!shouldSyncCustomerChanges) return;
   const detail = (event as CustomEvent<CustomerChangeEventDetail>).detail;
@@ -172,19 +181,32 @@ function installCustomerBridge() {
 
         await Promise.all(
           legacyCustomers.map(async (legacyCustomer) => {
-            const payload = toCustomerPayload(legacyCustomer);
             const saved = existing.get(legacyCustomer.code);
-            if (saved) {
-              await XinlanCustomerAPI.update(saved.id, {
-                customer_name: payload.customer_name,
-                customer_level: payload.customer_level,
-                region_code: payload.region_code,
-                priority_score: payload.priority_score,
-                source_system: payload.source_system,
-                source_version: payload.source_version,
-              });
-            } else {
-              await XinlanCustomerAPI.create(payload);
+            if (!saved) {
+              await XinlanCustomerAPI.create(toCustomerPayload(legacyCustomer));
+              return;
+            }
+
+            // 只收集真正变化的字段：无变化的客户不发请求，避免改一家刷全表
+            const changes: CustomerUpdateForm = {};
+            if (legacyCustomer.name !== saved.customer_name) {
+              changes.customer_name = legacyCustomer.name;
+            }
+            if (comparableText(legacyCustomer.grade, "B") !== comparableText(saved.customer_level, "B")) {
+              changes.customer_level = legacyCustomer.grade;
+            }
+            if (comparableText(legacyCustomer.region, "-") !== comparableText(saved.region_code, "-")) {
+              changes.region_code = legacyCustomer.region;
+            }
+            if (legacyCustomer.allowCrossOrderCombine !== saved.allow_cross_order_combine) {
+              changes.allow_cross_order_combine = legacyCustomer.allowCrossOrderCombine;
+            }
+            if (legacyCustomer.allowCrossCustomerCombine !== saved.allow_cross_customer_combine) {
+              changes.allow_cross_customer_combine = legacyCustomer.allowCrossCustomerCombine;
+            }
+
+            if (Object.keys(changes).length > 0) {
+              await XinlanCustomerAPI.update(saved.id, changes);
             }
           })
         );
@@ -394,11 +416,20 @@ onBeforeUnmount(() => {
   width: 100%;
   height: 100vh;
   overflow: hidden;
+  // 原型注入在本组件同一 document 内，宿主 html.dark 的 color-scheme 会让未声明背景的原生控件变黑
+  color-scheme: light;
 }
 
 .xinlan-legacy-host {
   width: 100%;
   height: 100%;
+}
+
+// 原型 CSS 里 .form-control 的控件只声明了边框没声明背景，补白底兜底
+.xinlan-page-shell .form-control input,
+.xinlan-page-shell .form-control select,
+.xinlan-page-shell .form-control textarea {
+  background-color: #fff;
 }
 
 .xinlan-page-shell:not(.is-ready) .xinlan-legacy-host {

@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import BigInteger, DateTime, Integer, String
+from sqlalchemy import BigInteger, Boolean, DateTime, Integer, String, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.base_model import MappedBase
@@ -20,6 +20,14 @@ class CustomerModel(MappedBase):
     customer_level: Mapped[str | None] = mapped_column(String, nullable=True)
     region_code: Mapped[str | None] = mapped_column(String, nullable=True)
     priority_score: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+    # 合缸开关：前端 canCombineOrders 逐对判定合缸候选时读的就是这两列
+    allow_cross_order_combine: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=text("true")
+    )
+    allow_cross_customer_combine: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=text("false")
+    )
 
     status: Mapped[str | None] = mapped_column(String, nullable=True)
     source_system: Mapped[str | None] = mapped_column(String, nullable=True)

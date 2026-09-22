@@ -5546,11 +5546,12 @@ body[data-plan-mode="weaving"] .pool-panel .panel-head .pool-status-pills{
 .overview-filter-trigger>b{min-width:17px;height:17px;padding:0 5px;display:inline-flex;align-items:center;justify-content:center;border-radius:9px;background:#5361a8;color:#fff;font-size:9px;font-weight:650;}
 .overview-filter-reset{padding:0 7px;border-color:transparent;background:transparent;color:#7b8494;}
 .overview-filter-reset:hover{background:#f6f7fa;color:#5361a8;}
+/* 工具栏 .linkage-panel-head 带 overflow-x:auto（会连带裁掉纵向），所以面板必须 fixed 定位并由 JS 摆位。 */
 .overview-filter-popover{
-  position:absolute;
+  position:fixed;
   z-index:12050;
-  top:39px;
   left:0;
+  top:0;
   width:620px;
   display:none;
   border:1px solid #dfe3ec;
@@ -5772,7 +5773,8 @@ body[data-plan-mode="weaving"] .pool-panel .panel-head .pool-status-pills{
 .overview-risk-trigger>b{min-width:17px;height:17px;padding:0 5px;display:inline-flex;align-items:center;justify-content:center;border-radius:9px;background:#f4e4bd;color:#8a651d;font-size:9px;font-weight:700;}
 .overview-risk-trigger>svg{width:13px;height:13px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;transition:transform .15s ease;}
 .overview-risk-trigger[aria-expanded="true"]>svg{transform:rotate(180deg);}
-.overview-risk-popover{position:absolute;z-index:12080;top:38px;right:0;width:250px;display:none;padding:8px;border:1px solid #dfe3ec;border-radius:8px;background:#fff;box-shadow:0 12px 30px rgba(31,41,55,.16);}
+/* 工具栏 .linkage-panel-head 带 overflow-x:auto（会连带裁掉纵向），所以浮层必须 fixed 定位并由 JS 摆位。 */
+.overview-risk-popover{position:fixed;left:0;top:0;z-index:12080;width:250px;display:none;padding:8px;border:1px solid #dfe3ec;border-radius:8px;background:#fff;box-shadow:0 12px 30px rgba(31,41,55,.16);}
 .overview-risk-popover.open{display:block;}
 .overview-risk-section{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:3px 5px;}
 .overview-risk-title{grid-column:1/-1;padding:2px 5px 4px;color:#667085;font-size:10px;font-weight:650;}

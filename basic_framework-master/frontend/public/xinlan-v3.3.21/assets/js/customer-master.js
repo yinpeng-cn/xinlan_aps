@@ -63,16 +63,16 @@
       source:row.source_system||"MANUAL",
       sourceVersion:row.source_version||"V1",
       status:row.status==="DISABLED"?"disabled":"active",
-      // 后端当前只保存客户基础资料；APS 专用参数没有值时使用页面默认值，避免显示 undefined。
+      // 合缸开关已落库，以数据库为准；运输缓冲/提前天数/质量要求后端仍无列，用页面默认值兜底。
       transportBuffer:previous?.transportBuffer ?? 2,
       maxEarlyDays:previous?.maxEarlyDays ?? 10,
-      allowCrossOrderCombine:previous?.allowCrossOrderCombine ?? false,
-      allowCrossCustomerCombine:previous?.allowCrossCustomerCombine ?? false,
+      allowCrossOrderCombine:row.allow_cross_order_combine ?? previous?.allowCrossOrderCombine ?? true,
+      allowCrossCustomerCombine:row.allow_cross_customer_combine ?? previous?.allowCrossCustomerCombine ?? false,
       quality:previous?.quality || qualityByCode[row.customer_code] || "待按合同维护"
     };
   }
   function customerPayload(value){
-    return {customer_code:value.code,customer_name:value.name,customer_level:value.grade||null,region_code:value.region||null,priority_score:Number(value.priorityScore||0),source_system:value.source||"MANUAL",source_version:value.sourceVersion||"V1"};
+    return {customer_code:value.code,customer_name:value.name,customer_level:value.grade||null,region_code:value.region||null,priority_score:Number(value.priorityScore||0),allow_cross_order_combine:!!value.allowCrossOrderCombine,allow_cross_customer_combine:!!value.allowCrossCustomerCombine,source_system:value.source||"MANUAL",source_version:value.sourceVersion||"V1"};
   }
   // 只有人工点击客户弹窗中的“保存”才标记为 user-edit。
   // 页面初始化、切换模块等内部保存不能写入后端，避免演示数据进入 PostgreSQL。

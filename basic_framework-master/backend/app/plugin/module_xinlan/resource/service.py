@@ -116,7 +116,70 @@ class ResourceService:
         )
         session.add(row)
         await session.flush()
+        await cls._sync_workshop_fanout(session, tenant_id, row)
         return cls._calendar_out(row)
+
+    # 排产引擎判定设备可用时窗只认「resource_type=MACHINE + resource_code=设备编码」，
+    # 车间级例外必须展开到车间内每台设备，否则界面配了日历而排产完全不看。
+    EXCEPTION_CALENDAR_TYPES = {"MAINTENANCE", "STOP", "HOLIDAY"}
+
+    @classmethod
+    async def _sync_workshop_fanout(
+        cls, session: AsyncSession, tenant_id: str, row: ResourceCalendarModel
+    ) -> int:
+        """重建某条车间日历对应的设备级日历行，返回展开台数。"""
+
+        tag = f"WSFAN:{row.id}"
+        await session.execute(
+            text("DELETE FROM public.xinlan_resource_calendar WHERE tenant_id = :tenant_id AND source_version = :tag"),
+            {"tenant_id": tenant_id, "tag": tag},
+        )
+        await session.flush()
+        if row.resource_type != "WORKSHOP" or str(row.calendar_type or "").upper() not in cls.EXCEPTION_CALENDAR_TYPES:
+            return 0
+        workshop = await session.scalar(
+            select(WorkshopModel).where(
+                WorkshopModel.tenant_id == tenant_id,
+                or_(WorkshopModel.workshop_code == row.resource_code,
+                    WorkshopModel.workshop_name == row.resource_code),
+            )
+        )
+        if workshop is None:
+            return 0
+        machines = list(
+            (
+                await session.scalars(
+                    select(MachineModel)
+                    .where(MachineModel.tenant_id == tenant_id, MachineModel.workshop_id == workshop.id)
+                    .order_by(MachineModel.id)
+                )
+            ).all()
+        )
+        now = datetime.now(timezone.utc)
+        for machine in machines:
+            if not machine.machine_code:
+                continue
+            session.add(
+                ResourceCalendarModel(
+                    tenant_id=tenant_id,
+                    tenant_name=row.tenant_name,
+                    resource_type="MACHINE",
+                    resource_code=machine.machine_code,
+                    calendar_type=row.calendar_type,
+                    start_at=row.start_at,
+                    end_at=row.end_at,
+                    shift_name=row.shift_name,
+                    reason=row.reason,
+                    source_system="WORKSHOP_FANOUT",
+                    source_version=tag,
+                    status=row.status,
+                    created_time=now,
+                    updated_time=now,
+                    version=1,
+                )
+            )
+        await session.flush()
+        return len(machines)
 
     @classmethod
     async def update_calendar(cls, session: AsyncSession, tenant_id: str, row_id: int, data: CalendarUpdate) -> dict | None:
@@ -128,6 +191,7 @@ class ResourceService:
         row.updated_time = datetime.now(timezone.utc)
         row.version = (row.version or 0) + 1
         await session.flush()
+        await cls._sync_workshop_fanout(session, tenant_id, row)
         return cls._calendar_out(row)
 
     @staticmethod
@@ -135,12 +199,64 @@ class ResourceService:
         row = await session.scalar(select(ResourceCalendarModel).where(ResourceCalendarModel.id == row_id, ResourceCalendarModel.tenant_id == tenant_id))
         if row is None:
             return False
+        # 先连带删掉本条日历展开出的设备级日历行，否则排产仍会按已删除的停机日避让。
+        await session.execute(
+            text("DELETE FROM public.xinlan_resource_calendar WHERE tenant_id = :tenant_id AND source_version = :tag"),
+            {"tenant_id": tenant_id, "tag": f"WSFAN:{row.id}"},
+        )
         await session.delete(row)
         return True
 
     @staticmethod
-    def _beam_out(row: BeamModel, workshop: WorkshopModel | None = None) -> dict:
-        return {"id": row.id, "beam_code": row.beam_code, "beam_type": row.beam_type, "specification": row.specification, "capacity": row.capacity, "capacity_unit": row.capacity_unit, "width": row.width, "workshop_id": row.workshop_id, "workshop_name": workshop.workshop_name if workshop else None, "location_code": row.location_code, "status": row.status, "created_time": row.created_time, "updated_time": row.updated_time}
+    def _beam_out(
+        row: BeamModel,
+        workshop: WorkshopModel | None = None,
+        machine_code: str | None = None,
+        batch_no: str | None = None,
+        order_no: str | None = None,
+    ) -> dict:
+        return {"id": row.id, "beam_code": row.beam_code, "beam_type": row.beam_type, "specification": row.specification, "capacity": row.capacity, "capacity_unit": row.capacity_unit, "width": row.width, "workshop_id": row.workshop_id, "workshop_name": workshop.workshop_name if workshop else None, "location_code": row.location_code, "status": row.status, "is_universal": row.is_universal, "compatible_machine_types": row.compatible_machine_types, "turnover_buffer_minutes": row.turnover_buffer_minutes, "current_machine_id": row.current_machine_id, "current_machine_code": machine_code, "current_batch_id": row.current_batch_id, "current_batch_no": batch_no, "current_order_no": order_no, "expected_off_machine_at": row.expected_off_machine_at, "actual_off_machine_at": row.actual_off_machine_at, "expected_return_at": row.expected_return_at, "actual_return_at": row.actual_return_at, "created_time": row.created_time, "updated_time": row.updated_time}
+
+    @staticmethod
+    async def _beam_usage_labels(
+        session: AsyncSession, tenant_id: str, rows: list[BeamModel]
+    ) -> tuple[dict, dict, dict]:
+        """按占用列上的 id 批量取机台编号、批次号和生产订单号，供台账展示占用明细。"""
+
+        machine_ids = [row.current_machine_id for row in rows if row.current_machine_id]
+        batch_ids = [row.current_batch_id for row in rows if row.current_batch_id]
+        machines: dict[int, str] = {}
+        batches: dict[int, str] = {}
+        orders: dict[int, str] = {}
+        if machine_ids:
+            found = await session.execute(
+                text(
+                    """
+                    SELECT id, machine_code FROM public.xinlan_machine
+                    WHERE tenant_id = :tenant_id AND id = ANY(:ids)
+                    """
+                ),
+                {"tenant_id": tenant_id, "ids": list(set(machine_ids))},
+            )
+            machines = {int(r[0]): r[1] for r in found.all()}
+        if batch_ids:
+            found = await session.execute(
+                text(
+                    """
+                    SELECT b.id, b.batch_no, po.production_order_no
+                    FROM public.xinlan_production_batch b
+                    LEFT JOIN public.xinlan_production_order po
+                      ON po.tenant_id = b.tenant_id AND po.id = b.production_order_id
+                    WHERE b.tenant_id = :tenant_id AND b.id = ANY(:ids)
+                    """
+                ),
+                {"tenant_id": tenant_id, "ids": list(set(batch_ids))},
+            )
+            for row_id, batch_no, order_no in found.all():
+                batches[int(row_id)] = batch_no
+                if order_no:
+                    orders[int(row_id)] = order_no
+        return machines, batches, orders
 
     @classmethod
     async def beams(cls, session: AsyncSession, tenant_id: str, query: ResourceQuery) -> list[dict]:
@@ -153,7 +269,18 @@ class ResourceService:
         if query.workshop_id:
             statement = statement.where(BeamModel.workshop_id == query.workshop_id)
         rows = (await session.execute(statement.order_by(BeamModel.beam_code))).all()
-        return [cls._beam_out(row, workshop) for row, workshop in rows]
+        beams = [row for row, _ in rows]
+        machines, batches, orders = await cls._beam_usage_labels(session, tenant_id, beams)
+        return [
+            cls._beam_out(
+                row,
+                workshop,
+                machines.get(row.current_machine_id),
+                batches.get(row.current_batch_id),
+                orders.get(row.current_batch_id),
+            )
+            for row, workshop in rows
+        ]
 
     @classmethod
     async def save_beam(cls, session: AsyncSession, tenant_id: str, data: BeamCreate | BeamUpdate, row_id: int | None = None) -> dict | None:
@@ -178,7 +305,14 @@ class ResourceService:
             row.version = (row.version or 0) + 1
         await session.flush()
         workshop = await session.scalar(select(WorkshopModel).where(WorkshopModel.id == row.workshop_id, WorkshopModel.tenant_id == tenant_id)) if row.workshop_id else None
-        return cls._beam_out(row, workshop)
+        machines, batches, orders = await cls._beam_usage_labels(session, tenant_id, [row])
+        return cls._beam_out(
+            row,
+            workshop,
+            machines.get(row.current_machine_id),
+            batches.get(row.current_batch_id),
+            orders.get(row.current_batch_id),
+        )
 
     @staticmethod
     async def delete_beam(session: AsyncSession, tenant_id: str, row_id: int) -> bool:

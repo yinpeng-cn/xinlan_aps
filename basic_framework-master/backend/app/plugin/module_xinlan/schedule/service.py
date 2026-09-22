@@ -237,6 +237,183 @@ class ScheduleService:
                 {"lock_key": f"xinlan-reservation:{tenant_id}:{resource_type}:{resource_code}"},
             )
 
+    @classmethod
+    async def _mark_beams_in_use(
+        cls, session: AsyncSession, tenant_id: str, task_ids: list[int], now: datetime
+    ) -> None:
+        """排产锁定后把被占用的织轴记为"上织机中"，并写当前机台、批次和预计了机时间。
+
+        同一根轴被多个任务复用时取最晚的 end_at，避免先写的任务把占用时间冲短。
+        """
+
+        if not task_ids:
+            return
+        await session.execute(
+            text(
+                """
+                UPDATE public.xinlan_beam b
+                SET status = 'MOUNTING',
+                    current_machine_id = src.machine_id,
+                    current_batch_id = src.batch_id,
+                    expected_off_machine_at = src.end_at,
+                    updated_time = :now,
+                    version = COALESCE(b.version, 0) + 1
+                FROM (
+                    SELECT DISTINCT ON (t.beam_id) t.beam_id, t.machine_id, t.batch_id, t.end_at
+                    FROM public.xinlan_schedule_task t
+                    WHERE t.tenant_id = :tenant_id
+                      AND t.id = ANY(:task_ids)
+                      AND t.beam_id IS NOT NULL
+                    ORDER BY t.beam_id, t.end_at DESC NULLS LAST
+                ) src
+                WHERE b.tenant_id = :tenant_id
+                  AND b.id = src.beam_id
+                """
+            ),
+            {"tenant_id": tenant_id, "task_ids": task_ids, "now": now},
+        )
+
+    @classmethod
+    async def _release_task_beams(
+        cls, session: AsyncSession, tenant_id: str, task_ids: list[int], now: datetime
+    ) -> None:
+        """解锁任务后释放织轴。
+
+        只释放由排产置为 MOUNTING 的轴（人工维护的染色中/满轴等状态不动），
+        且仍有其他已锁定任务占用同一根轴时不释放。
+        """
+
+        if not task_ids:
+            return
+        await session.execute(
+            text(
+                """
+                UPDATE public.xinlan_beam b
+                SET status = 'AVAILABLE',
+                    current_machine_id = NULL,
+                    current_batch_id = NULL,
+                    expected_off_machine_at = NULL,
+                    updated_time = :now,
+                    version = COALESCE(b.version, 0) + 1
+                WHERE b.tenant_id = :tenant_id
+                  AND b.status = 'MOUNTING'
+                  AND EXISTS (
+                      SELECT 1 FROM public.xinlan_schedule_task t
+                      WHERE t.tenant_id = :tenant_id
+                        AND t.id = ANY(:task_ids)
+                        AND t.beam_id = b.id
+                  )
+                  AND NOT EXISTS (
+                      SELECT 1 FROM public.xinlan_schedule_task o
+                      WHERE o.tenant_id = :tenant_id
+                        AND o.beam_id = b.id
+                        AND o.lock_state = 'LOCKED'
+                  )
+                """
+            ),
+            {"tenant_id": tenant_id, "task_ids": task_ids, "now": now},
+        )
+
+    @classmethod
+    async def _mark_combs_in_use(
+        cls, session: AsyncSession, tenant_id: str, task_ids: list[int], now: datetime
+    ) -> None:
+        """排产锁定后把本次占用的钢筘记为“上织机中”，与织轴同口径。
+
+        任务表没有 comb_id，编号级占用以本次锁定的 HELD 预占（resource_type=COMB）为准。
+        """
+
+        if not task_ids:
+            return
+        await session.execute(
+            text(
+                """
+                UPDATE public.xinlan_comb c
+                SET status = 'MOUNTING',
+                    updated_time = :now,
+                    version = COALESCE(c.version, 0) + 1
+                WHERE c.tenant_id = :tenant_id
+                  AND EXISTS (
+                      SELECT 1 FROM public.xinlan_resource_reservation r
+                      JOIN public.xinlan_schedule_task t
+                        ON t.tenant_id = r.tenant_id AND t.id = r.task_id
+                      WHERE r.tenant_id = :tenant_id
+                        AND r.status = 'HELD'
+                        AND r.resource_type = 'COMB'
+                        AND r.resource_code = c.comb_code
+                        AND t.id = ANY(:task_ids)
+                  )
+                """
+            ),
+            {"tenant_id": tenant_id, "task_ids": task_ids, "now": now},
+        )
+
+    @classmethod
+    async def _release_task_combs(
+        cls, session: AsyncSession, tenant_id: str, task_ids: list[int], now: datetime
+    ) -> None:
+        """解锁/撤销任务后释放钢筘。
+
+        只释放由排产置为 MOUNTING 的筘（人工维护的维修/待检等状态不动），
+        同一名筘仍被其他已锁定任务 HELD 时不释放。
+        """
+
+        if not task_ids:
+            return
+        await session.execute(
+            text(
+                """
+                UPDATE public.xinlan_comb c
+                SET status = 'AVAILABLE',
+                    updated_time = :now,
+                    version = COALESCE(c.version, 0) + 1
+                WHERE c.tenant_id = :tenant_id
+                  AND c.status = 'MOUNTING'
+                  AND EXISTS (
+                      SELECT 1 FROM public.xinlan_resource_reservation r
+                      JOIN public.xinlan_schedule_task t
+                        ON t.tenant_id = r.tenant_id AND t.id = r.task_id
+                      WHERE r.tenant_id = :tenant_id
+                        AND r.resource_type = 'COMB'
+                        AND r.resource_code = c.comb_code
+                        AND t.id = ANY(:task_ids)
+                  )
+                  AND NOT EXISTS (
+                      SELECT 1 FROM public.xinlan_resource_reservation r
+                      JOIN public.xinlan_schedule_task t
+                        ON t.tenant_id = r.tenant_id AND t.id = r.task_id
+                      WHERE r.tenant_id = :tenant_id
+                        AND r.resource_type = 'COMB'
+                        AND r.status = 'HELD'
+                        AND t.lock_state = 'LOCKED'
+                        AND r.resource_code = c.comb_code
+                  )
+                """
+            ),
+            {"tenant_id": tenant_id, "task_ids": task_ids, "now": now},
+        )
+
+    @classmethod
+    async def _release_task_resources(
+        cls, session: AsyncSession, tenant_id: str, task_ids: list[int], now: datetime
+    ) -> None:
+        """撤销/重排清扫任务时一并释放织轴与钢筘，先退预占再判空闲，避免台账留下死占用。"""
+
+        if not task_ids:
+            return
+        await session.execute(
+            text(
+                """
+                UPDATE public.xinlan_resource_reservation
+                SET status = 'RELEASED'
+                WHERE tenant_id = :tenant_id AND task_id = ANY(:task_ids) AND status = 'HELD'
+                """
+            ),
+            {"tenant_id": tenant_id, "task_ids": task_ids, "now": now},
+        )
+        await cls._release_task_beams(session, tenant_id, task_ids, now)
+        await cls._release_task_combs(session, tenant_id, task_ids, now)
+
     @staticmethod
     def _sync_task_reservations(
         session: AsyncSession,
@@ -1930,11 +2107,25 @@ class ScheduleService:
             )
         ).scalars().all()
         superseded_plan_ids.extend(int(plan_id) for plan_id in stale_trial_ids)
+        stale_task_ids: list[int] = []
         if stale_trial_ids:
+            stale_task_ids = [
+                int(task_id)
+                for task_id in (
+                    await session.execute(
+                        text(
+                            "SELECT id FROM public.xinlan_schedule_task "
+                            "WHERE tenant_id = :tenant_id AND plan_id = ANY(:plan_ids)"
+                        ),
+                        {"tenant_id": tenant_id, "plan_ids": stale_trial_ids},
+                    )
+                ).scalars().all()
+            ]
             await session.execute(
                 text(
-                    "DELETE FROM public.xinlan_resource_reservation "
-                    "WHERE tenant_id = :tenant_id AND task_id IN ("
+                    "UPDATE public.xinlan_resource_reservation "
+                    "SET status = 'RELEASED' "
+                    "WHERE tenant_id = :tenant_id AND status = 'HELD' AND task_id IN ("
                     "  SELECT id FROM public.xinlan_schedule_task WHERE plan_id = ANY(:plan_ids)"
                     ")"
                 ),
@@ -1956,6 +2147,9 @@ class ScheduleService:
                     "WHERE tenant_id = :tenant_id AND plan_id = ANY(:plan_ids)"
                 ),
                 {"tenant_id": tenant_id, "plan_ids": stale_trial_ids},
+            )
+            await cls._release_task_resources(
+                session, tenant_id, stale_task_ids, datetime.now(timezone.utc)
             )
             await session.execute(
                 text(
@@ -2084,6 +2278,10 @@ class ScheduleService:
                             ScheduleTaskModel.id.in_(obsolete_task_ids),
                         )
                         .values(status="CANCELLED", lock_state="UNLOCKED", updated_time=datetime.now(timezone.utc))
+                    )
+                    await cls._release_task_resources(
+                        session, tenant_id, [int(task_id) for task_id in obsolete_task_ids],
+                        datetime.now(timezone.utc),
                     )
                     # 被摘除任务关联、且在本次重排范围内的批次回到 READY；
                     # 成员订单的范围外批次保持其原方案状态不变。
@@ -2848,6 +3046,9 @@ class ScheduleService:
             "resource_reservation": "CONFIRMED plan holds machine and support resources",
         }
         await session.flush()
+        confirmed_task_ids = [task.id for task in tasks if task.id is not None]
+        await cls._mark_beams_in_use(session, tenant_id, confirmed_task_ids, now)
+        await cls._mark_combs_in_use(session, tenant_id, confirmed_task_ids, now)
         return (await cls._plans_out(session, [plan]))[0]
 
     @classmethod
@@ -2963,14 +3164,21 @@ class ScheduleService:
             task.lock_state = "LOCKED"
         else:
             task.lock_state = "UNLOCKED"
-            plan = await cls._get_plan(session, tenant_id, task.plan_id)
-            if plan.status != "CONFIRMED":
-                for reservation in reservations:
-                    if reservation.task_id == task.id:
-                        reservation.status = "RELEASED"
+            # 解锁即释放本任务的资源预占：台账已放开而预占表仍记 HELD 会让重排误判冲突
+            for reservation in reservations:
+                if reservation.task_id == task.id and reservation.status == "HELD":
+                    reservation.status = "RELEASED"
         task.updated_time = now
         task.version = (task.version or 0) + 1
         await session.flush()
+        # 台账状态要跟着排产占用走，且必须在 lock_state 落库后执行，
+        # 否则释放判定看不到本次解锁、会把别的任务还在用的轴一起放开。
+        if action == "LOCK":
+            await cls._mark_beams_in_use(session, tenant_id, [task.id], now)
+            await cls._mark_combs_in_use(session, tenant_id, [task.id], now)
+        else:
+            await cls._release_task_beams(session, tenant_id, [task.id], now)
+            await cls._release_task_combs(session, tenant_id, [task.id], now)
         return cls._task_out(task)
 
     @classmethod
