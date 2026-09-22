@@ -114,9 +114,7 @@
     refreshBreadcrumb:(name=currentName,mode="")=>updateBreadcrumb(name,mode),
     back:()=>show(previousName||"plan",previousMode||"")
   };
-  // 默认落地页为“产线监控”，静态高亮见 index.html 的 menu-item active。
-  setActiveMenu(document.querySelector('.sidebar .menu-item[data-app-module="business-analysis"][data-module-mode="monitor"]'));
-  show("business-analysis","monitor");
+  show("plan");
 })();
 
 // 顶栏退出登录：清除本地令牌并回到登录页（登录后按 redirect 回到排产原型页）。
