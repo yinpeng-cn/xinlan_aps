@@ -20,8 +20,6 @@
       const seq=Number(step.seq||index+1);if(seqs.has(seq))issues.push(`工序序号${seq}重复`);seqs.add(seq);
       if(!String(step.process||"").trim())issues.push(`第${index+1}道工序名称为空`);
       if(Number(step.standardHours||0)<=0)issues.push(`${step.process||`第${index+1}道工序`}标准周期未维护`);
-      if(Number(step.minTransferQty||0)<=0)issues.push(`${step.process||`第${index+1}道工序`}最小流转量未维护`);
-      if(Number(step.maxBatchQty||0)>0&&Number(step.minTransferQty||0)>Number(step.maxBatchQty||0))issues.push(`${step.process||`第${index+1}道工序`}最小流转量大于最大批量`);
       if(Number(step.lossRate||0)<0||Number(step.lossRate||0)>20)issues.push(`${step.process||`第${index+1}道工序`}损耗率超出0%—20%`);
     });
     return {ok:issues.length===0,issues,status:issues.length?"数据不完整":route.active===false?"已停用":"可用于排产"};
@@ -58,9 +56,9 @@
     const rows=filteredRows();
     $("processCount").textContent=`当前 ${rows.length} 条 / 共 ${md.state.processRoutes.length} 条`;
     $("processBody").innerHTML=rows.map(route=>{
-      const check=validateRoute(route),mins=(route.steps||[]).map(step=>`${step.process} ${Number(step.minTransferQty||0).toLocaleString()}米`).join("；");
-      return `<tr><td><span class="code">${esc(route.id)}</span><div class="sub">${esc(route.version)} · ${esc(route.effectiveFrom||"—")}</div></td><td><span class="main">${esc(route.product||"—")}</span><div class="sub">${esc(route.spec||"通用规格")}</div></td><td><div class="route">${stepFlow(route)}</div></td><td>${esc(mins||"—")}</td><td><span class="main">${esc(route.sourceSystem||route.source||"—")}</span><div class="sub">${esc(route.syncBatch||"—")}</div></td><td>${esc(route.syncedAt||"—")}</td><td>${statusTag(route)}</td><td>${validationTag(route)}${!check.ok?`<div class="sub">${esc(check.issues[0])}</div>`:""}</td><td><span class="link" data-process-view="${esc(route.id)}">查看</span></td></tr>`;
-    }).join("")||'<tr><td colspan="9" class="empty">没有符合条件的工艺数据</td></tr>';
+      const check=validateRoute(route);
+      return `<tr><td><span class="code">${esc(route.id)}</span><div class="sub">${esc(route.version)} · ${esc(route.effectiveFrom||"—")}</div></td><td><span class="main">${esc(route.product||"—")}</span><div class="sub">${esc(route.spec||"通用规格")}</div></td><td><div class="route">${stepFlow(route)}</div></td><td><span class="main">${esc(route.sourceSystem||route.source||"—")}</span><div class="sub">${esc(route.syncBatch||"—")}</div></td><td>${esc(route.syncedAt||"—")}</td><td>${statusTag(route)}</td><td>${validationTag(route)}${!check.ok?`<div class="sub">${esc(check.issues[0])}</div>`:""}</td><td><span class="link" data-process-view="${esc(route.id)}">查看</span></td></tr>`;
+    }).join("")||'<tr><td colspan="8" class="empty">没有符合条件的工艺数据</td></tr>';
   }
   function openDrawer(route){
     if(!route)return;const check=validateRoute(route);
@@ -74,7 +72,7 @@
         <div class="detail-label">数据来源</div><div>${esc(route.sourceSystem||route.source||"—")}</div><div class="detail-label">最近同步</div><div>${esc(route.syncedAt||"—")}</div>
         <div class="detail-label">同步批次</div><div>${esc(route.syncBatch||"—")}</div><div class="detail-label">校验结论</div><div>${validationTag(route)}</div>
       </div></section>
-      <section class="detail-card"><div class="detail-title">工序路线</div><div class="table-wrap"><table class="step-table"><thead><tr><th>顺序</th><th>工序</th><th>标准周期</th><th>最小流转量</th><th>最大批量</th><th>损耗率</th><th>工序后等待</th><th>设备能力来源</th></tr></thead><tbody>${(route.steps||[]).map((step,index)=>`<tr><td>${index+1}</td><td><b>${esc(step.process)}</b></td><td>${Number(step.standardHours||0)}小时</td><td>${Number(step.minTransferQty||0).toLocaleString()}米</td><td>${Number(step.maxBatchQty||0).toLocaleString()}米</td><td>${Number(step.lossRate||0)}%</td><td>${Number(step.waitAfterHours||0)}小时</td><td>${esc(step.machineGroup||"产品×设备产能矩阵")}</td></tr>`).join("")}</tbody></table></div></section>
+      <section class="detail-card"><div class="detail-title">工序路线</div><div class="table-wrap"><table class="step-table"><thead><tr><th>顺序</th><th>工序</th><th>标准周期</th><th>最大批量</th><th>损耗率</th><th>工序后等待</th><th>设备能力来源</th></tr></thead><tbody>${(route.steps||[]).map((step,index)=>`<tr><td>${index+1}</td><td><b>${esc(step.process)}</b></td><td>${Number(step.standardHours||0)}小时</td><td>${Number(step.maxBatchQty||0).toLocaleString()}米</td><td>${Number(step.lossRate||0)}%</td><td>${Number(step.waitAfterHours||0)}小时</td><td>${esc(step.machineGroup||"产品×设备产能矩阵")}</td></tr>`).join("")}</tbody></table></div></section>
       <section class="detail-card"><div class="detail-title">完整性校验</div>${check.ok?'<div class="notice success">✓ 当前工艺路线、版本、工序、标准周期和流转参数完整，可进入批次确认与联动排产。</div>':`<div class="notice warn"><b>发现 ${check.issues.length} 项问题：</b><ul class="issue-list">${check.issues.map(item=>`<li>${esc(item)}</li>`).join("")}</ul></div>`}</section>`;
     $("processDrawerMask").classList.add("open");
   }
@@ -144,16 +142,16 @@ async function startSync() {
 
   function csvCell(value){return `"${String(value??"").replaceAll('"','""')}"`;}
   function exportRows(rows){
-    const header=["路线编码","版本","产品","规格","工序顺序","工序","标准周期小时","最小流转量","最大批量","损耗率","工序后等待小时","生效日期","状态","数据来源"];
+    const header=["路线编码","版本","产品","规格","工序顺序","工序","标准周期小时","最大批量","损耗率","工序后等待小时","生效日期","状态","数据来源"];
     const data=[header.join(",")];
-    rows.forEach(route=>(route.steps||[]).forEach((step,index)=>data.push([route.id,route.version,route.product,route.spec,index+1,step.process,step.standardHours,step.minTransferQty,step.maxBatchQty,step.lossRate,step.waitAfterHours,route.effectiveFrom,route.active===false?"停用":"生效",route.sourceSystem||route.source].map(csvCell).join(","))));
+    rows.forEach(route=>(route.steps||[]).forEach((step,index)=>data.push([route.id,route.version,route.product,route.spec,index+1,step.process,step.standardHours,step.maxBatchQty,step.lossRate,step.waitAfterHours,route.effectiveFrom,route.active===false?"停用":"生效",route.sourceSystem||route.source].map(csvCell).join(","))));
     return data.join("\n");
   }
   function parseCsvLine(line){const out=[];let value="",quoted=false;for(let i=0;i<line.length;i++){const ch=line[i];if(ch==='"'){if(quoted&&line[i+1]==='"'){value+='"';i++;}else quoted=!quoted;}else if(ch===','&&!quoted){out.push(value);value="";}else value+=ch;}out.push(value);return out;}
   function parseCsv(text){
     const lines=String(text||"").replace(/^\ufeff/,"").split(/\r?\n/).filter(Boolean);if(lines.length<2)throw new Error("导入文件没有工艺明细");
     const heads=parseCsvLine(lines[0]).map(x=>x.trim()),index=name=>heads.indexOf(name),groups=new Map();
-    lines.slice(1).forEach(line=>{const cells=parseCsvLine(line),id=cells[index("路线编码")]?.trim();if(!id)return;let route=groups.get(id);if(!route){route={id,version:cells[index("版本")]||"V1.0",product:cells[index("产品")]||"",spec:cells[index("规格")]||"",effectiveFrom:cells[index("生效日期")]||new Date().toISOString().slice(0,10),active:(cells[index("状态")]||"生效")!=="停用",source:"文件导入",sourceSystem:"文件导入",syncBatch:batchNo("IMPORT"),syncedAt:now(),steps:[]};groups.set(id,route);}route.steps.push({seq:Number(cells[index("工序顺序")]||route.steps.length+1),process:cells[index("工序")]||"",standardHours:Number(cells[index("标准周期小时")]||0),minTransferQty:Number(cells[index("最小流转量")]||0),maxBatchQty:Number(cells[index("最大批量")]||0),lossRate:Number(cells[index("损耗率")]||0),waitAfterHours:Number(cells[index("工序后等待小时")]||0)});});
+    lines.slice(1).forEach(line=>{const cells=parseCsvLine(line),id=cells[index("路线编码")]?.trim();if(!id)return;let route=groups.get(id);if(!route){route={id,version:cells[index("版本")]||"V1.0",product:cells[index("产品")]||"",spec:cells[index("规格")]||"",effectiveFrom:cells[index("生效日期")]||new Date().toISOString().slice(0,10),active:(cells[index("状态")]||"生效")!=="停用",source:"文件导入",sourceSystem:"文件导入",syncBatch:batchNo("IMPORT"),syncedAt:now(),steps:[]};groups.set(id,route);}route.steps.push({seq:Number(cells[index("工序顺序")]||route.steps.length+1),process:cells[index("工序")]||"",standardHours:Number(cells[index("标准周期小时")]||0),maxBatchQty:Number(cells[index("最大批量")]||0),lossRate:Number(cells[index("损耗率")]||0),waitAfterHours:Number(cells[index("工序后等待小时")]||0)});});
     return [...groups.values()].map(route=>({...route,steps:route.steps.sort((a,b)=>a.seq-b.seq)}));
   }
   async function importFile(file){
@@ -168,7 +166,7 @@ async function startSync() {
     ["processSearch"].forEach(id=>$(id)?.addEventListener("input",render));["processSourceFilter","processStateFilter","processValidationFilter"].forEach(id=>$(id)?.addEventListener("change",render));
     $("processSyncBtn").addEventListener("click",startSync);
     $("processValidateBtn").addEventListener("click",()=>{const issues=md.state.processRoutes.flatMap(route=>validateRoute(route).issues.map(issue=>`${route.id}：${issue}`));updateNotice(issues.length?`工艺完整性校验完成：发现${issues.length}项问题，问题路线不能进入排产。`:`工艺完整性校验通过：当前${md.state.processRoutes.length}条路线均可用于排产。`,issues.length?"warn":"success");audit("校验工艺数据",`${md.state.processRoutes.length}条`,issues.length?`${issues.length}项问题`:"全部通过");render();});
-    $("processDownloadTemplateBtn").addEventListener("click",()=>{const sample=[{id:"ROUTE-NEW-001",version:"V1.0",product:"示例产品",spec:"C32×C32 / 128×60",effectiveFrom:new Date().toISOString().slice(0,10),active:true,sourceSystem:"文件导入",steps:[{process:"片染",standardHours:6,minTransferQty:5000,maxBatchQty:6200,lossRate:3,waitAfterHours:8},{process:"织造",standardHours:4,minTransferQty:1200,maxBatchQty:6200,lossRate:1.5,waitAfterHours:0}]}];download("工艺数据导入模板.csv",exportRows(sample));toast("工艺数据导入模板已生成");});
+    $("processDownloadTemplateBtn").addEventListener("click",()=>{const sample=[{id:"ROUTE-NEW-001",version:"V1.0",product:"示例产品",spec:"C32×C32 / 128×60",effectiveFrom:new Date().toISOString().slice(0,10),active:true,sourceSystem:"文件导入",steps:[{process:"片染",standardHours:6,maxBatchQty:6200,lossRate:3,waitAfterHours:8},{process:"织造",standardHours:4,maxBatchQty:6200,lossRate:1.5,waitAfterHours:0}]}];download("工艺数据导入模板.csv",exportRows(sample));toast("工艺数据导入模板已生成");});
     $("processExportBtn").addEventListener("click",()=>{download(`工艺数据_${new Date().toISOString().slice(0,10)}.csv`,exportRows(md.state.processRoutes));audit("导出工艺数据",`${md.state.processRoutes.length}条`);});
     $("processImportBtn").addEventListener("click",()=>$("processImportFile").click());
     $("processImportFile").addEventListener("change",async e=>{const file=e.target.files?.[0];if(!file)return;try{await importFile(file);toast("工艺数据导入完成");}catch(err){updateNotice(`导入失败：${err.message||"文件格式不正确"}`,"warn");toast("工艺数据导入失败");}finally{e.target.value="";}});
@@ -264,7 +262,6 @@ async function startSync() {
           seq: operation.seq_no,
           process: operation.operation_name,
           standardHours: Number(operation.standard_minutes || 0) / 60,
-          minTransferQty: Number(operation.standard_qty || 0),
           maxBatchQty: 0,
           lossRate: 0,
           waitAfterHours:
