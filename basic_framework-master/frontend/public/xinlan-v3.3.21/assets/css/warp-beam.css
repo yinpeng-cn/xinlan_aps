@@ -213,6 +213,7 @@
   .input:focus,.select:focus{border-color:var(--primary);box-shadow:0 0 0 2px rgba(83,97,168,.08)}
   .textarea{min-height:76px;border:1px solid #dcdfe6;border-radius:4px;padding:8px 10px;outline:none;width:100%;resize:vertical}
   .form-span-3{grid-column:2/5}
+  .form-divider{grid-column:1/5;display:flex;align-items:center;gap:8px;margin-top:2px;padding-top:10px;border-top:1px solid #ebeef5;color:#5361a8;font-size:12px;font-weight:650}
 
   .toast{position:fixed;left:50%;top:72px;transform:translate(-50%,-14px);background:#fff;border:1px solid #d9ecff;border-radius:6px;box-shadow:0 8px 24px rgba(31,45,61,.14);padding:11px 18px;z-index:2400;opacity:0;pointer-events:none;transition:.22s;color:#303133;display:flex;align-items:center;gap:8px}
   .toast.show{opacity:1;transform:translate(-50%,0)}
@@ -394,8 +395,7 @@ tbody td{height:56px;padding-top:8px;padding-bottom:8px}
   .page-title-wrap{flex:1 1 100%}.page-desc{white-space:normal}
   .summary-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
   .warning-strip{height:auto!important;min-height:58px!important;flex-wrap:wrap}.warning-action{margin-left:42px!important}
-  .content{padding:10px!important;overflow:auto!important}
-  .workspace{min-height:620px!important}
+  .content{padding:10px!important}
 }
 
 
@@ -452,7 +452,6 @@ tbody td{height:56px;padding-top:8px;padding-bottom:8px}
 
 @media(max-width:980px){
   .warning-strip{height:auto!important;min-height:58px!important;flex:0 0 auto!important}
-  .workspace{min-height:600px!important}
 }
 
 

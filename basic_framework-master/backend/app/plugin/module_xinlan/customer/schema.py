@@ -1,4 +1,5 @@
 from datetime import datetime
+from typing import Literal
 
 from fastapi import Query
 from pydantic import BaseModel, ConfigDict, Field
@@ -33,6 +34,9 @@ class CustomerOutSchema(BaseModel):
     customer_level: str | None = None
     region_code: str | None = None
     priority_score: int | None = None
+
+    # 特殊质量要求：客户主数据页人工维护，Oracle 无来源
+    quality_requirement: str | None = None
 
     # 合缸开关：客户主数据弹窗维护，供前端拆合缸判定使用
     allow_cross_order_combine: bool = True
@@ -101,6 +105,12 @@ class CustomerCreateSchema(BaseModel):
     allow_cross_order_combine: bool = Field(default=True, description="允许同客户跨订单合缸")
     allow_cross_customer_combine: bool = Field(default=False, description="允许跨客户合缸")
 
+    # 状态：生效 ACTIVE / 停用 INACTIVE，不传时默认生效
+    status: Literal["ACTIVE", "INACTIVE"] = Field(default="ACTIVE", description="客户状态")
+
+    # 特殊质量要求：客户主数据页人工维护
+    quality_requirement: str | None = Field(default=None, description="特殊质量要求")
+
     # source_system 默认写成 MANUAL
     # 一般表示这条数据是“人工录入”的，而不是从其他系统同步过来的
     source_system: str = Field(default="MANUAL", description="数据来源系统")
@@ -119,6 +129,10 @@ class CustomerUpdateSchema(BaseModel):
     # 合缸开关：不传即不修改；显式传 false 表示关闭
     allow_cross_order_combine: bool | None = Field(default=None, description="允许同客户跨订单合缸")
     allow_cross_customer_combine: bool | None = Field(default=None, description="允许跨客户合缸")
+    # 状态：生效 ACTIVE / 停用 INACTIVE，不传即不修改
+    status: Literal["ACTIVE", "INACTIVE"] | None = Field(default=None, description="客户状态")
+    # 特殊质量要求：不传即不修改
+    quality_requirement: str | None = Field(default=None, description="特殊质量要求")
     source_system: str | None = Field(default=None, description="来源系统")
     source_version: str | None = Field(default=None, description="来源版本")
     # str | None =

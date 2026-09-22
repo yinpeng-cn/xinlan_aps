@@ -1205,7 +1205,9 @@ class ProductionBatchService:
                        c.customer_code, c.customer_name,
                        p.product_code, p.product_name, p.specification,
                        p.default_color, p.standard_width, p.width_unit,
-                       r.route_code, r.route_version, r.status AS route_status
+                       r.route_code, r.route_version, r.status AS route_status,
+                       card.product_spec, card.ends_per_dent,
+                       card.warp_yarns, card.weft_yarns
                 FROM public.xinlan_production_order po
                 LEFT JOIN public.xinlan_sales_order_line sol
                   ON sol.tenant_id = po.tenant_id AND sol.id = po.sales_order_line_id
@@ -1217,6 +1219,16 @@ class ProductionBatchService:
                   ON p.tenant_id = sol.tenant_id AND p.id = sol.product_id
                 LEFT JOIN public.xinlan_process_route r
                   ON r.tenant_id = po.tenant_id AND r.id = :route_id
+                -- 订单工艺卡（ERP 订单明细口径）：卡片上「钢筘 … 入」用的穿入数与成品规格，
+                -- 以及「指定纱线」用的经/纬纱线明细（每位含纱支与类型）。
+                -- 同一订单号可能有多行（一个订单多个序号），取序号最小的一行。
+                LEFT JOIN LATERAL (
+                    SELECT oo.product_spec, oo.ends_per_dent, oo.warp_yarns, oo.weft_yarns
+                    FROM public.xinlan_original_order oo
+                    WHERE oo.tenant_id = po.tenant_id AND oo.order_no = so.sales_order_no
+                    ORDER BY oo.seq_no, oo.id
+                    LIMIT 1
+                ) card ON true
                 WHERE po.tenant_id = :tenant_id AND po.id = :order_id
                 """
             ),
@@ -1248,7 +1260,9 @@ class ProductionBatchService:
                        warp.material_code AS warp_material_code, warp.material_name AS warp_material_name,
                        weft.material_code AS weft_material_code, weft.material_name AS weft_material_name,
                        beam.beam_code, beam.specification AS beam_specification,
-                       comb.comb_code, comb.specification AS comb_specification
+                       beam.beam_type AS beam_type, beam.width AS beam_width,
+                       comb.comb_code, comb.specification AS comb_specification,
+                       comb.comb_no, comb.width AS comb_width
                 FROM public.xinlan_product_scheduling_parameter p
                 LEFT JOIN public.xinlan_material warp
                   ON warp.tenant_id = p.tenant_id AND warp.id = p.warp_material_id
@@ -1433,6 +1447,11 @@ class ProductionBatchService:
             "order_detail": {
                 key: order_row[key]
                 for key in ("sales_order_line_id", "line_no", "color_code", "sales_order_quantity", "quantity_unit")
+            } if order_row else None,
+            # 订单工艺卡上的成品规格、穿入数（钢筘「… 入」展示口径）与经/纬纱线明细
+            "order_process_card": {
+                key: order_row[key]
+                for key in ("product_spec", "ends_per_dent", "warp_yarns", "weft_yarns")
             } if order_row else None,
             "process_card": {
                 "route_id": route_id,

@@ -22,7 +22,7 @@
     return (template.shifts||[]).reduce((sum,item)=>{const [sh,sm]=item.start.split(":").map(Number),[eh,em]=item.end.split(":").map(Number);let mins=eh*60+em-sh*60-sm;if(mins<=0)mins+=1440;return sum+Math.max(0,mins-Number(item.breakMinutes||0));},0)/60;
   }
   function processIssues(){
-    const issues=[];md.state.processRoutes.forEach(route=>{if(!route.product)issues.push(`${route.id}未指定产品`);if(!route.steps?.length)issues.push(`${route.id}没有工序`);route.steps?.forEach(step=>{if(!step.process)issues.push(`${route.id}存在未命名工序`);if(step.minTransferQty<=0)issues.push(`${route.id}/${step.process}未维护最小流转量`);if(step.maxBatchQty&&step.minTransferQty>step.maxBatchQty)issues.push(`${route.id}/${step.process}最小流转量大于最大批量`);});});return issues;
+    const issues=[];md.state.processRoutes.forEach(route=>{if(!route.product)issues.push(`${route.id}未指定产品`);if(!route.steps?.length)issues.push(`${route.id}没有工序`);route.steps?.forEach(step=>{if(!step.process)issues.push(`${route.id}存在未命名工序`);});});return issues;
   }
   function capacityIssues(){
     const issues=[];md.state.capacityMatrix.forEach(row=>{if(!md.getMachine(row.machineId))issues.push(`${row.id}设备${row.machineId}不存在`);if(row.actualCapacity<=0)issues.push(`${row.id}实际产能无效`);if(row.efficiency<=0||row.efficiency>120)issues.push(`${row.id}效率系数超出合理范围`);});

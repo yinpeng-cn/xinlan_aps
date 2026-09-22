@@ -3120,6 +3120,12 @@ body[data-plan-mode="dye"] .module-head {
   min-width: 0;
   word-break: break-word;
 }
+/* 纱线逐位明细：值里用 \n 分行（纱支/类型/成分/厂家/代号/颜色/编码），需保留换行并顶部对齐 */
+.review-info-value.yarn-detail-value,
+.fixed-route-node-main.yarn-detail-value {
+  white-space: pre-line;
+  align-items: flex-start;
+}
 .review-info-value.full {
   grid-column: 2/5;
 }

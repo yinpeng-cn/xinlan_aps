@@ -25,11 +25,11 @@ class YarnService:
 
     @staticmethod
     def _front_yarn_type(material_code: str) -> str:
-        # 原前端用 warp/weft/both 控制标签颜色；后端暂时没有经纱/纬纱字段，默认 both。
-        code = material_code.upper()
-        if "WARP" in code:
+        """用途按纱线编码前缀判定：01 = 经纱，02 = 纬纱，其余归经纬通用。"""
+        code = (material_code or "").upper()
+        if code.startswith("01"):
             return "warp"
-        if "WEFT" in code:
+        if code.startswith("02"):
             return "weft"
         return "both"
 
@@ -74,14 +74,16 @@ class YarnService:
         materials = await YarnCRUD.get_yarn_materials(session, tenant_id, keyword)
         profiles = await YarnCRUD.material_profiles(session, tenant_id)
         reservations = await YarnCRUD.reservations_by_material(session, tenant_id)
+        stock_sums = await YarnCRUD.stock_sums(session, tenant_id)
+        leftover_sums = await YarnCRUD.leftover_sums(session, tenant_id)
+        demand_sums = await YarnCRUD.purchase_demand_sums(session, tenant_id)
+        zero = Decimal("0")
         rows: list[dict] = []
         for material in materials:
-            stock = await YarnCRUD.stock_sum(session, tenant_id, material.id)
-            leftover = await YarnCRUD.leftover_sum(session, tenant_id, material.id)
-            demand7 = await YarnCRUD.purchase_demand_sum(session, tenant_id, material.id, 7)
-            demand14 = await YarnCRUD.purchase_demand_sum(session, tenant_id, material.id, 14)
-            demand30 = await YarnCRUD.purchase_demand_sum(session, tenant_id, material.id, 30)
-            daily = (demand30 / Decimal("30")) if demand30 else Decimal("0")
+            stock = stock_sums.get(material.id, zero)
+            leftover = leftover_sums.get(material.id, zero)
+            demand7, demand14, demand30 = demand_sums.get(material.id, (zero, zero, zero))
+            daily = (demand30 / Decimal("30")) if demand30 else zero
             profile = profiles.get(material.id)
             safety = profile.safety_stock if profile else max(Decimal("100"), daily * Decimal("3"))
             supplier = material.source_system or "未维护供应商"
@@ -90,7 +92,7 @@ class YarnService:
                 code=material.material_code,
                 name=material.material_name,
                 spec=material.specification,
-                type=profile.yarn_type if profile else cls._front_yarn_type(material.material_code),
+                type=cls._front_yarn_type(material.material_code),
                 supplier=supplier,
                 stock=stock,
                 reserved=demand7,
@@ -127,6 +129,7 @@ class YarnService:
                     eta=cls._date(transit.expected_arrival_at),
                     latestDate=cls._date(transit.expected_arrival_at),
                     status=front_status,
+                    orderNo=transit.order_no,
                 ).model_dump(mode="json")
             )
         return result

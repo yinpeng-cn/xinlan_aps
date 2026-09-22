@@ -1,3 +1,4 @@
+import re
 from datetime import datetime, timezone
 
 from sqlalchemy import and_, or_, select, text
@@ -22,6 +23,17 @@ from .schema import (
     CombUpdate,
     ResourceQuery,
 )
+
+# 钢筘规格的三段式口径是「幅宽(米) · 筘号# · 穿入数」。
+# 台账（xinlan_comb）只有筘号和幅宽，穿入数是订单属性（xinlan_original_order.ends_per_dent），
+# 只能按 reed_spec 的前导数字（筘号）回接；同一筘号可能对应多个穿入数，也可能一个订单都没有。
+_COMB_NO_DIGITS = re.compile(r"(\d+(?:\.\d+)?)")
+_COMB_DENT_SUFFIX = re.compile(r"/\s*(\d+(?:\.\d+)?)")
+
+
+def _comb_no_key(value: object) -> str:
+    match = _COMB_NO_DIGITS.match(str(value or "").strip())
+    return f"{float(match.group(1)):g}" if match else ""
 
 
 class ResourceService:
@@ -215,7 +227,44 @@ class ResourceService:
         batch_no: str | None = None,
         order_no: str | None = None,
     ) -> dict:
-        return {"id": row.id, "beam_code": row.beam_code, "beam_type": row.beam_type, "specification": row.specification, "capacity": row.capacity, "capacity_unit": row.capacity_unit, "width": row.width, "workshop_id": row.workshop_id, "workshop_name": workshop.workshop_name if workshop else None, "location_code": row.location_code, "status": row.status, "is_universal": row.is_universal, "compatible_machine_types": row.compatible_machine_types, "turnover_buffer_minutes": row.turnover_buffer_minutes, "current_machine_id": row.current_machine_id, "current_machine_code": machine_code, "current_batch_id": row.current_batch_id, "current_batch_no": batch_no, "current_order_no": order_no, "expected_off_machine_at": row.expected_off_machine_at, "actual_off_machine_at": row.actual_off_machine_at, "expected_return_at": row.expected_return_at, "actual_return_at": row.actual_return_at, "created_time": row.created_time, "updated_time": row.updated_time}
+        return {
+            "id": row.id,
+            "beam_code": row.beam_code,
+            "beam_type": row.beam_type,
+            "specification": row.specification,
+            "capacity": row.capacity,
+            "capacity_unit": row.capacity_unit,
+            "width": row.width,
+            "workshop_id": row.workshop_id,
+            "workshop_name": workshop.workshop_name if workshop else None,
+            "location_code": row.location_code,
+            "status": row.status,
+            "is_universal": row.is_universal,
+            "compatible_machine_types": row.compatible_machine_types,
+            "turnover_buffer_minutes": row.turnover_buffer_minutes,
+            "beam_no": row.beam_no,
+            "dye_lot_no": row.dye_lot_no,
+            "total_warp_ends": row.total_warp_ends,
+            "dye_type": row.dye_type,
+            "business_person_name": row.business_person_name,
+            "source_order_no": row.source_order_no,
+            "contract_no": row.contract_no,
+            "product_no": row.product_no,
+            "inbound_at": row.inbound_at,
+            "outbound_at": row.outbound_at,
+            "remark": row.remark,
+            "current_machine_id": row.current_machine_id,
+            "current_machine_code": machine_code,
+            "current_batch_id": row.current_batch_id,
+            "current_batch_no": batch_no,
+            "current_order_no": order_no,
+            "expected_off_machine_at": row.expected_off_machine_at,
+            "actual_off_machine_at": row.actual_off_machine_at,
+            "expected_return_at": row.expected_return_at,
+            "actual_return_at": row.actual_return_at,
+            "created_time": row.created_time,
+            "updated_time": row.updated_time,
+        }
 
     @staticmethod
     async def _beam_usage_labels(
@@ -263,7 +312,22 @@ class ResourceService:
         statement = select(BeamModel, WorkshopModel).outerjoin(WorkshopModel, and_(WorkshopModel.id == BeamModel.workshop_id, WorkshopModel.tenant_id == BeamModel.tenant_id)).where(BeamModel.tenant_id == tenant_id)
         if query.keyword:
             word = f"%{query.keyword.strip()}%"
-            statement = statement.where(or_(BeamModel.beam_code.ilike(word), BeamModel.beam_type.ilike(word), BeamModel.specification.ilike(word), BeamModel.location_code.ilike(word)))
+            # 关键词覆盖页面上的识别口径：轴编号/轴型/规格/库位 + ERP 档案（织轴号/缸号/产品号/
+            # 来源订单/合同号/业务员），现场常按缸号或合同号找轴。
+            statement = statement.where(
+                or_(
+                    BeamModel.beam_code.ilike(word),
+                    BeamModel.beam_type.ilike(word),
+                    BeamModel.specification.ilike(word),
+                    BeamModel.location_code.ilike(word),
+                    BeamModel.beam_no.ilike(word),
+                    BeamModel.dye_lot_no.ilike(word),
+                    BeamModel.product_no.ilike(word),
+                    BeamModel.source_order_no.ilike(word),
+                    BeamModel.contract_no.ilike(word),
+                    BeamModel.business_person_name.ilike(word),
+                )
+            )
         if query.status:
             statement = statement.where(BeamModel.status == query.status)
         if query.workshop_id:
@@ -323,8 +387,37 @@ class ResourceService:
         return True
 
     @staticmethod
-    def _comb_out(row: CombModel, workshop: WorkshopModel | None = None) -> dict:
-        return {"id": row.id, "comb_code": row.comb_code, "comb_no": row.comb_no, "specification": row.specification, "width": row.width, "workshop_id": row.workshop_id, "workshop_name": workshop.workshop_name if workshop else None, "location_code": row.location_code, "status": row.status, "created_time": row.created_time, "updated_time": row.updated_time}
+    async def _comb_ends_per_dent(session: AsyncSession, tenant_id: str) -> dict[str, list[float]]:
+        rows = (
+            await session.execute(
+                text(
+                    "SELECT reed_spec, ends_per_dent FROM public.xinlan_original_order "
+                    "WHERE tenant_id = :tenant_id AND reed_spec IS NOT NULL AND trim(reed_spec) <> ''"
+                ),
+                {"tenant_id": tenant_id},
+            )
+        ).all()
+        grouped: dict[str, list[float]] = {}
+        for reed_spec, ends_per_dent in rows:
+            if ends_per_dent is None:
+                # reed_spec 里的 '/N' 后缀就是穿入数（'13.8/3'、'7.32/5入'），ends_per_dent 缺失时用它兜底。
+                suffix = _COMB_DENT_SUFFIX.search(str(reed_spec))
+                if suffix is None:
+                    continue
+                ends_per_dent = suffix.group(1)
+            no = _comb_no_key(reed_spec)
+            if not no:
+                continue
+            value = float(ends_per_dent)
+            values = grouped.setdefault(no, [])
+            if value not in values:
+                values.append(value)
+        return grouped
+
+    @staticmethod
+    def _comb_out(row: CombModel, workshop: WorkshopModel | None = None, ends_per_dent: list[float] | None = None) -> dict:
+        dents = sorted(ends_per_dent or [])
+        return {"id": row.id, "comb_code": row.comb_code, "comb_no": row.comb_no, "specification": row.specification, "width": row.width, "inventory_qty": float(row.inventory_qty) if row.inventory_qty is not None else 0.0, "in_machine_qty": float(row.in_machine_qty) if row.in_machine_qty is not None else 0.0, "workshop_id": row.workshop_id, "workshop_name": workshop.workshop_name if workshop else None, "location_code": row.location_code, "status": row.status, "created_time": row.created_time, "updated_time": row.updated_time, "ends_per_dent": dents[0] if len(dents) == 1 else None, "ends_per_dent_options": dents}
 
     @classmethod
     async def combs(cls, session: AsyncSession, tenant_id: str, query: ResourceQuery) -> list[dict]:
@@ -337,7 +430,8 @@ class ResourceService:
         if query.workshop_id:
             statement = statement.where(CombModel.workshop_id == query.workshop_id)
         rows = (await session.execute(statement.order_by(CombModel.comb_code))).all()
-        return [cls._comb_out(row, workshop) for row, workshop in rows]
+        dents = await cls._comb_ends_per_dent(session, tenant_id)
+        return [cls._comb_out(row, workshop, dents.get(_comb_no_key(row.comb_no), [])) for row, workshop in rows]
 
     @classmethod
     async def save_comb(cls, session: AsyncSession, tenant_id: str, data: CombCreate | CombUpdate, row_id: int | None = None) -> dict | None:

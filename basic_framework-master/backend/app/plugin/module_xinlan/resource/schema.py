@@ -65,6 +65,19 @@ class BeamCreate(BaseModel):
     workshop_id: int | None = None
     location_code: str | None = None
     status: str = "AVAILABLE"
+    is_universal: bool = False
+    compatible_machine_types: list[str] = Field(default_factory=list)
+    beam_no: str | None = None
+    dye_lot_no: str | None = None
+    total_warp_ends: int | None = Field(default=None, ge=0)
+    dye_type: str | None = None
+    business_person_name: str | None = None
+    source_order_no: str | None = None
+    contract_no: str | None = None
+    product_no: str | None = None
+    inbound_at: datetime | None = None
+    outbound_at: datetime | None = None
+    remark: str | None = None
 
 
 class BeamUpdate(BaseModel):
@@ -75,6 +88,19 @@ class BeamUpdate(BaseModel):
     workshop_id: int | None = None
     location_code: str | None = None
     status: str | None = None
+    is_universal: bool | None = None
+    compatible_machine_types: list[str] | None = None
+    beam_no: str | None = None
+    dye_lot_no: str | None = None
+    total_warp_ends: int | None = Field(default=None, ge=0)
+    dye_type: str | None = None
+    business_person_name: str | None = None
+    source_order_no: str | None = None
+    contract_no: str | None = None
+    product_no: str | None = None
+    inbound_at: datetime | None = None
+    outbound_at: datetime | None = None
+    remark: str | None = None
 
 
 class CombCreate(BaseModel):

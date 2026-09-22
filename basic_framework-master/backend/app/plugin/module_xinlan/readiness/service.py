@@ -58,13 +58,17 @@ class ReadinessService:
 
     @staticmethod
     def _fmt(value: Any) -> str:
-        """把数量格式化成可读文本：整数不带小数，非整数最多两位小数。"""
+        """把数量格式化成可读文本：整数不带小数，非整数按实际有效位最多保留四位。
+
+        只保留两位会把 0.004 这类取整残差显示成「0」，让用户看到
+        「缺口 0KG，不能锁定」这种自相矛盾的提示。
+        """
         result = ReadinessService._num(value)
         if result is None:
             return "0"
         if result == result.to_integral_value():
             return str(int(result))
-        return f"{float(result):.2f}".rstrip("0").rstrip(".")
+        return f"{float(result):.4f}".rstrip("0").rstrip(".")
 
     @classmethod
     def _check(cls, key: str, label: str, level: str, state: str, status: str, detail: str, with_note: bool = True) -> dict:
@@ -282,7 +286,10 @@ class ReadinessService:
                     )
                 shortage = cls._num(yarn.get("shortage_qty")) or Decimal(0)
                 unit = yarn.get("quantity_unit") or "kg"
-                if shortage > 0:
+                # has_shortage 由 _build_dye_resources 统一判定：折单耗按 6 位小数取整
+                # 产生的极小残差（如 0.004KG）不算缺口，否则就绪性页面与锁定校验
+                # 会因一个取整误差把整单判成阻断。
+                if yarn.get("has_shortage"):
                     return cls._check(
                         "yarn",
                         "原纱供给",

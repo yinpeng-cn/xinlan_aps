@@ -5950,19 +5950,21 @@ body[data-plan-mode="weaving"] .pool-panel .panel-head .pool-status-pills{
 .linkage-panel.readable .linkage-table-head,
 .linkage-panel.readable .linkage-row{
   grid-template-columns:
-    68px
+    54px
     minmax(190px,1.06fr)
-    minmax(230px,1.22fr)
-    minmax(180px,1fr)
-    minmax(180px,1fr)
-    minmax(220px,1.18fr)
-      minmax(180px,1fr)
-      minmax(180px,1fr)
+    minmax(210px,1.22fr)
+    minmax(170px,1fr)
+    minmax(170px,1fr)
+    minmax(205px,1.18fr)
+      minmax(170px,1fr)
+      minmax(165px,1fr)
       106px !important;
-  min-width:1624px !important;
+  min-width:1440px !important;
   grid-auto-flow:row;
 }
+/* 表头自身左右各 12px 内边距（列表容器也是 12px），min-width 需补上这 24px 才能与行内容等宽、列不串位 */
 .linkage-panel.readable .linkage-table-head{
+  min-width:1464px !important;
   height:42px;
   padding:0 12px;
   font-size:12px;
@@ -6476,6 +6478,59 @@ body[data-plan-mode="weaving"] .pool-panel .panel-head .pool-status-pills{
   border-top:1px solid #eef1f6 !important;
   border-radius:0 !important;
   box-shadow:none !important;
+}
+/* 染色明细同理：原来靠 absolute 挂在卡片下沿，卡片改成浮层后回到正常流。 */
+.linkage-panel.readable .linkage-row.has-stage-expanded > .dye-overview-stage.is-expanded .overview-dye-inline-detail{
+  position:static !important;
+  top:auto !important;
+  left:auto !important;
+  right:auto !important;
+  width:auto !important;
+  margin:6px 0 0 !important;
+  padding:8px 0 0 !important;
+  border:0 !important;
+  border-top:1px solid #eef1f6 !important;
+  border-radius:0 !important;
+  box-shadow:none !important;
+}
+/* ===== 展开时列不跟着跑 =====
+   展开的单元格转 fixed 后会脱离网格，后面的列被自动放置规则左移一格，与表头错开。
+   这里把每列按序号钉住，四类展开（任务清单/染色任务/织造资源/织造任务）都不会再串列。 */
+.linkage-panel.readable .linkage-row > .linkage-seq{grid-column:1;}
+.linkage-panel.readable .linkage-row > .linkage-order{grid-column:2;}
+.linkage-panel.readable .linkage-row > .yarn-stage{grid-column:3;}
+.linkage-panel.readable .linkage-row > .preparation-task-stage{grid-column:4;}
+.linkage-panel.readable .linkage-row > .dye-overview-stage{grid-column:5;}
+.linkage-panel.readable .linkage-row > .resource-summary-stage{grid-column:6;}
+.linkage-panel.readable .linkage-row > .weave-overview-stage{grid-column:7;}
+.linkage-panel.readable .linkage-row > .linkage-due{grid-column:8;}
+.linkage-panel.readable .linkage-row > .linkage-actions{grid-column:9;}
+
+/* ===== 织造资源需求与交接同样支持点击展开 =====
+   卡片自身 overflow:hidden，折叠时被行高挤扁，会把“备选/时窗”等行悄悄裁掉；
+   展开成浮层后放开裁剪，并列出折叠时只显示前两组的其余资源组。 */
+.linkage-panel.readable .resource-summary-stage .overview-resource-inline-detail{
+  display:none;
+}
+.linkage-panel.readable .linkage-row.has-stage-expanded > .resource-summary-stage.is-expanded .overview-resource-inline-detail{
+  display:block;
+  margin-top:6px;
+  padding-top:8px;
+  border-top:1px solid #eef1f6;
+}
+.linkage-panel.readable .linkage-row.has-stage-expanded > .resource-summary-stage.is-expanded .overview-resource-inline-detail .weaving-resource-compact-list{
+  margin-top:0;
+}
+.linkage-panel.readable .linkage-row.has-stage-expanded > .resource-summary-stage.is-expanded .single-resource-card,
+.linkage-panel.readable .linkage-row.has-stage-expanded > .resource-summary-stage.is-expanded .weaving-resource-compact-list,
+.linkage-panel.readable .linkage-row.has-stage-expanded > .resource-summary-stage.is-expanded .weaving-resource-compact-row{
+  height:auto !important;
+  min-height:0 !important;
+  max-height:none !important;
+  overflow:visible !important;
+}
+.linkage-panel.readable .linkage-row.has-stage-expanded > .resource-summary-stage.is-expanded .weaving-resource-compact-list{
+  flex:0 0 auto !important;
 }
 .linkage-panel.readable .linkage-row.has-stage-expanded .overview-preparation-task-list,
 .linkage-panel.readable .linkage-row.has-stage-expanded .dye-task-overview-main{
