@@ -8,16 +8,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.module_system.auth.schema import AuthSchema
 from app.api.v1.module_system.menu.model import MenuModel
-from app.api.v1.module_system.position.model import PositionModel
-from app.api.v1.module_system.role.model import RoleMenusModel, RoleModel
+from app.api.v1.module_system.position.crud import PositionCRUD
+from app.api.v1.module_system.role.crud import RoleCRUD
+from app.api.v1.module_system.role.model import RoleMenusModel
 from app.api.v1.module_system.user.crud import UserCRUD
 from app.api.v1.module_system.user.model import (
+    UserModel,
     UserPositionsModel,
     UserRolesModel,
 )
 from app.common.enums import RedisInitKeyConfig
 from app.config.setting import settings
-
 #
 from app.core.database import async_db_session
 from app.core.exceptions import CustomException
@@ -89,9 +90,20 @@ async def get_current_user(
     if not session_id:
         raise CustomException(msg="认证已失效", code=10401, status_code=401)
 
-    # 会话校验与用户基础信息缓存读取合并为一次 Redis 往返，见下方 pipeline。
+
+
+    # Redis 开启时，检查登录会话是否仍然存在。
     # 本地开发关闭 Redis 时，只验证 JWT 令牌本身，
     # 这样后端重启不会让 Swagger 的登录状态失效。
+    if settings.REDIS_ENABLE:
+        online_ok = await RedisCURD(redis).exists(
+            key=f"{RedisInitKeyConfig.ACCESS_TOKEN.key}:{session_id}"
+        )
+        if not online_ok:
+            raise CustomException(msg="认证已失效", code=10401, status_code=401)
+
+
+
 
     # 关闭数据权限过滤，避免当前用户查询被拦截
     auth = AuthSchema(db=db, check_data_scope=False)
@@ -99,41 +111,27 @@ async def get_current_user(
     if not username:
         raise CustomException(msg="认证已失效", code=10401, status_code=401)
 
-    # ---- 会话校验 + 用户基础信息缓存（合并为一次 Redis 往返）----
+    # ---- 用户基础信息缓存 ----
     user_basic_key = f"{RedisInitKeyConfig.USER_BASIC.key}:{username}"
     cached_user_id = None
-    if settings.REDIS_ENABLE:
-        online_ok, cached_raw = 0, None
+    if redis:
         try:
-            if redis is not None:
-                async with redis.pipeline(transaction=False) as pipe:
-                    pipe.exists(f"{RedisInitKeyConfig.ACCESS_TOKEN.key}:{session_id}")
-                    pipe.get(user_basic_key)
-                    online_ok, cached_raw = await pipe.execute()
+            cached_raw = await RedisCURD(redis).get(user_basic_key)
+            if cached_raw:
+                if isinstance(cached_raw, bytes):
+                    cached_raw = cached_raw.decode("utf-8")
+                if isinstance(cached_raw, str):
+                    cached_data = json.loads(cached_raw)
+                    cached_user_id = cached_data.get("user_id")
+                    log.debug(f"用户基础信息命中缓存: {username}")
         except Exception as e:
-            log.warning(f"Redis 会话校验失败: {e}")
-            online_ok, cached_raw = 0, None
-
-        if not online_ok:
-            raise CustomException(msg="认证已失效", code=10401, status_code=401)
-
-        if isinstance(cached_raw, bytes):
-            cached_raw = cached_raw.decode("utf-8")
-        if isinstance(cached_raw, str):
-            try:
-                cached_user_id = json.loads(cached_raw).get("user_id")
-            except (json.JSONDecodeError, AttributeError):
-                cached_user_id = None
-            if cached_user_id:
-                log.debug(f"用户基础信息命中缓存: {username}")
+            log.warning(f"用户基础信息缓存读取失败: {e}")
 
     # 获取用户信息（缓存命中时用 ID 快速定位，未命中时走 username 查询）
-    # preload=[] 关闭模型默认的 roles/positions selectin 预加载：二者由下方连表查询直接带出，
-    # 否则每个请求会多出 2 次无效往返，且结果会被下方赋值覆盖。
     if cached_user_id:
-        user = await UserCRUD(auth).get_by_id_crud(id=cached_user_id, preload=[])
+        user = await UserCRUD(auth).get_by_id_crud(id=cached_user_id)
     else:
-        user = await UserCRUD(auth).get_by_username_crud(username=username, preload=[])
+        user = await UserCRUD(auth).get_by_username_crud(username=username)
 
     if not user:
         raise CustomException(msg="用户不存在", code=10401, status_code=401)
@@ -151,31 +149,35 @@ async def get_current_user(
         except Exception as e:
             log.warning(f"用户基础信息缓存写入失败: {e}")
 
-    # 查询用户的角色：关联表 -> 角色表一次连表取回（限定当前用户所属租户，避免跨租户脏数据）
-    roles_result = await db.execute(
-        select(RoleModel)
-        .join(UserRolesModel, UserRolesModel.role_id == RoleModel.id)
-        .where(
+    # 查询用户的角色（限定当前用户所属租户，避免跨租户脏数据）
+    user_roles_result = await db.execute(
+        select(UserRolesModel.role_id).where(
             UserRolesModel.user_id == user.id,
             UserRolesModel.tenant_id == user.tenant_id,
         )
-        .order_by(RoleModel.id.asc())
     )
-    # 过滤可用的角色
-    user.roles = [role for role in roles_result.scalars().all() if role and role.status == "0"]
+    role_ids = [row[0] for row in user_roles_result.fetchall()]
+    if role_ids:
+        roles = await RoleCRUD(auth).get_list_crud(search={"id": ("in", role_ids)})
+        # 过滤可用的角色
+        user.roles = [role for role in roles if role and role.status == "0"]
+    else:
+        user.roles = []
 
-    # 查询用户的岗位：关联表 -> 岗位表一次连表取回（限定当前用户所属租户）
-    positions_result = await db.execute(
-        select(PositionModel)
-        .join(UserPositionsModel, UserPositionsModel.position_id == PositionModel.id)
-        .where(
+    # 查询用户的岗位（限定当前用户所属租户）
+    user_positions_result = await db.execute(
+        select(UserPositionsModel.position_id).where(
             UserPositionsModel.user_id == user.id,
             UserPositionsModel.tenant_id == user.tenant_id,
         )
-        .order_by(PositionModel.id.asc())
     )
-    # 过滤可用的岗位
-    user.positions = [pos for pos in positions_result.scalars().all() if pos and pos.status == "0"]
+    position_ids = [row[0] for row in user_positions_result.fetchall()]
+    if position_ids:
+        positions = await PositionCRUD(auth).get_list_crud(search={"id": ("in", position_ids)})
+        # 过滤可用的岗位
+        user.positions = [pos for pos in positions if pos and pos.status == "0"]
+    else:
+        user.positions = []
 
     # 设置请求上下文
     request.scope["user_id"] = user.id
