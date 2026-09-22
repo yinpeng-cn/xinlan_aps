@@ -520,11 +520,11 @@
 <div class="filter-bar">
 <div class="search-box">
 <svg fill="none" stroke="currentColor" stroke-width="2" viewbox="0 0 24 24"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path></svg>
-<input id="searchInput" placeholder="搜索织轴编号、织机、订单号或批次"/>
+<input id="searchInput" placeholder="搜索织轴编号、织轴号、缸号、产品号、订单/合同号、织机或批次"/>
 </div>
-<select class="select" id="typeFilter"><option value="">全部轴型</option><option>2.2米轴型</option><option>2.3米轴型</option><option>2.5米轴型</option></select>
+<select class="select" id="typeFilter"><option value="">全部轴型</option></select>
 <select class="select" id="statusFilter"><option value="">全部状态</option><option>空轴</option><option>染色中</option><option>满轴</option><option>上织机中</option><option>使用中</option><option>了机待周转</option></select>
-<select class="select" id="areaFilter"><option value="">全部绑定车间</option><option>织造一车间</option><option>织造二车间</option></select>
+<select class="select" id="areaFilter"><option value="">全部绑定车间</option></select>
 <button class="btn small" id="resetFilter">重置</button>
 <div class="filter-spacer"></div>
 <div class="current-count" id="currentCount">当前显示 0 条</div>
@@ -621,6 +621,24 @@
 <div class="detail-label">最近校验</div><div class="detail-value">—</div>
 </div>
 </div>
+<div class="detail-section">
+<div class="detail-head">来源档案（ERP 织造织轴库）</div>
+<div class="detail-grid">
+<div class="detail-label">织轴号</div><div class="detail-value" id="detailBeamNo">—</div>
+<div class="detail-label">缸号</div><div class="detail-value" id="detailDyeLotNo">—</div>
+<div class="detail-label">产品号</div><div class="detail-value" id="detailProductNo">—</div>
+<div class="detail-label">总经</div><div class="detail-value" id="detailTotalWarpEnds">—</div>
+<div class="detail-label">坯布门幅</div><div class="detail-value" id="detailWidth">—</div>
+<div class="detail-label">染色类型</div><div class="detail-value" id="detailDyeType">—</div>
+<div class="detail-label">业务员</div><div class="detail-value" id="detailBusinessPerson">—</div>
+<div class="detail-label">规格</div><div class="detail-value" id="detailSpecification">—</div>
+<div class="detail-label">来源订单</div><div class="detail-value" id="detailSourceOrderNo">—</div>
+<div class="detail-label">合同号</div><div class="detail-value" id="detailContractNo">—</div>
+<div class="detail-label">入库时间</div><div class="detail-value" id="detailInboundAt">—</div>
+<div class="detail-label">出库时间</div><div class="detail-value" id="detailOutboundAt">—</div>
+<div class="detail-label">备注</div><div class="detail-value" id="detailRemark" style="grid-column:2/5">—</div>
+</div>
+</div>
 </div>
 <div class="drawer-foot"><button class="btn" id="drawerCloseBtn">关闭</button><button class="btn primary" id="bindFromDrawer">调整绑定</button></div>
 </aside>
@@ -630,14 +648,27 @@
 <div class="modal-body">
 <div class="form-grid">
 <div class="form-label required">织轴编号</div><div><input class="input" id="newCode" placeholder="例如 JZ-230-0123"/></div>
-<div class="form-label required">轴型</div><div><select class="select" id="newType" style="width:100%"><option>2.2米轴型</option><option selected="">2.3米轴型</option><option>2.5米轴型</option></select></div>
-<div class="form-label required">绑定车间</div><div><select class="select" id="newWorkshop" style="width:100%"><option>织造一车间</option><option>织造二车间</option></select></div>
-<div class="form-label required">当前区域</div><div><select class="select" id="newArea" style="width:100%"><option>织轴库A区</option><option>织轴库B区</option><option>织造一车间</option><option>织造二车间</option><option>染色车间</option><option>周转区</option></select></div>
+<div class="form-label required">轴型</div><div><select class="select" id="newType" style="width:100%"></select></div>
+<div class="form-label required">绑定车间</div><div><select class="select" id="newWorkshop" style="width:100%"></select></div>
+<div class="form-label required">当前区域</div><div><select class="select" id="newArea" style="width:100%"></select></div>
 <div class="form-label">通用属性</div><div><select class="select" id="newUniversal" style="width:100%"><option value="0">非通用</option><option value="1">通用，可在兼容织机间调拨</option></select></div>
 <div class="form-label">初始状态</div><div><select class="select" id="newStatus" style="width:100%"><option>空轴</option><option>染色中</option><option>满轴</option><option>上织机中</option><option>使用中</option><option>了机待周转</option></select></div>
-<div class="form-label">适配机型</div><div><select class="select" id="newMachineType" style="width:100%"><option>2.3米织机</option><option>2.2米织机</option><option>2.5米织机</option></select></div>
+<div class="form-label">适配织机</div><div><select class="select" id="newMachineType" style="width:100%"></select></div>
 <div class="form-label">资产编号</div><div><input class="input" placeholder="可选"/></div>
-<div class="form-label">备注</div><div class="form-span-3"><textarea class="textarea" placeholder="填写验收、规格或固定绑定说明"></textarea></div>
+<div class="form-divider">ERP 档案（织造织轴库）</div>
+<div class="form-label">织轴号</div><div><input class="input" id="newBeamNo" placeholder="ERP 织轴号"/></div>
+<div class="form-label">缸号</div><div><input class="input" id="newDyeLotNo" placeholder="染色缸号"/></div>
+<div class="form-label">产品号</div><div><input class="input" id="newProductNo" placeholder="ERP 产品号"/></div>
+<div class="form-label">总经</div><div><input class="input" id="newTotalWarpEnds" inputmode="numeric" placeholder="总经根数"/></div>
+<div class="form-label">坯布门幅(cm)</div><div><input class="input" id="newWidth" inputmode="decimal" placeholder="例如 200"/></div>
+<div class="form-label">染色类型</div><div><select class="select" id="newDyeType" style="width:100%"><option value="">未填</option><option>片染</option><option>束染</option></select></div>
+<div class="form-label">业务员</div><div><input class="input" id="newBusinessPerson" placeholder="ERP 业务员"/></div>
+<div class="form-label">规格</div><div><input class="input" id="newSpecification" placeholder="ERP 规格，例如 10*200/28D"/></div>
+<div class="form-label">来源订单</div><div><input class="input" id="newSourceOrderNo" placeholder="ERP 订单号（非当前占用订单）"/></div>
+<div class="form-label">合同号</div><div><input class="input" id="newContractNo" placeholder="ERP 合同号"/></div>
+<div class="form-label">入库时间</div><div><input class="input" id="newInboundAt" type="datetime-local"/></div>
+<div class="form-label">出库时间</div><div><input class="input" id="newOutboundAt" type="datetime-local"/></div>
+<div class="form-label">备注</div><div class="form-span-3"><textarea class="textarea" id="newRemark" placeholder="ERP 备注；验收、规格或固定绑定说明也写这里"></textarea></div>
 </div>
 </div>
 <div class="modal-foot"><button class="btn" data-close-modal="">取消</button><button class="btn primary" id="saveNewBeam">保存</button></div>
@@ -1839,7 +1870,7 @@
 <template id="process-dataTemplate">
 <section class="process-page">
 <header class="process-head"><div><h1>工艺数据</h1><p>工艺路线、版本和工序参数来源ERP/PLM同步或文件导入；APS仅查看、校验并用于排产，不维护正式工艺。</p></div><div class="process-actions"><button class="btn primary" data-permission="sync.execute" id="processSyncBtn">同步ERP/PLM工艺</button><button class="btn" data-permission="sync.execute" id="processImportBtn">导入工艺</button><button class="btn" id="processDownloadTemplateBtn">下载模板</button><button class="btn" id="processValidateBtn">重新校验</button><button class="btn" id="processExportBtn">导出</button><input accept=".json,application/json" class="hidden" id="processImportFile" type="file"/></div></header>
-<main class="process-body"><section class="panel"><div class="notice" id="processNotice">工艺主数据由ERP/PLM作为唯一来源；文件导入仅用于接口暂未开放或初始化场景。校验不通过的路线不能进入批次确认和联动排产。</div><div class="toolbar"><input id="processSearch" placeholder="搜索产品、路线、版本、规格或工序"/><select id="processSourceFilter"><option value="">全部来源</option><option value="PLM">PLM</option><option value="ERP">ERP</option><option value="文件导入">文件导入</option></select><select id="processStateFilter"><option value="">全部状态</option><option value="active">生效</option><option value="inactive">停用</option></select><select id="processValidationFilter"><option value="">全部校验状态</option><option value="ok">可用于排产</option><option value="error">数据不完整</option></select><span class="spacer"></span><span class="count" id="processCount"></span></div><div class="table-wrap"><table><colgroup><col style="width:12%"/><col style="width:16%"/><col style="width:15%"/><col style="width:17%"/><col style="width:12%"/><col style="width:11%"/><col style="width:7%"/><col style="width:8%"/><col style="width:5%"/></colgroup><thead><tr><th>路线/版本</th><th>产品/规格</th><th>工艺路线</th><th>最小流转量</th><th>来源/同步批次</th><th>最近同步</th><th>状态</th><th>校验状态</th><th>操作</th></tr></thead><tbody id="processBody"></tbody></table></div></section></main>
+<main class="process-body"><section class="panel"><div class="notice" id="processNotice">工艺主数据由ERP/PLM作为唯一来源；文件导入仅用于接口暂未开放或初始化场景。校验不通过的路线不能进入批次确认和联动排产。</div><div class="toolbar"><input id="processSearch" placeholder="搜索产品、路线、版本、规格或工序"/><select id="processSourceFilter"><option value="">全部来源</option><option value="PLM">PLM</option><option value="ERP">ERP</option><option value="文件导入">文件导入</option></select><select id="processStateFilter"><option value="">全部状态</option><option value="active">生效</option><option value="inactive">停用</option></select><select id="processValidationFilter"><option value="">全部校验状态</option><option value="ok">可用于排产</option><option value="error">数据不完整</option></select><span class="spacer"></span><span class="count" id="processCount"></span></div><div class="table-wrap"><table><colgroup><col style="width:12%"/><col style="width:16%"/><col style="width:15%"/><col style="width:12%"/><col style="width:11%"/><col style="width:7%"/><col style="width:8%"/><col style="width:5%"/></colgroup><thead><tr><th>路线/版本</th><th>产品/规格</th><th>工艺路线</th><th>来源/同步批次</th><th>最近同步</th><th>状态</th><th>校验状态</th><th>操作</th></tr></thead><tbody id="processBody"></tbody></table></div></section></main>
 <div class="drawer-mask" id="processDrawerMask"><aside class="drawer"><header class="drawer-head"><div><h2 id="processDrawerTitle">工艺详情</h2><p id="processDrawerSub"></p></div><button class="drawer-close" id="processDrawerClose">×</button></header><main class="drawer-body" id="processDrawerBody"></main><footer class="drawer-foot"><button class="btn" id="processDrawerCancel">关闭</button></footer></aside></div><div class="toast" id="processToast"></div>
 </section>
 </template>
@@ -1852,11 +1883,11 @@
 </template>
 <template id="customer-masterTemplate">
 <section class="support-page">
-<header class="support-head"><div><h1>客户主数据</h1><p>客户基础信息从ERP同步，APS维护客户等级、运输缓冲和合缸边界等排产参数。</p></div><div class="support-actions"><button class="btn primary" data-permission="sync.execute" id="customerSyncBtn">同步ERP客户</button><button class="btn" id="customerExportBtn">导出客户规则</button><button class="btn" data-permission="customer.manage" id="addCustomerBtn">＋ 新增客户规则</button></div></header>
+<header class="support-head"><div><h1>客户主数据</h1><p>客户基础信息从ERP同步，APS维护客户等级、特殊质量要求、合缸边界与生效状态等排产参数。</p></div><div class="support-actions"><button class="btn primary" data-permission="sync.execute" id="customerSyncBtn">同步ERP客户</button><button class="btn" id="customerExportBtn">导出客户规则</button><button class="btn" data-permission="customer.manage" id="addCustomerBtn">＋ 新增客户规则</button></div></header>
 <main class="support-body"><section class="panel">
 <div class="notice" id="customerSyncNotice">客户编码、名称、地区及状态来源ERP；APS仅维护排产相关参数。客户规则变化只影响后续重新排产，不覆盖历史计划版本。</div>
 <div class="toolbar"><input id="customerSearch" placeholder="搜索客户编码、名称、地区或质量要求"/><select id="customerGradeFilter"><option value="">全部等级</option><option>S</option><option>A</option><option>B</option><option>C</option></select><span class="spacer"></span><span class="count" id="customerCount"></span></div>
-<div class="table-wrap"><table><thead><tr><th>客户编码</th><th>客户/地区</th><th>等级</th><th>运输与提前</th><th>合缸边界</th><th>特殊质量要求</th><th>来源/状态</th><th>操作</th></tr></thead><tbody id="customerBody"></tbody></table></div>
+<div class="table-wrap"><table><thead><tr><th>客户编码</th><th>客户/地区</th><th>等级</th><th>合缸边界</th><th>特殊质量要求</th><th>来源/状态</th><th>操作</th></tr></thead><tbody id="customerBody"></tbody></table></div>
 </section></main>
 <div class="dialog-mask" id="customerDialogMask"><section class="dialog"><header><b id="customerDialogTitle"></b><button id="customerDialogClose">×</button></header><main id="customerDialogBody"></main><footer><button class="btn" id="customerDialogCancel">取消</button><button class="btn primary" id="customerDialogConfirm">保存</button></footer></section></div><div class="toast" id="customerToast"></div>
 </section>

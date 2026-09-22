@@ -215,7 +215,44 @@ class ResourceService:
         batch_no: str | None = None,
         order_no: str | None = None,
     ) -> dict:
-        return {"id": row.id, "beam_code": row.beam_code, "beam_type": row.beam_type, "specification": row.specification, "capacity": row.capacity, "capacity_unit": row.capacity_unit, "width": row.width, "workshop_id": row.workshop_id, "workshop_name": workshop.workshop_name if workshop else None, "location_code": row.location_code, "status": row.status, "is_universal": row.is_universal, "compatible_machine_types": row.compatible_machine_types, "turnover_buffer_minutes": row.turnover_buffer_minutes, "current_machine_id": row.current_machine_id, "current_machine_code": machine_code, "current_batch_id": row.current_batch_id, "current_batch_no": batch_no, "current_order_no": order_no, "expected_off_machine_at": row.expected_off_machine_at, "actual_off_machine_at": row.actual_off_machine_at, "expected_return_at": row.expected_return_at, "actual_return_at": row.actual_return_at, "created_time": row.created_time, "updated_time": row.updated_time}
+        return {
+            "id": row.id,
+            "beam_code": row.beam_code,
+            "beam_type": row.beam_type,
+            "specification": row.specification,
+            "capacity": row.capacity,
+            "capacity_unit": row.capacity_unit,
+            "width": row.width,
+            "workshop_id": row.workshop_id,
+            "workshop_name": workshop.workshop_name if workshop else None,
+            "location_code": row.location_code,
+            "status": row.status,
+            "is_universal": row.is_universal,
+            "compatible_machine_types": row.compatible_machine_types,
+            "turnover_buffer_minutes": row.turnover_buffer_minutes,
+            "beam_no": row.beam_no,
+            "dye_lot_no": row.dye_lot_no,
+            "total_warp_ends": row.total_warp_ends,
+            "dye_type": row.dye_type,
+            "business_person_name": row.business_person_name,
+            "source_order_no": row.source_order_no,
+            "contract_no": row.contract_no,
+            "product_no": row.product_no,
+            "inbound_at": row.inbound_at,
+            "outbound_at": row.outbound_at,
+            "remark": row.remark,
+            "current_machine_id": row.current_machine_id,
+            "current_machine_code": machine_code,
+            "current_batch_id": row.current_batch_id,
+            "current_batch_no": batch_no,
+            "current_order_no": order_no,
+            "expected_off_machine_at": row.expected_off_machine_at,
+            "actual_off_machine_at": row.actual_off_machine_at,
+            "expected_return_at": row.expected_return_at,
+            "actual_return_at": row.actual_return_at,
+            "created_time": row.created_time,
+            "updated_time": row.updated_time,
+        }
 
     @staticmethod
     async def _beam_usage_labels(
@@ -263,7 +300,22 @@ class ResourceService:
         statement = select(BeamModel, WorkshopModel).outerjoin(WorkshopModel, and_(WorkshopModel.id == BeamModel.workshop_id, WorkshopModel.tenant_id == BeamModel.tenant_id)).where(BeamModel.tenant_id == tenant_id)
         if query.keyword:
             word = f"%{query.keyword.strip()}%"
-            statement = statement.where(or_(BeamModel.beam_code.ilike(word), BeamModel.beam_type.ilike(word), BeamModel.specification.ilike(word), BeamModel.location_code.ilike(word)))
+            # 关键词覆盖页面上的识别口径：轴编号/轴型/规格/库位 + ERP 档案（织轴号/缸号/产品号/
+            # 来源订单/合同号/业务员），现场常按缸号或合同号找轴。
+            statement = statement.where(
+                or_(
+                    BeamModel.beam_code.ilike(word),
+                    BeamModel.beam_type.ilike(word),
+                    BeamModel.specification.ilike(word),
+                    BeamModel.location_code.ilike(word),
+                    BeamModel.beam_no.ilike(word),
+                    BeamModel.dye_lot_no.ilike(word),
+                    BeamModel.product_no.ilike(word),
+                    BeamModel.source_order_no.ilike(word),
+                    BeamModel.contract_no.ilike(word),
+                    BeamModel.business_person_name.ilike(word),
+                )
+            )
         if query.status:
             statement = statement.where(BeamModel.status == query.status)
         if query.workshop_id:

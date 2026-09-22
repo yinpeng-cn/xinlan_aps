@@ -40,20 +40,56 @@
     const pad=(n)=>String(n).padStart(2,'0');
     return `${date.getFullYear()}-${pad(date.getMonth()+1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
   }
+  function dash(value){return value===null||value===undefined||value===''?'—':String(value);}
+  // datetime-local 只认本地时区的 'YYYY-MM-DDTHH:mm'，后端给的是带时区 ISO，必须转一次再回填。
+  function toLocalInput(value){
+    if(!value)return '';
+    const date=new Date(value);if(Number.isNaN(date.getTime()))return '';
+    const pad=(n)=>String(n).padStart(2,'0');
+    return `${date.getFullYear()}-${pad(date.getMonth()+1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  }
+  // 编辑保存只提交改动过的字段：时间比时间戳、数值比数值（后端 Decimal 回来可能是 "200.0000"
+  // 这种字符串），其余比文本，避免把没动过的 ERP 档案列按「字符串不等」误判成改动。
+  function fieldChanged(current,next){
+    const blank=(v)=>v===null||v===undefined||v==='';
+    if(blank(current)&&blank(next))return false;
+    if(blank(current)!==blank(next))return true;
+    const looksDate=(v)=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}T/.test(v);
+    if(looksDate(current)||looksDate(next)){
+      const dc=new Date(current),dn=new Date(next);
+      if(!Number.isNaN(dc.getTime())&&!Number.isNaN(dn.getTime()))return dc.getTime()!==dn.getTime();
+    }
+    const nc=Number(current),nn=Number(next);
+    if(Number.isFinite(nc)&&Number.isFinite(nn))return nc!==nn;
+    return String(current)!==String(next);
+  }
   function mapBeamRow(row){
     const statusMap={AVAILABLE:'空轴',OCCUPIED:'使用中',DYEING:'染色中',FULL:'满轴',MOUNTING:'上织机中',TURNAROUND:'了机待周转'};
     const spec=String(row.specification||'');
     const widthMatch=spec.match(/(\d+(?:\.\d+)?)\s*米/);
     const type=widthMatch?`${widthMatch[1]}米轴型`:(row.beam_type||spec||'未维护轴型');
-    return {id:row.id,code:row.beam_code,type,workshop:row.workshop_name||'未指定车间',area:row.location_code||'—',universal:row.is_universal!==false,compatibleMachines:Array.isArray(row.compatible_machine_types)?row.compatible_machine_types:[],status:statusMap[row.status]||row.status||'空轴',machine:row.current_machine_code||'—',order:row.current_order_no||'—',batchNo:row.current_batch_no||'—',start:'—',release:fmtBeamTime(row.expected_off_machine_at),actualOffMachineAt:fmtBeamTime(row.actual_off_machine_at),nextPlan:'—',nextStart:'—',nextRelease:'—',usage:'—',capacity:row.capacity,capacityUnit:row.capacity_unit,width:row.width,workshopId:row.workshop_id};
+    return {id:row.id,code:row.beam_code,type,workshop:row.workshop_name||'未指定车间',area:row.location_code||'—',universal:row.is_universal===true,compatibleMachines:Array.isArray(row.compatible_machine_types)?row.compatible_machine_types:[],status:statusMap[row.status]||row.status||'空轴',machine:row.current_machine_code||'—',order:row.current_order_no||'—',batchNo:row.current_batch_no||'—',start:'—',release:fmtBeamTime(row.expected_off_machine_at),actualOffMachineAt:fmtBeamTime(row.actual_off_machine_at),nextPlan:'—',nextStart:'—',nextRelease:'—',usage:'—',capacity:row.capacity,capacityUnit:row.capacity_unit,width:row.width,workshopId:row.workshop_id,specification:spec,beamNo:row.beam_no||'',dyeLotNo:row.dye_lot_no||'',productNo:row.product_no||'',totalWarpEnds:row.total_warp_ends,dyeType:row.dye_type||'',businessPerson:row.business_person_name||'',sourceOrderNo:row.source_order_no||'',contractNo:row.contract_no||'',inboundAt:row.inbound_at||null,outboundAt:row.outbound_at||null,remark:row.remark||''};
   }
   function backendBeamStatus(value){return ({'空轴':'AVAILABLE','染色中':'DYEING','满轴':'FULL','上织机中':'MOUNTING','使用中':'OCCUPIED','了机待周转':'TURNAROUND'})[value]||'AVAILABLE';}
   async function loadBeams(){
-    try{const rows=await beamApi('/xinlan/beams');if(Array.isArray(rows)){beams=rows.map(mapBeamRow);beams.forEach(item=>{item.turnaroundHours=TURNAROUND_HOURS;});filteredBeams=[...beams];window.XinlanMasterData?.registerBeams(beams);renderBeams();showToast('已从后端加载织轴台账');}}
+    try{const rows=await beamApi('/xinlan/beams');if(Array.isArray(rows)){beams=rows.map(mapBeamRow);beams.forEach(item=>{item.turnaroundHours=TURNAROUND_HOURS;});filteredBeams=[...beams];window.XinlanMasterData?.registerBeams(beams);syncFilterOptions();renderBeams();showToast('已从后端加载织轴台账');}}
     catch(error){
-      beams=[];filteredBeams=[];window.XinlanMasterData?.registerBeams([]);
+      beams=[];filteredBeams=[];window.XinlanMasterData?.registerBeams([]);syncFilterOptions();
       renderBeams();showToast(`织轴接口加载失败：${error.message}`);
     }
+  }
+
+  // 轴型/绑定车间筛选项不再写死原型里的「2.2米轴型、织造一车间」：ERP 口径是
+  // 必佳乐新/必佳乐/宽必佳乐 与 织造一分厂/二分厂(未来工厂)/三分厂，写死会导致永远筛不出结果。
+  function fillFilterSelect(id,placeholder,values,keep){
+    const el=document.getElementById(id);if(!el)return;
+    const options=[...new Set((values||[]).map(v=>String(v??'').trim()).filter(Boolean))];
+    el.innerHTML=`<option value="">${placeholder}</option>`+options.map(v=>`<option>${escapeHtml(v)}</option>`).join('');
+    el.value=options.includes(keep)?keep:'';
+  }
+  function syncFilterOptions(){
+    fillFilterSelect('typeFilter','全部轴型',beams.map(b=>b.type),document.getElementById('typeFilter').value);
+    fillFilterSelect('areaFilter','全部绑定车间',beams.map(b=>b.workshop),document.getElementById('areaFilter').value);
   }
 
   const statusClass = {'空轴':'idle','染色中':'dyeing','满轴':'full','上织机中':'mounting','使用中':'using','了机待周转':'turnaround'};
@@ -91,7 +127,8 @@
     const type=document.getElementById('typeFilter').value;
     const status=document.getElementById('statusFilter').value;
     const workshop=document.getElementById('areaFilter').value;
-    filteredBeams=beams.filter(b=>(!kw||[b.code,b.machine,b.order,b.batchNo,b.nextPlan,...b.compatibleMachines].some(v=>String(v||'').toLowerCase().includes(kw)))&&(!type||b.type===type)&&(!status||b.status===status)&&(!workshop||b.workshop===workshop));
+    // 现场按 ERP 档案找轴：缸号、产品号、来源订单、合同号、织轴号、业务员都要能搜到。
+    filteredBeams=beams.filter(b=>(!kw||[b.code,b.machine,b.order,b.batchNo,b.nextPlan,b.beamNo,b.dyeLotNo,b.productNo,b.sourceOrderNo,b.contractNo,b.businessPerson,b.specification,...b.compatibleMachines].some(v=>String(v||'').toLowerCase().includes(kw)))&&(!type||b.type===type)&&(!status||b.status===status)&&(!workshop||b.workshop===workshop));
     renderBeams();
   }
 
@@ -184,6 +221,19 @@
     document.getElementById('detailMachineType').textContent=machineTypeForBeam(b);
     document.getElementById('detailCompatibleMachines').textContent=compatText(b);
     document.getElementById('detailTransferRule').textContent=b.universal?'通用：允许在兼容织机间调拨':'非通用：优先且限定绑定车间';
+    document.getElementById('detailSpecification').textContent=dash(b.specification);
+    document.getElementById('detailBeamNo').textContent=dash(b.beamNo);
+    document.getElementById('detailDyeLotNo').textContent=dash(b.dyeLotNo);
+    document.getElementById('detailProductNo').textContent=dash(b.productNo);
+    document.getElementById('detailTotalWarpEnds').textContent=b.totalWarpEnds===null||b.totalWarpEnds===undefined?'—':String(b.totalWarpEnds);
+    document.getElementById('detailWidth').textContent=b.width===null||b.width===undefined||b.width===''?'—':`${Number(b.width)} cm`;
+    document.getElementById('detailDyeType').textContent=dash(b.dyeType);
+    document.getElementById('detailBusinessPerson').textContent=dash(b.businessPerson);
+    document.getElementById('detailSourceOrderNo').textContent=dash(b.sourceOrderNo);
+    document.getElementById('detailContractNo').textContent=dash(b.contractNo);
+    document.getElementById('detailInboundAt').textContent=fmtBeamTime(b.inboundAt);
+    document.getElementById('detailOutboundAt').textContent=fmtBeamTime(b.outboundAt);
+    document.getElementById('detailRemark').textContent=dash(b.remark);
     document.getElementById('drawerMask').classList.add('show');
     document.getElementById('detailDrawer').classList.add('show');
   }
@@ -194,8 +244,49 @@
 
   function openModal(id){document.getElementById('modalMask').classList.add('show');document.getElementById(id).classList.add('show');}
   function closeModals(){document.getElementById('modalMask').classList.remove('show');document.querySelectorAll('.modal').forEach(m=>m.classList.remove('show'));}
-  document.getElementById('addBtn').addEventListener('click',()=>openModal('addModal'));
-  document.getElementById('addBtn').addEventListener('click',()=>{beamEditingId=null;document.getElementById('newCode').disabled=false;});
+
+  // 轴型/绑定车间/区域/适配织机都取台账真实取值。原型内置的「2.2/2.3/2.5米轴型、
+  // 织造一/二车间、织轴库A区」跟 ERP 口径（必佳乐新、4/13 这类）完全不是一个词，
+  // 回填时选不中 → select 变空 → 一次保存就把轴型/库位写成空字符串。
+  function fillBeamSelect(id, values, current, placeholder){
+    const el=document.getElementById(id);if(!el)return;
+    const options=[...new Set([current,...(values||[])].map(value=>String(value??'').trim()).filter(Boolean))];
+    const text=String(current??'').trim();
+    el.innerHTML=(placeholder?`<option value="">${escapeHtml(placeholder)}</option>`:'')+
+      options.map(value=>`<option${value===text?' selected':''}>${escapeHtml(value)}</option>`).join('');
+    // 新增场景 current 为空：此时不能把 value 置成空串——select 里没有空选项会变成
+    // 「未选中」，select.value 变 ''，保存时 beam_type 提交空串被后端 422 打回。
+    // 有占位选项时保持空（由占位项承担），否则落到第一项。
+    el.value=options.includes(text)?text:(placeholder?'':options[0]||'');
+  }
+  function ledgerWorkshopNames(){
+    return [...beams.map(row=>row.workshop),(window.XinlanMasterData?.getMachines?.()||[]).map(row=>row.workshop)];
+  }
+  // 适配织机列在各处都按「机台编码数组」消费（绑定弹窗、排产兼容校验），
+  // 所以选项取设备台账机台编码，不要往里塞机型词。
+  function ledgerMachineCodes(){
+    return [...new Set([...(window.XinlanMasterData?.getMachines?.()||[]).map(row=>String(row.id||''))].filter(Boolean))].sort();
+  }
+  function fillAdaptiveSelects(current){
+    fillBeamSelect('newType',beams.map(row=>row.type),current?.type);
+    fillBeamSelect('newWorkshop',ledgerWorkshopNames(),current?.workshop);
+    fillBeamSelect('newArea',beams.map(row=>row.area),current?.area);
+    const machines=ledgerMachineCodes();
+    // 适配织机默认「不指定」：空选项兜底，否则新增会默默把第一台机器写成兼容织机。
+    fillBeamSelect('newMachineType',machines,(current?.compatibleMachines||[])[0],machines.length?'（不指定）':'（设备台账未加载）');
+    if(!machines.length)document.getElementById('newMachineType').disabled=true;
+    else document.getElementById('newMachineType').disabled=false;
+  }
+  // 新增与编辑共用同一个弹窗，切换时必须清干净，否则会把上一轴的值当默认值提交。
+  function resetBeamForm(){
+    ['newBeamNo','newDyeLotNo','newProductNo','newTotalWarpEnds','newWidth','newBusinessPerson',
+     'newSpecification','newSourceOrderNo','newContractNo','newInboundAt','newOutboundAt','newRemark']
+      .forEach(id=>{const el=document.getElementById(id);if(el)el.value='';});
+    document.getElementById('newDyeType').value='';
+    document.getElementById('newUniversal').value='0';
+    document.getElementById('newStatus').value='空轴';
+  }
+  document.getElementById('addBtn').addEventListener('click',()=>{beamEditingId=null;document.getElementById('newCode').value='';document.getElementById('newCode').disabled=false;resetBeamForm();fillAdaptiveSelects(null);openModal('addModal');});
   document.querySelectorAll('[data-close-modal],[data-close-bind]').forEach(b=>b.addEventListener('click',closeModals));
   document.getElementById('modalMask').addEventListener('click',closeModals);
 
@@ -209,28 +300,43 @@
   }
   document.getElementById('bindFromDrawer').addEventListener('click',()=>{const code=document.getElementById('detailCode').textContent;closeDrawer();openBind(code);});
 
-  // 下拉选项改为取台账真实取值：原型内置的「2.2/2.3/2.5米轴型、织造一/二车间、织轴库A区」
-  // 跟 ERP 口径（必佳乐新、4/13 这类）完全不是一个词，回填时选不中 → select 变空 →
-  // 一次保存就把轴型/库位写成空字符串。
-  function fillBeamSelect(id, values, current){
-    const el=document.getElementById(id);if(!el)return;
-    const options=[...new Set([current,...(values||[])].map(value=>String(value??'').trim()).filter(Boolean))];
-    el.innerHTML=options.map(value=>`<option${value===String(current??'').trim()?' selected':''}>${escapeHtml(value)}</option>`).join('');
-    el.value=String(current??'').trim();
-  }
   function openBeamEditor(code){
     const item=beams.find(row=>row.code===code);if(!item)return;
     beamEditingId=item.id;
     document.getElementById('newCode').value=item.code;document.getElementById('newCode').disabled=true;
-    const ledgerWorkshops=[...beams.map(row=>row.workshop),...(window.XinlanMasterData?.getMachines?.()||[]).map(row=>row.workshop)];
-    fillBeamSelect('newType',beams.map(row=>row.type),item.type);
-    fillBeamSelect('newWorkshop',ledgerWorkshops,item.workshop);
-    fillBeamSelect('newArea',beams.map(row=>row.area),item.area);
-    document.getElementById('newStatus').value=item.status;openModal('addModal');
+    resetBeamForm();
+    fillAdaptiveSelects(item);
+    document.getElementById('newStatus').value=item.status;
+    document.getElementById('newUniversal').value=item.universal?'1':'0';
+    document.getElementById('newBeamNo').value=item.beamNo;
+    document.getElementById('newDyeLotNo').value=item.dyeLotNo;
+    document.getElementById('newProductNo').value=item.productNo;
+    document.getElementById('newTotalWarpEnds').value=item.totalWarpEnds??'';
+    document.getElementById('newWidth').value=item.width??'';
+    document.getElementById('newDyeType').value=item.dyeType||'';
+    document.getElementById('newBusinessPerson').value=item.businessPerson;
+    document.getElementById('newSpecification').value=item.specification;
+    document.getElementById('newSourceOrderNo').value=item.sourceOrderNo;
+    document.getElementById('newContractNo').value=item.contractNo;
+    document.getElementById('newInboundAt').value=toLocalInput(item.inboundAt);
+    document.getElementById('newOutboundAt').value=toLocalInput(item.outboundAt);
+    document.getElementById('newRemark').value=item.remark;
+    openModal('addModal');
   }
   async function deleteBeam(code){
     const item=beams.find(row=>row.code===code);if(!item||!confirm(`确认删除织轴 ${code} 吗？`))return;
     try{await beamApi(`/xinlan/beams/${item.id}`,{method:'DELETE'});beams=beams.filter(row=>row.code!==code);filteredBeams=filteredBeams.filter(row=>row.code!==code);window.XinlanMasterData?.registerBeams(beams);renderBeams();showToast('织轴已删除');}catch(error){showToast(`删除失败：${error.message}`);}
+  }
+  // 弹窗里 ERP 档案区的取值：文本空串一律落 NULL，数值/时间做类型转换，避免把 '' 写进数值列。
+  function readBeamText(id){const v=document.getElementById(id).value.trim();return v||null;}
+  function readBeamNumber(id){const v=document.getElementById(id).value.trim();if(!v)return null;const n=Number(v);return Number.isFinite(n)?n:null;}
+  function readBeamTime(id){const v=document.getElementById(id).value.trim();if(!v)return null;const d=new Date(v);return Number.isNaN(d.getTime())?null:d.toISOString();}
+  function readBeamArchive(){
+    return {beam_no:readBeamText('newBeamNo'),dye_lot_no:readBeamText('newDyeLotNo'),product_no:readBeamText('newProductNo'),
+            total_warp_ends:readBeamNumber('newTotalWarpEnds'),width:readBeamNumber('newWidth'),dye_type:readBeamText('newDyeType'),
+            business_person_name:readBeamText('newBusinessPerson'),specification:readBeamText('newSpecification'),
+            source_order_no:readBeamText('newSourceOrderNo'),contract_no:readBeamText('newContractNo'),
+            inbound_at:readBeamTime('newInboundAt'),outbound_at:readBeamTime('newOutboundAt'),remark:readBeamText('newRemark')};
   }
   document.getElementById('saveNewBeam').addEventListener('click',async()=>{
     const code=document.getElementById('newCode').value.trim();
@@ -239,6 +345,9 @@
     const type=document.getElementById('newType').value, workshopName=document.getElementById('newWorkshop').value;
     const area=document.getElementById('newArea').value, status=backendBeamStatus(document.getElementById('newStatus').value);
     const workshopId=beams.find(item=>item.workshop===workshopName&&item.workshopId)?.workshopId||null;
+    const universal=document.getElementById('newUniversal').value==='1';
+    const machineSel=document.getElementById('newMachineType').value;
+    const compatible=machineSel?[machineSel]:[];
     const editing=beamEditingId?beams.find(item=>item.id===beamEditingId):null;
     let payload;
     if(editing){
@@ -249,11 +358,21 @@
       if(String(area).trim()!==String(editing.area).trim())payload.location_code=area;
       if(status!==editing.status)payload.status=status;
       if(workshopId!==editing.workshopId)payload.workshop_id=workshopId;
+      if(universal!==editing.universal)payload.is_universal=universal;
+      if(machineSel!==(editing.compatibleMachines[0]||''))payload.compatible_machine_types=compatible;
+      const archived=readBeamArchive(),current={beam_no:editing.beamNo,dye_lot_no:editing.dyeLotNo,product_no:editing.productNo,
+        total_warp_ends:editing.totalWarpEnds,width:editing.width,dye_type:editing.dyeType,
+        business_person_name:editing.businessPerson,specification:editing.specification,
+        source_order_no:editing.sourceOrderNo,contract_no:editing.contractNo,
+        inbound_at:editing.inboundAt,outbound_at:editing.outboundAt,remark:editing.remark};
+      Object.keys(archived).forEach(key=>{if(fieldChanged(current[key],archived[key]))payload[key]=archived[key];});
       if(!Object.keys(payload).length){closeModals();beamEditingId=null;document.getElementById('newCode').disabled=false;showToast('没有需要保存的改动');return;}
     }else{
-      payload={beam_code:code,beam_type:type,specification:type,capacity:null,capacity_unit:'M',width:null,workshop_id:workshopId,location_code:area,status};
+      payload={beam_code:code,beam_type:type,capacity:null,capacity_unit:'M',workshop_id:workshopId,
+               location_code:area,status,is_universal:universal,compatible_machine_types:compatible,
+               ...readBeamArchive()};
     }
-    try{const row=await beamApi(beamEditingId?`/xinlan/beams/${beamEditingId}`:'/xinlan/beams',{method:beamEditingId?'PUT':'POST',body:JSON.stringify(payload)});const mapped=mapBeamRow(row);if(beamEditingId){beams=beams.map(item=>item.id===beamEditingId?mapped:item);}else{beams.unshift(mapped);}filteredBeams=[...beams];window.XinlanMasterData?.registerBeams(beams);renderBeams();closeModals();beamEditingId=null;document.getElementById('newCode').disabled=false;showToast('织轴已保存到后端');}catch(error){showToast(`织轴保存失败：${error.message}`);}
+    try{const row=await beamApi(beamEditingId?`/xinlan/beams/${beamEditingId}`:'/xinlan/beams',{method:beamEditingId?'PUT':'POST',body:JSON.stringify(payload)});const mapped=mapBeamRow(row);if(beamEditingId){beams=beams.map(item=>item.id===beamEditingId?mapped:item);}else{beams.unshift(mapped);}filteredBeams=[...beams];window.XinlanMasterData?.registerBeams(beams);syncFilterOptions();renderBeams();closeModals();beamEditingId=null;document.getElementById('newCode').disabled=false;showToast('织轴已保存到后端');}catch(error){showToast(`织轴保存失败：${error.message}`);}
   });
 
   document.getElementById('confirmBind').addEventListener('click',()=>{
@@ -272,7 +391,11 @@
     try{await loadBeams();overlay.classList.remove('show');showToast('织轴台账已从后端同步');}catch(error){overlay.classList.remove('show');showToast(`同步失败：${error.message}`);}
   });
   document.getElementById('exportBtn').addEventListener('click',()=>{
-    const rows=[['织轴编号','轴型','绑定车间','通用属性','当前状态','当前织机','当前订单/批次','预计/实际了机','下一计划','下一计划开始','适配织机'],...filteredBeams.map(b=>[b.code,b.type,b.workshop,b.universal?'通用':'非通用',b.status,b.machine,compactOrder(b),b.actualOffMachineAt&&b.actualOffMachineAt!=='—'?b.actualOffMachineAt:b.release,b.nextPlan,b.nextStart,compatText(b)])];
+    const rows=[['织轴编号','轴型','绑定车间','通用属性','当前状态','当前织机','当前订单/批次','预计/实际了机','下一计划','下一计划开始','适配织机',
+                 '织轴号','缸号','产品号','总经','坯布门幅(cm)','染色类型','业务员','规格','来源订单','合同号','入库时间','出库时间','备注'],
+      ...filteredBeams.map(b=>[b.code,b.type,b.workshop,b.universal?'通用':'非通用',b.status,b.machine,compactOrder(b),b.actualOffMachineAt&&b.actualOffMachineAt!=='—'?b.actualOffMachineAt:b.release,b.nextPlan,b.nextStart,compatText(b),
+                 b.beamNo,b.dyeLotNo,b.productNo,b.totalWarpEnds??'',b.width??'',b.dyeType,b.businessPerson,b.specification,b.sourceOrderNo,b.contractNo,
+                 b.inboundAt?fmtBeamTime(b.inboundAt):'',b.outboundAt?fmtBeamTime(b.outboundAt):'',b.remark])];
     const csv='\ufeff'+rows.map(r=>r.map(v=>'"'+String(v??'').replace(/"/g,'""')+'"').join(',')).join('\n');
     const blob=new Blob([csv],{type:'text/csv;charset=utf-8'}),a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='织轴台账.csv';a.click();URL.revokeObjectURL(a.href);showToast('织轴台账已导出');
   });

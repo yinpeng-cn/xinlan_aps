@@ -30,6 +30,19 @@ class BeamModel(MappedBase):
     compatible_machine_types: Mapped[list | None] = mapped_column(
         JSONB, nullable=False, server_default=text("'[]'::jsonb")
     )
+    # ERP 档案列（源 X_ZHIZAOZHIZHOUGUANLI）：迁移同步刷新，页面可改但下次同步以 ERP 为准
+    beam_no: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    dye_lot_no: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    total_warp_ends: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    dye_type: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    business_person_name: Mapped[str | None] = mapped_column(String(60), nullable=True)
+    source_order_no: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    contract_no: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    product_no: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    inbound_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    outbound_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    remark: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    # 运行时占用列：只有排产/MES 写入，未排产的轴一律为空
     current_machine_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     current_batch_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     expected_off_machine_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
