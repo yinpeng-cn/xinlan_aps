@@ -74,14 +74,16 @@ class YarnService:
         materials = await YarnCRUD.get_yarn_materials(session, tenant_id, keyword)
         profiles = await YarnCRUD.material_profiles(session, tenant_id)
         reservations = await YarnCRUD.reservations_by_material(session, tenant_id)
+        stock_sums = await YarnCRUD.stock_sums(session, tenant_id)
+        leftover_sums = await YarnCRUD.leftover_sums(session, tenant_id)
+        demand_sums = await YarnCRUD.purchase_demand_sums(session, tenant_id)
+        zero = Decimal("0")
         rows: list[dict] = []
         for material in materials:
-            stock = await YarnCRUD.stock_sum(session, tenant_id, material.id)
-            leftover = await YarnCRUD.leftover_sum(session, tenant_id, material.id)
-            demand7 = await YarnCRUD.purchase_demand_sum(session, tenant_id, material.id, 7)
-            demand14 = await YarnCRUD.purchase_demand_sum(session, tenant_id, material.id, 14)
-            demand30 = await YarnCRUD.purchase_demand_sum(session, tenant_id, material.id, 30)
-            daily = (demand30 / Decimal("30")) if demand30 else Decimal("0")
+            stock = stock_sums.get(material.id, zero)
+            leftover = leftover_sums.get(material.id, zero)
+            demand7, demand14, demand30 = demand_sums.get(material.id, (zero, zero, zero))
+            daily = (demand30 / Decimal("30")) if demand30 else zero
             profile = profiles.get(material.id)
             safety = profile.safety_stock if profile else max(Decimal("100"), daily * Decimal("3"))
             supplier = material.source_system or "未维护供应商"

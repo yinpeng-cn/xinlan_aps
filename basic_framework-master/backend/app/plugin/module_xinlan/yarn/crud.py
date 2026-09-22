@@ -2,7 +2,7 @@ from collections.abc import Sequence
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.module_system.tenant.model import TenantModel
@@ -71,45 +71,73 @@ class YarnCRUD:
         )
 
     @staticmethod
-    async def stock_sum(session: AsyncSession, tenant_id: str, material_id: int) -> Decimal:
-        value = await session.scalar(
-            select(func.coalesce(func.sum(InventoryLotModel.on_hand_qty), 0)).where(
+    async def stock_sums(session: AsyncSession, tenant_id: str) -> dict[int, Decimal]:
+        statement = (
+            select(
+                InventoryLotModel.material_id,
+                func.coalesce(func.sum(InventoryLotModel.on_hand_qty), 0),
+            )
+            .where(
                 InventoryLotModel.tenant_id == tenant_id,
-                InventoryLotModel.material_id == material_id,
                 InventoryLotModel.status == "AVAILABLE",
                 InventoryLotModel.quality_status == "QUALIFIED",
             )
+            .group_by(InventoryLotModel.material_id)
         )
-        return Decimal(value or 0)
+        rows = await session.execute(statement)
+        return {material_id: Decimal(value or 0) for material_id, value in rows}
 
     @staticmethod
-    async def leftover_sum(session: AsyncSession, tenant_id: str, material_id: int) -> Decimal:
-        value = await session.scalar(
-            select(func.coalesce(func.sum(LeftoverYarnLotModel.quantity), 0)).where(
+    async def leftover_sums(session: AsyncSession, tenant_id: str) -> dict[int, Decimal]:
+        statement = (
+            select(
+                LeftoverYarnLotModel.material_id,
+                func.coalesce(func.sum(LeftoverYarnLotModel.quantity), 0),
+            )
+            .where(
                 LeftoverYarnLotModel.tenant_id == tenant_id,
-                LeftoverYarnLotModel.material_id == material_id,
                 LeftoverYarnLotModel.status == "AVAILABLE",
             )
+            .group_by(LeftoverYarnLotModel.material_id)
         )
-        return Decimal(value or 0)
+        rows = await session.execute(statement)
+        return {material_id: Decimal(value or 0) for material_id, value in rows}
 
     @staticmethod
-    async def purchase_demand_sum(
+    async def purchase_demand_sums(
         session: AsyncSession,
         tenant_id: str,
-        material_id: int,
-        horizon_days: int,
-    ) -> Decimal:
-        deadline = datetime.now(timezone.utc) + timedelta(days=horizon_days)
-        value = await session.scalar(
-            select(func.coalesce(func.sum(PurchaseRequirementModel.gross_required_qty), 0)).where(
+    ) -> dict[int, tuple[Decimal, Decimal, Decimal]]:
+        """一次取回 7/14/30 天三档需求，替代逐物料三连查。"""
+        now = datetime.now(timezone.utc)
+        qty = PurchaseRequirementModel.gross_required_qty
+        statement = (
+            select(
+                PurchaseRequirementModel.material_id,
+                *[
+                    func.coalesce(
+                        func.sum(
+                            case(
+                                (PurchaseRequirementModel.required_at <= now + timedelta(days=horizon), qty),
+                                else_=0,
+                            )
+                        ),
+                        0,
+                    )
+                    for horizon in (7, 14, 30)
+                ],
+            )
+            .where(
                 PurchaseRequirementModel.tenant_id == tenant_id,
-                PurchaseRequirementModel.material_id == material_id,
-                PurchaseRequirementModel.required_at <= deadline,
                 PurchaseRequirementModel.status != "CANCELLED",
             )
+            .group_by(PurchaseRequirementModel.material_id)
         )
-        return Decimal(value or 0)
+        rows = await session.execute(statement)
+        return {
+            material_id: (Decimal(demand7 or 0), Decimal(demand14 or 0), Decimal(demand30 or 0))
+            for material_id, demand7, demand14, demand30 in rows
+        }
 
     @staticmethod
     async def material_profiles(session: AsyncSession, tenant_id: str) -> dict[int, YarnMaterialProfileModel]:
