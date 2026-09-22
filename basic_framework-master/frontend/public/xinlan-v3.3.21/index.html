@@ -1895,9 +1895,9 @@
 </template>
 <template id="reed-managementTemplate">
 <section class="ops-page" data-ops-page="reed">
-<header class="ops-head"><div><h1>钢筘管理</h1><p>按钢筘规格维护库存总量，并联动数采在机数量与正式排产时窗预占。产品工艺卡绑定钢筘规格，APS不管理单把钢筘编号。</p></div><div class="ops-actions"><button class="btn primary" data-permission="reed.manage" id="reedSyncBtn">同步钢筘数据</button><button class="btn" id="reedExportBtn">导出规格库存</button></div></header>
+<header class="ops-head"><div><h1>钢筘管理</h1><p>按钢筘规格维护库存总量，并联动正式排产预占形成的在机把数与使用时窗。产品工艺卡绑定钢筘规格，APS不管理单把钢筘编号。</p></div><div class="ops-actions"><button class="btn primary" data-permission="reed.manage" id="reedSyncBtn">同步钢筘数据</button><button class="btn" id="reedExportBtn">导出规格库存</button></div></header>
 <main class="ops-body"><div class="metric-grid" id="reedMetrics"></div><section class="ops-panel"><nav class="ops-tabs"><button class="active" data-reed-tab="ledger">规格库存</button><button data-reed-tab="forecast">排产占用</button></nav>
-<div class="ops-pane active" data-reed-pane="ledger"><div class="ops-toolbar"><input id="reedSearch" placeholder="搜索钢筘规格"/><span class="spacer"></span><span id="reedCount"></span></div><div class="table-wrap"><table><thead><tr><th>钢筘规格</th><th>库存总量</th><th>数采在机</th><th>当前空闲</th><th>正式计划预占</th><th>最近释放</th><th>数据口径</th></tr></thead><tbody id="reedLedgerBody"></tbody></table></div></div>
+<div class="ops-pane active" data-reed-pane="ledger"><div class="ops-toolbar"><input id="reedSearch" placeholder="搜索钢筘规格"/><span class="spacer"></span><span id="reedCount"></span></div><div class="table-wrap"><table><thead><tr><th>钢筘规格</th><th>库存总量</th><th>当前在机(排产预占)</th><th>当前空闲</th><th>正式计划预占</th><th>最近释放</th><th>数据口径</th></tr></thead><tbody id="reedLedgerBody"></tbody></table></div></div>
 <div class="ops-pane" data-reed-pane="forecast"><div class="notice" style="margin:12px">钢筘按“规格 + 数量 + 时间窗”作为织造硬约束。占用窗口从穿综开始，覆盖织造全过程，并延续到实际下机后的周转缓冲结束；外协织造不占用厂内钢筘。</div><div class="forecast-grid" id="reedForecast"></div></div>
 </section></main><div class="ops-toast" id="reedToast"></div>
 </section>

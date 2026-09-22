@@ -226,7 +226,9 @@ class ResourceService:
         machine_code: str | None = None,
         batch_no: str | None = None,
         order_no: str | None = None,
+        usage: dict | None = None,
     ) -> dict:
+        usage = usage or {}
         return {
             "id": row.id,
             "beam_code": row.beam_code,
@@ -262,6 +264,11 @@ class ResourceService:
             "actual_off_machine_at": row.actual_off_machine_at,
             "expected_return_at": row.expected_return_at,
             "actual_return_at": row.actual_return_at,
+            "current_on_machine_at": usage.get("current_on_machine_at"),
+            "next_batch_no": usage.get("next_batch_no"),
+            "next_order_no": usage.get("next_order_no"),
+            "next_start_at": usage.get("next_start_at"),
+            "next_release_at": usage.get("next_release_at"),
             "created_time": row.created_time,
             "updated_time": row.updated_time,
         }
@@ -307,6 +314,65 @@ class ResourceService:
                     orders[int(row_id)] = order_no
         return machines, batches, orders
 
+    @staticmethod
+    async def _beam_schedule_usage(
+        session: AsyncSession, tenant_id: str, rows: list[BeamModel]
+    ) -> dict[int, dict]:
+        """台账的「当前上机时间」「下一计划占用」按已锁定任务时窗还原。
+
+        排产只在织轴上写 current_machine_id / current_batch_id / expected_off_machine_at，
+        上机时刻和后续计划不单独存列，读时从任务表聚合，避免多一个会写不一致的第二状态源。
+        """
+
+        beam_ids = [row.id for row in rows if row.id]
+        if not beam_ids:
+            return {}
+        windows = (
+            await session.execute(
+                text(
+                    """
+                    SELECT t.beam_id, t.batch_id, b.batch_no, po.production_order_no,
+                           MIN(t.start_at) AS start_at, MAX(t.end_at) AS end_at
+                    FROM public.xinlan_schedule_task t
+                    LEFT JOIN public.xinlan_production_batch b
+                      ON b.tenant_id = t.tenant_id AND b.id = t.batch_id
+                    LEFT JOIN public.xinlan_production_order po
+                      ON po.tenant_id = b.tenant_id AND po.id = b.production_order_id
+                    WHERE t.tenant_id = :tenant_id
+                      AND t.lock_state = 'LOCKED'
+                      AND t.beam_id = ANY(:ids)
+                    GROUP BY t.beam_id, t.batch_id, b.batch_no, po.production_order_no
+                    ORDER BY t.beam_id, start_at
+                    """
+                ),
+                {"tenant_id": tenant_id, "ids": list(set(beam_ids))},
+            )
+        ).mappings().all()
+        grouped: dict[int, list] = {}
+        for item in windows:
+            grouped.setdefault(int(item["beam_id"]), []).append(item)
+
+        now = datetime.now(timezone.utc)
+        usage: dict[int, dict] = {}
+        for row in rows:
+            spans = grouped.get(row.id) or []
+            current = next(
+                (span for span in spans if row.current_batch_id and span["batch_id"] == row.current_batch_id),
+                None,
+            )
+            upcoming = next(
+                (span for span in spans if span is not current and span["start_at"] and span["start_at"] > now),
+                None,
+            )
+            usage[row.id] = {
+                "current_on_machine_at": current["start_at"] if current else None,
+                "next_batch_no": upcoming["batch_no"] if upcoming else None,
+                "next_order_no": upcoming["production_order_no"] if upcoming else None,
+                "next_start_at": upcoming["start_at"] if upcoming else None,
+                "next_release_at": upcoming["end_at"] if upcoming else None,
+            }
+        return usage
+
     @classmethod
     async def beams(cls, session: AsyncSession, tenant_id: str, query: ResourceQuery) -> list[dict]:
         statement = select(BeamModel, WorkshopModel).outerjoin(WorkshopModel, and_(WorkshopModel.id == BeamModel.workshop_id, WorkshopModel.tenant_id == BeamModel.tenant_id)).where(BeamModel.tenant_id == tenant_id)
@@ -335,6 +401,7 @@ class ResourceService:
         rows = (await session.execute(statement.order_by(BeamModel.beam_code))).all()
         beams = [row for row, _ in rows]
         machines, batches, orders = await cls._beam_usage_labels(session, tenant_id, beams)
+        usage = await cls._beam_schedule_usage(session, tenant_id, beams)
         return [
             cls._beam_out(
                 row,
@@ -342,6 +409,7 @@ class ResourceService:
                 machines.get(row.current_machine_id),
                 batches.get(row.current_batch_id),
                 orders.get(row.current_batch_id),
+                usage.get(row.id),
             )
             for row, workshop in rows
         ]
@@ -370,12 +438,14 @@ class ResourceService:
         await session.flush()
         workshop = await session.scalar(select(WorkshopModel).where(WorkshopModel.id == row.workshop_id, WorkshopModel.tenant_id == tenant_id)) if row.workshop_id else None
         machines, batches, orders = await cls._beam_usage_labels(session, tenant_id, [row])
+        usage = await cls._beam_schedule_usage(session, tenant_id, [row])
         return cls._beam_out(
             row,
             workshop,
             machines.get(row.current_machine_id),
             batches.get(row.current_batch_id),
             orders.get(row.current_batch_id),
+            usage.get(row.id),
         )
 
     @staticmethod
@@ -415,9 +485,41 @@ class ResourceService:
         return grouped
 
     @staticmethod
-    def _comb_out(row: CombModel, workshop: WorkshopModel | None = None, ends_per_dent: list[float] | None = None) -> dict:
+    async def _comb_mounted_qty(session: AsyncSession, tenant_id: str) -> dict[str, float]:
+        """台账「当前在机」把数：ERP 钢筘档案与数采接口都没有在机数量，
+        唯一有依据的来源是正式排产锁定时形成的 COMB 预占（HELD 且任务 LOCKED）。
+        """
+
+        rows = (
+            await session.execute(
+                text(
+                    """
+                    SELECT r.resource_code,
+                           COALESCE(SUM(GREATEST(COALESCE(r.reserved_qty, 1), 1)), 0) AS qty
+                    FROM public.xinlan_resource_reservation r
+                    JOIN public.xinlan_schedule_task t
+                      ON t.tenant_id = r.tenant_id AND t.id = r.task_id
+                    WHERE r.tenant_id = :tenant_id
+                      AND r.resource_type = 'COMB'
+                      AND r.status = 'HELD'
+                      AND t.lock_state = 'LOCKED'
+                    GROUP BY 1
+                    """
+                ),
+                {"tenant_id": tenant_id},
+            )
+        ).all()
+        return {str(code): float(qty) for code, qty in rows}
+
+    @staticmethod
+    def _comb_out(
+        row: CombModel,
+        workshop: WorkshopModel | None = None,
+        ends_per_dent: list[float] | None = None,
+        mounted_qty: float | None = None,
+    ) -> dict:
         dents = sorted(ends_per_dent or [])
-        return {"id": row.id, "comb_code": row.comb_code, "comb_no": row.comb_no, "specification": row.specification, "width": row.width, "inventory_qty": float(row.inventory_qty) if row.inventory_qty is not None else 0.0, "in_machine_qty": float(row.in_machine_qty) if row.in_machine_qty is not None else 0.0, "workshop_id": row.workshop_id, "workshop_name": workshop.workshop_name if workshop else None, "location_code": row.location_code, "status": row.status, "created_time": row.created_time, "updated_time": row.updated_time, "ends_per_dent": dents[0] if len(dents) == 1 else None, "ends_per_dent_options": dents}
+        return {"id": row.id, "comb_code": row.comb_code, "comb_no": row.comb_no, "specification": row.specification, "width": row.width, "inventory_qty": float(row.inventory_qty) if row.inventory_qty is not None else 0.0, "in_machine_qty": float(row.in_machine_qty) if row.in_machine_qty is not None else 0.0, "mounted_qty": float(mounted_qty if mounted_qty is not None else (row.in_machine_qty or 0)), "workshop_id": row.workshop_id, "workshop_name": workshop.workshop_name if workshop else None, "location_code": row.location_code, "status": row.status, "created_time": row.created_time, "updated_time": row.updated_time, "ends_per_dent": dents[0] if len(dents) == 1 else None, "ends_per_dent_options": dents}
 
     @classmethod
     async def combs(cls, session: AsyncSession, tenant_id: str, query: ResourceQuery) -> list[dict]:
@@ -431,7 +533,8 @@ class ResourceService:
             statement = statement.where(CombModel.workshop_id == query.workshop_id)
         rows = (await session.execute(statement.order_by(CombModel.comb_code))).all()
         dents = await cls._comb_ends_per_dent(session, tenant_id)
-        return [cls._comb_out(row, workshop, dents.get(_comb_no_key(row.comb_no), [])) for row, workshop in rows]
+        mounted = await cls._comb_mounted_qty(session, tenant_id)
+        return [cls._comb_out(row, workshop, dents.get(_comb_no_key(row.comb_no), []), mounted.get(row.comb_code, 0.0)) for row, workshop in rows]
 
     @classmethod
     async def save_comb(cls, session: AsyncSession, tenant_id: str, data: CombCreate | CombUpdate, row_id: int | None = None) -> dict | None:
@@ -466,7 +569,8 @@ class ResourceService:
             row.version = (row.version or 0) + 1
         await session.flush()
         workshop = await session.scalar(select(WorkshopModel).where(WorkshopModel.id == row.workshop_id, WorkshopModel.tenant_id == tenant_id)) if row.workshop_id else None
-        return cls._comb_out(row, workshop)
+        mounted = await cls._comb_mounted_qty(session, tenant_id)
+        return cls._comb_out(row, workshop, mounted_qty=mounted.get(row.comb_code, 0.0))
 
     @staticmethod
     async def delete_comb(session: AsyncSession, tenant_id: str, row_id: int) -> bool:
