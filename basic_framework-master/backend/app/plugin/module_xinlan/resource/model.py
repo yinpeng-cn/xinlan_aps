@@ -78,3 +78,9 @@ class CombModel(MappedBase):
     created_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     updated_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     version: Mapped[int | None] = mapped_column(nullable=True)
+    # 库存数量列（清洗脚本 15_clean_resource_master.sql 写入）：库存总量、数采在机数量
+    # default 与 server_default 同时给：新增钢筘走 POST /reeds 时 flush 后要立刻回显，
+    # 只靠 server_default 会在异步会话里触发懒加载。
+    inventory_qty: Mapped[Decimal] = mapped_column(Numeric(18, 3), default=Decimal("1"), nullable=False, server_default=text("1"))
+    in_machine_qty: Mapped[Decimal] = mapped_column(Numeric(18, 3), default=Decimal("0"), nullable=False, server_default=text("0"))
+    turnover_buffer_minutes: Mapped[int] = mapped_column(Integer, default=0, nullable=False, server_default=text("0"))

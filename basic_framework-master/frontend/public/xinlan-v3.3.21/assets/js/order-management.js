@@ -20,14 +20,14 @@
   }
   const today=()=>new Date().toISOString().slice(0,10);
   let rows=[],editing=null;
+  const pager=window.XinlanPager?.create({after:()=>$("orderBody").closest(".order-table-wrap"),counter:()=>$("orderCount"),onChange:()=>render()})||{slice:value=>value,reset(){}};
   function toast(text,type="success"){const el=$("orderToast");el.textContent=text;el.className=`order-toast show ${type}`;setTimeout(()=>el.classList.remove("show"),2000)}
   function statusText(value){return ({PENDING:"待确认",CONFIRMED:"已确认",IN_PROGRESS:"生产中",COMPLETED:"已完成",CANCELLED:"已取消"})[value]||value||"未知"}
   function statusClass(value){return value==="COMPLETED"||value==="CONFIRMED"?"good":value==="CANCELLED"?"bad":""}
   function render(){
     const search=($("orderSearch").value||"").trim().toLowerCase(),status=$("orderStatusFilter").value;
     const visible=rows.filter(x=>(!search||String(x.sales_order_no).toLowerCase().includes(search))&&(!status||x.status===status));
-    $("orderCount").textContent=`当前 ${visible.length} 条`;
-    $("orderBody").innerHTML=visible.map(row=>`<tr><td><span class="order-code">${esc(row.sales_order_no)}</span><span class="order-sub">ID ${row.id}</span></td><td>${esc(row.customer_name||`客户 ID ${row.customer_id}`)}</td><td>${esc(row.order_date)}</td><td>${esc(row.promised_date)}</td><td>${row.priority_level}</td><td>${Number(row.line_count||0)} 条</td><td><span class="order-tag ${statusClass(row.status)}">${esc(statusText(row.status))}</span></td><td><button class="order-link" data-edit="${row.id}">编辑</button><button class="order-link danger" data-cancel="${row.id}">取消</button></td></tr>`).join("")||'<tr><td colspan="8" style="text-align:center;padding:40px;color:#909399">暂无订单数据</td></tr>';
+    $("orderBody").innerHTML=pager.slice(visible).map(row=>`<tr><td><span class="order-code">${esc(row.sales_order_no)}</span><span class="order-sub">ID ${row.id}</span></td><td>${esc(row.customer_name||`客户 ID ${row.customer_id}`)}</td><td>${esc(row.order_date)}</td><td>${esc(row.promised_date)}</td><td>${row.priority_level}</td><td>${Number(row.line_count||0)} 条</td><td><span class="order-tag ${statusClass(row.status)}">${esc(statusText(row.status))}</span></td><td><button class="order-link" data-edit="${row.id}">编辑</button><button class="order-link danger" data-cancel="${row.id}">取消</button></td></tr>`).join("")||'<tr><td colspan="8" style="text-align:center;padding:40px;color:#909399">暂无订单数据</td></tr>';
   }
   function lineEditor(lines){
     // 已取消明细只保留在历史详情中，不放入编辑区，避免保存时被误恢复。
@@ -81,7 +81,7 @@
       closeDialog();toast("订单保存成功");await load();
     }catch(error){toast(error.message,"error")}
   }
-  $("orderRefreshBtn").onclick=load;$("orderAddBtn").onclick=()=>openDialog(null);$("orderDialogClose").onclick=$("orderDialogCancel").onclick=closeDialog;$("orderDialogSave").onclick=save;$("orderSearch").oninput=render;$("orderStatusFilter").onchange=render;
+  $("orderRefreshBtn").onclick=load;$("orderAddBtn").onclick=()=>openDialog(null);$("orderDialogClose").onclick=$("orderDialogCancel").onclick=closeDialog;$("orderDialogSave").onclick=save;$("orderSearch").oninput=()=>{pager.reset();render()};$("orderStatusFilter").onchange=()=>{pager.reset();render()};
   $("orderAddLineBtn").onclick=()=>{const lines=collectLines();lines.push({line_no:lines.length+1,product_id:"",color_code:"",quantity:"",quantity_unit:"M"});lineEditor(lines)};
   $("orderLinesEditor").onclick=e=>{const btn=e.target.closest("[data-remove-line]");if(!btn)return;const lines=collectLines();if(lines.length<=1){toast("订单至少需要一条明细","error");return}lines.splice(Number(btn.dataset.removeLine),1);lineEditor(lines)};
   $("orderBody").onclick=async e=>{

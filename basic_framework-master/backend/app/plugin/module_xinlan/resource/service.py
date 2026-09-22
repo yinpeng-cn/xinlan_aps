@@ -1,3 +1,4 @@
+import re
 from datetime import datetime, timezone
 
 from sqlalchemy import and_, or_, select, text
@@ -22,6 +23,17 @@ from .schema import (
     CombUpdate,
     ResourceQuery,
 )
+
+# 钢筘规格的三段式口径是「幅宽(米) · 筘号# · 穿入数」。
+# 台账（xinlan_comb）只有筘号和幅宽，穿入数是订单属性（xinlan_original_order.ends_per_dent），
+# 只能按 reed_spec 的前导数字（筘号）回接；同一筘号可能对应多个穿入数，也可能一个订单都没有。
+_COMB_NO_DIGITS = re.compile(r"(\d+(?:\.\d+)?)")
+_COMB_DENT_SUFFIX = re.compile(r"/\s*(\d+(?:\.\d+)?)")
+
+
+def _comb_no_key(value: object) -> str:
+    match = _COMB_NO_DIGITS.match(str(value or "").strip())
+    return f"{float(match.group(1)):g}" if match else ""
 
 
 class ResourceService:
@@ -375,8 +387,37 @@ class ResourceService:
         return True
 
     @staticmethod
-    def _comb_out(row: CombModel, workshop: WorkshopModel | None = None) -> dict:
-        return {"id": row.id, "comb_code": row.comb_code, "comb_no": row.comb_no, "specification": row.specification, "width": row.width, "workshop_id": row.workshop_id, "workshop_name": workshop.workshop_name if workshop else None, "location_code": row.location_code, "status": row.status, "created_time": row.created_time, "updated_time": row.updated_time}
+    async def _comb_ends_per_dent(session: AsyncSession, tenant_id: str) -> dict[str, list[float]]:
+        rows = (
+            await session.execute(
+                text(
+                    "SELECT reed_spec, ends_per_dent FROM public.xinlan_original_order "
+                    "WHERE tenant_id = :tenant_id AND reed_spec IS NOT NULL AND trim(reed_spec) <> ''"
+                ),
+                {"tenant_id": tenant_id},
+            )
+        ).all()
+        grouped: dict[str, list[float]] = {}
+        for reed_spec, ends_per_dent in rows:
+            if ends_per_dent is None:
+                # reed_spec 里的 '/N' 后缀就是穿入数（'13.8/3'、'7.32/5入'），ends_per_dent 缺失时用它兜底。
+                suffix = _COMB_DENT_SUFFIX.search(str(reed_spec))
+                if suffix is None:
+                    continue
+                ends_per_dent = suffix.group(1)
+            no = _comb_no_key(reed_spec)
+            if not no:
+                continue
+            value = float(ends_per_dent)
+            values = grouped.setdefault(no, [])
+            if value not in values:
+                values.append(value)
+        return grouped
+
+    @staticmethod
+    def _comb_out(row: CombModel, workshop: WorkshopModel | None = None, ends_per_dent: list[float] | None = None) -> dict:
+        dents = sorted(ends_per_dent or [])
+        return {"id": row.id, "comb_code": row.comb_code, "comb_no": row.comb_no, "specification": row.specification, "width": row.width, "inventory_qty": float(row.inventory_qty) if row.inventory_qty is not None else 0.0, "in_machine_qty": float(row.in_machine_qty) if row.in_machine_qty is not None else 0.0, "workshop_id": row.workshop_id, "workshop_name": workshop.workshop_name if workshop else None, "location_code": row.location_code, "status": row.status, "created_time": row.created_time, "updated_time": row.updated_time, "ends_per_dent": dents[0] if len(dents) == 1 else None, "ends_per_dent_options": dents}
 
     @classmethod
     async def combs(cls, session: AsyncSession, tenant_id: str, query: ResourceQuery) -> list[dict]:
@@ -389,7 +430,8 @@ class ResourceService:
         if query.workshop_id:
             statement = statement.where(CombModel.workshop_id == query.workshop_id)
         rows = (await session.execute(statement.order_by(CombModel.comb_code))).all()
-        return [cls._comb_out(row, workshop) for row, workshop in rows]
+        dents = await cls._comb_ends_per_dent(session, tenant_id)
+        return [cls._comb_out(row, workshop, dents.get(_comb_no_key(row.comb_no), [])) for row, workshop in rows]
 
     @classmethod
     async def save_comb(cls, session: AsyncSession, tenant_id: str, data: CombCreate | CombUpdate, row_id: int | None = None) -> dict | None:

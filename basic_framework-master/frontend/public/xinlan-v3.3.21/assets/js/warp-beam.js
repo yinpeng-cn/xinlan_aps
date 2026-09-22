@@ -95,6 +95,13 @@
   const statusClass = {'空轴':'idle','染色中':'dyeing','满轴':'full','上织机中':'mounting','使用中':'using','了机待周转':'turnaround'};
   let filteredBeams=[...beams];
   let beamEditingId=null;
+  // 台账模板里已有一条空翻页条，直接交给共用插件接管，避免出现两条。
+  const pager=window.XinlanPager?.create({
+    bar:()=>document.getElementById('beamTotalCount')?.closest('.pagination'),
+    counter:()=>document.getElementById('currentCount'),
+    totalText:total=>`共 <b>${total}</b> 条 <span class="sub">织轴台账按当前筛选结果显示</span>`,
+    onChange:()=>renderBeams()
+  })||{slice:value=>value,reset(){}};
 
   function escapeHtml(v){return String(v??'').replace(/[&<>"']/g,s=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[s]));}
   function compactOrder(b){return b.order&&b.order!=='—'?`${b.order}${b.batchNo&&b.batchNo!=='—'?` / ${b.batchNo}`:''}`:'—';}
@@ -103,7 +110,7 @@
 
   function renderBeams(){
     const body=document.getElementById('beamTbody');
-    body.innerHTML=filteredBeams.map(b=>`<tr data-code="${escapeHtml(b.code)}">
+    body.innerHTML=pager.slice(filteredBeams).map(b=>`<tr data-code="${escapeHtml(b.code)}">
       <td><input type="checkbox" class="row-check" /></td>
       <td><span class="link detail-link">${escapeHtml(b.code)}</span></td>
       <td>${escapeHtml(b.type)}</td>
@@ -117,9 +124,6 @@
       <td title="${escapeHtml(compatText(b))}">${escapeHtml(compatText(b))}</td>
       <td><div class="row-actions"><span class="row-action bind-link">调整计划</span><span class="row-action detail-link">详情</span><span class="row-action edit-beam-link">编辑</span><span class="row-action delete-beam-link">删除</span></div></td>
     </tr>`).join('');
-    document.getElementById('currentCount').textContent=`当前显示 ${filteredBeams.length} 条`;
-    // 原型中的 928 是静态演示数字；真实页面以当前后端筛选结果为准。
-    const total=document.getElementById('beamTotalCount');if(total)total.textContent=filteredBeams.length;
   }
 
   function applyFilters(){
@@ -129,6 +133,7 @@
     const workshop=document.getElementById('areaFilter').value;
     // 现场按 ERP 档案找轴：缸号、产品号、来源订单、合同号、织轴号、业务员都要能搜到。
     filteredBeams=beams.filter(b=>(!kw||[b.code,b.machine,b.order,b.batchNo,b.nextPlan,b.beamNo,b.dyeLotNo,b.productNo,b.sourceOrderNo,b.contractNo,b.businessPerson,b.specification,...b.compatibleMachines].some(v=>String(v||'').toLowerCase().includes(kw)))&&(!type||b.type===type)&&(!status||b.status===status)&&(!workshop||b.workshop===workshop));
+    pager.reset();
     renderBeams();
   }
 

@@ -10,6 +10,7 @@
     return [];
   }
   let customers=load(),dialogSave=null,editingCustomer=null;
+  const pager=window.XinlanPager?.create({after:()=>$("customerBody").closest(".table-wrap"),counter:()=>$("customerCount"),unit:"家",onChange:()=>render()})||{slice:value=>value,reset(){}};
   const accessToken=()=>{
     for(const storage of [window.localStorage,window.sessionStorage]){
       const raw=storage.getItem("access_token");if(!raw)continue;
@@ -67,8 +68,7 @@
   function render(){
     const q=($("customerSearch").value||"").toLowerCase(),grade=$("customerGradeFilter").value;
     const rows=customers.filter(x=>(!q||`${x.code} ${x.name} ${x.region} ${x.quality}`.toLowerCase().includes(q))&&(!grade||x.grade===grade));
-    $("customerCount").textContent=`当前 ${rows.length} 家`;
-    $("customerBody").innerHTML=rows.map(x=>`<tr><td><div class="code">${esc(x.code)}</div></td><td><div class="main">${esc(x.name)}</div><div class="sub">${esc(x.region)}</div></td><td><span class="tag ${x.grade==="S"?"high":x.grade==="A"?"temporary":x.grade==="B"?"medium":""}">${x.grade}级</span></td><td>${x.allowCrossOrderCombine?"允许":"不允许"}<div class="sub">跨客户：${x.allowCrossCustomerCombine?"允许":"不允许"}</div></td><td>${esc(x.quality)}</td><td>${esc(x.source||"ERP")}<div class="sub">${x.status==="active"?"生效":"停用"}</div></td><td><span class="link" data-customer-edit="${esc(x.code)}">编辑APS参数</span></td></tr>`).join("")||'<tr><td colspan="7" class="empty">没有符合条件的客户</td></tr>';
+    $("customerBody").innerHTML=pager.slice(rows).map(x=>`<tr><td><div class="code">${esc(x.code)}</div></td><td><div class="main">${esc(x.name)}</div><div class="sub">${esc(x.region)}</div></td><td><span class="tag ${x.grade==="S"?"high":x.grade==="A"?"temporary":x.grade==="B"?"medium":""}">${x.grade}级</span></td><td>${x.allowCrossOrderCombine?"允许":"不允许"}<div class="sub">跨客户：${x.allowCrossCustomerCombine?"允许":"不允许"}</div></td><td>${esc(x.quality)}</td><td>${esc(x.source||"ERP")}<div class="sub">${x.status==="active"?"生效":"停用"}</div></td><td><span class="link" data-customer-edit="${esc(x.code)}">编辑APS参数</span></td></tr>`).join("")||'<tr><td colspan="7" class="empty">没有符合条件的客户</td></tr>';
   }
   function editDialog(row){
     if(!requirePermission("customer.manage"))return;
@@ -84,7 +84,7 @@
   }
   function exportCsv(){const rows=["客户编码,客户名称,地区,等级,允许跨订单合缸,允许跨客户合缸,质量要求,状态",...customers.map(x=>[x.code,x.name,x.region,x.grade,x.allowCrossOrderCombine?"是":"否",x.allowCrossCustomerCombine?"是":"否",x.quality,x.status].map(v=>`"${String(v??"").replaceAll('"','""')}"`).join(","))];const b=new Blob(["\ufeff"+rows.join("\n")],{type:"text/csv;charset=utf-8"}),u=URL.createObjectURL(b),a=document.createElement("a");a.href=u;a.download=`客户主数据_${new Date().toISOString().slice(0,10)}.csv`;a.click();setTimeout(()=>URL.revokeObjectURL(u),500)}
   root.addEventListener("click",e=>{const el=e.target.closest("[data-customer-edit]");if(el)editDialog(customers.find(x=>x.code===el.dataset.customerEdit))});
-  $("customerSearch").addEventListener("input",render);$("customerGradeFilter").addEventListener("change",render);
+  $("customerSearch").addEventListener("input",()=>{pager.reset();render()});$("customerGradeFilter").addEventListener("change",()=>{pager.reset();render()});
   $("addCustomerBtn").onclick=()=>editDialog(null);$("customerExportBtn").onclick=exportCsv;
   $("customerDialogClose").onclick=$("customerDialogCancel").onclick=closeDialog;$("customerDialogConfirm").onclick=async()=>{try{if(await dialogSave?.()!==false)closeDialog()}catch(error){console.error("客户保存失败",error);toast(error.message,"error")}};
   window.addEventListener("xinlan:module-changed",e=>{if(e.detail?.name==="customer-master")render()});

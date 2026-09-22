@@ -3,6 +3,16 @@
   const host=window.XinlanModuleRegistry?.getHost("process-data"),root=host?.shadowRoot,md=window.XinlanMasterData;
   if(!root||!md)return;
   const $=id=>root.getElementById(id),esc=value=>String(value??"").replace(/[&<>"']/g,ch=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[ch]);
+  const pager=window.XinlanPager?.create({
+    after:()=>$("processBody").closest(".table-wrap"),
+    counter:()=>$("processCount"),
+    // 原页面同时给出命中条数和全部工艺条数，翻页后保留这个口径。
+    counterText:(total,start,end)=>{
+      const all=md.state.processRoutes.length;
+      return total===all?`当前 ${start}-${end} 条 / 共 ${total} 条`:`当前 ${start}-${end} 条 / 共 ${total} 条（全部 ${all} 条）`;
+    },
+    onChange:()=>render()
+  })||{slice:value=>value,reset(){}};
   const now=()=>new Date().toLocaleString("zh-CN",{hour12:false}).replaceAll("/","-");
   const batchNo=prefix=>`${prefix}-${new Date().toISOString().replace(/[-:TZ.]/g,"").slice(0,14)}`;
   function toast(text){const el=$("processToast");if(!el)return;el.textContent=text;el.classList.add("show");clearTimeout(toast.timer);toast.timer=setTimeout(()=>el.classList.remove("show"),2200);}
@@ -54,8 +64,7 @@
   function render(){
     ensureMetadata();
     const rows=filteredRows();
-    $("processCount").textContent=`当前 ${rows.length} 条 / 共 ${md.state.processRoutes.length} 条`;
-    $("processBody").innerHTML=rows.map(route=>{
+    $("processBody").innerHTML=pager.slice(rows).map(route=>{
       const check=validateRoute(route);
       return `<tr><td><span class="code">${esc(route.id)}</span><div class="sub">${esc(route.version)} · ${esc(route.effectiveFrom||"—")}</div></td><td><span class="main">${esc(route.product||"—")}</span><div class="sub">${esc(route.spec||"通用规格")}</div></td><td><div class="route">${stepFlow(route)}</div></td><td><span class="main">${esc(route.sourceSystem||route.source||"—")}</span><div class="sub">${esc(route.syncBatch||"—")}</div></td><td>${esc(route.syncedAt||"—")}</td><td>${statusTag(route)}</td><td>${validationTag(route)}${!check.ok?`<div class="sub">${esc(check.issues[0])}</div>`:""}</td><td><span class="link" data-process-view="${esc(route.id)}">查看</span></td></tr>`;
     }).join("")||'<tr><td colspan="8" class="empty">没有符合条件的工艺数据</td></tr>';
@@ -163,7 +172,7 @@ async function startSync() {
     const errors=routes.reduce((sum,route)=>sum+validateRoute(route).issues.length,0);updateNotice(`文件导入完成：导入${routes.length}条工艺路线，${errors?`发现${errors}项校验问题，请查看校验状态。`:"全部通过完整性校验。"}`,errors?"warn":"success");audit("导入工艺数据",file.name,`${routes.length}条，校验问题${errors}项`);render();
   }
   function bind(){
-    ["processSearch"].forEach(id=>$(id)?.addEventListener("input",render));["processSourceFilter","processStateFilter","processValidationFilter"].forEach(id=>$(id)?.addEventListener("change",render));
+    ["processSearch"].forEach(id=>$(id)?.addEventListener("input",()=>{pager.reset();render()}));["processSourceFilter","processStateFilter","processValidationFilter"].forEach(id=>$(id)?.addEventListener("change",()=>{pager.reset();render()}));
     $("processSyncBtn").addEventListener("click",startSync);
     $("processValidateBtn").addEventListener("click",()=>{const issues=md.state.processRoutes.flatMap(route=>validateRoute(route).issues.map(issue=>`${route.id}：${issue}`));updateNotice(issues.length?`工艺完整性校验完成：发现${issues.length}项问题，问题路线不能进入排产。`:`工艺完整性校验通过：当前${md.state.processRoutes.length}条路线均可用于排产。`,issues.length?"warn":"success");audit("校验工艺数据",`${md.state.processRoutes.length}条`,issues.length?`${issues.length}项问题`:"全部通过");render();});
     $("processDownloadTemplateBtn").addEventListener("click",()=>{const sample=[{id:"ROUTE-NEW-001",version:"V1.0",product:"示例产品",spec:"C32×C32 / 128×60",effectiveFrom:new Date().toISOString().slice(0,10),active:true,sourceSystem:"文件导入",steps:[{process:"片染",standardHours:6,maxBatchQty:6200,lossRate:3,waitAfterHours:8},{process:"织造",standardHours:4,maxBatchQty:6200,lossRate:1.5,waitAfterHours:0}]}];download("工艺数据导入模板.csv",exportRows(sample));toast("工艺数据导入模板已生成");});

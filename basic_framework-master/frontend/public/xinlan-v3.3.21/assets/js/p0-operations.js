@@ -97,10 +97,12 @@
   async function loadApiReeds(){
     const rows=await resourceApi('/xinlan/reeds');
     if(!Array.isArray(rows))return;
-    apiReedRows=rows.map(row=>({id:row.id,code:row.comb_code,spec:row.specification||row.comb_no||'未维护规格',width:row.width,location:row.location_code||'—',workshop:row.workshop_name||'共享工装库',status:row.status==='AVAILABLE'?'idle':row.status==='MAINTENANCE'?'maintenance':'inspection',inspectionStatus:'合格',useCount:0,maxUseCount:300}));
+    apiReedRows=rows.map(row=>({id:row.id,code:row.comb_code,spec:row.specification||row.comb_no||'未维护规格',combNo:row.comb_no,width:row.width,endsPerDentOptions:Array.isArray(row.ends_per_dent_options)?row.ends_per_dent_options:[],inventoryQty:Number(row.inventory_qty||0),inMachineQty:Number(row.in_machine_qty||0),location:row.location_code||'—',workshop:row.workshop_name||'共享工装库',status:row.status==='AVAILABLE'?'idle':row.status==='MAINTENANCE'?'maintenance':'inspection',inspectionStatus:'合格',useCount:0,maxUseCount:300}));
     window.XinlanMasterData?.registerReeds(apiReedRows);renderReeds();
   }
-  function reedPlanSpec(plan){return String(plan?.techCardReedSpec||plan?.reedSpec||"").trim()}
+  // 后端任务映射出来的 plan 只有 reed 键（= 排产参数表里的钢筘规格）；"未提供/不适用"等占位串不能参与规格匹配。
+  const reedSpecPlaceholder=/未提供|不适用|待维护|待工艺卡|缺少/;
+  function reedPlanSpec(plan){const spec=String(plan?.techCardReedSpec||plan?.reedSpec||plan?.reed||"").trim();return reedSpecPlaceholder.test(spec)?"":spec}
   function reedIsOutsource(plan){return /外协|委外/.test([plan?.workshop,plan?.process,plan?.notes,plan?.source,plan?.supplier].filter(Boolean).join(" "))}
   function reedFormatDate(date){if(!(date instanceof Date)||Number.isNaN(date.getTime()))return "—";return `${date.getFullYear()}/${String(date.getMonth()+1).padStart(2,"0")}/${String(date.getDate()).padStart(2,"0")} ${String(date.getHours()).padStart(2,"0")}:${String(date.getMinutes()).padStart(2,"0")}`}
   function reedPlanWindow(plan){
@@ -114,34 +116,63 @@
     const useStart=new Date(start.getTime()-lead*3600e3),release=new Date(finish.getTime()+turn*3600e3);
     return {start:useStart,end:release,startText:reedFormatDate(useStart),endText:reedFormatDate(release)};
   }
-  function reedSpecStats(spec){
+  // 钢筘规格显示口径（2026-09-22 确认）：幅宽(米) · 筘号# · 穿入数。
+  // 台账只存筘号+幅宽(cm)；穿入数是订单属性，后端按筘号归并后回传，取不到就不显示这一段。
+  function reedSpecLabel(item){
+    const spec=String(item?.spec||"").trim(),
+      parts=spec.match(/^(\d+(?:\.\d+)?)\s*-\s*(\d+(?:\.\d+)?)$/),
+      combNo=String(item?.combNo??parts?.[1]??"").trim(),
+      width=Number(item?.width??parts?.[2]),
+      dents=(Array.isArray(item?.endsPerDentOptions)?item.endsPerDentOptions:[]).map(Number).filter(Number.isFinite),
+      meters=Number.isFinite(width)&&width>0?`${Number((width/100).toFixed(2))}米`:"";
+    return [meters,combNo?`${combNo}#`:"",dents.length?`${dents.join("/")}穿`:""].filter(Boolean).join(" · ")||spec||"未维护规格";
+  }
+  function reedSpecSort(a,b){
+    const na=Number(a?.combNo??String(a?.spec||"").split("-")[0]),nb=Number(b?.combNo??String(b?.spec||"").split("-")[0]),
+      wa=Number(a?.width??String(a?.spec||"").split("-")[1]),wb=Number(b?.width??String(b?.spec||"").split("-")[1]),
+      ha=Number.isFinite(na),hb=Number.isFinite(nb);
+    if(ha&&hb&&na!==nb)return na-nb;
+    if(ha!==hb)return ha?-1:1;
+    if(Number.isFinite(wa)&&Number.isFinite(wb)&&wa!==wb)return wa-wb;
+    return String(a?.spec||"").localeCompare(String(b?.spec||""));
+  }
+  function reedSpecStats(spec,item){
     const rows=reedRows().filter(r=>String(r?.spec||"").trim()===spec),plans=(window.XinlanMasterData?.state?.plans||[]).filter(Boolean),
       weaves=plans.filter(p=>p?.process==="织造"&&!reedIsOutsource(p)&&reedPlanSpec(p)===spec),
-      running=weaves.filter(p=>p?.status==="running"||p?.taskStage==="running"),
       locked=weaves.filter(p=>p?.hardReserved||p?.status==="locked"||p?.taskStage==="linkedScheduled"||p?.taskStage==="running"),
-      releases=locked.map(p=>reedPlanWindow(p)?.end).filter(Boolean).sort((a,b)=>a-b),total=rows.length,
-      telemetry=Math.min(total,running.length),currentFree=Math.max(0,total-telemetry);
-    return {spec,total,inMachine:telemetry,currentFree,lockedCount:locked.length,nextRelease:releases[0]||null,weaves,locked};
+      releases=locked.map(p=>reedPlanWindow(p)?.end).filter(Boolean).sort((a,b)=>a-b),
+      // 库存总量/数采在机取台账实数字段（xinlan_comb.inventory_qty / in_machine_qty）；空闲 = 总量 − 在机。
+      total=rows.reduce((sum,r)=>sum+Math.max(0,Number(r?.inventoryQty||0)),0),
+      inMachine=rows.reduce((sum,r)=>sum+Math.max(0,Number(r?.inMachineQty||0)),0),
+      currentFree=Math.max(0,total-inMachine);
+    return {spec,label:reedSpecLabel(item||rows[0]||{spec}),total,inMachine,currentFree,lockedCount:locked.length,nextRelease:releases[0]||null,weaves,locked};
   }
   function reedStats(){
-    const rows=reedRows(),plans=(window.XinlanMasterData?.state?.plans||[]).filter(Boolean),
-      specs=[...new Set([...rows.map(r=>String(r?.spec||"").trim()).filter(Boolean),...plans.filter(p=>p?.process==="织造").map(reedPlanSpec).filter(Boolean)])].sort();
-    return specs.map(reedSpecStats);
+    const rows=reedRows(),plans=(window.XinlanMasterData?.state?.plans||[]).filter(Boolean),bySpec=new Map();
+    rows.forEach(r=>{const spec=String(r?.spec||"").trim();if(spec&&!bySpec.has(spec))bySpec.set(spec,r)});
+    plans.filter(p=>p?.process==="织造").map(reedPlanSpec).filter(Boolean).forEach(spec=>{if(!bySpec.has(spec))bySpec.set(spec,{spec})});
+    return [...bySpec.values()].sort(reedSpecSort).map(r=>reedSpecStats(String(r.spec||"").trim(),r));
+  }
+  let reedPager=null;
+  function reedPagerFor(root){
+    if(!reedPager)reedPager=window.XinlanPager?.create({after:()=>root.getElementById("reedLedgerBody")?.closest(".table-wrap"),onChange:()=>renderReeds()})||{slice:value=>value,reset(){}};
+    return reedPager;
   }
   function renderReeds(){
     const root=getReedRoot();if(!root)return;
-    const rows=reedRows(),stats=reedStats(),total=rows.length,inMachine=stats.reduce((sum,x)=>sum+x.inMachine,0),free=Math.max(0,total-inMachine),locked=stats.reduce((sum,x)=>sum+x.lockedCount,0),
+    const stats=reedStats(),total=stats.reduce((sum,x)=>sum+x.total,0),inMachine=stats.reduce((sum,x)=>sum+x.inMachine,0),free=Math.max(0,total-inMachine),locked=stats.reduce((sum,x)=>sum+x.lockedCount,0),
       metrics=root.getElementById("reedMetrics"),count=root.getElementById("reedCount"),body=root.getElementById("reedLedgerBody"),forecast=root.getElementById("reedForecast");
     if(!metrics||!count||!body||!forecast)return;
+    const pager=reedPagerFor(root);
     metrics.innerHTML=[
       ["筘",total,"钢筘库存总量",""],["机",inMachine,"数采当前在机","orange"],["闲",free,"当前空闲","green"],["锁",locked,"正式计划预占","blue"],["规",stats.length,"钢筘规格","purple"]
     ].map(x=>`<div class="metric-card"><div class="metric-icon ${x[3]}">${x[0]}</div><div><div class="metric-value">${x[1]}</div><div class="metric-label">${x[2]}</div></div></div>`).join("");
-    const q=(root.getElementById("reedSearch")?.value||"").toLowerCase(),filtered=stats.filter(x=>!q||x.spec.toLowerCase().includes(q));
-    count.textContent=`当前 ${filtered.length} 个规格 / ${total} 把库存`;
-    body.innerHTML=filtered.map(x=>`<tr><td><b>${esc(x.spec)}</b><div class="sub">产品工艺按规格匹配，不展示单把编号</div></td><td><b>${x.total} 把</b></td><td>${x.inMachine} 把</td><td><b class="${x.currentFree>0?"":"bad"}">${x.currentFree} 把</b></td><td>${x.lockedCount} 个任务时窗</td><td>${x.nextRelease?esc(reedFormatDate(x.nextRelease)):"—"}</td><td>库存总量含在机；目标时窗按规格数量动态校验</td></tr>`).join("")||`<tr><td colspan="7" class="empty">当前没有可展示的钢筘规格数据，请执行“同步钢筘数据”或检查主数据加载。</td></tr>`;
+    const q=(root.getElementById("reedSearch")?.value||"").toLowerCase(),filtered=stats.filter(x=>!q||x.spec.toLowerCase().includes(q)||x.label.toLowerCase().includes(q));
+    count.textContent=`当前 ${filtered.length} 个规格 / ${filtered.reduce((sum,x)=>sum+x.total,0)} 把库存`;
+    body.innerHTML=pager.slice(filtered).map(x=>`<tr><td><b>${esc(x.label)}</b><div class="sub">台账原始规格 ${esc(x.spec)} · 按规格匹配，不展示单把编号</div></td><td><b>${x.total} 把</b></td><td>${x.inMachine} 把</td><td><b class="${x.currentFree>0?"":"bad"}">${x.currentFree} 把</b></td><td>${x.lockedCount} 个任务时窗</td><td>${x.nextRelease?esc(reedFormatDate(x.nextRelease)):"—"}</td><td>库存总量含在机；目标时窗按规格数量动态校验</td></tr>`).join("")||`<tr><td colspan="7" class="empty">当前没有可展示的钢筘规格数据，请执行“同步钢筘数据”或检查主数据加载。</td></tr>`;
     forecast.innerHTML=filtered.map(x=>{
       const active=x.locked.map(p=>{const w=reedPlanWindow(p);return `${esc(p?.order||"—")} / ${esc(p?.batchNo||p?.id||"—")} · ${w?`${esc(w.startText)}—${esc(w.endText)}`:"时窗待定"}`}).slice(0,4);
-      return `<div class="forecast-card"><h3>${esc(x.spec)}</h3><div class="forecast-line"><span>库存总量</span><b>${x.total}把</b></div><div class="forecast-line"><span>数采在机</span><b>${x.inMachine}把</b></div><div class="forecast-line"><span>当前空闲</span><b>${x.currentFree}把</b></div><div class="forecast-line"><span>正式计划预占</span><b>${x.lockedCount}个时窗</b></div><div class="forecast-line"><span>占用范围</span><b>穿综 → 织造 → 下机周转</b></div>${active.length?`<div class="sub" style="margin-top:8px;line-height:1.7">${active.join("<br>")}</div>`:""}</div>`;
+      return `<div class="forecast-card"><h3>${esc(x.label)}</h3><div class="forecast-line"><span>库存总量</span><b>${x.total}把</b></div><div class="forecast-line"><span>数采在机</span><b>${x.inMachine}把</b></div><div class="forecast-line"><span>当前空闲</span><b>${x.currentFree}把</b></div><div class="forecast-line"><span>正式计划预占</span><b>${x.lockedCount}个时窗</b></div><div class="forecast-line"><span>占用范围</span><b>穿综 → 织造 → 下机周转</b></div>${active.length?`<div class="sub" style="margin-top:8px;line-height:1.7">${active.join("<br>")}</div>`:""}</div>`;
     }).join("")||`<div class="forecast-card"><h3>暂无排产占用数据</h3><div class="sub">钢筘规格库存同步后，将在这里显示正式计划时窗占用。</div></div>`;
     applyPermissions();
   }
@@ -150,10 +181,10 @@
     if(reedBoundRoot!==root){
       reedBoundRoot=root;
       root.querySelectorAll("[data-reed-tab]").forEach(btn=>btn.addEventListener("click",()=>{root.querySelectorAll("[data-reed-tab]").forEach(x=>x.classList.toggle("active",x===btn));root.querySelectorAll("[data-reed-pane]").forEach(x=>x.classList.toggle("active",x.dataset.reedPane===btn.dataset.reedTab))}));
-      root.getElementById("reedSearch")?.addEventListener("input",renderReeds);
+      root.getElementById("reedSearch")?.addEventListener("input",()=>{reedPagerFor(root).reset();renderReeds()});
       const syncBtn=root.getElementById("reedSyncBtn"),exportBtn=root.getElementById("reedExportBtn");
-      if(syncBtn)syncBtn.onclick=async()=>{try{await loadApiReeds();const count=reedRows().length;Audit.log("同步钢筘规格库存","钢筘库存/设备数采",{module:"钢筘管理",detail:`从 PostgreSQL 同步${count}把库存并刷新数采在机状态`});reedToast(`已从后端同步 ${count} 把钢筘库存`);}catch(error){reedToast(`同步失败：${error.message}`)}};
-      if(exportBtn)exportBtn.onclick=()=>{const out=reedStats();download(`钢筘规格库存_${new Date().toISOString().slice(0,10)}.csv`,["钢筘规格,库存总量,数采在机,当前空闲,正式计划预占,最近释放",...out.map(x=>[x.spec,x.total,x.inMachine,x.currentFree,x.lockedCount,x.nextRelease?reedFormatDate(x.nextRelease):"—"].map(v=>`"${String(v||"").replaceAll('"','""')}"`).join(","))].join("\n"));Audit.log("导出钢筘规格库存",`${out.length}个规格`,{module:"钢筘管理"})};
+      if(syncBtn)syncBtn.onclick=async()=>{try{await loadApiReeds();const rows=reedRows(),count=rows.length,total=rows.reduce((sum,row)=>sum+Math.max(0,Number(row.inventoryQty||0)),0);Audit.log("同步钢筘规格库存","钢筘库存/设备数采",{module:"钢筘管理",detail:`从 PostgreSQL 同步${count}个规格、${total}把库存并刷新数采在机状态`});reedToast(`已从后端同步 ${count} 个规格 / ${total} 把库存`);}catch(error){reedToast(`同步失败：${error.message}`)}};
+      if(exportBtn)exportBtn.onclick=()=>{const out=reedStats();download(`钢筘规格库存_${new Date().toISOString().slice(0,10)}.csv`,["钢筘规格,台账原始规格,库存总量,数采在机,当前空闲,正式计划预占,最近释放",...out.map(x=>[x.label,x.spec,x.total,x.inMachine,x.currentFree,x.lockedCount,x.nextRelease?reedFormatDate(x.nextRelease):"—"].map(v=>`"${String(v||"").replaceAll('"','""')}"`).join(","))].join("\n"));Audit.log("导出钢筘规格库存",`${out.length}个规格`,{module:"钢筘管理"})};
     }
     renderReeds();
     loadApiReeds().catch(error=>reedToast(`后端钢筘数据加载失败：${error.message}`));
