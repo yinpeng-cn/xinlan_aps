@@ -1343,6 +1343,7 @@ class ProductionBatchService:
                        op.operation_name, o.duration_mode,
                        o.standard_qty, o.quantity_unit, o.standard_minutes,
                        o.setup_minutes, o.changeover_minutes, o.min_transfer_minutes,
+                       o.rate_m_per_min, o.rate_source,
                        o.resource_type, o.can_outsource, o.status
                 FROM public.xinlan_process_operation o
                 -- 工序编码和名称存储在工艺字典表，步骤表只保存 operation_id。

@@ -7,7 +7,7 @@
     n = "gantt",
     d = "overview",
     r = "linkage",
-    c = "all",
+    c = "pending",
     overviewPendingStage = "all",
     overviewAdjustMode = !1,
     overviewManualOrder = [],
@@ -2249,9 +2249,23 @@
   function xinlanParseGanttDateTime(value, fallbackHour = 8) {
     if (!value) return null;
     if (value instanceof Date) return new Date(value);
-    const match = String(value).trim().match(/^(\d{4})[-\/]([01]?\d)[-\/]([0-3]?\d)(?:[ T]([0-2]?\d):([0-5]\d))?/);
+    // 秒与小数秒必须留在分钟和偏移量之间：后端 out 的是 2026-09-22T15:23:00Z 这种带秒串，
+    // 偏移量分组一旦只能紧跟 HH:MM，带秒时永远匹配不到 Z，下面的换算分支就成了死代码。
+    const match = String(value)
+      .trim()
+      .match(/^(\d{4})[-\/]([01]?\d)[-\/]([0-3]?\d)(?:[ T]([0-2]?\d):([0-5]\d)(?::([0-5]\d)(?:\.\d+)?)?)?(Z|[+-]\d{2}:?\d{2})?/);
     if (!match) return null;
-    return new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]), match[4] == null ? fallbackHour : Number(match[4]), match[5] == null ? 0 : Number(match[5]), 0, 0);
+    const hour = match[4] == null ? fallbackHour : Number(match[4]);
+    const minute = match[5] == null ? 0 : Number(match[5]);
+    const second = match[6] == null ? 0 : Number(match[6]);
+    if (match[7] == null) return new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]), hour, minute, second, 0);
+    // 后端 timestamptz 出的是带偏移的 UTC 串，必须按偏移换算成本地时刻；
+    // 直接取字面时分会让甘特图整体早 8 小时。
+    const utcAt = Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]), hour, minute, second, 0);
+    if (match[7] === "Z") return new Date(utcAt);
+    const offsetDigits = match[7].slice(1).replace(":", "");
+    const offsetMinutes = (match[7][0] === "-" ? -1 : 1) * (Number(offsetDigits.slice(0, 2)) * 60 + Number(offsetDigits.slice(2, 4) || 0));
+    return new Date(utcAt - offsetMinutes * 6e4);
   }
   function xinlanFormatGanttDateTime(date) {
     if (!(date instanceof Date) || Number.isNaN(date.getTime())) return "—";
@@ -6160,6 +6174,13 @@
   function xinlanChainWeaves(chain) {
     return xinlanChainWeaveIds(chain).map((id) => A.find((plan) => plan.id === id)).filter(Boolean);
   }
+  // 整单完工要看全链路：后端只区分 weaving/dye 两类车间，预缩等后整理任务同样落在 dyeIds 里，
+  // 仅取织造会把最后道工序漏掉、把交期缓冲算得偏乐观。
+  function xinlanChainTasks(chain) {
+    return xinlanChainTaskIds(chain)
+      .map((id) => A.find((plan) => plan.id === id))
+      .filter(Boolean);
+  }
   function xinlanChainPrimaryWeave(chain) {
     return xinlanChainWeaves(chain)[0] || null;
   }
@@ -9635,12 +9656,12 @@
         }
         if (nextFilter !== "pending") {
           overviewPendingStage = "all";
-          xinlanSyncOverviewPendingStageUi();
         }
         ((c = nextFilter),
           document
             .querySelectorAll("[data-chain-filter]")
             .forEach((t) => t.classList.toggle("active", t === node)),
+          xinlanSyncOverviewPendingStageUi(),
           xinlanSyncOverviewAdjustUi(),
           ce(),
           xinlanRenderExecutionBar());
@@ -12942,11 +12963,11 @@
         pendingQty = Math.max(0, schemeQty - linkedQty),
         linkedCount = s.chains.filter((chain) => xinlanChainPlanned(chain)).length,
         allLinked = linkedCount === s.chains.length && pendingQty === 0,
-        linkedWeaves = s.chains
+        linkedTasks = s.chains
           .filter((chain) => xinlanChainPlanned(chain))
-          .flatMap((chain) => xinlanChainWeaves(chain))
+          .flatMap((chain) => xinlanChainTasks(chain))
           .filter((plan) => plan?.start),
-        finishDates = linkedWeaves.map((plan) => K(plan)).sort(),
+        finishDates = linkedTasks.map((plan) => K(plan)).sort(),
         partialFinish = finishDates.at(-1) || "—",
         wholeFinish = allLinked ? partialFinish : "待剩余批次排产后确定",
         dueBuffer = allLinked && partialFinish !== "—"
@@ -14676,8 +14697,10 @@
         const endDate = backendTaskDate(task.end_at, 0);
         // 页面内部统一使用 ISO 日期参与计算，渲染到界面时再转换为斜杠格式。
         // 这里直接改成斜杠会让 j()/Z()/K() 无法解析后端任务日期并产生 NaN。
-        const start = task.start_at ? String(task.start_at).slice(0, 10) : "";
-        const end = task.end_at ? String(task.end_at).slice(0, 10) : "";
+        // 日历日必须从换算过偏移的 startDate/endDate 取：后端 timestamptz 出的是 UTC 串，
+        // 直接 slice(0,10) 会把北京时间 08:00 前的任务算进前一天，整单完工与交期缓冲少算一天。
+        const start = startDate ? H(startDate) : "";
+        const end = endDate ? H(endDate) : "";
         const exactHours = startDate && endDate ? Math.max(0.5, (endDate - startDate) / 36e5) : 24;
         const duration = start && end ? Math.max(1, Z(end, start) + 1) : 1;
         const quantity = Number(task.batch_quantity ?? task.production_quantity ?? 0) || 0;
