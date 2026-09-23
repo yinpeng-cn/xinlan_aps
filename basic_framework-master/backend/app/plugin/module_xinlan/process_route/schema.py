@@ -344,6 +344,7 @@ class ProductResourceMappingOutSchema(BaseModel):
     efficiency_factor: float
     min_batch_qty: float | None = None
     max_batch_qty: float | None = None
+    source: str | None = None
     effective_from: datetime
     effective_to: datetime | None = None
     status: str
@@ -372,6 +373,7 @@ class ProductResourceMappingCreateSchema(BaseModel):
     )
     min_batch_qty: float | None = Field(default=None, ge=0, description="最小批量")
     max_batch_qty: float | None = Field(default=None, ge=0, description="最大批量")
+    source: str | None = Field(default=None, max_length=255, description="数据来源说明")
     effective_from: datetime | None = Field(default=None, description="生效时间")
     effective_to: datetime | None = Field(default=None, description="失效时间")
     status: str = Field(default="ACTIVE", min_length=1, description="映射状态")
@@ -387,6 +389,7 @@ class ProductResourceMappingUpdateSchema(BaseModel):
     efficiency_factor: float | None = Field(default=None, gt=0, description="效率系数")
     min_batch_qty: float | None = Field(default=None, ge=0, description="最小批量")
     max_batch_qty: float | None = Field(default=None, ge=0, description="最大批量")
+    source: str | None = Field(default=None, max_length=255, description="数据来源说明")
     effective_from: datetime | None = Field(default=None, description="生效时间")
     effective_to: datetime | None = Field(default=None, description="失效时间")
     status: str | None = Field(default=None, min_length=1, description="映射状态")

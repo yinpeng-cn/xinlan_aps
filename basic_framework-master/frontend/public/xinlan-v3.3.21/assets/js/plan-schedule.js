@@ -436,12 +436,22 @@
           qty: numberValue(row.qty ?? row.quantity),
           status: row.status || "waiting",
           round: Number(row.round || 1),
-          enteredAt: row.enteredAt || row.entered_at || "",
-          confirmedAt: row.confirmedAt || row.confirmed_at || "",
+          enteredAt: xinlanFormatAuditTimestamp(row.enteredAt || row.entered_at || ""),
+          confirmedAt: xinlanFormatAuditTimestamp(row.confirmedAt || row.confirmed_at || ""),
         }))
         : [];
       const backendSchemeHistory = Array.isArray(context.scheme_history)
-        ? context.scheme_history
+        ? context.scheme_history.map((snapshot) =>
+            snapshot
+              ? {
+                  ...snapshot,
+                  confirmedAt: xinlanFormatAuditTimestamp(snapshot.confirmedAt ?? snapshot.confirmed_at ?? ""),
+                  events: (Array.isArray(snapshot.events) ? snapshot.events : []).map((event) =>
+                    event ? { ...event, at: xinlanFormatAuditTimestamp(event.at ?? "") } : event,
+                  ),
+                }
+              : snapshot,
+          )
         : [];
       const latestScheme = [...backendSchemeHistory]
         .reverse()
@@ -506,6 +516,8 @@
       const dyeResources = resources.filter((resource) => String(resource.operation_name || "").includes("染"));
       const weaveResources = resources.filter((resource) => String(resource.operation_name || "").includes("织"));
       const dyeLine = dyeResources.map((resource) => resource.machine_name || resource.resource_code).filter(Boolean).join(" / ");
+      // 染色适配规则只描述染色工序的落点，不能沿用整条路线（含织造/后整理）的车间并集。
+      const dyeWorkshopHint = [...new Set(dyeResources.map((resource) => String(resource.workshop_name || "").trim()).filter(Boolean))].join(" / ");
       const loomCodes = weaveResources.map((resource) => resource.machine_code || resource.resource_code).filter(Boolean).join(" / ");
       // 卡片显示口径（2026-09-22 修正，均取 Oracle 原值，不加字段名前缀）：
       //   纱线 = ERP 订单明细 1~4 位纱线明细（JINGSHAZHI/JLEIXING/JSHACHENGF/CHANDIBATCHNO/
@@ -612,7 +624,7 @@
             ? "已生效"
             : String(processCard.route_status || ""),
           techOwner: String(processBinding.technical_owner_name || "待维护"),
-          bindAt: processBinding.bound_at ? String(processBinding.bound_at).replace("T", " ").slice(0, 16) : "待维护",
+          bindAt: xinlanFormatAuditTimestamp(processBinding.bound_at) || "待维护",
           processCode: String(processCard.route_code || ""),
           processName: String(processCard.route_code || ""),
           isFixedProcess: false,
@@ -638,7 +650,7 @@
           // 卡片「织轴规格」显示口径（2026-09-22 修正）：台账 GEIGE 规格 · 轴类 · 配布门幅（不加字段名前缀）
           beamSpecText: beamSpecText || String(scheduling.beam_specification || scheduling.beam_code || "待维护"),
           beamRule: "按生产订单数量及实际批次数量计算",
-          fixedDyeWorkshop: workshopHint,
+          fixedDyeWorkshop: dyeWorkshopHint || (hasDyeOperation ? "未维护候选车间" : "本路线不涉及染色工序"),
           fixedRouteScope: "非固定工艺",
           fixedRoutePolicy: "排产时根据资源能力、日历与交期自动推荐资源。",
           // 单批参考容量来自产品资源映射；无配置时才使用订单批次作为兼容回退。
@@ -1870,9 +1882,9 @@
         qty,
         type: backend.beam_type || "数据库织轴规格未提供",
         finish: e.start ? `${K(e).replaceAll("-", "/")} 18:00` : "待排产",
-        need: e.dyeResources?.downstream?.beam_need_at
-          ? String(e.dyeResources.downstream.beam_need_at).replace("T", " ").replace(/\.\d+(Z|[+-]\d\d:\d\d)?$/, "")
-          : (e.dyeResources?.downstream?.data_status || "待织造时窗确认"),
+        need: xinlanFormatAuditTimestamp(e.dyeResources?.downstream?.beam_need_at)
+          || e.dyeResources?.downstream?.data_status
+          || "待织造时窗确认",
         codes: code,
         resultClass: hasBeam ? "ok" : "warn",
         resultText: hasBeam ? "数据库已配置织轴" : "数据库未提供织轴编号",
@@ -6031,6 +6043,17 @@
     const raw = String(value || "").trim();
     const match = raw.match(/^(\d{4})-(\d{2})-(\d{2})$/);
     return match ? `${match[1].slice(-2)}/${match[2]}/${match[3]}` : raw.replaceAll("-", "/");
+  }
+  // 后端审计时间一律是 UTC 的 ISO 串（2026-09-22T15:23:18.046721+00:00），
+  // 直接上屏既带微秒和时区偏移、又比北京时间早 8 小时；这里统一转成本地可读时间。
+  function xinlanFormatAuditTimestamp(value) {
+    const raw = String(value ?? "").trim();
+    if (!raw) return raw;
+    if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(raw)) return raw.replaceAll("-", "/");
+    const date = new Date(raw);
+    if (Number.isNaN(date.getTime())) return raw;
+    const pad = (num) => String(num).padStart(2, "0");
+    return `${date.getFullYear()}/${pad(date.getMonth() + 1)}/${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
   }
   function ce() {
     xinlanCloseDyeOverviewPopover();

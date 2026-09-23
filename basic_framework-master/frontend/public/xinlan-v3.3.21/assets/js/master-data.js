@@ -113,7 +113,9 @@
   function registerFaults(rows){
     (rows||[]).forEach(row=>{if(!row||!row.id)return;row.device=normalizeMachineId(row.device);const machine=getMachine(row.device);if(machine){row.deviceName=machine.name;row.workshop=machine.workshop}maps.faults.set(row.id,row)});state.faults=[...maps.faults.values()];emit("master:faults",{rows:state.faults});return state.faults
   }
-  function normalizeDateTime(value){return String(value||"").trim().replaceAll("/","-");}
+  // 主数据里日历时段的下游消费方（日历日键、datetime-local 回填、时窗重叠比较）都按本地文本处理，
+  // 但后端时间列回传的是带时区的 UTC ISO 串，所以在入口处一次性转成本地时间。
+  function normalizeDateTime(value){const raw=String(value??"").trim().replaceAll("/","-");if(!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(raw))return raw;const date=new Date(raw);if(Number.isNaN(date.getTime()))return raw;const pad=num=>String(num).padStart(2,"0");return `${date.getFullYear()}-${pad(date.getMonth()+1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;}
   function registerCalendarExceptions(rows){
     (rows||[]).forEach((row,index)=>{
       if(!row)return;
@@ -164,7 +166,7 @@
     maps.capacityMatrix.clear();
     (rows||[]).forEach((row,index)=>{
       if(!row)return;const machineId=normalizeMachineId(row.machineId||row.machine),id=row.id||`CAP-${String(index+1).padStart(3,"0")}`;
-      const normalized={...row,id,machineId,machine:machineId,product:String(row.product||"").trim(),process:String(row.process||"").trim(),standardCapacity:Number(row.standardCapacity||row.capacity||0),actualCapacity:Number(row.actualCapacity||row.standardCapacity||row.capacity||0),efficiency:Number(row.efficiency||100),minRunQty:Number(row.minRunQty||0),unit:row.unit||"米/日",source:row.source||"历史报工均值",active:row.active!==false,effectiveFrom:row.effectiveFrom||"2026-07-01"};
+      const normalized={...row,id,machineId,machine:machineId,product:String(row.product||"").trim(),process:String(row.process||"").trim(),standardCapacity:Number(row.standardCapacity||row.capacity||0),actualCapacity:Number(row.actualCapacity||row.standardCapacity||row.capacity||0),efficiency:Number(row.efficiency||100),minRunQty:Number(row.minRunQty||0),unit:row.unit||"米/日",source:String(row.source||"").trim(),active:row.active!==false,effectiveFrom:row.effectiveFrom||"2026-07-01"};
       maps.capacityMatrix.set(id,normalized);
     });
     state.capacityMatrix=[...maps.capacityMatrix.values()];

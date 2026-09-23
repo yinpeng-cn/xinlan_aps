@@ -189,8 +189,9 @@ def register_routers(app: FastAPI) -> None:
         app.include_router(OrderProgressRouter, prefix="/xinlan", dependencies=[limiter])
         app.include_router(ProductionBatchRouter, prefix="/xinlan", dependencies=[limiter])
         app.include_router(YarnRouter, prefix="/xinlan", dependencies=[limiter])
-        app.include_router(ProcessRouteRouter, prefix="/xinlan", dependencies=[limiter])
+        # 必须先于 ProcessRouteRouter 注册：其 GET /{route_id} 会遮蔽 GET /capacity-matrix（首匹配即返回 422）。
         app.include_router(ProcessConstraintRouter, prefix="/xinlan", dependencies=[limiter])
+        app.include_router(ProcessRouteRouter, prefix="/xinlan", dependencies=[limiter])
         app.include_router(OperationRouter, prefix="/xinlan", dependencies=[limiter])
         app.include_router(ResourceRouter, prefix="/xinlan", dependencies=[limiter])
         app.include_router(ReadinessRouter, prefix="/xinlan", dependencies=[limiter])
@@ -206,8 +207,9 @@ def register_routers(app: FastAPI) -> None:
         app.include_router(OrderProgressRouter, prefix="/xinlan")
         app.include_router(ProductionBatchRouter, prefix="/xinlan")
         app.include_router(YarnRouter, prefix="/xinlan")
-        app.include_router(ProcessRouteRouter, prefix="/xinlan")
+        # 必须先于 ProcessRouteRouter 注册：其 GET /{route_id} 会遮蔽 GET /capacity-matrix（首匹配即返回 422）。
         app.include_router(ProcessConstraintRouter, prefix="/xinlan")
+        app.include_router(ProcessRouteRouter, prefix="/xinlan")
         app.include_router(OperationRouter, prefix="/xinlan")
         app.include_router(ResourceRouter, prefix="/xinlan")
         app.include_router(ReadinessRouter, prefix="/xinlan")

@@ -157,6 +157,25 @@ async def delete_process_precedence_controller(
 # ------------------------- 产品设备能力映射 -------------------------
 
 @ProcessConstraintRouter.get(
+    "/capacity-matrix",
+    summary="查询产品×设备产能矩阵",
+)
+async def get_capacity_matrix_controller(
+    db: Annotated[AsyncSession, Depends(db_getter)],
+    auth: Annotated[
+        AuthSchema,
+        Depends(AuthPermission(["module_xinlan:resource_mapping:query"])),
+    ],
+) -> ResponseSchema[list[dict]]:
+    """给系统设置页返回 PG 中的产品、工序、设备和产能映射。"""
+    rows = await ProductResourceMappingService.capacity_matrix_service(
+        session=db,
+        tenant_id=auth.tenant_id,
+    )
+    return ResponseSchema(data=rows, msg="产品×设备产能矩阵查询成功")
+
+
+@ProcessConstraintRouter.get(
     "/products/{product_id}/resource-mappings",
     summary="查询产品设备能力映射",
 )
