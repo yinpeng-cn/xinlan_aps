@@ -427,39 +427,49 @@ class ProductResourceMappingService:
         session: AsyncSession,
         tenant_id: str,
     ) -> list[dict]:
-        """按系统设置页需要的粒度聚合产品、工序、设备及能力字段。"""
+        """按系统设置页需要的粒度聚合产品、工序、设备及能力字段。
+
+        产能矩阵按「产品类别 × 工序 × 设备」出数：同一类别下的多个货号共用一张
+        产能表，页面上归并成一行（product_count 记覆盖货号数）。ERP 订单明细里
+        没有 BATCHCODE 的品号拿不到类别，这类品号在页面上没有可展示的布料类型，
+        由 WHERE 直接排除（映射行与工艺路线仍保留，排产按 product_id 取
+        max_batch_qty 的链路不受影响）。工厂后续在 ERP 补齐类别后会自动出现。
+        """
         result = await session.execute(
             text(
                 """
                 SELECT
-                    mapping.id,
-                    mapping.tenant_id,
-                    mapping.product_id,
-                    product.product_code,
-                    product.product_name,
-                    mapping.operation_id,
-                    operation.operation_code,
-                    operation.operation_name,
-                    mapping.resource_type,
-                    mapping.resource_code,
-                    mapping.mapping_type,
-                    mapping.efficiency_factor,
-                    mapping.min_batch_qty,
-                    mapping.max_batch_qty,
-                    mapping.source,
-                    mapping.effective_from,
-                    mapping.effective_to,
-                    mapping.status,
-                    machine.id AS machine_id,
+                    min(mapping.id)                                    AS id,
+                    array_agg(mapping.id ORDER BY mapping.id)           AS mapping_ids,
+                    array_agg(DISTINCT mapping.product_id)              AS product_ids,
+                    btrim(product.product_category)                     AS product_code,
+                    btrim(product.product_category)                     AS product_category,
+                    count(DISTINCT mapping.product_id)                  AS product_count,
+                    count(*)                                           AS mapping_count,
+                    min(mapping.operation_id)                           AS operation_id,
+                    min(operation.operation_code)                       AS operation_code,
+                    min(operation.operation_name)                       AS operation_name,
+                    min(mapping.resource_type)                          AS resource_type,
+                    min(mapping.resource_code)                          AS resource_code,
+                    min(mapping.mapping_type)                           AS mapping_type,
+                    max(mapping.efficiency_factor)                      AS efficiency_factor,
+                    min(mapping.min_batch_qty)                          AS min_batch_qty,
+                    min(mapping.max_batch_qty)                          AS max_batch_qty,
+                    max(mapping.source)                                 AS source,
+                    min(mapping.effective_from)                         AS effective_from,
+                    max(mapping.effective_to)                           AS effective_to,
+                    min(mapping.status)                                 AS status,
+                    machine.id                                          AS machine_id,
                     machine.machine_code,
                     machine.machine_name,
                     machine.machine_type,
                     machine.batch_capacity,
+                    machine.actual_capacity,
                     machine.capacity_unit,
                     machine.priority_no,
-                    machine.status AS machine_status,
-                    machine.source_system AS machine_source_system,
-                    workshop.workshop_name
+                    machine.status                                      AS machine_status,
+                    machine.source_system                               AS machine_source_system,
+                    min(workshop.workshop_name)                         AS workshop_name
                 FROM public.xinlan_product_resource_mapping AS mapping
                 JOIN public.xinlan_product AS product
                   ON product.id = mapping.product_id
@@ -476,11 +486,25 @@ class ProductResourceMappingService:
                  AND workshop.id = machine.workshop_id
                 WHERE mapping.tenant_id = :tenant_id
                   AND mapping.status = 'ACTIVE'
+                  -- 无类别的品号（ERP 订单明细缺 BATCHCODE）不参与矩阵展示
+                  AND NULLIF(btrim(product.product_category), '') IS NOT NULL
+                GROUP BY
+                    btrim(product.product_category),
+                    mapping.operation_id,
+                    machine.machine_code,
+                    machine.machine_name,
+                    machine.machine_type,
+                    machine.batch_capacity,
+                    machine.actual_capacity,
+                    machine.capacity_unit,
+                    machine.priority_no,
+                    machine.status,
+                    machine.source_system,
+                    machine.id
                 ORDER BY
-                    product.product_code,
-                    operation.operation_code,
-                    mapping.resource_code,
-                    mapping.id
+                    btrim(product.product_category),
+                    mapping.operation_id,
+                    machine.machine_code
                 """
             ),
             {"tenant_id": tenant_id},
@@ -491,6 +515,7 @@ class ProductResourceMappingService:
             "min_batch_qty",
             "max_batch_qty",
             "batch_capacity",
+            "actual_capacity",
             "priority_no",
         }
         for raw in result.mappings().all():
