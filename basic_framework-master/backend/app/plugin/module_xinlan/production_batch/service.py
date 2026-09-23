@@ -6,6 +6,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import CustomException
+from app.utils.system_param_util import get_json_param
 
 from app.plugin.module_xinlan.schedule.schema import ScheduleGenerateSchema
 from app.plugin.module_xinlan.schedule.service import ScheduleService
@@ -1839,6 +1840,15 @@ class ProductionBatchService:
             return await cls.get_order_context(session, tenant_id, production_order_no)
         # 单批容量以计划员在页面上设定的值为准；页面未传时才回退到产品资源映射。
         max_batch_qty = batch_capacity
+        if max_batch_qty is None:
+            # 系统设置中的“染缸最大批量”是后端默认值；接口传入的单次覆盖值优先。
+            rules = await get_json_param("xinlan_operational_rules", session, tenant_id=tenant_id)
+            configured = rules.get("batch", {}).get("max_batch_qty")
+            if configured not in (None, ""):
+                try:
+                    max_batch_qty = Decimal(str(configured))
+                except (TypeError, ValueError):
+                    max_batch_qty = None
         if max_batch_qty is None:
             capacity_result = await session.execute(
                 text(

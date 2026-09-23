@@ -1,7 +1,7 @@
 from datetime import datetime
 from decimal import Decimal
 
-from sqlalchemy import JSON, BigInteger, DateTime, Integer, Numeric, String, Text, UniqueConstraint
+from sqlalchemy import JSON, BigInteger, Boolean, DateTime, Integer, Numeric, String, Text, UniqueConstraint, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.base_model import MappedBase
@@ -83,6 +83,8 @@ class ResourceCalendarModel(MappedBase):
     start_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     end_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     shift_name: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    shift_template_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    inherit_parent: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
     reason: Mapped[str | None] = mapped_column(String(512), nullable=True)
     source_system: Mapped[str | None] = mapped_column(String(32), nullable=True)
     source_version: Mapped[str | None] = mapped_column(String(64), nullable=True)
@@ -120,6 +122,44 @@ class ScheduleTaskModel(MappedBase):
     created_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     updated_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     version: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+
+class ShiftTemplateModel(MappedBase):
+    """车间班次模板：同一模板可被多个车间/设备日历引用。"""
+
+    __tablename__ = "xinlan_shift_template"
+    __table_args__ = {"schema": "public"}
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    tenant_name: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    template_code: Mapped[str] = mapped_column(String(64), nullable=False)
+    template_name: Mapped[str] = mapped_column(String(128), nullable=False)
+    shifts: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    active: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
+    created_time: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    updated_time: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    updated_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    version: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+
+class ScheduleTaskSegmentModel(MappedBase):
+    """一个逻辑排产任务在多个班次中的实际生产片段。"""
+
+    __tablename__ = "xinlan_schedule_task_segment"
+    __table_args__ = {"schema": "public"}
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    task_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    segment_no: Mapped[int] = mapped_column(Integer, nullable=False)
+    machine_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    start_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    end_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    processing_minutes: Mapped[int] = mapped_column(Integer, nullable=False)
+    shift_template_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    created_time: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class ScheduleTaskBatchModel(MappedBase):

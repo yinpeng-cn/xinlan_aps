@@ -36,10 +36,10 @@
 </div>
 <div class="menu-item" data-app-module="business-analysis" data-module-mode="rush"><span class="menu-ico">↳</span><span>插单分析</span></div>
 <div class="menu-item" data-app-module="business-analysis" data-module-mode="load"><span class="menu-ico">▤</span><span>设备负荷</span></div>
-<div class="menu-title">资源与基础资料</div><div class="menu-item" data-app-module="customer-master" data-permission="customer.view"><span class="menu-ico">客</span><span>客户主数据</span></div>
+<div class="menu-title">资源与基础资料</div><div class="menu-item" data-app-module="customer-master" data-permission="module_xinlan:customer:query"><span class="menu-ico">客</span><span>客户主数据</span></div>
 <div class="menu-item" data-app-module="process-data"><span class="menu-ico">艺</span><span>工艺数据</span></div>
 <div class="menu-item" data-app-module="warp-beam"><span class="menu-ico">◎</span><span>织轴管理</span></div>
-<div class="menu-item" data-app-module="reed-management" data-permission="reed.view"><span class="menu-ico">筘</span><span>钢筘管理</span></div>
+<div class="menu-item" data-app-module="reed-management" data-permission="module_xinlan:reed:query"><span class="menu-ico">筘</span><span>钢筘管理</span></div>
 <div class="menu-item" data-app-module="workshop-calendar"><span class="menu-ico">▦</span><span>车间日历</span></div>
 <div class="menu-item" data-app-module="equipment-fault"><span class="menu-ico">◇</span><span>设备状态与停机记录</span></div>
 <div class="menu-item" data-app-module="order-management"><span class="menu-ico">单</span><span>订单管理</span></div>
@@ -58,7 +58,7 @@
 <div class="menu-item" data-app-module="business-analysis" data-module-mode="progress"><span class="menu-ico">报</span><span>订单进度跟踪</span></div>
 
 </nav>
-<div class="sidebar-foot" data-app-module="system-settings" data-permission="settings.manage" role="button" tabindex="0"><span class="menu-ico">⚙</span><span>系统设置</span></div>
+<div class="sidebar-foot" data-app-module="system-settings" data-permission="module_system:param:query" role="button" tabindex="0"><span class="menu-ico">⚙</span><span>系统设置</span></div>
 </aside>
 <section class="main">
 <header class="topbar">
@@ -801,235 +801,6 @@
 </div>
 </div>
 </header>
-<div class="page-tabs" id="systemSettingsTabs"><div class="page-tag">系统设置 <span>×</span></div></div>
-<div class="page-actions" id="systemSettingsActions">
-<div class="page-title-wrap">
-<div><div class="page-title">系统设置</div><div class="page-desc">统一维护排产策略、资源约束、系统集成与权限规则</div></div>
-</div>
-<div class="action-spacer"></div>
-<div class="dirty-state" id="dirtyState"><span class="dirty-dot"></span><span id="dirtyText">配置已保存</span></div>
-<button class="btn" id="importBtn">导入配置</button>
-<button class="btn" id="exportBtn">导出配置</button>
-<button class="btn" id="restoreBtn">恢复默认</button>
-<button class="btn primary" id="saveBtn">保存设置</button>
-<input accept="application/json" class="hidden" id="importFile" type="file"/>
-</div>
-<main class="content" id="systemSettingsContent">
-<div class="settings-shell">
-<aside class="settings-nav">
-<div class="settings-search">⌕<input id="settingsSearch" placeholder="搜索设置项"/></div>
-<div class="setting-group-title">排产与资源</div>
-<div class="setting-nav-item active" data-panel="schedule"><span class="setting-nav-icon">☷</span><span>排产策略</span><span class="setting-badge">7</span></div>
-<div class="setting-nav-item" data-panel="batch"><span class="setting-nav-icon">◫</span><span>拆并缸规则</span></div>
-<div class="setting-nav-item" data-panel="lock"><span class="setting-nav-icon">▣</span><span>计划锁定</span></div>
-<div class="setting-nav-item" data-panel="resource"><span class="setting-nav-icon">◎</span><span>资源与预警</span></div>
-<div class="setting-group-title">业务规则</div>
-<div class="setting-nav-item" data-panel="mapping"><span class="setting-nav-icon">⇄</span><span>固定工艺映射</span><span class="setting-badge" id="mappingBadge">4</span></div>
-<div class="setting-nav-item" data-panel="customer"><span class="setting-nav-icon">♙</span><span>客户等级</span></div>
-<div class="setting-group-title">平台管理</div>
-<div class="setting-nav-item" data-panel="integration"><span class="setting-nav-icon">⌁</span><span>系统集成</span><span class="setting-badge">7</span></div>
-<div class="setting-nav-item" data-panel="permission"><span class="setting-nav-icon">♜</span><span>权限管理</span></div>
-<div class="setting-nav-item" data-panel="security"><span class="setting-nav-icon">◈</span><span>审计与安全</span></div>
-</aside>
-<section class="settings-main">
-<!-- 排产策略 -->
-<div class="setting-panel active" data-search="排产 策略 设备分配 高产能设备优先 产品设备产能 交期 权重 提前完成 缓冲 颜色 客户等级" id="panel-schedule">
-<div class="panel-heading"><div class="panel-icon">☷</div><div><div class="panel-title">排产策略</div><div class="panel-sub">分别维护订单排产优先级与候选设备分配规则，避免两类规则混用。</div></div></div>
-<div class="aps-policy-overview">
-<div class="aps-policy-version"><div><span>当前排产规则版本</span><b id="apsPolicyVersion">APS-POLICY-3.0</b></div><div><span>最近保存</span><b id="apsPolicySavedAt">尚未保存</b></div><div><span>执行口径</span><b>硬约束先过滤 · 优化目标再排序</b></div></div>
-<div class="aps-policy-layer-grid">
-<section class="aps-policy-layer hard"><div class="aps-policy-layer-head"><div><b>第一层：硬约束</b><span>任一不满足即阻断，不参与权重抵消</span></div><em>强制执行</em></div><div class="aps-hard-list">
-<div><span>工艺</span><b>工艺卡生效、路线和设备能力完整</b><small>PLM / 技术工艺卡</small></div>
-<div><span>物料</span><b>原纱编码、需求及供给数据完整；缺口转风险跟踪</b><small>ERP / WMS / 采购供给数据</small></div>
-<div><span>日历</span><b>车间、班次和设备时窗可用</b><small>统一资源日历</small></div>
-<div><span>设备</span><b>幅宽、机型、工艺能力和设备状态兼容</b><small>设备台账 / 工艺映射</small></div>
-<div><span>工装</span><b>织轴规格数量及时窗满足；钢筘按产品绑定规格、数量及时窗校验</b><small>织轴占用与钢筘规格数量/时窗</small></div>
-<div><span>锁定</span><b>禁止覆盖已锁定计划和资源硬占用</b><small>计划锁定记录</small></div>
-<div><span>衔接</span><b>染色、织轴、织造顺序与交接满足</b><small>生产批次执行链路</small></div>
-</div></section>
-<section class="aps-policy-layer objective"><div class="aps-policy-layer-head"><div><b>第二层：优化目标</b><span>只在硬约束全部通过的可行方案之间比较</span></div><em>综合评分</em></div><div class="aps-objective-note"><b>排序原则：</b>先按交期紧迫度、同色连续、客户等级和跨工序等待四项目标确定订单及链路优先级；再按候选设备五项目标分配设备与时窗。</div></section>
-</div></div>
-<div class="section-card weight-priority-card">
-<div class="section-head"><span class="section-title">订单及生产链路优先级权重</span><span class="section-tip">仅决定可行方案先后，权重合计须为 100%</span><div class="right"><span class="pill blue">启用中</span></div></div>
-<div class="section-body">
-<div class="weight-list" id="weightList">
-<div class="weight-row" data-scope="order" data-key="due"><span class="drag">☰</span><span class="weight-label">交期紧迫度<span class="priority-help-tip" data-tip="衡量订单距离交期还有多少时间，以及按照当前产能是否存在延期风险。
-例如，两个订单条件基本相同时，10 天后交货的订单会优先于30天后交货的订单。" tabindex="0">!</span></span><div class="weight-bar"><div class="weight-fill"></div></div><input class="weight-input config-input" max="100" min="0" type="number" value="50"/><span>%</span></div>
-<div class="weight-row" data-scope="order" data-key="color"><span class="drag">☰</span><span>同色连续生产</span><div class="weight-bar"><div class="weight-fill"></div></div><input class="weight-input config-input" max="100" min="0" type="number" value="20"/><span>%</span></div>
-<div class="weight-row" data-scope="order" data-key="customer"><span class="drag">☰</span><span>客户等级</span><div class="weight-bar"><div class="weight-fill"></div></div><input class="weight-input config-input" max="100" min="0" type="number" value="15"/><span>%</span></div>
-<div class="weight-row" data-scope="order" data-key="continuity"><span class="drag">☰</span><span>跨工序等待时间优化</span><div class="weight-bar"><div class="weight-fill"></div></div><input class="weight-input config-input" max="100" min="0" type="number" value="15"/><span>%</span></div>
-</div>
-<div class="weight-total" id="weightTotal">当前合计：<strong>100%</strong></div>
-</div>
-</div>
-<div class="section-card">
-<div class="section-head"><span class="section-title">候选设备分配权重</span><span class="section-tip">用于通过硬约束的候选设备评分，五项合计须为 100%</span><div class="right"><span class="pill green">独立规则</span></div></div>
-<div class="section-body">
-<div class="weight-list" id="deviceWeightList">
-<div class="weight-row" data-scope="device" data-key="completion"><span class="drag">☰</span><span>最早可完成时间</span><div class="weight-bar"><div class="weight-fill"></div></div><input class="weight-input config-input" max="100" min="0" type="number" value="35"/><span>%</span></div>
-<div class="weight-row" data-scope="device" data-key="capacity"><span class="drag">☰</span><span>产品 × 设备实际产能</span><div class="weight-bar"><div class="weight-fill"></div></div><input class="weight-input config-input" max="100" min="0" type="number" value="30"/><span>%</span></div>
-<div class="weight-row" data-scope="device" data-key="setup"><span class="drag">☰</span><span>减少换色、换型和改机</span><div class="weight-bar"><div class="weight-fill"></div></div><input class="weight-input config-input" max="100" min="0" type="number" value="20"/><span>%</span></div>
-<div class="weight-row" data-scope="device" data-key="load"><span class="drag">☰</span><span>设备负荷均衡</span><div class="weight-bar"><div class="weight-fill"></div></div><input class="weight-input config-input" max="100" min="0" type="number" value="10"/><span>%</span></div>
-<div class="weight-row" data-scope="device" data-key="energy"><span class="drag">☰</span><span>能耗及运行成本</span><div class="weight-bar"><div class="weight-fill"></div></div><input class="weight-input config-input" max="100" min="0" type="number" value="5"/><span>%</span></div>
-</div>
-<div class="weight-total" id="deviceWeightTotal">当前合计：<strong>100%</strong></div>
-<div class="notice info">能耗数据未维护时按中性分计算，不影响其他四项目标；固定设备关系、设备能力、状态与占用冲突仍为硬约束。</div>
-<div class="setting-row"><div><div class="setting-name">高产能设备优先</div><div class="setting-help">同一产品、同一道工序存在多台可用候选设备时，优先选择该产品单位时间产量更高的设备。</div></div><div class="control"><div class="switch on config-switch" id="apsHighCapacitySwitch"></div><span class="switch-label">启用</span></div></div>
-<div class="setting-row"><div><div class="setting-name">产能比较口径</div><div class="setting-help">按“产品或产品类别 × 设备”维护实际产能，不使用设备通用额定产能代替。</div></div><div class="control"><select class="select config-input" id="apsCapacityBasis"><option>产品 × 设备实际产能</option><option>产品类别 × 设备平均产能</option><option>设备额定产能</option></select></div></div>
-<div class="setting-row"><div><div class="setting-name">默认产能单位</div><div class="setting-help">不同工序可在基础数据中单独维护单位。</div></div><div class="control"><select class="select config-input"><option>米/天</option><option>公斤/天</option><option>缸/天</option><option>轴/天</option></select></div></div>
-<div class="setting-row"><div><div class="setting-name">产能相同时</div><div class="setting-help">候选设备产能相同或差异低于阈值时，采用下一顺位规则。</div></div><div class="control"><select class="select config-input" id="apsDeviceTieBreak"><option>五项目标综合评分</option><option>最早可完成时间优先</option><option>当前负荷低的设备优先</option></select></div></div>
-<div class="setting-row"><div><div class="setting-name">固定工艺/设备关系</div><div class="setting-help">产品已指定固定染色线、织机或机型时，固定关系作为硬约束；如需变更，应在系统设置修改映射并发布新规则版本。</div></div><div class="control"><span class="pill green">固定映射为唯一事实源</span></div></div>
-<div class="setting-row"><div><div class="setting-name">候选设备前置校验</div><div class="setting-help">仅在设备能力、幅宽机型、ERP/MES同步的设备状态、锁定计划、织轴等硬约束满足，且目标织造时窗内钢筘规格数量可用后比较产能。</div></div><div class="control"><div class="switch on config-switch" id="apsStrictDeviceCheck"></div><span class="switch-label">严格校验</span></div></div>
-</div>
-</div>
-<div class="section-card">
-<div class="section-head"><span class="section-title">排程通用参数</span></div>
-<div class="section-body">
-<div class="setting-row"><div><div class="setting-name">允许提前完成天数</div><div class="setting-help">允许后续订单提前占用空闲产能，超过该阈值不再前移。</div></div><div class="control"><input class="input number config-input" id="apsEarlyDays" max="60" min="0" type="number" value="10"/><span class="unit">天</span></div></div>
-<div class="setting-row"><div><div class="setting-name">备纱提前天数</div><div class="setting-help">采购计划到货需在整经前预留的仓库备纱时间，用于倒算最迟实际到仓节点。</div></div><div class="control"><input class="input number config-input" id="yarnPrepLeadDays" max="15" min="0" type="number" value="1"/><span class="unit">天</span></div></div>
-<div class="setting-row"><div><div class="setting-name">整经提前天数</div><div class="setting-help">从染色任务开始时间向前预留整经作业时间，与备纱提前天数共同倒算纱线最迟到仓时间。</div></div><div class="control"><input class="input number config-input" id="warpingLeadDays" max="15" min="0" type="number" value="1"/><span class="unit">天</span></div></div>
-<div class="setting-row"><div><div class="setting-name">采购到货安全缓冲</div><div class="setting-help">采购计划到货早于最迟到仓节点但缓冲不足时标记黄色物料风险；晚于节点则标记红色物料风险。</div></div><div class="control"><input class="input number config-input" id="purchaseArrivalBufferDays" max="15" min="0" type="number" value="2"/><span class="unit">天</span></div></div>
-<div class="setting-row"><div><div class="setting-name">钢筘穿综提前时间</div><div class="setting-help">钢筘从穿综开始即形成占用；用于将钢筘占用开始点从织造计划开工时间向前倒推。</div></div><div class="control"><input class="input number config-input" id="reedThreadingLeadHours" max="48" min="0" type="number" value="2"/><span class="unit">小时</span></div></div>
-<div class="setting-row"><div><div class="setting-name">钢筘下机周转缓冲</div><div class="setting-help">织造完成并收到下机反馈后，预留清理、搬运和再次准备时间；采用全局默认值。</div></div><div class="control"><input class="input number config-input" id="reedTurnaroundHours" max="48" min="0" type="number" value="2"/><span class="unit">小时</span></div></div>
-<div class="setting-row"><div><div class="setting-name">长期订单缓冲机台比例</div><div class="setting-help">为长期订单、故障或临时插单预留部分机台。</div></div><div class="control"><input class="input number config-input" id="apsReserveRatio" max="50" min="0" type="number" value="5"/><span class="unit">%</span></div></div>
-<div class="setting-row"><div><div class="setting-name">同色连续生产</div><div class="setting-help">相同颜色任务优先连续安排，减少穿综、改机和清洗。</div></div><div class="control"><div class="switch on config-switch" id="apsSameColorSwitch"></div><span class="switch-label">启用</span></div></div>
-<div class="setting-row"><div><div class="setting-name">工序连续性优化</div><div class="setting-help">减少拆单后染色与织造之间的等待断档。</div></div><div class="control"><div class="switch on config-switch" id="apsContinuitySwitch"></div><span class="switch-label">启用</span></div></div>
-<div class="setting-row"><div><div class="setting-name">排程可视范围</div><div class="setting-help">系统至少支持未来 3 个月排程数据。</div></div><div class="control"><input class="input number config-input" id="apsHorizonDays" max="365" min="30" type="number" value="90"/><span class="unit">天</span></div></div>
-</div>
-</div>
-<div class="section-card">
-<div class="section-head"><span class="section-title">交期分段权重</span><span class="section-tip">越接近交期，优先级增益越高</span></div>
-<div class="table-wrap"><table><thead><tr><th>交期区间</th><th>优先级系数</th><th>计划精度目标</th><th>说明</th></tr></thead><tbody>
-<tr><td>0–10 天</td><td><input class="input number config-input" id="apsDueFactor10" value="1.80"/></td><td>误差 ≤ 1 天</td><td><span class="pill red">近期</span></td></tr>
-<tr><td>11–30 天</td><td><input class="input number config-input" id="apsDueFactor30" value="1.35"/></td><td>误差 ≤ 1.5 天</td><td><span class="pill yellow">短期</span></td></tr>
-<tr><td>31–60 天</td><td><input class="input number config-input" id="apsDueFactor60" min="0" step="0.01" type="number" value="1.10"/></td><td>允许 ±3 天</td><td><span class="pill blue">长期</span></td></tr>
-<tr><td>60 天以上</td><td><input class="input number config-input" id="apsDueFactorLong" min="0" step="0.01" type="number" value="1.00"/></td><td>趋势参考</td><td><span class="pill gray">远期</span></td></tr>
-</tbody></table></div>
-</div>
-</div>
-<!-- 拆并缸 -->
-<div class="setting-panel" data-search="拆缸 并缸 染缸 最大批量 20000 最小缸数 数量阈值 交期差 颜色" id="panel-batch">
-<div class="panel-heading"><div class="panel-icon">◫</div><div><div class="panel-title">拆并缸规则</div><div class="panel-sub">用于计划锁定时生成拆缸建议，并为小批量订单推荐并缸方案。</div></div></div>
-<div class="section-card"><div class="section-head"><span class="section-title">拆缸参数</span></div><div class="section-body">
-<div class="setting-row"><div><div class="setting-name">染缸最大批量</div><div class="setting-help">单个染缸批次允许安排的最大生产数量。</div></div><div class="control"><input class="input number config-input" step="500" type="number" value="20000"/><span class="unit">米</span></div></div>
-<div class="setting-row"><div><div class="setting-name">拆缸建议自动生成</div><div class="setting-help">根据规格、颜色、设备与有效历史用轴数据给出建议。</div></div><div class="control"><div class="switch on config-switch"></div><span class="switch-label">启用</span></div></div>
-<div class="setting-row"><div><div class="setting-name">拆缸结果确认方式</div><div class="setting-help">建议保留人工确认与数量调整权限。</div></div><div class="control"><select class="select config-input"><option>人工确认后生效</option><option>自动生效</option><option>仅提示不落库</option></select></div></div>
-<div class="setting-row"><div><div class="setting-name">分批排产模式</div><div class="setting-help">常规订单分批进入排产，避免一次性占用过多织轴。</div></div><div class="control"><div class="radio-group"><label class="radio-item"><input checked="" name="batchMode" type="radio"/>常规分批</label><label class="radio-item"><input name="batchMode" type="radio"/>一次性排产</label></div></div></div>
-</div></div>
-<div class="section-card"><div class="section-head"><span class="section-title">并缸推荐规则</span><span class="section-tip">全部启用条件同时满足才进入推荐池</span></div><div class="section-body">
-<div class="setting-row"><div><div class="setting-name">最小缸数限制</div><div class="setting-help">低于该缸数的订单可考虑与其他兼容订单并缸。</div></div><div class="control"><input class="input number config-input" min="1" type="number" value="2"/><span class="unit">缸</span></div></div>
-<div class="setting-row"><div><div class="setting-name">小批量数量阈值</div><div class="setting-help">低于该数量的工单进入并缸候选。</div></div><div class="control"><input class="input number config-input" step="100" type="number" value="5000"/><span class="unit">米</span></div></div>
-<div class="setting-row"><div><div class="setting-name">最大交期差距</div><div class="setting-help">两个订单交期相差超过该值时不推荐并缸。</div></div><div class="control"><input class="input number config-input" type="number" value="30"/><span class="unit">天</span></div></div>
-<div class="setting-row"><div><div class="setting-name">颜色兼容要求</div><div class="setting-help">控制是否必须同色或允许相近颜色并缸。</div></div><div class="control"><select class="select config-input"><option>必须同色</option><option>允许同色系</option><option>不限制颜色</option></select></div></div>
-<div class="setting-row"><div><div class="setting-name">工艺一致性校验</div><div class="setting-help">并缸前校验产品工艺路线、染色方式和设备适配性。</div></div><div class="control"><div class="switch on config-switch"></div><span class="switch-label">启用</span></div></div>
-</div></div>
-</div>
-<!-- 锁定 -->
-<div class="setting-panel" data-search="计划锁定 冷冻期 资源硬占用 解锁 主管 原因 冲突 预占" id="panel-lock">
-<div class="panel-heading"><div class="panel-icon">▣</div><div><div class="panel-title">计划锁定</div><div class="panel-sub">维护计划冷冻期、资源预占、解锁审批及冲突阻断规则。</div></div></div>
-<div class="notice warning">⚠ 已排产的生产批次将硬占用机台、织轴、钢筘规格数量和纱线资源；钢筘占用覆盖穿综、织造及下机周转缓冲，解锁后同步释放。</div>
-<div class="section-card"><div class="section-head"><span class="section-title">锁定触发</span></div><div class="section-body">
-<div class="setting-row"><div><div class="setting-name">计划冷冻期</div><div class="setting-help">进入该时间窗口的待排产任务经确认后转为已排产并锁定，禁止全局重排。</div></div><div class="control"><input class="input number config-input" max="30" min="0" type="number" value="3"/><span class="unit">天</span></div></div>
-<div class="setting-row"><div><div class="setting-name">人工确认锁定</div><div class="setting-help">计划员确认排产后立即锁定生产批次。</div></div><div class="control"><div class="switch on config-switch"></div><span class="switch-label">启用</span></div></div>
-<div class="setting-row"><div><div class="setting-name">首道报工自动锁定</div><div class="setting-help">MES 产生首道报工后，自动锁定当前批次及关联后续工序。</div></div><div class="control"><div class="switch on config-switch"></div><span class="switch-label">启用</span></div></div>
-<div class="setting-row"><div><div class="setting-name">锁定前齐套校验</div><div class="setting-help">机台、织轴不可用，原纱供给数据未同步，或目标织造时窗钢筘规格数量不足时禁止正式排产；已知原纱数量缺口只形成最晚备齐风险。</div></div><div class="control"><div class="switch on config-switch"></div><span class="switch-label">严格校验</span></div></div>
-</div></div>
-<div class="section-card"><div class="section-head"><span class="section-title">解锁与变更控制</span></div><div class="section-body">
-<div class="setting-row"><div><div class="setting-name">最低解锁角色</div><div class="setting-help">仅计划主管及以上角色可执行解锁。</div></div><div class="control"><select class="select config-input"><option>计划主管</option><option>系统管理员</option><option>计划员</option></select></div></div>
-<div class="setting-row"><div><div class="setting-name">解锁原因必填</div><div class="setting-help">设备故障、急单插队、上游工艺版本更新等原因必须留痕。</div></div><div class="control"><div class="switch on config-switch"></div><span class="switch-label">必填</span></div></div>
-<div class="setting-row"><div><div class="setting-name">资源联动释放</div><div class="setting-help">解锁、取消批次、更换织机或调整织造时窗时，同步释放机台、织轴、钢筘规格数量和原纱计划占用，并按新方案重新校验。</div></div><div class="control"><div class="switch on config-switch"></div><span class="switch-label">启用</span></div></div>
-<div class="setting-row"><div><div class="setting-name">锁定冲突保存策略</div><div class="setting-help">存在锁定资源冲突时高亮预警并禁止保存。</div></div><div class="control"><select class="select config-input"><option>禁止保存</option><option>主管确认后保存</option><option>仅预警</option></select></div></div>
-</div></div>
-</div>
-<!-- 资源预警 -->
-<div class="setting-panel" data-search="织轴 织轴 机台 配比 1.9 预警 库存 绿色 黄色 红色 7天 40个" id="panel-resource">
-<div class="panel-heading"><div class="panel-icon">◎</div><div><div class="panel-title">资源与预警</div><div class="panel-sub">维护织轴配比、未来需求阈值以及纱线库存颜色规则。</div></div></div>
-<div class="section-card"><div class="section-head"><span class="section-title">织轴与机台</span></div><div class="section-body">
-<div class="setting-row"><div><div class="setting-name">织机 : 织轴配比</div><div class="setting-help">扩产或设备调整时，用于判断织轴配置是否与织机规模匹配。</div></div><div class="control"><span>1 台织机：</span><input class="input number config-input" value="1.9"/><span class="unit">个织轴</span></div></div>
-<div class="setting-row"><div><div class="setting-name">织轴需求预测窗口</div><div class="setting-help">统计未来指定天数内的织轴需求。</div></div><div class="control"><input class="input number config-input" type="number" value="2"/><span class="unit">天</span></div></div><div class="setting-row"><div><div class="setting-name">织轴了机周转缓冲</div><div class="setting-help">实际了机后经过清理、搬运和再次准备的统一缓冲时间；缓冲结束后织轴才重新进入空轴资源池。</div></div><div class="control"><input class="input number config-input" id="beamTurnaroundHours" min="0" type="number" value="2"/><span class="unit">小时</span></div></div>
-<div class="setting-row"><div><div class="setting-name">织轴最低可用阈值</div><div class="setting-help">预测窗口内可用数量低于阈值时触发调拨、错峰或拆批提醒。</div></div><div class="control"><input class="input number config-input" type="number" value="40"/><span class="unit">个</span></div></div>
-<div class="setting-row"><div><div class="setting-name">轴型与机型强校验</div><div class="setting-help">不同机型对应不同轴型，排程不允许分配不兼容资源。</div></div><div class="control"><div class="switch on config-switch"></div><span class="switch-label">启用</span></div></div>
-</div></div>
-<div class="section-card"><div class="section-head"><span class="section-title">纱线安全库存</span><span class="section-tip">按可支撑生产天数显示预警颜色</span></div><div class="table-wrap"><table><thead><tr><th>状态</th><th>颜色</th><th>天数范围</th><th>处理动作</th></tr></thead><tbody>
-<tr><td>充足</td><td><span class="pill green">绿色</span></td><td>≥ <input class="input number config-input" min="0" step="1" type="number" value="7"/> 天</td><td>正常排产</td></tr>
-<tr><td>紧张</td><td><span class="pill yellow">黄色</span></td><td><input class="input number config-input" value="4"/>–<input class="input number config-input" value="6"/> 天</td><td>提醒采购关注</td></tr>
-<tr><td>紧缺</td><td><span class="pill red">红色</span></td><td>≤ <input class="input number config-input" value="3"/> 天</td><td>高亮任务并限制锁定</td></tr>
-</tbody></table></div></div>
-<div class="section-card"><div class="section-head"><span class="section-title">联动规则</span></div><div class="section-body">
-<div class="setting-row"><div><div class="setting-name">排程时自动获取实时库存</div><div class="setting-help">从 ERP/WMS 获取公斤级纱线库存和领用记录。</div></div><div class="control"><div class="switch on config-switch"></div><span class="switch-label">启用</span></div></div>
-<div class="setting-row"><div><div class="setting-name">采购计划到货参与供应保障</div><div class="setting-help">仅作为未来供应保障与风险判断，不计入现货；正式排产后在APS内部形成提前预支。</div></div><div class="control"><div class="switch on config-switch"></div><span class="switch-label">启用</span></div></div>
-<div class="setting-row"><div><div class="setting-name">筒脚料可用性</div><div class="setting-help">退回仓库的剩余纱线可参与后续订单分配。</div></div><div class="control"><div class="switch on config-switch"></div><span class="switch-label">启用</span></div></div>
-</div></div>
-</div>
-
-
-<!-- 固定工艺映射 -->
-<div class="setting-panel" data-search="产品 固定 染色 工艺 设备 产线 织机 映射 规则版本" id="panel-mapping">
-<div class="panel-heading"><div class="panel-icon">⇄</div><div><div class="panel-title">固定工艺映射</div><div class="panel-sub">维护产品与染色工艺、产线、织机的固定对应关系；修改后生成并发布新的规则版本。</div></div></div>
-<div class="notice success">✓ 固定映射是排产引擎的唯一事实来源。计划员不能在排产页面临时越过；调整时需修改本页映射、发布新规则并重新排产。</div>
-<div class="section-card"><div class="section-head"><span class="section-title">产品固定关系</span><div class="right"><button class="btn small" id="addMappingBtn">＋ 新增映射</button></div></div><div class="table-wrap"><table id="mappingTable"><thead><tr><th>产品/规格</th><th>染色工艺</th><th>固定产线</th><th>固定织机/机型</th><th>优先级</th><th>状态</th><th>操作</th></tr></thead><tbody>
-<tr><td colspan="7" class="empty-cell">暂无固定工艺映射</td></tr>
-</tbody></table></div></div>
-</div>
-<!-- 客户等级 -->
-<div class="setting-panel" data-search="客户等级 地区 韩国 35天 交期 优先级" id="panel-customer">
-<div class="panel-heading"><div class="panel-icon">♙</div><div><div class="panel-title">客户等级</div><div class="panel-sub">客户等级和地区交期作为订单及链路优先级输入。</div></div></div>
-<div class="section-card"><div class="section-head"><span class="section-title">等级规则</span><div class="right"><button class="btn small">＋ 新增等级</button></div></div><div class="table-wrap"><table><thead><tr><th>等级</th><th>优先系数</th><th>允许延期</th><th>典型客户</th><th>操作</th></tr></thead><tbody>
-<tr><td><span class="pill red">S</span></td><td><input class="input number config-input" id="apsCustomerFactorS" min="0" step="0.01" type="number" value="1.50"/></td><td>0 天</td><td>战略客户</td><td><span class="link">编辑</span></td></tr>
-<tr><td><span class="pill blue">A</span></td><td><input class="input number config-input" id="apsCustomerFactorA" min="0" step="0.01" type="number" value="1.25"/></td><td>1 天</td><td>重点客户</td><td><span class="link">编辑</span></td></tr>
-<tr><td><span class="pill green">B</span></td><td><input class="input number config-input" id="apsCustomerFactorB" min="0" step="0.01" type="number" value="1.10"/></td><td>2 天</td><td>稳定客户</td><td><span class="link">编辑</span></td></tr>
-<tr><td><span class="pill gray">C</span></td><td><input class="input number config-input" id="apsCustomerFactorC" min="0" step="0.01" type="number" value="1.00"/></td><td>3 天</td><td>普通客户</td><td><span class="link">编辑</span></td></tr>
-</tbody></table></div></div>
-<div class="section-card"><div class="section-head"><span class="section-title">地区特殊交期</span></div><div class="table-wrap"><table><thead><tr><th>地区</th><th>默认交期</th><th>运输缓冲</th><th>启用</th><th>操作</th></tr></thead><tbody>
-<tr><td>韩国</td><td><input class="input number config-input" min="0" step="1" type="number" value="35"/> 天</td><td><input class="input number config-input" min="0" step="1" type="number" value="5"/> 天</td><td><input checked="" type="checkbox"/></td><td><span class="link">编辑</span></td></tr>
-<tr><td>国内华东</td><td><input class="input number config-input" min="0" step="1" type="number" value="20"/> 天</td><td><input class="input number config-input" min="0" step="1" type="number" value="2"/> 天</td><td><input checked="" type="checkbox"/></td><td><span class="link">编辑</span></td></tr>
-<tr><td>欧美</td><td><input class="input number config-input" min="0" step="1" type="number" value="45"/> 天</td><td><input class="input number config-input" min="0" step="1" type="number" value="7"/> 天</td><td><input checked="" type="checkbox"/></td><td><span class="link">编辑</span></td></tr>
-</tbody></table></div></div>
-</div>
-<!-- 系统集成 -->
-<div class="setting-panel" data-search="系统集成 ERP MES WMS SCM PLM 数采 权限 同步 延迟 接口" id="panel-integration">
-<div class="panel-heading"><div class="panel-icon">⌁</div><div><div class="panel-title">系统集成</div><div class="panel-sub">管理外部系统连接、同步方式、同步频率和异常处理。</div></div></div>
-<div class="integration-grid" id="integrationGrid">
-<div class="integration-card" data-system="ERP" id="erpIntegrationCard"><div class="integration-logo">ERP</div><div class="integration-body"><div class="integration-title">ERP <span class="pill green status-pill" id="erpStatusPill">已连接</span></div><div class="integration-desc">订单、客户、产品BOM、物料、库存及设备主数据。</div><div class="integration-meta"><span id="erpSyncMeta">定时：30 分钟</span><span id="erpLastSyncMeta">上次同步：08:30</span></div><div class="integration-actions"><button class="btn small erp-test-btn" id="erpQuickTestBtn">测试连接</button><button class="btn small erp-config-btn" id="erpConfigBtn">配置</button></div></div></div>
-<div class="integration-card"><div class="integration-logo">MES</div><div class="integration-body"><div class="integration-title">MES <span class="pill green status-pill">已连接</span></div><div class="integration-desc">设备实时状态、故障/保养/维修计划，以及计划任务下发和MES技术回执。</div><div class="integration-meta"><span>事件触发</span><span>上次同步：08:42</span></div><div class="integration-actions"><button class="btn small test-connection">测试连接</button><button class="btn small">配置</button></div></div></div>
-<div class="integration-card"><div class="integration-logo">WMS</div><div class="integration-body"><div class="integration-title">WMS <span class="pill green status-pill">已连接</span></div><div class="integration-desc">库存、库位、出入库与预占库存。</div><div class="integration-meta"><span>定时：15 分钟</span><span>上次同步：08:35</span></div><div class="integration-actions"><button class="btn small test-connection">测试连接</button><button class="btn small">配置</button></div></div></div>
-<div class="integration-card"><div class="integration-logo">SCM</div><div class="integration-body"><div class="integration-title">SCM <span class="pill yellow status-pill">待配置</span></div><div class="integration-desc">供应商、采购订单、分批计划到货与实际到货信息。</div><div class="integration-meta"><span>尚未启用</span></div><div class="integration-actions"><button class="btn small test-connection">测试连接</button><button class="btn small">配置</button></div></div></div>
-<div class="integration-card"><div class="integration-logo">PLM</div><div class="integration-body"><div class="integration-title">PLM <span class="pill green status-pill">已连接</span></div><div class="integration-desc">产品工艺路线、工艺参数和固定工艺关系。</div><div class="integration-meta"><span>每日 02:00</span><span>上次同步：02:04</span></div><div class="integration-actions"><button class="btn small test-connection">测试连接</button><button class="btn small">配置</button></div></div></div>
-<div class="integration-card"><div class="integration-logo">IoT</div><div class="integration-body"><div class="integration-title">数采平台 <span class="pill green status-pill">已连接</span></div><div class="integration-desc">织机、织轴使用、实时产量与运行状态。</div><div class="integration-meta"><span>实时订阅</span><span>延迟：18 秒</span></div><div class="integration-actions"><button class="btn small test-connection">测试连接</button><button class="btn small">配置</button></div></div></div>
-<div class="integration-card"><div class="integration-logo">IAM</div><div class="integration-body"><div class="integration-title">统一权限 <span class="pill green status-pill">已连接</span></div><div class="integration-desc">用户认证、组织、角色与按钮级权限。</div><div class="integration-meta"><span>登录时同步</span><span>上次同步：08:41</span></div><div class="integration-actions"><button class="btn small test-connection">测试连接</button><button class="btn small">配置</button></div></div></div>
-</div>
-</div>
-<!-- 权限 -->
-<div class="setting-panel" data-search="权限 角色 计划主管 计划员 销售 车间 维修 管理员 按钮级" id="panel-permission">
-<div class="panel-heading"><div class="panel-icon">♜</div><div><div class="panel-title">权限管理</div><div class="panel-sub">按角色控制查看、排产、锁定、解锁、系统配置及审计权限。</div></div></div>
-<div class="notice">ⓘ “解锁计划”和“修改固定映射”属于高风险权限，建议仅授予计划主管或系统管理员。</div>
-<div class="section-card"><div class="section-head"><span class="section-title">角色权限矩阵</span><div class="right"><button class="btn small">＋ 新增角色</button></div></div><div class="table-wrap"><table class="matrix"><thead><tr><th>权限项</th><th>系统管理员</th><th>计划主管</th><th>计划员</th><th>销售员</th><th>车间主任</th><th>维修员</th></tr></thead><tbody>
-<tr><td>查看全部排程</td><td><input checked="" type="checkbox"/></td><td><input checked="" type="checkbox"/></td><td><input checked="" type="checkbox"/></td><td><input checked="" type="checkbox"/></td><td><input checked="" type="checkbox"/></td><td><input type="checkbox"/></td></tr>
-<tr><td>执行辅助排程</td><td><input checked="" type="checkbox"/></td><td><input checked="" type="checkbox"/></td><td><input checked="" type="checkbox"/></td><td><input type="checkbox"/></td><td><input type="checkbox"/></td><td><input type="checkbox"/></td></tr>
-<tr><td>锁定计划</td><td><input checked="" type="checkbox"/></td><td><input checked="" type="checkbox"/></td><td><input checked="" type="checkbox"/></td><td><input type="checkbox"/></td><td><input type="checkbox"/></td><td><input type="checkbox"/></td></tr>
-<tr><td>解锁计划</td><td><input checked="" type="checkbox"/></td><td><input checked="" type="checkbox"/></td><td><input type="checkbox"/></td><td><input type="checkbox"/></td><td><input type="checkbox"/></td><td><input type="checkbox"/></td></tr>
-<tr><td>修改固定工艺映射</td><td><input checked="" type="checkbox"/></td><td><input checked="" type="checkbox"/></td><td><input type="checkbox"/></td><td><input type="checkbox"/></td><td><input type="checkbox"/></td><td><input type="checkbox"/></td></tr>
-<tr><td>系统设置</td><td><input checked="" type="checkbox"/></td><td><input type="checkbox"/></td><td><input type="checkbox"/></td><td><input type="checkbox"/></td><td><input type="checkbox"/></td><td><input type="checkbox"/></td></tr>
-<tr><td>查看审计日志</td><td><input checked="" type="checkbox"/></td><td><input checked="" type="checkbox"/></td><td><input type="checkbox"/></td><td><input type="checkbox"/></td><td><input type="checkbox"/></td><td><input type="checkbox"/></td></tr>
-</tbody></table></div></div>
-</div>
-<!-- 安全与通知 -->
-<div class="setting-panel" data-search="安全 登录 高风险 二次确认 通知 企业微信 邮件" id="panel-security">
-<div class="panel-heading"><div class="panel-icon">◈</div><div><div class="panel-title">审计与安全</div><div class="panel-sub">配置操作留痕、数据保留、备份与异常通知策略。</div></div></div>
-<div class="section-card"><div class="section-head"><span class="section-title">审计日志</span></div><div class="section-body">
-<div class="setting-row"><div><div class="setting-name">操作日志</div><div class="setting-help">记录锁定/解锁、甘特图拖拽、更换设备、交期和数量调整等操作，包括操作人、时间、订单批次、资源和变更原因。</div></div><div class="control"><div class="switch on config-switch"></div><span class="switch-label">启用</span></div></div>
-<div class="setting-row"><div><div class="setting-name">日志保留期限</div><div class="setting-help">高风险操作建议至少保留一年。</div></div><div class="control"><input class="input number config-input" type="number" value="365"/><span class="unit">天</span></div></div>
-</div></div>
-<div class="section-card"><div class="section-head"><span class="section-title">备份与灾备</span></div><div class="section-body">
-<div class="setting-row"><div><div class="setting-name">数据库自动备份</div><div class="setting-help">每日执行全量备份，并保留增量日志。</div></div><div class="control"><div class="switch on config-switch"></div><span class="switch-label">启用</span></div></div>
-<div class="setting-row"><div><div class="setting-name">备份执行时间</div><div class="setting-help">建议选择生产低峰时段。</div></div><div class="control"><input class="input config-input" type="time" value="02:30"/></div></div>
-<div class="setting-row"><div><div class="setting-name">异地备份</div><div class="setting-help">将加密备份同步至企业指定灾备位置。</div></div><div class="control"><div class="switch on config-switch"></div><span class="switch-label">启用</span></div></div>
-<div class="setting-row"><div><div class="setting-name">异常通知</div><div class="setting-help">同步失败、备份失败和高风险权限变更时通知管理员。</div></div><div class="control"><div class="radio-group"><label class="check-item"><input checked="" type="checkbox"/>站内消息</label><label class="check-item"><input checked="" type="checkbox"/>企业微信</label><label class="check-item"><input type="checkbox"/>邮件</label></div></div></div>
-</div></div>
-</div>
-</section>
-</div>
-</main>
 <div class="calendar-page-view" id="workshopCalendarView">
 <div class="page-tabs calendar-page-tabs"><div class="page-tag">车间日历 <span>×</span></div></div>
 <div class="xlwc-page-head">
@@ -1077,185 +848,6 @@
 <div class="xlwc-toast" id="calendarToast"></div>
 </div>
 </section>
-</div>
-<div class="mask" id="modalMask">
-<div class="modal">
-<div class="modal-head"><span id="modalTitle">新增</span><button class="modal-close" id="modalClose">×</button></div>
-<div class="modal-body"><div class="form-grid" id="modalForm"></div></div>
-<div class="modal-foot"><button class="btn" id="modalCancel">取消</button><button class="btn primary" id="modalConfirm">确定</button></div>
-</div>
-</div>
-<div class="mask" id="erpModalMask">
-<div class="modal erp-modal">
-<div class="modal-head">
-<div class="erp-title-wrap"><span class="erp-title-logo">ERP</span><span>ERP 接口配置</span><span class="pill green" id="erpModalStatus">已连接</span></div>
-<button class="modal-close" id="erpModalClose">×</button>
-</div>
-<div class="modal-body">
-<div class="erp-tabs">
-<button class="erp-tab active" data-erp-tab="connection">连接配置</button>
-<button class="erp-tab" data-erp-tab="sync">同步配置</button>
-<button class="erp-tab" data-erp-tab="scope">数据范围</button>
-</div>
-<div class="erp-panes">
-<div class="erp-pane active" data-erp-pane="connection">
-<div class="erp-section">
-<div class="erp-section-head"><span>公共配置</span><span class="erp-section-tip">切换连接方式后，各方式已填写的配置将分别保留</span></div>
-<div class="erp-section-body">
-<div class="erp-form-grid">
-<div class="erp-form-label">连接名称<span class="erp-required">*</span></div><div class="erp-form-control"><input class="input" id="erpName" placeholder="例如：鑫兰 ERP 生产系统"/></div>
-<div class="erp-form-label">启用连接</div><div class="erp-form-control"><div class="control"><div class="switch on" id="erpEnabledSwitch"></div><span class="switch-label" id="erpEnabledLabel">启用</span></div></div>
-<div class="erp-form-label">接口类型<span class="erp-required">*</span></div><div class="erp-form-control"><select class="select" id="erpInterfaceType"><option value="rest">REST API</option><option value="webservice">WebService</option><option value="database">数据库直连</option></select></div>
-<div class="erp-form-label">连接超时</div><div class="erp-form-control"><div class="erp-inline"><input class="input number" id="erpTimeout" max="120" min="1" type="number"/><span class="unit">秒</span></div></div>
-<div class="erp-form-label">企业/账套编码</div><div class="erp-form-control"><input class="input" id="erpCompanyCode" placeholder="例如：XL01"/></div>
-<div class="erp-form-label">业务时区</div><div class="erp-form-control"><select class="select" id="erpTimezone"><option>Asia/Shanghai</option><option>Asia/Tokyo</option><option>UTC</option></select></div>
-</div>
-</div>
-</div>
-<div class="erp-interface-block" data-interface="rest">
-<div class="erp-section">
-<div class="erp-section-head"><span>REST API 连接</span><span class="erp-section-tip">适用于标准 HTTP/HTTPS 接口</span></div>
-<div class="erp-section-body">
-<div class="erp-form-grid">
-<div class="erp-form-label">服务地址<span class="erp-required">*</span></div><div class="erp-form-control"><input class="input" id="erpRestBaseUrl" placeholder="https://erp.example.local:8080"/></div>
-<div class="erp-form-label">业务接口前缀</div><div class="erp-form-control"><input class="input" id="erpRestApiPrefix" placeholder="/api/v1"/></div>
-<div class="erp-form-label">健康检查地址</div><div class="erp-form-control"><input class="input" id="erpRestHealthPath" placeholder="/api/health"/></div>
-<div class="erp-form-label">SSL 证书校验</div><div class="erp-form-control"><div class="control"><div class="switch on" id="erpRestSslSwitch"></div><span class="switch-label" id="erpRestSslLabel">启用</span></div></div>
-<div class="erp-form-label">认证方式<span class="erp-required">*</span></div><div class="erp-form-control"><select class="select" id="erpRestAuthType"><option value="appkey">AppKey / Secret</option><option value="bearer">Bearer Token</option><option value="basic">用户名 / 密码</option><option value="none">无认证（仅内网）</option></select></div>
-<div class="erp-form-label erp-rest-auth-row" data-auth="appkey">AppKey<span class="erp-required">*</span></div><div class="erp-form-control erp-rest-auth-row" data-auth="appkey"><input class="input" id="erpRestAppKey"/></div>
-<div class="erp-form-label erp-rest-auth-row" data-auth="appkey">AppSecret<span class="erp-required">*</span></div><div class="erp-form-control erp-rest-auth-row" data-auth="appkey"><div class="erp-secret-wrap"><input class="input" id="erpRestAppSecret" type="password"/><button aria-label="显示内容" class="erp-secret-toggle" data-secret-target="erpRestAppSecret" title="显示内容" type="button">
-<svg aria-hidden="true" class="erp-eye" viewbox="0 0 24 24"><path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6Z"></path><circle cx="12" cy="12" r="2.7"></circle></svg>
-<svg aria-hidden="true" class="erp-eye-off" viewbox="0 0 24 24"><path d="M3 3l18 18"></path><path d="M10.6 6.2A10.9 10.9 0 0 1 12 6c6 0 9.5 6 9.5 6a17.5 17.5 0 0 1-2.3 3.1"></path><path d="M6.4 6.4C3.9 8.1 2.5 12 2.5 12s3.5 6 9.5 6a10 10 0 0 0 4.2-.9"></path><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"></path></svg>
-</button></div></div>
-<div class="erp-form-label erp-rest-auth-row" data-auth="bearer">Bearer Token<span class="erp-required">*</span></div><div class="erp-form-control erp-rest-auth-row" data-auth="bearer"><div class="erp-secret-wrap"><input class="input" id="erpRestBearerToken" type="password"/><button aria-label="显示内容" class="erp-secret-toggle" data-secret-target="erpRestBearerToken" title="显示内容" type="button">
-<svg aria-hidden="true" class="erp-eye" viewbox="0 0 24 24"><path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6Z"></path><circle cx="12" cy="12" r="2.7"></circle></svg>
-<svg aria-hidden="true" class="erp-eye-off" viewbox="0 0 24 24"><path d="M3 3l18 18"></path><path d="M10.6 6.2A10.9 10.9 0 0 1 12 6c6 0 9.5 6 9.5 6a17.5 17.5 0 0 1-2.3 3.1"></path><path d="M6.4 6.4C3.9 8.1 2.5 12 2.5 12s3.5 6 9.5 6a10 10 0 0 0 4.2-.9"></path><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"></path></svg>
-</button></div></div>
-<div class="erp-form-label erp-rest-auth-row" data-auth="basic">用户名<span class="erp-required">*</span></div><div class="erp-form-control erp-rest-auth-row" data-auth="basic"><input class="input" id="erpRestUsername"/></div>
-<div class="erp-form-label erp-rest-auth-row" data-auth="basic">密码<span class="erp-required">*</span></div><div class="erp-form-control erp-rest-auth-row" data-auth="basic"><div class="erp-secret-wrap"><input class="input" id="erpRestPassword" type="password"/><button aria-label="显示内容" class="erp-secret-toggle" data-secret-target="erpRestPassword" title="显示内容" type="button">
-<svg aria-hidden="true" class="erp-eye" viewbox="0 0 24 24"><path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6Z"></path><circle cx="12" cy="12" r="2.7"></circle></svg>
-<svg aria-hidden="true" class="erp-eye-off" viewbox="0 0 24 24"><path d="M3 3l18 18"></path><path d="M10.6 6.2A10.9 10.9 0 0 1 12 6c6 0 9.5 6 9.5 6a17.5 17.5 0 0 1-2.3 3.1"></path><path d="M6.4 6.4C3.9 8.1 2.5 12 2.5 12s3.5 6 9.5 6a10 10 0 0 0 4.2-.9"></path><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"></path></svg>
-</button></div></div>
-</div>
-<div class="erp-help">服务地址只填写协议、域名与端口；业务路径在“数据范围”中分别维护。</div>
-</div>
-</div>
-</div>
-<div class="erp-interface-block" data-interface="webservice">
-<div class="erp-section">
-<div class="erp-section-head"><span>WebService 连接</span><span class="erp-section-tip">支持 SOAP 1.1 与 SOAP 1.2</span></div>
-<div class="erp-section-body">
-<div class="erp-form-grid">
-<div class="erp-form-label">WSDL 地址<span class="erp-required">*</span></div><div class="erp-form-control"><input class="input" id="erpWsdlUrl" placeholder="https://erp.example.local/Service?wsdl"/></div>
-<div class="erp-form-label">SOAP 版本</div><div class="erp-form-control"><select class="select" id="erpSoapVersion"><option value="1.1">SOAP 1.1</option><option value="1.2">SOAP 1.2</option></select></div>
-<div class="erp-form-label">命名空间<span class="erp-required">*</span></div><div class="erp-form-control"><input class="input" id="erpWsNamespace" placeholder="http://tempuri.org/"/></div>
-<div class="erp-form-label">服务名称</div><div class="erp-form-control"><input class="input" id="erpWsServiceName" placeholder="ErpDataService"/></div>
-<div class="erp-form-label">端口/绑定名称</div><div class="erp-form-control"><input class="input" id="erpWsBindingName" placeholder="ErpDataServiceSoap12"/></div>
-<div class="erp-form-label">测试方法<span class="erp-required">*</span></div><div class="erp-form-control"><input class="input" id="erpWsTestMethod" placeholder="Ping"/></div>
-<div class="erp-form-label">认证方式<span class="erp-required">*</span></div><div class="erp-form-control"><select class="select" id="erpWsAuthType"><option value="basic">用户名 / 密码</option><option value="wssecurity">WS-Security</option><option value="certificate">客户端证书</option><option value="none">无认证（仅内网）</option></select></div>
-<div class="erp-form-label">SSL 证书校验</div><div class="erp-form-control"><div class="control"><div class="switch on" id="erpWsSslSwitch"></div><span class="switch-label" id="erpWsSslLabel">启用</span></div></div>
-<div class="erp-form-label erp-ws-auth-row" data-auth="basic wssecurity">用户名<span class="erp-required">*</span></div><div class="erp-form-control erp-ws-auth-row" data-auth="basic wssecurity"><input class="input" id="erpWsUsername"/></div>
-<div class="erp-form-label erp-ws-auth-row" data-auth="basic wssecurity">密码<span class="erp-required">*</span></div><div class="erp-form-control erp-ws-auth-row" data-auth="basic wssecurity"><div class="erp-secret-wrap"><input class="input" id="erpWsPassword" type="password"/><button aria-label="显示内容" class="erp-secret-toggle" data-secret-target="erpWsPassword" title="显示内容" type="button">
-<svg aria-hidden="true" class="erp-eye" viewbox="0 0 24 24"><path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6Z"></path><circle cx="12" cy="12" r="2.7"></circle></svg>
-<svg aria-hidden="true" class="erp-eye-off" viewbox="0 0 24 24"><path d="M3 3l18 18"></path><path d="M10.6 6.2A10.9 10.9 0 0 1 12 6c6 0 9.5 6 9.5 6a17.5 17.5 0 0 1-2.3 3.1"></path><path d="M6.4 6.4C3.9 8.1 2.5 12 2.5 12s3.5 6 9.5 6a10 10 0 0 0 4.2-.9"></path><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"></path></svg>
-</button></div></div>
-<div class="erp-form-label erp-ws-auth-row" data-auth="certificate">客户端证书</div><div class="erp-form-control erp-ws-auth-row" data-auth="certificate"><input class="input" id="erpWsCertificate" placeholder="证书文件路径或证书标识"/></div>
-<div class="erp-form-label erp-ws-auth-row" data-auth="certificate">证书密码</div><div class="erp-form-control erp-ws-auth-row" data-auth="certificate"><div class="erp-secret-wrap"><input class="input" id="erpWsCertificatePassword" type="password"/><button aria-label="显示内容" class="erp-secret-toggle" data-secret-target="erpWsCertificatePassword" title="显示内容" type="button">
-<svg aria-hidden="true" class="erp-eye" viewbox="0 0 24 24"><path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6Z"></path><circle cx="12" cy="12" r="2.7"></circle></svg>
-<svg aria-hidden="true" class="erp-eye-off" viewbox="0 0 24 24"><path d="M3 3l18 18"></path><path d="M10.6 6.2A10.9 10.9 0 0 1 12 6c6 0 9.5 6 9.5 6a17.5 17.5 0 0 1-2.3 3.1"></path><path d="M6.4 6.4C3.9 8.1 2.5 12 2.5 12s3.5 6 9.5 6a10 10 0 0 0 4.2-.9"></path><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"></path></svg>
-</button></div></div>
-</div>
-</div>
-</div>
-</div>
-<div class="erp-interface-block" data-interface="database">
-<div class="erp-section">
-<div class="erp-section-head"><span>数据库直连</span><span class="erp-section-tip">默认采用只读账号，禁止直接修改 ERP 业务表</span></div>
-<div class="erp-section-body">
-<div class="erp-form-grid">
-<div class="erp-form-label">数据库类型<span class="erp-required">*</span></div><div class="erp-form-control"><select class="select" id="erpDbType"><option value="sqlserver">SQL Server</option><option value="mysql">MySQL</option><option value="postgresql">PostgreSQL</option><option value="oracle">Oracle</option></select></div>
-<div class="erp-form-label">服务器地址<span class="erp-required">*</span></div><div class="erp-form-control"><input class="input" id="erpDbHost" placeholder="192.168.1.100"/></div>
-<div class="erp-form-label">端口<span class="erp-required">*</span></div><div class="erp-form-control"><input class="input number" id="erpDbPort" max="65535" min="1" type="number"/></div>
-<div class="erp-form-label">数据库/服务名<span class="erp-required">*</span></div><div class="erp-form-control"><input class="input" id="erpDbName" placeholder="ERPDB"/></div>
-<div class="erp-form-label">Schema</div><div class="erp-form-control"><input class="input" id="erpDbSchema" placeholder="dbo"/></div>
-<div class="erp-form-label">最大连接数</div><div class="erp-form-control"><input class="input number" id="erpDbMaxConnections" max="50" min="1" type="number"/></div>
-<div class="erp-form-label">用户名<span class="erp-required">*</span></div><div class="erp-form-control"><input class="input" id="erpDbUsername" placeholder="aps_readonly"/></div>
-<div class="erp-form-label">密码<span class="erp-required">*</span></div><div class="erp-form-control"><div class="erp-secret-wrap"><input class="input" id="erpDbPassword" type="password"/><button aria-label="显示内容" class="erp-secret-toggle" data-secret-target="erpDbPassword" title="显示内容" type="button">
-<svg aria-hidden="true" class="erp-eye" viewbox="0 0 24 24"><path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6Z"></path><circle cx="12" cy="12" r="2.7"></circle></svg>
-<svg aria-hidden="true" class="erp-eye-off" viewbox="0 0 24 24"><path d="M3 3l18 18"></path><path d="M10.6 6.2A10.9 10.9 0 0 1 12 6c6 0 9.5 6 9.5 6a17.5 17.5 0 0 1-2.3 3.1"></path><path d="M6.4 6.4C3.9 8.1 2.5 12 2.5 12s3.5 6 9.5 6a10 10 0 0 0 4.2-.9"></path><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"></path></svg>
-</button></div></div>
-<div class="erp-form-label">字符集</div><div class="erp-form-control"><select class="select" id="erpDbCharset"><option>UTF-8</option><option>GBK</option><option>UTF8MB4</option></select></div>
-<div class="erp-form-label">SSL 连接</div><div class="erp-form-control"><div class="control"><div class="switch" id="erpDbSslSwitch"></div><span class="switch-label" id="erpDbSslLabel">停用</span></div></div>
-<div class="erp-form-label">只读连接</div><div class="erp-form-control"><div class="control"><div class="switch on" id="erpDbReadonlySwitch"></div><span class="switch-label" id="erpDbReadonlyLabel">启用</span></div></div>
-</div>
-<div class="erp-help">数据库直连建议通过只读视图开放数据；写回需求应单独配置存储过程、事务和失败回滚。</div>
-</div>
-</div>
-</div>
-<div class="erp-test-box" id="erpTestBox">
-<div class="erp-test-summary"><span class="erp-test-spinner"></span><span id="erpTestSummary">等待测试</span></div>
-<div class="erp-test-list" id="erpTestList"></div>
-<div class="erp-test-result" id="erpTestResult"></div>
-</div>
-</div>
-<div class="erp-pane" data-erp-pane="sync">
-<div class="erp-section">
-<div class="erp-section-head"><span>同步策略</span><span class="erp-section-tip" id="erpSyncSectionTip">建议以增量同步为主，定时全量校验为辅</span></div>
-<div class="erp-section-body">
-<div class="erp-form-grid">
-<div class="erp-form-label">同步方向</div><div class="erp-form-control"><select class="select" id="erpSyncDirection"><option value="erpToAps">ERP → 辅助排程</option><option value="bidirectional">双向同步</option></select></div>
-<div class="erp-form-label">同步机制</div><div class="erp-form-control"><select class="select" id="erpSyncMode"></select></div>
-<div class="erp-form-label">同步频率</div><div class="erp-form-control"><div class="erp-inline"><input class="input number" id="erpSyncInterval" max="1440" min="1" type="number"/><span class="unit">分钟</span></div></div>
-<div class="erp-form-label">失败重试</div><div class="erp-form-control"><div class="erp-inline"><input class="input number" id="erpRetryCount" max="10" min="0" type="number"/><span class="unit">次</span></div></div>
-<div class="erp-form-label">增量字段</div><div class="erp-form-control"><input class="input" id="erpIncrementField" placeholder="LASTUPD"/></div>
-<div class="erp-form-label" id="erpPageSizeLabel">单页数据量</div><div class="erp-form-control"><div class="erp-inline"><input class="input number" id="erpPageSize" max="5000" min="50" type="number"/><span class="unit">条</span></div></div>
-<div class="erp-form-label">首次同步范围</div><div class="erp-form-control"><div class="erp-inline"><input class="input number" id="erpInitialDays" max="3650" min="1" type="number"/><span class="unit">天</span></div></div>
-</div>
-<div class="notice erp-mode-notice" id="erpSyncModeNotice"></div>
-</div>
-</div>
-<div class="erp-section">
-<div class="erp-section-head"><span>同步数据对象</span><span class="erp-section-tip">勾选后参与当前连接方式的同步</span></div>
-<div class="erp-section-body">
-<div class="erp-check-grid">
-<label class="erp-check-item"><input id="erpObjOrders" type="checkbox"/>销售/生产订单</label>
-<label class="erp-check-item"><input id="erpObjBom" type="checkbox"/>产品 BOM</label>
-<label class="erp-check-item"><input id="erpObjMaterial" type="checkbox"/>物料主数据</label>
-<label class="erp-check-item"><input id="erpObjInventory" type="checkbox"/>库存数据</label>
-<label class="erp-check-item"><input id="erpObjWorkOrder" type="checkbox"/>生产工单</label>
-<label class="erp-check-item"><input id="erpObjCustomer" type="checkbox"/>客户主数据</label>
-</div>
-</div>
-</div>
-</div>
-<div class="erp-pane" data-erp-pane="scope">
-<div class="erp-section">
-<div class="erp-section-head"><span id="erpMappingTitle">接口与主键映射</span><span class="erp-section-tip" id="erpMappingTip">用于增量同步、去重和错误追踪</span></div>
-<div class="table-wrap">
-<table class="erp-table">
-<thead><tr><th>数据对象</th><th>同步方向</th><th id="erpSourceHeader">ERP 接口地址</th><th>业务主键</th><th>增量字段</th><th>启用</th></tr></thead>
-<tbody>
-<tr><td>销售/生产订单</td><td class="erp-direction">ERP → APS</td><td><input class="input erp-source" data-key="orders"/></td><td>ORDER_NO</td><td>LASTUPD</td><td><input checked="" class="erp-scope-enable" data-key="orders" type="checkbox"/></td></tr>
-<tr><td>产品 BOM</td><td class="erp-direction">ERP → APS</td><td><input class="input erp-source" data-key="bom"/></td><td>PRODUCT_ID + VERSION</td><td>LASTUPD</td><td><input checked="" class="erp-scope-enable" data-key="bom" type="checkbox"/></td></tr>
-<tr><td>物料主数据</td><td class="erp-direction">ERP → APS</td><td><input class="input erp-source" data-key="material"/></td><td>MATERIAL_CODE</td><td>LASTUPD</td><td><input checked="" class="erp-scope-enable" data-key="material" type="checkbox"/></td></tr>
-<tr><td>库存数据</td><td class="erp-direction">ERP → APS</td><td><input class="input erp-source" data-key="inventory"/></td><td>WAREHOUSE + MATERIAL_CODE</td><td>LASTUPD</td><td><input checked="" class="erp-scope-enable" data-key="inventory" type="checkbox"/></td></tr>
-<tr><td>生产工单</td><td class="erp-direction">ERP → APS</td><td><input class="input erp-source" data-key="workOrder"/></td><td>WORK_ORDER_NO</td><td>LASTUPD</td><td><input checked="" class="erp-scope-enable" data-key="workOrder" type="checkbox"/></td></tr>
-</tbody>
-</table>
-</div>
-</div>
-<div class="notice" id="erpScopeNotice"></div>
-</div>
-</div>
-</div>
-<div class="modal-foot">
-<button class="btn" id="erpRestoreDefaultsBtn">恢复默认</button>
-<span style="flex:1"></span>
-<button class="btn" id="erpModalTestBtn">测试连接</button>
-<button class="btn" id="erpModalCancel">取消</button>
-<button class="btn primary" id="erpModalSave">保存配置</button>
-</div>
-</div>
 </div>
 <div class="mask" id="accountModalMask">
 <div class="modal account-modal">
@@ -1343,7 +935,7 @@
 <div class="setting-nav-item" data-panel="mapping"><span class="setting-nav-icon">⇄</span><span>固定工艺映射</span><span class="setting-badge" id="mappingBadge">4</span></div>
 <div class="setting-nav-item" data-panel="customer"><span class="setting-nav-icon">♙</span><span>客户等级</span></div>
 <div class="setting-group-title">平台管理</div>
-<div class="setting-nav-item" data-panel="integration"><span class="setting-nav-icon">⌁</span><span>系统集成</span><span class="setting-badge">7</span></div>
+<div class="setting-nav-item" data-panel="integration" style="display:none"><span class="setting-nav-icon">⌁</span><span>系统集成</span><span class="setting-badge">7</span></div>
 <div class="setting-nav-item" data-panel="permission"><span class="setting-nav-icon">♜</span><span>权限管理</span></div>
 <div class="setting-nav-item" data-panel="security"><span class="setting-nav-icon">◈</span><span>安全与通知</span></div>
 <div class="setting-group-title">系统运维</div><div class="setting-nav-item" data-panel="sync-center"><span class="setting-nav-icon">⇄</span><span>数据同步中心</span></div><div class="setting-nav-item" data-panel="audit-center"><span class="setting-nav-icon">审</span><span>审计日志</span></div><div class="setting-nav-item" data-panel="backup"><span class="setting-nav-icon">备</span><span>备份与恢复</span></div></aside>
@@ -1363,7 +955,7 @@
 <div><span>锁定</span><b>禁止覆盖已锁定计划和资源硬占用</b><small>计划锁定记录</small></div>
 <div><span>衔接</span><b>染色、织轴、织造顺序与交接满足</b><small>生产批次执行链路</small></div>
 </div></section>
-<section class="aps-policy-layer objective"><div class="aps-policy-layer-head"><div><b>第二层：优化目标</b><span>只在硬约束全部通过的可行方案之间比较</span></div><em>综合评分</em></div><div class="aps-objective-note"><b>排序原则：</b>先按交期紧迫度、同色连续、客户等级和跨工序等待四项目标确定订单及链路优先级；再按候选设备五项目标分配设备与时窗。</div></section>
+<section class="aps-policy-layer objective"><div class="aps-policy-layer-head"><div><b>第二层：优化目标</b><span>只在硬约束全部通过的可行方案之间比较</span></div><em>综合评分</em></div><div class="aps-objective-note"><b>排序原则：</b>先按交期紧迫度、同色连续和跨工序等待确定订单及链路优先级；再按候选设备五项目标分配设备与时窗。</div></section>
 </div></div>
 <div class="section-card weight-priority-card">
 <div class="section-head"><span class="section-title">订单及生产链路优先级权重</span><span class="section-tip">仅决定可行方案先后，权重合计须为 100%</span><div class="right"><span class="pill blue">启用中</span></div></div>
@@ -1372,7 +964,7 @@
 <div class="weight-row" data-scope="order" data-key="due"><span class="drag">☰</span><span class="weight-label">交期紧迫度<span class="priority-help-tip" data-tip="衡量订单距离交期还有多少时间，以及按照当前产能是否存在延期风险。
 例如，两个订单条件基本相同时，10 天后交货的订单会优先于30天后交货的订单。" tabindex="0">!</span></span><div class="weight-bar"><div class="weight-fill"></div></div><input class="weight-input config-input" max="100" min="0" type="number" value="50"/><span>%</span></div>
 <div class="weight-row" data-scope="order" data-key="color"><span class="drag">☰</span><span>同色连续生产</span><div class="weight-bar"><div class="weight-fill"></div></div><input class="weight-input config-input" max="100" min="0" type="number" value="20"/><span>%</span></div>
-<div class="weight-row" data-scope="order" data-key="customer"><span class="drag">☰</span><span>客户等级</span><div class="weight-bar"><div class="weight-fill"></div></div><input class="weight-input config-input" max="100" min="0" type="number" value="15"/><span>%</span></div>
+<div class="weight-row" data-scope="order" data-key="customer" style="display:none"><span class="drag">☰</span><span>客户等级</span><div class="weight-bar"><div class="weight-fill"></div></div><input class="weight-input config-input" max="100" min="0" type="number" value="0" disabled/><span>%</span></div>
 <div class="weight-row" data-scope="order" data-key="continuity"><span class="drag">☰</span><span>跨工序等待时间优化</span><div class="weight-bar"><div class="weight-fill"></div></div><input class="weight-input config-input" max="100" min="0" type="number" value="15"/><span>%</span></div>
 </div>
 <div class="weight-total" id="weightTotal">当前合计：<strong>100%</strong></div>
@@ -1452,7 +1044,7 @@
 </div></div>
 <div class="section-card"><div class="section-head"><span class="section-title">解锁与变更控制</span></div><div class="section-body">
 <div class="setting-row"><div><div class="setting-name">最低解锁角色</div><div class="setting-help">仅计划主管及以上角色可执行解锁。</div></div><div class="control"><select class="select config-input"><option>计划主管</option><option>系统管理员</option><option>计划员</option></select></div></div>
-<div class="setting-row"><div><div class="setting-name">解锁原因必填</div><div class="setting-help">设备故障、急单插队、上游工艺版本更新等原因必须留痕。</div></div><div class="control"><div class="switch on config-switch"></div><span class="switch-label">必填</span></div></div>
+<div class="setting-row"><div><div class="setting-name">解锁原因必填</div><div class="setting-help">设备故障、急单插队、上游工艺版本更新等原因必须留痕。</div></div><div class="control"><div class="switch on param-switch" data-param="xinlan_unlock_reason_required"></div><span class="switch-label">启用</span></div></div>
 <div class="setting-row"><div><div class="setting-name">资源联动释放</div><div class="setting-help">解锁、取消批次、更换织机或调整织造时窗时，同步释放机台、织轴、钢筘规格数量和原纱计划占用，并按新方案重新校验。</div></div><div class="control"><div class="switch on config-switch"></div><span class="switch-label">启用</span></div></div>
 <div class="setting-row"><div><div class="setting-name">锁定冲突保存策略</div><div class="setting-help">存在锁定资源冲突时高亮预警并禁止保存。</div></div><div class="control"><select class="select config-input"><option>禁止保存</option><option>主管确认后保存</option><option>仅预警</option></select></div></div>
 </div></div>
@@ -1511,7 +1103,7 @@
 </tbody></table></div></div>
 </div>
 <!-- 系统集成 -->
-<div class="setting-panel" data-search="系统集成 ERP MES WMS SCM PLM 数采 权限 同步 延迟 接口" id="panel-integration">
+<div class="setting-panel" data-search="系统集成 ERP MES WMS SCM PLM 数采 权限 同步 延迟 接口" id="panel-integration" style="display:none">
 <div class="panel-heading"><div class="panel-icon">⌁</div><div><div class="panel-title">系统集成</div><div class="panel-sub">管理外部系统连接、同步方式、同步频率和异常处理。</div></div></div>
 <div class="integration-grid" id="integrationGrid">
 <div class="integration-card" data-system="ERP" id="erpIntegrationCard"><div class="integration-logo">ERP</div><div class="integration-body"><div class="integration-title">ERP <span class="pill green status-pill" id="erpStatusPill">已连接</span></div><div class="integration-desc">订单、客户、产品BOM、物料、库存及设备主数据。</div><div class="integration-meta"><span id="erpSyncMeta">定时：30 分钟</span><span id="erpLastSyncMeta">上次同步：08:30</span></div><div class="integration-actions"><button class="btn small erp-test-btn" id="erpQuickTestBtn">测试连接</button><button class="btn small erp-config-btn" id="erpConfigBtn">配置</button></div></div></div>
@@ -1524,36 +1116,47 @@
 </div>
 </div>
 <!-- 权限 -->
-<div class="setting-panel" data-search="权限 角色 计划主管 计划员 销售 车间 维修 管理员 按钮级" id="panel-permission">
+<div class="setting-panel" data-search="权限 角色 按钮级 权限码 授权 403 超管" id="panel-permission">
 <div class="panel-heading"><div class="panel-icon">♜</div><div><div class="panel-title">权限管理</div><div class="panel-sub">按角色控制查看、排产、锁定、解锁、系统配置及审计权限。</div></div></div>
-<div class="notice">ⓘ “解锁计划”和“修改固定映射”属于高风险权限，建议仅授予计划主管或系统管理员。</div>
-<div class="section-card"><div class="section-head"><span class="section-title">角色权限矩阵</span><div class="right"><button class="btn small">＋ 新增角色</button></div></div><div class="table-wrap"><table class="matrix"><thead><tr><th>权限项</th><th>系统管理员</th><th>计划主管</th><th>计划员</th><th>销售员</th><th>车间主任</th><th>维修员</th></tr></thead><tbody>
-<tr><td>查看全部排程</td><td><input checked="" type="checkbox"/></td><td><input checked="" type="checkbox"/></td><td><input checked="" type="checkbox"/></td><td><input checked="" type="checkbox"/></td><td><input checked="" type="checkbox"/></td><td><input type="checkbox"/></td></tr>
-<tr><td>执行辅助排程</td><td><input checked="" type="checkbox"/></td><td><input checked="" type="checkbox"/></td><td><input checked="" type="checkbox"/></td><td><input type="checkbox"/></td><td><input type="checkbox"/></td><td><input type="checkbox"/></td></tr>
-<tr><td>锁定计划</td><td><input checked="" type="checkbox"/></td><td><input checked="" type="checkbox"/></td><td><input checked="" type="checkbox"/></td><td><input type="checkbox"/></td><td><input type="checkbox"/></td><td><input type="checkbox"/></td></tr>
-<tr><td>解锁计划</td><td><input checked="" type="checkbox"/></td><td><input checked="" type="checkbox"/></td><td><input type="checkbox"/></td><td><input type="checkbox"/></td><td><input type="checkbox"/></td><td><input type="checkbox"/></td></tr>
-<tr><td>修改固定工艺映射</td><td><input checked="" type="checkbox"/></td><td><input checked="" type="checkbox"/></td><td><input type="checkbox"/></td><td><input type="checkbox"/></td><td><input type="checkbox"/></td><td><input type="checkbox"/></td></tr>
-<tr><td>系统设置</td><td><input checked="" type="checkbox"/></td><td><input type="checkbox"/></td><td><input type="checkbox"/></td><td><input type="checkbox"/></td><td><input type="checkbox"/></td><td><input type="checkbox"/></td></tr>
-<tr><td>查看审计日志</td><td><input checked="" type="checkbox"/></td><td><input checked="" type="checkbox"/></td><td><input type="checkbox"/></td><td><input type="checkbox"/></td><td><input type="checkbox"/></td><td><input type="checkbox"/></td></tr>
-</tbody></table></div></div>
+<div class="notice" id="permissionSourceNote">ⓘ 页面把按钮变灰只是提示，真正的拦截在后端接口（无权限返回 403）。「解锁计划」和「修改固定工艺映射」属于高风险权限，建议仅授予计划主管或系统管理员。</div>
+<div class="ops-toolbar"><span class="section-tip" id="permissionSummary">权限数据加载中…</span><span class="spacer"></span><label class="check-item" style="font-size:12px"><input checked="" id="permissionOnlyXinlan" type="checkbox"/>只看鑫兰业务权限码</label><button class="btn small" id="permissionRefreshBtn" type="button">重新加载</button></div>
+<div id="permissionMatrix"><div class="empty">加载中…</div></div>
+<div class="pagination-bar" id="permissionPager"></div>
+<div class="section-card"><div class="section-head"><span class="section-title">口径说明</span></div><div class="section-body" id="permissionNotes"></div></div>
 </div>
-<!-- 安全与通知 -->
-<div class="setting-panel" data-search="安全 登录 高风险 二次确认 通知 企业微信 邮件" id="panel-security"><div class="panel-heading"><div class="panel-icon">◈</div><div><div class="panel-title">安全与通知</div><div class="panel-sub">配置登录安全、高风险操作确认和系统异常通知策略。</div></div></div><div class="section-card"><div class="section-head"><span class="section-title">登录与操作安全</span></div><div class="section-body">
-<div class="setting-row"><div><div class="setting-name">高风险操作二次确认</div><div class="setting-help">正式排产、下发MES、解锁和恢复备份时必须再次确认。</div></div><div class="control"><div class="switch on config-switch"></div><span class="switch-label">启用</span></div></div>
-<div class="setting-row"><div><div class="setting-name">登录失败锁定</div><div class="setting-help">连续失败5次后临时锁定账号30分钟。</div></div><div class="control"><div class="switch on config-switch"></div><span class="switch-label">启用</span></div></div>
-</div></div><div class="section-card"><div class="section-head"><span class="section-title">异常通知</span></div><div class="section-body"><div class="setting-row"><div><div class="setting-name">通知渠道</div><div class="setting-help">同步失败、备份失败、MES下发失败和高风险权限变更时通知管理员。</div></div><div class="control"><div class="radio-group"><label class="check-item"><input checked="" type="checkbox"/>站内消息</label><label class="check-item"><input checked="" type="checkbox"/>企业微信</label><label class="check-item"><input type="checkbox"/>邮件</label></div></div></div></div></div></div>
-<div class="setting-panel system-admin-panel" data-search="数据 同步 ERP MES WMS SCM PLM 接口 对账 重试" id="panel-sync-center">
-<div class="panel-heading"><div class="panel-icon">⇄</div><div><div class="panel-title">数据同步中心</div><div class="panel-sub">统一监控ERP、MES、WMS、SCM、PLM、设备数采和权限系统的数据同步、对账与失败重试。</div></div></div>
-<div class="ops-toolbar"><input id="syncSearch" placeholder="搜索系统或同步对象"/><select id="syncStatusFilter"><option value="">全部状态</option><option value="success">成功</option><option value="failed">失败</option><option value="running">同步中</option></select><span class="spacer"></span><button class="btn small" id="syncExportBtn">导出同步日志</button><button class="btn small" data-permission="sync.execute" id="syncRetryFailedBtn">重试失败</button><button class="btn primary" data-permission="sync.execute" id="syncAllBtn">立即全量同步</button></div>
+<!-- 安全与通知（结构照高保真设计图；控件值接 sys_param，见 assets/js/xinlan-settings-real.js） -->
+<div class="setting-panel" data-search="安全 登录 锁定 高风险 二次确认 通知 渠道 站内消息 企业微信 邮件" id="panel-security">
+<div class="panel-heading"><div class="panel-icon">◈</div><div><div class="panel-title">安全与通知</div><div class="panel-sub">配置登录安全、高风险操作确认和系统异常通知策略。</div></div></div>
+<div class="section-card"><div class="section-head"><span class="section-title">登录与操作安全</span></div><div class="section-body">
+<div class="setting-row"><div><div class="setting-name">高风险操作二次确认</div><div class="setting-help">正式排产、下发MES、解锁和恢复备份时必须再次确认。</div></div><div class="control"><div class="switch on param-switch" data-param="xinlan_confirm_high_risk_enabled"></div><span class="switch-label">启用</span></div></div>
+<div class="setting-row"><div><div class="setting-name">登录失败锁定</div><div class="setting-help" id="loginLockHelp">连续失败 5 次后临时锁定账号 30 分钟。</div></div><div class="control"><div class="switch on param-switch" data-param="xinlan_login_lock_enabled"></div><span class="switch-label">启用</span></div></div>
+<div id="loginLockBox"></div>
+</div></div>
+<div class="section-card"><div class="section-head"><span class="section-title">异常通知</span></div><div class="section-body">
+<div class="setting-row"><div><div class="setting-name">通知渠道</div><div class="setting-help">同步失败、备份失败、MES下发失败和高风险权限变更时通知管理员。</div></div><div class="control"><div class="radio-group" id="noticeChannelGroup"><label class="check-item"><input data-notice-channel="inapp" type="checkbox"/>站内消息</label><label class="check-item"><input data-notice-channel="wecom" type="checkbox"/>企业微信</label><label class="check-item"><input data-notice-channel="mail" type="checkbox"/>邮件</label></div></div></div>
+<div class="notice" id="noticeChannelNote"></div>
+</div></div>
+</div>
+<div class="setting-panel system-admin-panel" data-search="数据 同步 ERP 接口 对账 迁移" id="panel-sync-center">
+<div class="panel-heading"><div class="panel-icon">⇄</div><div><div class="panel-title">数据同步中心</div><div class="panel-sub">监控 ERP → APS 的数据同步、对账与失败重试。数据来源：迁移作业日志 stg.etl_log。</div></div></div>
+<div class="ops-toolbar"><input id="syncSearch" placeholder="搜索系统或同步对象"/><select id="syncStatusFilter"><option value="">全部状态</option><option value="success">成功</option><option value="failed">失败</option><option value="running">同步中</option></select><span class="spacer"></span><button class="btn small" id="syncExportBtn">导出同步日志</button><button class="btn small" id="syncRetryFailedBtn" disabled title="全量迁移由 node-red 定时任务执行（每日 03:30），本页不触发同步">重试失败</button><button class="btn primary" id="syncAllBtn" disabled title="全量迁移由 node-red 定时任务执行（每日 03:30），本页不触发同步">立即全量同步</button></div>
 <div class="metric-grid" id="syncMetrics"></div><div class="table-wrap"><table><thead><tr><th>来源系统</th><th>同步对象</th><th>方向</th><th>同步方式</th><th>上次同步</th><th>处理量</th><th>状态</th><th>耗时</th><th>下次执行</th><th>操作</th></tr></thead><tbody id="syncBody"></tbody></table></div>
-<div class="section-card reconciliation"><div class="section-head"><span class="section-title">最近数据对账</span></div><div class="section-body" id="syncReconcile"></div></div><div class="ops-toast" id="syncToast"></div>
+<div class="section-card reconciliation"><div class="section-head"><span class="section-title">最近数据对账</span><span class="section-tip">按当前库实时统计，不含历史快照</span></div><div class="section-body" id="syncReconcile"></div></div><div class="ops-toast" id="syncToast"></div>
 </div><div class="setting-panel system-admin-panel" data-search="审计 日志 操作记录 高风险 权限 变更前后" id="panel-audit-center">
-<div class="panel-heading"><div class="panel-icon">审</div><div><div class="panel-title">审计日志</div><div class="panel-sub">查询配置修改、排产计算、确认、锁定、解锁、MES下发、数据同步与权限变更。</div></div></div>
-<div class="ops-toolbar audit-filter"><input id="auditSearch" placeholder="搜索动作、对象、操作人或详情"/><select id="auditModuleFilter"><option value="">全部模块</option></select><select id="auditRiskFilter"><option value="">全部风险</option><option value="HIGH">高风险</option><option value="MEDIUM">中风险</option><option value="NORMAL">普通</option></select><select id="auditResultFilter"><option value="">全部结果</option><option value="SUCCESS">成功</option><option value="DENIED">被拒绝</option><option value="FAILED">失败</option></select><span class="spacer"></span><span id="auditCount"></span><button class="btn small" id="auditClearFilterBtn">重置筛选</button><button class="btn primary" data-permission="audit.export" id="auditExportBtn">导出审计日志</button></div>
-<div class="metric-grid" id="auditMetrics"></div><div class="table-wrap"><table><thead><tr><th>时间</th><th>模块</th><th>动作</th><th>业务对象</th><th>操作人/角色</th><th>风险</th><th>结果</th><th>详情</th><th>变更前 → 变更后</th></tr></thead><tbody id="auditBody"></tbody></table></div>
+<div class="panel-heading"><div class="panel-icon">审</div><div><div class="panel-title">审计日志</div><div class="panel-sub">查询配置修改、排产计算、确认、锁定、解锁、MES下发、数据同步与权限变更。风险与结果按动作语义、请求方法和响应码推导；只记录写操作，查询和打开页面不入表。</div></div></div>
+<div class="ops-toolbar audit-filter"><input id="auditSearch" placeholder="搜索动作、对象、操作人或详情"/><select id="auditModuleFilter"><option value="">全部模块</option></select><select id="auditRiskFilter"><option value="">全部风险</option><option value="HIGH">高风险</option><option value="MEDIUM">中风险</option><option value="NORMAL">普通</option></select><select id="auditResultFilter"><option value="">全部结果</option><option value="SUCCESS">成功</option><option value="DENIED">被拒绝</option><option value="FAILED">失败</option></select><span class="spacer"></span><span id="auditCount"></span><button class="btn small" id="auditClearFilterBtn">重置筛选</button><button class="btn primary" data-permission="module_system:log:export" id="auditExportBtn">导出审计日志</button></div>
+<div class="metric-grid" id="auditMetrics"></div><div class="table-wrap"><table><thead><tr><th>时间</th><th>模块</th><th>动作</th><th>业务对象</th><th>操作人/角色</th><th>风险</th><th>结果</th><th>详情</th><th>变更前 → 变更后</th></tr></thead><tbody id="auditBody"></tbody></table></div><div class="pagination" id="auditPager"></div>
 </div><div class="setting-panel system-admin-panel" data-search="备份 恢复 灾备 下载 恢复演练 保留版本" id="panel-backup">
-<div class="panel-heading"><div class="panel-icon">备</div><div><div class="panel-title">备份与恢复</div><div class="panel-sub">备份规则版本、计划版本、主数据、MES回执、权限和审计数据，并支持恢复演练。</div></div><div style="margin-left:auto"><button class="btn primary" data-permission="backup.manage" id="createBackupBtn">创建当前备份</button></div></div>
-<div class="backup-layout"><div class="table-wrap"><table><thead><tr><th>备份编号</th><th>备份时间</th><th>类型</th><th>操作人</th><th>规则版本</th><th>计划版本</th><th>大小</th><th>状态</th><th>操作</th></tr></thead><tbody id="backupBody"></tbody></table></div><aside class="backup-side" id="backupSettings"></aside></div><div class="ops-toast" id="backupToast"></div>
+<div class="panel-heading"><div class="panel-icon">备</div><div><div class="panel-title">备份与恢复</div><div class="panel-sub">备份规则版本、计划版本、主数据、MES回执、权限和审计数据，并支持恢复演练。</div></div><div style="margin-left:auto"><button class="btn primary" data-permission="module_xinlan:backup:create" id="createBackupBtn">创建当前备份</button></div></div>
+<div class="backup-layout"><div class="table-wrap"><table><thead><tr><th>备份编号</th><th>备份时间</th><th>类型</th><th>操作人</th><th>规则版本</th><th>计划版本</th><th>大小</th><th>状态</th><th>操作</th></tr></thead><tbody id="backupBody"></tbody></table></div><aside class="backup-side" id="backupSettings">
+<div class="side-title">自动备份策略</div>
+<div class="form-line"><label>备份频率</label><select id="backupFrequency"><option value="daily">每天</option><option value="weekly">每周</option><option value="monthly">每月</option></select></div>
+<div class="form-line"><label>执行时间</label><input id="backupTime" type="time" value="02:30"/></div>
+<div class="form-line"><label>保留版本数</label><input id="backupKeepCount" max="365" min="1" step="1" type="number" value="7"/></div>
+<button class="btn primary" data-permission="module_xinlan:backup:create" id="saveBackupPolicyBtn" style="width:100%">保存备份策略</button>
+<div class="side-card"><b>最近恢复演练</b><p id="backupDrillText">尚未执行恢复演练</p><button class="btn small" data-permission="module_xinlan:backup:verify" id="runDrillBtn" style="width:100%;margin-top:9px">执行恢复演练</button></div>
+<div class="side-card" id="backupPolicyNote"><b>执行与保留</b><p id="backupNextRunText">—</p></div>
+</aside></div><div class="ops-toast" id="backupToast"></div>
 </div></section>
 </div>
 </main>
@@ -1870,7 +1473,7 @@
 </template>
 <template id="process-dataTemplate">
 <section class="process-page">
-<header class="process-head"><div><h1>工艺数据</h1><p>工艺路线、版本和工序参数来源ERP/PLM同步或文件导入；APS仅查看、校验并用于排产，不维护正式工艺。</p></div><div class="process-actions"><button class="btn primary" data-permission="sync.execute" id="processSyncBtn">同步ERP/PLM工艺</button><button class="btn" data-permission="sync.execute" id="processImportBtn">导入工艺</button><button class="btn" id="processDownloadTemplateBtn">下载模板</button><button class="btn" id="processValidateBtn">重新校验</button><button class="btn" id="processExportBtn">导出</button><input accept=".json,application/json" class="hidden" id="processImportFile" type="file"/></div></header>
+<header class="process-head"><div><h1>工艺数据</h1><p>工艺路线、版本和工序参数来源ERP/PLM同步或文件导入；APS仅查看、校验并用于排产，不维护正式工艺。</p></div><div class="process-actions"><button class="btn primary" data-permission="module_xinlan:process_route:update" id="processSyncBtn">同步ERP/PLM工艺</button><button class="btn" data-permission="module_xinlan:process_route:create" id="processImportBtn">导入工艺</button><button class="btn" id="processDownloadTemplateBtn">下载模板</button><button class="btn" id="processValidateBtn">重新校验</button><button class="btn" id="processExportBtn">导出</button><input accept=".json,application/json" class="hidden" id="processImportFile" type="file"/></div></header>
 <main class="process-body"><section class="panel"><div class="notice" id="processNotice">工艺主数据由ERP/PLM作为唯一来源；文件导入仅用于接口暂未开放或初始化场景。校验不通过的路线不能进入批次确认和联动排产。</div><div class="toolbar"><input id="processSearch" placeholder="搜索产品、路线、版本、规格或工序"/><select id="processSourceFilter"><option value="">全部来源</option><option value="PLM">PLM</option><option value="ERP">ERP</option><option value="文件导入">文件导入</option></select><select id="processStateFilter"><option value="">全部状态</option><option value="active">生效</option><option value="inactive">停用</option></select><select id="processValidationFilter"><option value="">全部校验状态</option><option value="ok">可用于排产</option><option value="error">数据不完整</option></select><span class="spacer"></span><span class="count" id="processCount"></span></div><div class="table-wrap"><table><colgroup><col style="width:12%"/><col style="width:16%"/><col style="width:15%"/><col style="width:12%"/><col style="width:11%"/><col style="width:7%"/><col style="width:8%"/><col style="width:5%"/></colgroup><thead><tr><th>路线/版本</th><th>产品/规格</th><th>工艺路线</th><th>来源/同步批次</th><th>最近同步</th><th>状态</th><th>校验状态</th><th>操作</th></tr></thead><tbody id="processBody"></tbody></table></div></section></main>
 <div class="drawer-mask" id="processDrawerMask"><aside class="drawer"><header class="drawer-head"><div><h2 id="processDrawerTitle">工艺详情</h2><p id="processDrawerSub"></p></div><button class="drawer-close" id="processDrawerClose">×</button></header><main class="drawer-body" id="processDrawerBody"></main><footer class="drawer-foot"><button class="btn" id="processDrawerCancel">关闭</button></footer></aside></div><div class="toast" id="processToast"></div>
 </section>
@@ -1884,18 +1487,18 @@
 </template>
 <template id="customer-masterTemplate">
 <section class="support-page">
-<header class="support-head"><div><h1>客户主数据</h1><p>客户基础信息从ERP同步，APS维护客户等级、特殊质量要求、合缸边界与生效状态等排产参数。</p></div><div class="support-actions"><button class="btn primary" data-permission="sync.execute" id="customerSyncBtn">同步ERP客户</button><button class="btn" id="customerExportBtn">导出客户规则</button><button class="btn" data-permission="customer.manage" id="addCustomerBtn">＋ 新增客户规则</button></div></header>
+<header class="support-head"><div><h1>客户主数据</h1><p>客户基础信息从ERP同步，APS仅维护客户等级、特殊质量要求等基础参数。</p></div><div class="support-actions"><button class="btn primary" data-permission="module_xinlan:customer:query" id="customerSyncBtn">同步ERP客户</button><button class="btn" id="customerExportBtn">导出客户规则</button><button class="btn" data-permission="module_xinlan:customer:update" id="addCustomerBtn">＋ 新增客户规则</button></div></header>
 <main class="support-body"><section class="panel">
 <div class="notice" id="customerSyncNotice">客户编码、名称、地区及状态来源ERP；APS仅维护排产相关参数。客户规则变化只影响后续重新排产，不覆盖历史计划版本。</div>
 <div class="toolbar"><input id="customerSearch" placeholder="搜索客户编码、名称、地区或质量要求"/><select id="customerGradeFilter"><option value="">全部等级</option><option>S</option><option>A</option><option>B</option><option>C</option></select><span class="spacer"></span><span class="count" id="customerCount"></span></div>
-<div class="table-wrap"><table><thead><tr><th>客户编码</th><th>客户/地区</th><th>等级</th><th>合缸边界</th><th>特殊质量要求</th><th>来源/状态</th><th>操作</th></tr></thead><tbody id="customerBody"></tbody></table></div>
+<div class="table-wrap"><table><thead><tr><th>客户编码</th><th>客户/地区</th><th>等级</th><th>特殊质量要求</th><th>来源/状态</th><th>操作</th></tr></thead><tbody id="customerBody"></tbody></table></div>
 </section></main>
 <div class="dialog-mask" id="customerDialogMask"><section class="dialog"><header><b id="customerDialogTitle"></b><button id="customerDialogClose">×</button></header><main id="customerDialogBody"></main><footer><button class="btn" id="customerDialogCancel">取消</button><button class="btn primary" id="customerDialogConfirm">保存</button></footer></section></div><div class="toast" id="customerToast"></div>
 </section>
 </template>
 <template id="reed-managementTemplate">
 <section class="ops-page" data-ops-page="reed">
-<header class="ops-head"><div><h1>钢筘管理</h1><p>按钢筘规格维护库存总量，并联动正式排产预占形成的在机把数与使用时窗。产品工艺卡绑定钢筘规格，APS不管理单把钢筘编号。</p></div><div class="ops-actions"><button class="btn primary" data-permission="reed.manage" id="reedSyncBtn">同步钢筘数据</button><button class="btn" id="reedExportBtn">导出规格库存</button></div></header>
+<header class="ops-head"><div><h1>钢筘管理</h1><p>按钢筘规格维护库存总量，并联动正式排产预占形成的在机把数与使用时窗。产品工艺卡绑定钢筘规格，APS不管理单把钢筘编号。</p></div><div class="ops-actions"><button class="btn primary" data-permission="module_xinlan:reed:query" id="reedSyncBtn">同步钢筘数据</button><button class="btn" id="reedExportBtn">导出规格库存</button></div></header>
 <main class="ops-body"><div class="metric-grid" id="reedMetrics"></div><section class="ops-panel"><nav class="ops-tabs"><button class="active" data-reed-tab="ledger">规格库存</button><button data-reed-tab="forecast">排产占用</button></nav>
 <div class="ops-pane active" data-reed-pane="ledger"><div class="ops-toolbar"><input id="reedSearch" placeholder="搜索钢筘规格"/><span class="spacer"></span><span id="reedCount"></span></div><div class="table-wrap"><table><thead><tr><th>钢筘规格</th><th>库存总量</th><th>当前在机(排产预占)</th><th>当前空闲</th><th>正式计划预占</th><th>最近释放</th><th>数据口径</th></tr></thead><tbody id="reedLedgerBody"></tbody></table></div></div>
 <div class="ops-pane" data-reed-pane="forecast"><div class="notice" style="margin:12px">钢筘按“规格 + 数量 + 时间窗”作为织造硬约束。占用窗口从穿综开始，覆盖织造全过程，并延续到实际下机后的周转缓冲结束；外协织造不占用厂内钢筘。</div><div class="forecast-grid" id="reedForecast"></div></div>
@@ -1909,7 +1512,7 @@
 <section class="msg-page">
 <header class="msg-head">
 <div><h1>消息与待办</h1><p>异常事件、审批待办和系统通知统一汇聚；从事件直接进入影响分析、甘特调整和局部排产，不再单独维护异常菜单。</p></div>
-<div class="msg-head-actions"><button class="btn" id="msgBackBtn">返回上一页</button><button class="btn" id="msgReadAllBtn">通知全部已读</button><button class="btn primary" data-permission="exception.manage" id="msgRefreshBtn">刷新消息与待办</button></div>
+<div class="msg-head-actions"><button class="btn" id="msgBackBtn">返回上一页</button><button class="btn" id="msgReadAllBtn">通知全部已读</button><button class="btn primary" data-permission="module_xinlan:schedule:adjust" id="msgRefreshBtn">刷新消息与待办</button></div>
 </header>
 <main class="msg-body">
 <div class="msg-metrics" id="msgMetrics"></div>
@@ -1944,6 +1547,7 @@
 <script src="assets/js/yarn-inventory.js"></script>
 <script src="assets/js/purchase-plan.js"></script>
 <script src="assets/js/p0-operations.js"></script>
+<script src="assets/js/xinlan-settings-real.js"></script>
 <script src="assets/js/p1-execution.js"></script>
 <script src="assets/js/schedule-api.js"></script>
 

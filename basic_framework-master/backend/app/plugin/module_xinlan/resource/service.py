@@ -9,6 +9,7 @@ from app.core.exceptions import CustomException
 from app.plugin.module_xinlan.equipment.model import (
     MachineModel,
     ResourceCalendarModel,
+    ShiftTemplateModel,
     WorkshopModel,
 )
 
@@ -19,6 +20,8 @@ from .schema import (
     CalendarCreate,
     CalendarQuery,
     CalendarUpdate,
+    ShiftTemplateCreate,
+    ShiftTemplateUpdate,
     CombCreate,
     CombUpdate,
     ResourceQuery,
@@ -47,6 +50,78 @@ class ResourceService:
         return name
 
     @staticmethod
+    def _shift_template_out(row: ShiftTemplateModel) -> dict:
+        return {
+            "id": row.id,
+            "template_code": row.template_code,
+            "template_name": row.template_name,
+            "shifts": row.shifts or [],
+            "active": row.active,
+            "created_time": row.created_time,
+            "updated_time": row.updated_time,
+        }
+
+    @classmethod
+    async def shift_templates(cls, session: AsyncSession, tenant_id: str) -> list[dict]:
+        rows = (await session.scalars(
+            select(ShiftTemplateModel)
+            .where(ShiftTemplateModel.tenant_id == tenant_id)
+            .order_by(ShiftTemplateModel.template_code, ShiftTemplateModel.id)
+        )).all()
+        return [cls._shift_template_out(row) for row in rows]
+
+    @classmethod
+    async def save_shift_template(
+        cls, session: AsyncSession, tenant_id: str, data: ShiftTemplateCreate | ShiftTemplateUpdate,
+        row_id: int | None = None, user_id: int | None = None,
+    ) -> dict | None:
+        row = None
+        if row_id is not None:
+            row = await session.scalar(select(ShiftTemplateModel).where(
+                ShiftTemplateModel.id == row_id, ShiftTemplateModel.tenant_id == tenant_id,
+            ))
+            if row is None:
+                return None
+        values = data.model_dump(exclude_unset=True)
+        if row is None:
+            now = datetime.now(timezone.utc)
+            row = ShiftTemplateModel(
+                tenant_id=tenant_id,
+                tenant_name=await cls.tenant_name(session, tenant_id),
+                created_time=now,
+                updated_time=now,
+                created_id=user_id,
+                updated_id=user_id,
+                version=1,
+                **values,
+            )
+            session.add(row)
+        else:
+            for key, value in values.items():
+                setattr(row, key, value)
+            row.updated_time = datetime.now(timezone.utc)
+            row.updated_id = user_id
+            row.version = (row.version or 0) + 1
+        await session.flush()
+        return cls._shift_template_out(row)
+
+    @classmethod
+    async def delete_shift_template(cls, session: AsyncSession, tenant_id: str, row_id: int) -> bool:
+        row = await session.scalar(select(ShiftTemplateModel).where(
+            ShiftTemplateModel.id == row_id, ShiftTemplateModel.tenant_id == tenant_id,
+        ))
+        if row is None:
+            return False
+        used = await session.scalar(select(ResourceCalendarModel.id).where(
+            ResourceCalendarModel.tenant_id == tenant_id,
+            ResourceCalendarModel.shift_template_id == row_id,
+        ).limit(1))
+        if used is not None:
+            raise CustomException(msg="班次模板已被车间日历引用，不能删除，请先更换引用", status_code=409)
+        await session.delete(row)
+        return True
+
+    @staticmethod
     def _calendar_out(row: ResourceCalendarModel, workshop: WorkshopModel | None = None) -> dict:
         return {
             "id": row.id,
@@ -56,6 +131,8 @@ class ResourceService:
             "start_at": row.start_at,
             "end_at": row.end_at,
             "shift_name": row.shift_name,
+            "shift_template_id": row.shift_template_id,
+            "inherit_parent": row.inherit_parent,
             "reason": row.reason,
             "source_system": row.source_system,
             "source_version": row.source_version,
@@ -132,8 +209,8 @@ class ResourceService:
         return cls._calendar_out(row)
 
     # 排产引擎判定设备可用时窗只认「resource_type=MACHINE + resource_code=设备编码」，
-    # 车间级例外必须展开到车间内每台设备，否则界面配了日历而排产完全不看。
-    EXCEPTION_CALENDAR_TYPES = {"MAINTENANCE", "STOP", "HOLIDAY"}
+    # 车间级工作日历和例外日历都必须展开到车间内每台设备，否则界面配置不会进入排产。
+    WORKSHOP_CALENDAR_TYPES = {"WORK", "MAINTENANCE", "STOP", "HOLIDAY"}
 
     @classmethod
     async def _sync_workshop_fanout(
@@ -147,7 +224,7 @@ class ResourceService:
             {"tenant_id": tenant_id, "tag": tag},
         )
         await session.flush()
-        if row.resource_type != "WORKSHOP" or str(row.calendar_type or "").upper() not in cls.EXCEPTION_CALENDAR_TYPES:
+        if row.resource_type != "WORKSHOP" or str(row.calendar_type or "").upper() not in cls.WORKSHOP_CALENDAR_TYPES:
             return 0
         workshop = await session.scalar(
             select(WorkshopModel).where(
@@ -181,6 +258,8 @@ class ResourceService:
                     start_at=row.start_at,
                     end_at=row.end_at,
                     shift_name=row.shift_name,
+                    shift_template_id=row.shift_template_id,
+                    inherit_parent=True,
                     reason=row.reason,
                     source_system="WORKSHOP_FANOUT",
                     source_version=tag,

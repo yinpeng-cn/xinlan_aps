@@ -1,6 +1,6 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Body, Depends, Path
+from fastapi import APIRouter, Body, Depends, Path, Query
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from app.api.v1.module_system.auth.schema import AuthSchema
@@ -216,17 +216,68 @@ async def export_obj_list_controller(
 )
 async def get_obj_list_available_controller(
     auth: Annotated[AuthSchema, Depends(get_current_user)],
+    page_no: Annotated[int, Query(ge=1, description="页码，默认1")] = 1,
+    page_size: Annotated[int, Query(ge=1, le=100, description="每页条数，默认10")] = 10,
 ) -> JSONResponse:
     """
     获取全局启用公告。
 
     参数:
     - auth (AuthSchema): 认证信息模型。
+    - page_no (int): 页码。
+    - page_size (int): 每页条数（消息中心一次拉多条时用）。
 
     返回:
     - JSONResponse: 包含分页已启用公告详情的响应模型。
     """
     result_dict_list = await NoticeService.get_notice_list_available_service(auth=auth)
-    result_dict = await PaginationService.paginate(data_list=result_dict_list)
+    result_dict = await PaginationService.paginate(
+        data_list=result_dict_list, page_no=page_no, page_size=page_size
+    )
     log.info("查询已启用公告列表成功")
     return SuccessResponse(data=result_dict, msg="查询已启用公告列表成功")
+
+
+@NoticeRouter.get(
+    "/read/ids",
+    summary="获取当前用户已读公告",
+    description="返回当前登录用户已标记为已读的公告id列表，供消息中心展示未读状态",
+)
+async def get_notice_read_ids_controller(
+    auth: Annotated[AuthSchema, Depends(get_current_user)],
+) -> JSONResponse:
+    """
+    获取当前用户已读公告 id 列表。
+
+    参数:
+    - auth (AuthSchema): 认证信息模型。
+
+    返回:
+    - JSONResponse: data 为已读公告 id 列表。
+    """
+    read_ids = await NoticeService.get_notice_read_ids_service(auth=auth)
+    return SuccessResponse(data=read_ids, msg="查询已读公告成功")
+
+
+@NoticeRouter.post(
+    "/read/{id}",
+    summary="标记公告已读",
+    description="把指定公告标记为当前用户已读，重复调用不报错",
+)
+async def mark_notice_read_controller(
+    id: Annotated[int, Path(description="公告ID")],
+    auth: Annotated[AuthSchema, Depends(get_current_user)],
+) -> JSONResponse:
+    """
+    标记公告为当前用户已读。
+
+    参数:
+    - id (int): 公告ID。
+    - auth (AuthSchema): 认证信息模型。
+
+    返回:
+    - JSONResponse: data 为 {notice_id, already_read}。
+    """
+    result = await NoticeService.mark_notice_read_service(auth=auth, id=id)
+    log.info(f"标记公告已读成功 {id}")
+    return SuccessResponse(data=result, msg="标记已读成功")

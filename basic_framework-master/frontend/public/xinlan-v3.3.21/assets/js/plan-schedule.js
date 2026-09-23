@@ -1067,7 +1067,6 @@
     reportedAt:row.reportedAt || "",
     active:true
   })));
-  window.XinlanMasterData?.registerFixedMappings([]);
   function j(e) {
     if (!e) return null;
     const [t, a, s] = e.split("-").map(Number);
@@ -3904,8 +3903,6 @@
     const s = [];
     O.forEach((t) => {
       if (!Ue(e, t)) return;
-      const customerCombine=window.XinlanCustomerMaster?.canCombineOrders?.(e.order,t.order);
-      if(customerCombine&&customerCombine.allowed===false)return;
       const a = Math.abs(Z(e.due, t.due));
       if (
         (st(t).forEach((e) =>
@@ -9931,6 +9928,7 @@
         e.has(a) ||
           e.set(a, {
             id: a,
+            source: t.source || "local",
             chains: [],
             order: t.order,
             sales:
@@ -9959,6 +9957,7 @@
       [...e.values()]
         .map(
           (e) => (
+            (e.source = e.chains.length && e.chains.every((chain) => chain.source === "backend") ? "backend" : "local"),
             (e.qty = e.chains.reduce((sum, chain) => sum + xinlanOrderContributionQty(chain), 0)),
             (e.executionQty = e.chains.reduce((sum, chain) => sum + xinlanExecutionQty(chain), 0)),
             (e.beamQty = e.chains.reduce(

@@ -40,6 +40,8 @@ class CalendarCreate(BaseModel):
     start_at: datetime
     end_at: datetime | None = None
     shift_name: str | None = None
+    shift_template_id: int | None = None
+    inherit_parent: bool = True
     reason: str | None = None
     source_system: str = "MANUAL"
     source_version: str = "V1"
@@ -51,8 +53,24 @@ class CalendarUpdate(BaseModel):
     start_at: datetime | None = None
     end_at: datetime | None = None
     shift_name: str | None = None
+    shift_template_id: int | None = None
+    inherit_parent: bool | None = None
     reason: str | None = None
     status: str | None = None
+
+
+class ShiftTemplateCreate(BaseModel):
+    template_code: str = Field(..., min_length=1, max_length=64)
+    template_name: str = Field(..., min_length=1, max_length=128)
+    shifts: list[dict] = Field(default_factory=list)
+    active: bool = True
+
+
+class ShiftTemplateUpdate(BaseModel):
+    template_code: str | None = Field(default=None, min_length=1, max_length=64)
+    template_name: str | None = Field(default=None, min_length=1, max_length=128)
+    shifts: list[dict] | None = None
+    active: bool | None = None
 
 
 class BeamCreate(BaseModel):

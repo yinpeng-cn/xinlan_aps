@@ -102,3 +102,29 @@ class CheckPermissionOutSchema(BaseModel):
     """权限校验响应模型"""
 
     has_permission: bool = Field(..., description="是否有权限")
+
+
+class LockedAccountSchema(BaseModel):
+    """处于登录锁定期内的账号"""
+
+    username: str = Field(..., description="用户名")
+    locked_at: str = Field(default="", description="锁定发生时间")
+    remain_seconds: int = Field(default=0, description="剩余锁定秒数")
+    fail_attempts: int = Field(default=0, description="窗口内已累计失败次数")
+
+
+class LoginSecurityOutSchema(BaseModel):
+    """登录安全策略与当前锁定状态响应模型"""
+
+    enabled: bool = Field(..., description="是否启用登录失败锁定")
+    max_fail_attempts: int = Field(..., description="触发锁定的连续失败次数")
+    lock_minutes: int = Field(..., description="锁定时长（分钟）")
+    redis_available: bool = Field(..., description="Redis 是否可用（不可用时锁定不生效）")
+    locked_accounts: list[LockedAccountSchema] = Field(default_factory=list, description="当前被锁定的账号")
+
+
+class LoginLockReleaseOutSchema(BaseModel):
+    """手动解除登录锁定结果响应模型"""
+
+    username: str = Field(..., description="用户名")
+    released: bool = Field(..., description="是否确实解除了一个锁定")

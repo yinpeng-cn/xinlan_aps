@@ -24,6 +24,11 @@ from app.utils.captcha_util import CaptchaUtil
 from app.utils.common_util import get_random_character
 from app.utils.hash_bcrpy_util import PwdUtil
 from app.utils.ip_local_util import IpLocalUtil
+from app.utils.login_guard import (
+    clear_login_failures,
+    ensure_login_allowed,
+    note_login_failure,
+)
 
 from .schema import (
     AuthSchema,
@@ -80,20 +85,29 @@ class LoginService:
 
         # 先不按租户过滤查询用户（因为此时还不知道用户所属租户）
         temp_auth = AuthSchema(db=db, check_data_scope=False)
+
+        # 登录失败锁定：处于锁定期内直接拒绝，不做密码校验
+        await ensure_login_allowed(redis, login_form.username, db=db)
+
         user = await UserCRUD(temp_auth).get_by_username_crud(
             username=login_form.username
         )
 
         if not user:
-            raise CustomException(msg="用户不存在")
+            detail = await note_login_failure(redis, login_form.username, db=db)
+            raise CustomException(msg=f"用户不存在{detail}")
 
         if not PwdUtil.verify_password(
             plain_password=login_form.password, password_hash=user.password
         ):
-            raise CustomException(msg="账号或密码错误")
+            detail = await note_login_failure(redis, login_form.username, db=db)
+            raise CustomException(msg=f"账号或密码错误{detail}")
 
         if user.status == "1":
             raise CustomException(msg="用户已被停用")
+
+        # 凭证有效，清零失败计数
+        await clear_login_failures(redis, login_form.username)
 
         # 认证通过后，使用用户所属的租户ID创建认证上下文
         auth = AuthSchema(db=db, tenant_id=user.tenant_id)
@@ -145,20 +159,29 @@ class LoginService:
         """
         # 先不按租户过滤查询用户（因为此时还不知道用户所属租户）
         temp_auth = AuthSchema(db=db, check_data_scope=False)
+
+        # SSO 也是密码校验入口，共用同一套失败锁定，避免绕过
+        await ensure_login_allowed(redis, username, db=db)
+
         user = await UserCRUD(temp_auth).get_by_username_crud(
             username=username
         )
 
         if not user:
-            raise CustomException(msg="用户不存在")
+            detail = await note_login_failure(redis, username, db=db)
+            raise CustomException(msg=f"用户不存在{detail}")
 
         if not PwdUtil.verify_password(
             plain_password=password, password_hash=user.password
         ):
-            raise CustomException(msg="账号或密码错误")
+            detail = await note_login_failure(redis, username, db=db)
+            raise CustomException(msg=f"账号或密码错误{detail}")
 
         if user.status == "1":
             raise CustomException(msg="用户已被停用")
+
+        # 凭证有效，清零失败计数
+        await clear_login_failures(redis, username)
 
         # 认证通过后，使用用户所属的租户ID创建认证上下文
         auth = AuthSchema(db=db, tenant_id=user.tenant_id)

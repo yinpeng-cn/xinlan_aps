@@ -1,6 +1,6 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, Path, Query, Request
 from fastapi.responses import JSONResponse
 from redis.asyncio.client import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -8,18 +8,21 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.common.response import ErrorResponse, SuccessResponse
 from app.config.setting import settings
 from app.common.enums import RedisInitKeyConfig
-from app.core.dependencies import db_getter, get_current_user, redis_getter
+from app.core.dependencies import AuthPermission, db_getter, get_current_user, redis_getter
 from app.core.exceptions import CustomException
 from app.core.logger import log
 from app.core.redis_crud import RedisCURD
 from app.core.router_class import OperationLogRoute
 from app.core.security import CustomOAuth2PasswordRequestForm
+from app.utils.login_guard import list_locked_accounts, login_lock_policy, release_login_lock
 
 from .schema import (
     AuthSchema,
     CaptchaOutSchema,
     CheckPermissionOutSchema,
     JWTOutSchema,
+    LoginLockReleaseOutSchema,
+    LoginSecurityOutSchema,
     LogoutPayloadSchema,
     RefreshTokenPayloadSchema,
     SSOLoginSchema,
@@ -301,3 +304,64 @@ async def check_permission_controller(
     return SuccessResponse(data=CheckPermissionOutSchema(
         has_permission=has_permission
     ).model_dump(), msg="权限校验成功")
+
+
+@AuthRouter.get(
+    "/login-security",
+    summary="获取登录安全状态",
+    description="返回登录失败锁定策略与当前处于锁定期的账号，供系统设置页展示",
+    response_model=LoginSecurityOutSchema,
+)
+async def get_login_security_controller(
+    redis: Annotated[Redis | None, Depends(redis_getter)],
+    auth: Annotated[AuthSchema, Depends(AuthPermission(["module_system:user:query"]))],
+) -> JSONResponse:
+    """
+    获取登录失败锁定策略与当前锁定账号
+
+    参数:
+    - redis (Redis | None): Redis客户端对象
+    - auth (AuthSchema): 认证信息模型
+
+    返回:
+    - LoginSecurityOutSchema: 策略 + 锁定账号列表
+    """
+    policy = await login_lock_policy()
+    accounts = await list_locked_accounts(redis)
+    return SuccessResponse(data=LoginSecurityOutSchema(
+        enabled=policy["enabled"],
+        max_fail_attempts=policy["max_fail_attempts"],
+        lock_minutes=policy["lock_minutes"],
+        redis_available=redis is not None,
+        locked_accounts=accounts,
+    ).model_dump(), msg="获取登录安全状态成功")
+
+
+@AuthRouter.delete(
+    "/login-security/lock/{username}",
+    summary="解除账号登录锁定",
+    description="清除指定账号的失败计数与锁定标记，使其可以立即重新登录",
+    response_model=LoginLockReleaseOutSchema,
+)
+async def release_login_lock_controller(
+    username: Annotated[str, Path(description="用户名")],
+    redis: Annotated[Redis | None, Depends(redis_getter)],
+    auth: Annotated[AuthSchema, Depends(AuthPermission(["module_system:user:update"]))],
+) -> JSONResponse:
+    """
+    手动解除某个账号的登录锁定
+
+    参数:
+    - username (str): 用户名
+    - redis (Redis | None): Redis客户端对象
+    - auth (AuthSchema): 认证信息模型
+
+    返回:
+    - LoginLockReleaseOutSchema: 是否确实解除了锁定
+    """
+    released = await release_login_lock(redis, username)
+    log.info(f"🔓 {auth.user.username if auth.user else ''} 解除账号 {username} 的登录锁定: {released}")
+    return SuccessResponse(data=LoginLockReleaseOutSchema(
+        username=username,
+        released=bool(released),
+    ).model_dump(), msg="解除锁定成功")

@@ -24,9 +24,24 @@
   function autoShiftPast(){const v=current();if(!v)return 0;let count=0;const ids=new Set((v.successChainIds||[]).flatMap(id=>chainPlanIds(chains().find(c=>c.id===id))));const affected=plans().filter(p=>ids.has(p.id)&&!['completed','running','locked'].includes(p.status)&&dateOnly(p.start)<today());affected.sort((a,b)=>String(a.start).localeCompare(String(b.start)));for(const p of affected){let candidate=today(),guard=0;while(guard++<120){const test={...p,start:candidate};if(!plans().some(x=>x.id!==p.id&&overlap(test,x)&&['locked','running','scheduled'].includes(x.status)))break;candidate=addDays(candidate,1)}p.start=candidate;p.conflict=false;count++}if(count){window.dispatchEvent(new Event('resize'));v.schedule=clone(plans());}return count}
   function actionSummary(action){const v=current(),ids=new Set(v?.successChainIds||[]),ps=plans().filter(p=>chains().some(c=>ids.has(c.id)&&chainPlanIds(c).includes(p.id)));const machine=new Set(ps.map(p=>p.machine).filter(Boolean)).size;return {v,chains:ids.size,tasks:ps.length,machine,locked:ps.filter(p=>p.status==='locked').length}}
   function guardedLifecycle(kind){const map={confirm:['正式排产','本次操作将一次性确认排产计算方案，锁定机台、纱线、织轴及钢筘规格数量时窗预占；任一步失败均整体回退。','确认正式排产'],lock:['正式排产','本次操作将一次性确认排产计算方案，锁定机台、纱线、织轴及钢筘规格数量时窗预占；任一步失败均整体回退。','确认正式排产'],dispatch:['下发MES','系统将先冻结当前正式排产版本，再向MES发送正式任务包；成功任务不会重复创建。','确认下发MES']};const [t,s,btn]=map[kind],sum=actionSummary(kind),check=hardCheck(kind==='confirm'?'lock':kind);show({title:t,sub:s,okText:btn,danger:kind==='dispatch',html:`<div class="p0-safe-grid"><div class="p0-safe-metric"><span>计划版本</span><b>${esc(sum.v?.versionNo||'—')}</b></div><div class="p0-safe-metric"><span>生产批次</span><b>${sum.chains}</b></div><div class="p0-safe-metric"><span>MES任务</span><b>${sum.tasks}</b></div><div class="p0-safe-metric"><span>涉及设备</span><b>${sum.machine}</b></div><div class="p0-safe-metric"><span>规则版本</span><b>${esc(sum.v?.policyVersion||'—')}</b></div><div class="p0-safe-metric"><span>数据快照</span><b>${esc(sum.v?.snapshot?.id||'—')}</b></div></div>${renderIssues(check)}${!check.ok&&check.issues.some(x=>x.title.includes('过去时段'))?'<div class="p0-safe-note">可先点击“自动顺延过去任务”，系统将按设备空档顺延到当前日期之后，再重新终检。</div>':''}`,onOk:()=>{const r=hardCheck(kind==='confirm'?'lock':kind);if(!r.ok){const past=r.issues.some(x=>x.title.includes('过去时段'));if(past){const n=autoShiftPast();toast(`已自动顺延${n}个过去时段任务，请重新执行${t}`,'info')}else toast('硬约束终检未通过，操作已阻断','error');return false}if(kind==='dispatch'){const result=window.XinlanP1Execution?.dispatchCurrent?.();if(!result?.ok){toast(result?.message||'MES下发失败','error');return false}toast(result.message||'MES下发完成',result.row?.failedCount?'info':'success');return true}const lifecycleResult=dbg()?.execution?.[kind==='lock'?'confirm':kind]?.();window.XinlanAPSClosedLoop?.updateBottomBar?.();return lifecycleResult!==false}})}
-  // MES下发仍保留高风险确认；正式排产不再在捕获阶段弹窗或汇总阻断，
-  // 由计划排产模块直接逐链路执行，并把阻断写入对应链路的排产结论。
-  window.addEventListener('click',e=>{const button=e.target.closest?.('button');const id=button?.id;if(id!=='apsDispatchMesBtn')return;e.preventDefault();e.stopImmediatePropagation();guardedLifecycle('dispatch')},true);
+  // 二次确认是否弹窗由后端运行参数（sys_param）决定，页面不再自行写死。
+  const paramBool=(key,fallback)=>window.XinlanRuntimeParams?.bool?.(key,fallback)??fallback;
+  const confirmHighRisk=()=>paramBool('xinlan_confirm_high_risk_enabled',true);
+  const MES_BTN='apsDispatchMesBtn',FORMAL_BTN='apsConfirmTrialBtn';
+  window.addEventListener('click',e=>{
+    if(!confirmHighRisk()||!paramBool('xinlan_confirm_before_dispatch',true))return;
+    const button=e.target.closest?.('button');
+    if(button?.id!==MES_BTN)return;
+    e.preventDefault();e.stopImmediatePropagation();guardedLifecycle('dispatch')
+  },true);
+  // 正式排产默认一键直排（现行口径）；只有把参数 xinlan_confirm_before_formal_schedule
+  // 打开后，才在点击前插入确认弹窗。
+  window.addEventListener('click',e=>{
+    if(!confirmHighRisk()||!paramBool('xinlan_confirm_before_formal_schedule',false))return;
+    const button=e.target.closest?.('button');
+    if(button?.id!==FORMAL_BTN)return;
+    e.preventDefault();e.stopImmediatePropagation();guardedLifecycle('confirm')
+  },true);
   // 甘特调整草稿
   let dragBefore=null,drafts=[],undoStack=[],redoStack=[];let bar;
   function initBar(){if(bar)return;bar=document.createElement('div');bar.className='p0-draft-bar';bar.innerHTML=`<div class="p0-draft-summary"><b>甘特调整草稿 <span id="p0DraftCount" class="p0-adjust-badge">0项</span></b><span id="p0DraftText">拖拽调整将先进入草稿，不会立即写入正式计划。</span></div><div class="p0-draft-actions"><button id="p0Undo" type="button">撤销</button><button id="p0Redo" type="button">重做</button><button id="p0Discard" type="button">放弃全部</button><button id="p0Check" type="button">检查冲突</button><button id="p0Commit" class="primary" type="button">提交调整</button></div>`;document.body.appendChild(bar);$('p0Undo').onclick=undoDraft;$('p0Redo').onclick=redoDraft;$('p0Discard').onclick=discardDraft;$('p0Check').onclick=checkDrafts;$('p0Commit').onclick=commitDrafts}

@@ -86,6 +86,36 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[Any, Any]:
         await check_expired_oauth_clients()
         log.info("🔍 已触发 OAuth 到期启动检查")
 
+        # 操作日志保留期清理：每天 04:10（错开 03:30 的 ERP 全量迁移）。
+        # 该任务会物理删除 sys_log 过期行，故不在启动时立即执行。
+        from app.utils.log_retention_check import cleanup_expired_operation_logs
+
+        SchedulerUtil.add_cron_job(
+            func=cleanup_expired_operation_logs,
+            job_id="log_retention_cleanup",
+            cron_expression="0 10 4 * * *",
+            name="操作日志保留期清理",
+            replace_existing=True,
+        )
+
+        # 整库自动备份：执行 pg_dump 落盘归档，故不在启动时立即跑。频率与时刻都取自
+        # 系统参数（xinlan_backup_frequency / xinlan_backup_time），在设置页改完需重启
+        # 后端才会按新时间重新登记任务。
+        from app.plugin.module_xinlan.integration.backup import BackupService
+
+        backup_policy = await BackupService.policy(None)
+        SchedulerUtil.add_cron_job(
+            func=BackupService.run_scheduled_backup,
+            job_id="xinlan_database_backup",
+            cron_expression=backup_policy["cron"],
+            name="整库自动备份",
+            replace_existing=True,
+        )
+        log.info(
+            f"🗄️ 整库自动备份已登记：{backup_policy['frequency_text']} {backup_policy['time']}"
+            f"（下次 {backup_policy['next_run']:%Y-%m-%d %H:%M}，保留 {backup_policy['keep_count']} 个版本）"
+        )
+
         # 导入并显示最终的启动信息面板
         from app.common.enums import EnvironmentEnum
 
@@ -166,14 +196,15 @@ def register_routers(app: FastAPI) -> None:
     from app.plugin.module_admin.tasks.controller import TaskRouter
     from app.plugin.module_xinlan.customer.controller import CustomerRouter
     from app.plugin.module_xinlan.equipment.controller import EquipmentFaultRouter
+    from app.plugin.module_xinlan.integration.controller import IntegrationRouter
     from app.plugin.module_xinlan.order.controller import SalesOrderRouter
     from app.plugin.module_xinlan.order_progress.controller import OrderProgressRouter
-    from app.plugin.module_xinlan.production_batch.controller import ProductionBatchRouter
     from app.plugin.module_xinlan.process_constraint.controller import (
         ProcessConstraintRouter,
     )
     from app.plugin.module_xinlan.process_operation.controller import OperationRouter
     from app.plugin.module_xinlan.process_route.controller import ProcessRouteRouter
+    from app.plugin.module_xinlan.production_batch.controller import ProductionBatchRouter
     from app.plugin.module_xinlan.readiness.controller import ReadinessRouter
     from app.plugin.module_xinlan.resource.controller import ResourceRouter
     from app.plugin.module_xinlan.schedule.controller import ScheduleRouter
@@ -195,6 +226,7 @@ def register_routers(app: FastAPI) -> None:
         app.include_router(ResourceRouter, prefix="/xinlan", dependencies=[limiter])
         app.include_router(ReadinessRouter, prefix="/xinlan", dependencies=[limiter])
         app.include_router(ScheduleRouter, prefix="/xinlan", dependencies=[limiter])
+        app.include_router(IntegrationRouter, prefix="/xinlan", dependencies=[limiter])
 
     else:
         app.include_router(common_router)
@@ -212,6 +244,7 @@ def register_routers(app: FastAPI) -> None:
         app.include_router(ResourceRouter, prefix="/xinlan")
         app.include_router(ReadinessRouter, prefix="/xinlan")
         app.include_router(ScheduleRouter, prefix="/xinlan")
+        app.include_router(IntegrationRouter, prefix="/xinlan")
 
 
 def register_files(app: FastAPI) -> None:

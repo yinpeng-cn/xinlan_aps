@@ -162,5 +162,6 @@ async def unlock_schedule_task_controller(
     db: Annotated[AsyncSession, Depends(db_getter)],
     auth: Annotated[AuthSchema, Depends(AuthPermission(["module_xinlan:schedule:unlock"]))],
 ) -> ResponseSchema[dict]:
-    result = await ScheduleService.unlock_task(db, auth.tenant_id, task_id, data, auth.user.id if auth.user else None)
+    roles = [getattr(role, "name", "") for role in (getattr(auth.user, "roles", None) or [])]
+    result = await ScheduleService.unlock_task(db, auth.tenant_id, task_id, data, auth.user.id if auth.user else None, roles)
     return ResponseSchema(data=result, msg="排产任务解锁成功")

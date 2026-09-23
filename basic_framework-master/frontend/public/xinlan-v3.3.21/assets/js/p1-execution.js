@@ -94,7 +94,7 @@
     window.dispatchEvent(new CustomEvent("xinlan:p1:dispatch-status",{detail:{versionNo:version.versionNo,status:row.status,receiptNo:row.receiptNo||"",at:version.dispatchAt,chainIds:[...(row.chainIds||[])]}}));
   }
   function doDispatch(version,{forceSuccess=false,chainIds=[]}={}){
-    if(!permitted("dispatch.execute"))return {ok:false,message:"当前角色无MES下发权限"};
+    if(!permitted("module_xinlan:schedule:dispatch"))return {ok:false,message:"当前角色无MES下发权限"};
     if(!version||!["LOCKED","PUBLISHED"].includes(version.state))return {ok:false,message:"必须先完成正式排产和资源锁定"};
     if(version.foundationStale||version.upstreamConflict)return {ok:false,message:version.businessStaleReason||version.upstreamConflictReason||"计划数据已变化，请重新排产"};
     const scopeIds=dispatchScopeChainIds(version,chainIds);
@@ -124,7 +124,7 @@
     const result=doDispatch(version,{...options,chainIds});renderDispatchOverview();return result;
   }
   function retryDispatch(id){
-    if(!permitted("dispatch.execute"))return {ok:false,message:"当前角色无重试权限"};
+    if(!permitted("module_xinlan:schedule:dispatch"))return {ok:false,message:"当前角色无重试权限"};
     const row=dispatches.find(x=>x.id===id);if(!row)return {ok:false,message:"下发记录不存在"};
     const failed=row.taskResults.filter(x=>x.status==="FAILED");if(!failed.length)return {ok:true,row:clone(row),message:"没有失败任务需要重试"};
     failed.forEach(x=>{x.status="RECEIVED";x.message="重试接收成功"});row.successCount=row.taskResults.length;row.failedCount=0;row.status="RECEIVED";row.error="";row.receiptNo=`MES-RCP-${Date.now()}`;row.receivedAt=now();
@@ -141,7 +141,7 @@
       <header class="mes-dispatch-drawer-head"><div><b>MES下发与回执</b><span>仅对已确认并完成资源锁定的联动排产版本开放</span></div><button aria-label="关闭MES下发与回执" id="mesDispatchDrawerClose" type="button">×</button></header>
       <div class="mes-dispatch-drawer-body">
         <section class="mes-dispatch-panel" id="mesDispatchPanel">
-          <div class="mes-dispatch-head"><div><h3>当前下发版本</h3><p>正式排产后生成正式下发包；MES回执、部分失败和失败重试均在此处理。</p></div><div class="mes-dispatch-actions"><button class="btn small" id="mesDispatchRefreshBtn" type="button">刷新回执</button><button class="btn small primary" data-permission="dispatch.execute" disabled id="apsDispatchMesBtn" type="button">下发MES</button></div></div>
+          <div class="mes-dispatch-head"><div><h3>当前下发版本</h3><p>正式排产后生成正式下发包；MES回执、部分失败和失败重试均在此处理。</p></div><div class="mes-dispatch-actions"><button class="btn small" id="mesDispatchRefreshBtn" type="button">刷新回执</button><button class="btn small primary" data-permission="module_xinlan:schedule:dispatch" disabled id="apsDispatchMesBtn" type="button">下发MES</button></div></div>
           <div class="mes-dispatch-summary" id="mesDispatchSummary"><div><span>当前版本</span><b id="mesDispatchVersion">—</b></div><div><span>下发状态</span><b id="mesDispatchStatus">待锁定</b></div><div><span>MES任务</span><b id="mesDispatchTaskCount">0</b></div><div><span>最近回执</span><b id="mesDispatchReceipt">—</b></div></div>
           <div class="mes-dispatch-hint" id="mesDispatchHint">请先生成联动排产并完成正式排产。</div>
           <div class="mes-dispatch-table-wrap"><table class="mes-dispatch-table"><thead><tr><th>下发批次</th><th>计划版本</th><th>任务数</th><th>下发时间</th><th>回执结果</th><th>状态</th><th>操作</th></tr></thead><tbody id="mesDispatchBody"><tr><td class="mes-empty" colspan="7">暂无MES下发记录</td></tr></tbody></table></div>
@@ -184,7 +184,7 @@
       drawerBtn.title=mesReadonly?"当前链路已下发MES，仅允许导出排产计划":accessible?"打开MES下发与回执":"请先勾选已排产链路";
       drawerBtn.classList.toggle("primary",accessible);
     }
-    if(body){body.innerHTML=dispatches.slice(0,8).map(row=>`<tr><td><b>${esc(row.id)}</b></td><td>${esc(row.versionNo)}</td><td>${row.taskCount}</td><td>${esc(row.sentAt||"—")}</td><td>${row.successCount||0} / ${row.failedCount||0}<div class="mes-sub">${esc(row.receiptNo||"等待回执")}</div></td><td><span class="mes-tag ${statusClass(row.status)}">${esc(stateText(row.status))}</span></td><td><button type="button" class="mes-link" data-mes-detail="${esc(row.id)}">查看回执</button>${row.failedCount?`<button type="button" class="mes-link warn" data-mes-retry="${esc(row.id)}" data-permission="dispatch.execute">重试失败</button>`:""}</td></tr>`).join("")||'<tr><td colspan="7" class="mes-empty">暂无MES下发记录</td></tr>'}
+    if(body){body.innerHTML=dispatches.slice(0,8).map(row=>`<tr><td><b>${esc(row.id)}</b></td><td>${esc(row.versionNo)}</td><td>${row.taskCount}</td><td>${esc(row.sentAt||"—")}</td><td>${row.successCount||0} / ${row.failedCount||0}<div class="mes-sub">${esc(row.receiptNo||"等待回执")}</div></td><td><span class="mes-tag ${statusClass(row.status)}">${esc(stateText(row.status))}</span></td><td><button type="button" class="mes-link" data-mes-detail="${esc(row.id)}">查看回执</button>${row.failedCount?`<button type="button" class="mes-link warn" data-mes-retry="${esc(row.id)}" data-permission="module_xinlan:schedule:dispatch">重试失败</button>`:""}</td></tr>`).join("")||'<tr><td colspan="7" class="mes-empty">暂无MES下发记录</td></tr>'}
     window.dispatchEvent(new CustomEvent("xinlan:permission-changed",{detail:{role:window.XinlanPermissions?.role?.()}}));
   }
 

@@ -13,6 +13,38 @@
     return {activeVersion:active.version,draft:null,versions:[{version:active.version,status:"PUBLISHED",publishedAt:active.savedAt||now(),publishedBy:"系统初始化",source:"基线规则",config:clone(active),trial:null}],seq:1};
   }
   let state=loadState();
+  function authToken(){
+    for(const storage of [window.localStorage,window.sessionStorage]){const raw=storage.getItem("access_token");if(!raw)continue;try{const value=JSON.parse(raw);return typeof value==="string"?value:(value?.access_token||raw)}catch(_){return raw}}
+    return "";
+  }
+  async function readBackendRules(){
+    const headers={},token=authToken();if(token)headers.Authorization=`Bearer ${token}`;
+    const response=await fetch("/api/v1/system/param/list?page_no=1&page_size=100",{headers,credentials:"include"});
+    if(!response.ok)throw new Error(`读取排产规则失败（${response.status}）`);
+    const body=await response.json(),row=((body.data||{}).items||[]).find(item=>item.config_key==="xinlan_operational_rules");
+    if(!row?.config_value)return null;
+    return {row,rules:JSON.parse(row.config_value)};
+  }
+  async function persistBackendPolicy(config){
+    const current=await readBackendRules();
+    const rules={...(current?.rules||{}),policy:clone(config)};
+    const headers={"Content-Type":"application/json"},token=authToken();if(token)headers.Authorization=`Bearer ${token}`;
+    const payload={config_name:"鑫兰排产运行规则",config_key:"xinlan_operational_rules",config_value:JSON.stringify(rules),config_type:false,status:"0",description:"系统设置中的拆并缸、计划锁定和资源预警规则"};
+    const response=await fetch(current?.row?.id?`/api/v1/system/param/update/${current.row.id}`:"/api/v1/system/param/create",{method:current?.row?.id?"PUT":"POST",headers,credentials:"include",body:JSON.stringify(payload)});
+    if(!response.ok)throw new Error("排产策略保存到服务器失败");
+  }
+  async function loadBackendState(){
+    try{
+      const result=await readBackendRules(),config=result?.rules?.policy;
+      if(!config)return;
+      const active=window.XinlanAPSPolicy.persist(config,{commit:false,silent:true});
+      state.versions.forEach(row=>{if(row.status==="PUBLISHED")row.status="RETIRED"});
+      const existing=state.versions.find(row=>row.version===active.version);
+      if(existing){existing.status="PUBLISHED";existing.config=clone(active);existing.publishedAt=active.savedAt?new Date(active.savedAt).toLocaleString("zh-CN",{hour12:false}):now();existing.publishedBy="系统设置";}
+      else state.versions.unshift({version:active.version,status:"PUBLISHED",publishedAt:active.savedAt?new Date(active.savedAt).toLocaleString("zh-CN",{hour12:false}):now(),publishedBy:"系统设置",source:"后端已保存策略",config:clone(active),trial:null});
+      state.activeVersion=active.version;save();window.XinlanAPSPolicy.applyToSettings(root);
+    }catch(error){console.warn("[XinlanRuleGovernance] 后端策略读取失败",error)}
+  }
   let lockPolicy=(()=>{try{return {...{approvalEnabled:true,approverRole:"计划主管",requestExpiryHours:24,resourceRelease:true,reasonRequired:true},...JSON.parse(safeStorage.getItem(LOCK_KEY)||"{}")}}catch(_){return {approvalEnabled:true,approverRole:"计划主管",requestExpiryHours:24,resourceRelease:true,reasonRequired:true}}})();
   function save(){safeStorage.setItem(STORAGE_KEY,JSON.stringify(state));safeStorage.setItem(LOCK_KEY,JSON.stringify(lockPolicy));render();}
   function esc(v){return String(v??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[c]);}
@@ -25,7 +57,8 @@
     return clone(record);
   }
   function trialData(){
-    const schemes=(window.XinlanDebug?.schemes?.()||[]).filter(row=>(row.chains||[]).length).slice(0,12);
+    // 规则试算只接受已经从后端排产总览映射的链路，避免把页面演示骨架当成生产数据。
+    const schemes=(window.XinlanDebug?.schemes?.()||[]).filter(row=>row.source==="backend"&&(row.chains||[]).length).slice(0,12);
     return schemes;
   }
   function rankWith(config,schemes){
@@ -37,7 +70,9 @@
   }
   function runTrial(){
     if(!state.draft)return dialog("规则试算","<div class='gov-empty'>请先修改规则并点击“保存草稿”。</div>");
-    const schemes=trialData(),active=rankWith(activeRecord().config,schemes),draft=rankWith(state.draft.config,schemes);
+    const schemes=trialData();
+    if(!schemes.length)return dialog("规则试算","<div class='gov-empty'>当前没有可用于试算的真实排产链路，请先同步或生成后端排产方案。</div>");
+    const active=rankWith(activeRecord().config,schemes),draft=rankWith(state.draft.config,schemes);
     const activeMap=new Map(active.map(row=>[row.id,row]));
     const rows=draft.map(row=>{const old=activeMap.get(row.id)||{};return {...row,oldRank:old.rank||"—",oldScore:old.score||0,rankChange:(old.rank||row.rank)-row.rank,scoreChange:Number((row.score-(old.score||0)).toFixed(2))};});
     const changed=rows.filter(row=>row.rank!==row.oldRank).length;
@@ -45,21 +80,25 @@
     const body=rows.map(row=>`<tr><td><b>${esc(row.order)}</b></td><td>${row.oldRank}</td><td>${row.rank}</td><td>${row.oldScore}</td><td>${row.score}</td><td class='${row.rankChange>0?"good":row.rankChange<0?"bad":""}'>${row.rankChange>0?`↑${row.rankChange}`:row.rankChange<0?`↓${Math.abs(row.rankChange)}`:"—"}</td><td>${row.scoreChange>0?"+":""}${row.scoreChange}</td></tr>`).join("");
     dialog("规则试算结果",`<div class='gov-dialog-tip'>试算只比较方案优先级和综合得分，不写入计划任务、不占用资源。本次使用${rows.length}个方案样本，${changed}个方案排序发生变化。</div><div class='gov-metrics'><div><span>草稿版本</span><b>${esc(state.draft.draftNo)}</b></div><div><span>基准版本</span><b>${esc(state.draft.baseVersion)}</b></div><div><span>排序变化</span><b>${changed}</b></div><div><span>试算时间</span><b>${esc(state.draft.trial.testedAt)}</b></div></div><div class='gov-table-wrap'><table><thead><tr><th>方案/订单</th><th>原排名</th><th>新排名</th><th>原得分</th><th>新得分</th><th>排名变化</th><th>得分变化</th></tr></thead><tbody>${body}</tbody></table></div>`);
   }
-  function publishDraft(){
+  async function publishDraft(){
     if(!state.draft)return dialog("发布规则","<div class='gov-empty'>当前没有待发布规则草稿。</div>");
     if(state.draft.status!=="TESTED")return dialog("发布前校验","<div class='gov-warning'>规则草稿尚未完成试算。请先执行规则试算，确认排序和设备策略影响后再发布。</div>");
-    state.versions.forEach(row=>{if(row.status==="PUBLISHED")row.status="RETIRED"});
+    const previous=window.XinlanAPSPolicy.getConfig();
     const config=window.XinlanAPSPolicy.persist(state.draft.config,{commit:true});
+    try{await persistBackendPolicy(config)}catch(error){window.XinlanAPSPolicy.persist(previous,{commit:false,silent:true});window.XinlanAPSPolicy.applyToSettings(root);dialog("规则发布失败",`<div class='gov-warning'>${esc(error.message||"服务器保存失败")}，草稿仍保留。</div>`);return;}
+    state.versions.forEach(row=>{if(row.status==="PUBLISHED")row.status="RETIRED"});
     const record={version:config.version,status:"PUBLISHED",publishedAt:now(),publishedBy:"系统管理员 admin",source:`由${state.draft.draftNo}发布`,baseVersion:state.draft.baseVersion,config:clone(config),trial:clone(state.draft.trial)};
     state.versions.unshift(record);state.activeVersion=config.version;state.draft=null;save();
     window.XinlanAPSPolicy.applyToSettings(root);
     window.dispatchEvent(new CustomEvent("xinlan:rule-version-published",{detail:clone(record)}));
     dialog("规则发布成功",`<div class='gov-success'><b>${esc(config.version)}</b><span>已成为当前生效规则。未发布的排产计算版本会被标记为规则过期，必须重新排产。</span></div>`);
   }
-  function rollback(version){
+  async function rollback(version){
     const source=state.versions.find(row=>row.version===version);if(!source)return;
-    state.versions.forEach(row=>{if(row.status==="PUBLISHED")row.status="RETIRED"});
+    const previous=window.XinlanAPSPolicy.getConfig();
     const config=window.XinlanAPSPolicy.persist(source.config,{commit:true});
+    try{await persistBackendPolicy(config)}catch(error){window.XinlanAPSPolicy.persist(previous,{commit:false,silent:true});window.XinlanAPSPolicy.applyToSettings(root);dialog("规则回滚失败",`<div class='gov-warning'>${esc(error.message||"服务器保存失败")}。</div>`);return;}
+    state.versions.forEach(row=>{if(row.status==="PUBLISHED")row.status="RETIRED"});
     const record={version:config.version,status:"PUBLISHED",publishedAt:now(),publishedBy:"系统管理员 admin",source:`回滚自${version}`,baseVersion:state.activeVersion,config:clone(config),trial:null};
     state.versions.unshift(record);state.activeVersion=config.version;state.draft=null;save();window.XinlanAPSPolicy.applyToSettings(root);
     window.dispatchEvent(new CustomEvent("xinlan:rule-version-published",{detail:clone(record)}));
@@ -126,4 +165,5 @@
   }
   window.XinlanRuleGovernance={saveDraft,runTrial,publishDraft,showHistory,getState:()=>clone(state),getLockPolicy:()=>clone(lockPolicy),rollback};
   inject();
+  loadBackendState();
 })();

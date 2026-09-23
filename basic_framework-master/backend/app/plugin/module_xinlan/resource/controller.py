@@ -14,6 +14,8 @@ from .schema import (
     CalendarCreate,
     CalendarQuery,
     CalendarUpdate,
+    ShiftTemplateCreate,
+    ShiftTemplateUpdate,
     CombCreate,
     CombUpdate,
     ResourceQuery,
@@ -21,6 +23,50 @@ from .schema import (
 from .service import ResourceService
 
 ResourceRouter = APIRouter(route_class=OperationLogRoute, tags=["Xinlan资源管理"])
+
+
+@ResourceRouter.get("/shift-templates", summary="查询班次模板")
+async def list_shift_templates(
+    db: Annotated[AsyncSession, Depends(db_getter)],
+    auth: Annotated[AuthSchema, Depends(AuthPermission(["module_xinlan:calendar:query"]))],
+) -> ResponseSchema[list[dict]]:
+    return ResponseSchema(data=await ResourceService.shift_templates(db, auth.tenant_id), msg="班次模板查询成功")
+
+
+@ResourceRouter.post("/shift-templates", summary="新增班次模板")
+async def create_shift_template(
+    data: ShiftTemplateCreate,
+    db: Annotated[AsyncSession, Depends(db_getter)],
+    auth: Annotated[AuthSchema, Depends(AuthPermission(["module_xinlan:calendar:create"]))],
+) -> ResponseSchema[dict]:
+    return ResponseSchema(
+        data=await ResourceService.save_shift_template(db, auth.tenant_id, data, user_id=auth.user.id if auth.user else None),
+        msg="班次模板新增成功",
+    )
+
+
+@ResourceRouter.put("/shift-templates/{row_id}", summary="修改班次模板")
+async def update_shift_template(
+    row_id: int,
+    data: ShiftTemplateUpdate,
+    db: Annotated[AsyncSession, Depends(db_getter)],
+    auth: Annotated[AuthSchema, Depends(AuthPermission(["module_xinlan:calendar:update"]))],
+) -> ResponseSchema[dict]:
+    result = await ResourceService.save_shift_template(db, auth.tenant_id, data, row_id, auth.user.id if auth.user else None)
+    if result is None:
+        raise HTTPException(status_code=404, detail="班次模板不存在")
+    return ResponseSchema(data=result, msg="班次模板修改成功")
+
+
+@ResourceRouter.delete("/shift-templates/{row_id}", summary="删除班次模板")
+async def delete_shift_template(
+    row_id: int,
+    db: Annotated[AsyncSession, Depends(db_getter)],
+    auth: Annotated[AuthSchema, Depends(AuthPermission(["module_xinlan:calendar:delete"]))],
+) -> ResponseSchema[dict]:
+    if not await ResourceService.delete_shift_template(db, auth.tenant_id, row_id):
+        raise HTTPException(status_code=404, detail="班次模板不存在")
+    return ResponseSchema(data={"id": row_id}, msg="班次模板删除成功")
 
 
 @ResourceRouter.get("/workshop-calendars", summary="查询车间日历")

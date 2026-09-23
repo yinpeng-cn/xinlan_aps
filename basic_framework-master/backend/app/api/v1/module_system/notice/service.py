@@ -1,9 +1,12 @@
+from sqlalchemy import select
+
 from app.api.v1.module_system.auth.schema import AuthSchema
 from app.core.base_schema import BatchSetAvailable
 from app.core.exceptions import CustomException
 from app.utils.excel_util import ExcelUtil
 
 from .crud import NoticeCRUD
+from .model import NoticeReadModel
 from .schema import (
     NoticeCreateSchema,
     NoticeOutSchema,
@@ -48,6 +51,64 @@ class NoticeService:
             NoticeOutSchema.model_validate(notice_obj).model_dump()
             for notice_obj in notice_obj_list
         ]
+
+    @classmethod
+    async def get_notice_read_ids_service(cls, auth: AuthSchema) -> list[int]:
+        """
+        获取当前用户已读的公告 id 列表。
+
+        参数:
+        - auth (AuthSchema): 认证信息模型。
+
+        返回:
+        - list[int]: 已读公告 id 列表，按公告 id 升序。
+        """
+        if not auth.user or not auth.user.id:
+            raise CustomException(msg="用户不存在")
+
+        stmt = (
+            select(NoticeReadModel.notice_id)
+            .where(
+                NoticeReadModel.user_id == auth.user.id,
+                NoticeReadModel.tenant_id == (auth.tenant_id or "1"),
+            )
+            .order_by(NoticeReadModel.notice_id.asc())
+        )
+        return list((await auth.db.execute(stmt)).scalars().all())
+
+    @classmethod
+    async def mark_notice_read_service(cls, auth: AuthSchema, id: int) -> dict:
+        """
+        标记公告为当前用户已读（重复标记幂等，不报错）。
+
+        参数:
+        - auth (AuthSchema): 认证信息模型。
+        - id (int): 公告ID。
+
+        返回:
+        - dict: {notice_id, already_read}。
+        """
+        if not auth.user or not auth.user.id:
+            raise CustomException(msg="用户不存在")
+
+        # 先确认公告存在（不存在时由 CRUD 抛出业务异常），避免标记到脏 id
+        notice = await NoticeCRUD(auth).get_by_id_crud(id=id)
+        tenant_id = auth.tenant_id or "1"
+        existing = (
+            await auth.db.execute(
+                select(NoticeReadModel).where(
+                    NoticeReadModel.notice_id == id,
+                    NoticeReadModel.user_id == auth.user.id,
+                    NoticeReadModel.tenant_id == tenant_id,
+                )
+            )
+        ).scalars().first()
+        if existing:
+            return {"notice_id": notice.id, "already_read": True}
+
+        auth.db.add(NoticeReadModel(notice_id=id, user_id=auth.user.id, tenant_id=tenant_id))
+        await auth.db.flush()
+        return {"notice_id": id, "already_read": False}
 
     @classmethod
     async def get_notice_list_service(

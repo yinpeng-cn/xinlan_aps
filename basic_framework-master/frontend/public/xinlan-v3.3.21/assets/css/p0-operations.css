@@ -11,4 +11,6 @@
 .ops-page[data-ops-page="reed"] .ops-pane[data-reed-pane="ledger"]>.table-wrap thead th{position:sticky;top:0;z-index:3;box-shadow:0 1px 0 #ebeef5}
 .ops-page[data-ops-page="reed"] .ops-pane[data-reed-pane="ledger"]>.pagination-bar{flex:0 0 auto;margin:0}
 .ops-page[data-ops-page="reed"] .ops-pane[data-reed-pane="forecast"]{overflow:auto}
+/* 工具栏里的复选框/单选框不能被搜索框样式（width:270px）撑大 */
+.ops-toolbar input[type=checkbox],.ops-toolbar input[type=radio]{width:auto;min-width:0;height:auto;padding:0;border:0;border-radius:2px;background:transparent;flex:0 0 auto}
 .ops-page[data-ops-page="reed"] .ops-pane[data-reed-pane="forecast"]>.forecast-grid{flex:0 0 auto}

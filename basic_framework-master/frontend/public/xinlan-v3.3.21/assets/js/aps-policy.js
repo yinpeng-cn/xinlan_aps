@@ -6,7 +6,7 @@
     version:"APS-POLICY-3.0-R000",
     revision:0,
     savedAt:"",
-    weights:{due:50,color:20,customer:15,continuity:15},
+    weights:{due:50,color:20,customer:0,continuity:30},
     deviceWeights:{completion:35,capacity:30,setup:20,load:10,energy:5},
     dueSegments:[
       {maxDays:10,factor:1.8,label:"近期0–10天"},
@@ -41,6 +41,9 @@
   function normalize(next){
     const merged=merge(defaults,next||{});
     if(Object.prototype.hasOwnProperty.call(next?.weights||{},"cash"))merged.weights.due=defaults.weights.due;
+    // 客户等级不再参与排产评分；兼容旧配置时把原权重转入跨工序连续性。
+    const legacyCustomer=num(merged.weights?.customer,0);
+    if(legacyCustomer>0){merged.weights.continuity=num(merged.weights?.continuity,0)+legacyCustomer;merged.weights.customer=0;}
     merged.weights=Object.fromEntries(Object.keys(defaults.weights).map(key=>[key,num(merged.weights?.[key],defaults.weights[key])]));
     merged.deviceWeights=Object.fromEntries(Object.keys(defaults.deviceWeights).map(key=>[key,num(merged.deviceWeights?.[key],defaults.deviceWeights[key])]));
     return merged;
@@ -162,13 +165,13 @@
     return {raw,reason:`染色完成、交接准备至织造开工的平均额外等待${Math.round(average)}小时`};
   }
   function scoreScheme(scheme,context={}){
-    const due=dueComponent(scheme,context.baseDate),grade=customerGrade(scheme),customerRaw=Math.min(100,Math.round(65*config.customerFactors[grade]));
+    const due=dueComponent(scheme,context.baseDate),grade=customerGrade(scheme);
     const sameColor=Boolean(context.previousColor&&scheme.color===context.previousColor),colorRaw=!config.general.sameColor?50:context.previousColor?(sameColor?100:20):55;
     const continuity=continuityComponent(scheme);
-    const raw={due:due.raw,color:colorRaw,customer:customerRaw,continuity:continuity.raw};
+    const raw={due:due.raw,color:colorRaw,customer:0,continuity:continuity.raw};
     const weighted={};let score=0;
     Object.keys(config.weights).forEach(key=>{weighted[key]=Number((raw[key]*config.weights[key]/100).toFixed(2));score+=weighted[key];});
-    const reasons=[due.reason,`客户等级${grade}，系数${config.customerFactors[grade]}`,continuity.reason];
+    const reasons=[due.reason,"客户等级不参与排产评分",continuity.reason];
     if(context.previousColor)reasons.push(sameColor?`与上一方案同为${scheme.color}，命中同色连续`:`颜色由${context.previousColor}切换为${scheme.color}`);
     if((scheme.chains?.length||0)>1)reasons.push(`同方案${scheme.chains.length}个批次按PC顺序连续安排`);
     return {score:Number(score.toFixed(2)),raw,weighted,grade,dueDays:due.days,reasons,weights:clone(config.weights)};

@@ -58,3 +58,6 @@ Thumbs.db
 # Static files
 static/upload/*
 !static/upload/.gitkeep
+
+# 数据库备份归档（pg_dump .dump，只落盘不入库）
+backups/

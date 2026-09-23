@@ -21,53 +21,226 @@
   };
   window.XinlanAudit=Audit;
 
-  /* ===== 按钮级权限 ===== */
-  const PERM_KEY="xinlan_aps_permission_matrix_v3",ROLE_KEY="xinlan_aps_current_role_v3";
-  const roleNames={SYSTEM_ADMIN:"系统管理员",PLAN_SUPERVISOR:"计划主管",PLANNER:"计划员",SALES:"销售员",WORKSHOP:"车间主任",MAINTENANCE:"维修员"};
-  const defaultMatrix={
-    SYSTEM_ADMIN:["*"],
-    PLAN_SUPERVISOR:["plan.view","schedule.run","plan.confirm","plan.lock","unlock.request","unlock.approve","export.plan","reed.view","reed.manage","sync.view","sync.execute","audit.view","audit.export","fault.view","inventory.view","purchase.view","exception.manage","dispatch.execute","customer.view","customer.manage","backup.manage"],
-    PLANNER:["plan.view","schedule.run","plan.confirm","unlock.request","export.plan","reed.view","sync.view","audit.view","fault.view","inventory.view","purchase.view","exception.manage","customer.view"],
-    SALES:["plan.view","export.plan","inventory.view","customer.view"],
-    WORKSHOP:["plan.view","reed.view","fault.view","customer.view"],
-    MAINTENANCE:["fault.view","reed.view"]
-  };
-  let matrix=storage.get(PERM_KEY,defaultMatrix),currentRole=safeLocal.getItem(ROLE_KEY)||"SYSTEM_ADMIN";
-  const currentPermissions=new Set(["*","plan.view","schedule.run","plan.confirm","plan.lock","unlock.request","unlock.approve","export.plan","reed.view","reed.manage","sync.view","sync.execute","audit.view","audit.export","fault.view","inventory.view","purchase.view","exception.manage","dispatch.execute","customer.view","customer.manage","backup.manage","settings.manage"]);
-  Object.keys(matrix).forEach(role=>{const set=new Set((matrix[role]||[]).filter(k=>currentPermissions.has(k)));if(role!=="SYSTEM_ADMIN")set.add("customer.view");matrix[role]=[...set]});storage.set(PERM_KEY,matrix);
+  /* ===== 按钮级权限：唯一数据源是后端 sys_menu + sys_role_menus ===== */
+  safeLocal.removeItem("xinlan_aps_permission_matrix_v3");
+  safeLocal.removeItem("xinlan_aps_current_role_v3");
+  const Rbac={loaded:false,error:"",isSuper:false,username:"",accountRoles:[],serverPerms:new Set(),roles:[],buttons:[],rolePerms:new Map(),roleState:new Map(),preview:""};
+  const roleName=r=>String(r?.name||r?.code||"");
   const Permissions={
-    has(permission,role=currentRole){const list=matrix[role]||[];return list.includes("*")||list.includes(permission)},
-    role:()=>currentRole,roleLabel:()=>roleNames[currentRole]||currentRole,
-    setRole(role){if(!roleNames[role])return;const before=currentRole;currentRole=role;safeLocal.setItem(ROLE_KEY,role);applyPermissions();Audit.log("切换验证角色",roleNames[role],{module:"权限管理",risk:"MEDIUM",before:roleNames[before],after:roleNames[role]});window.dispatchEvent(new CustomEvent("xinlan:permission-changed",{detail:{role}}));},
-    matrix:()=>clone(matrix),
-    set(role,permission,enabled){const list=new Set(matrix[role]||[]);enabled?list.add(permission):list.delete(permission);matrix[role]=[...list];storage.set(PERM_KEY,matrix);applyPermissions();Audit.log("修改按钮权限",`${roleNames[role]}/${permission}`,{module:"权限管理",risk:"HIGH",before:enabled?"无权限":"有权限",after:enabled?"有权限":"无权限"});}
+    // 后端 AuthPermission 的判定口径：超管放行；否则权限码必须命中。
+    // 权限数据未加载完成前不灰化控件，避免把「还没取到」误判成「没权限」。
+    has(permission){
+      if(!permission)return true;
+      if(!Rbac.loaded)return true;
+      if(Rbac.preview){const set=Rbac.rolePerms.get(Rbac.preview)||new Set();return set.has(permission)}
+      if(Rbac.isSuper)return true;
+      return Rbac.serverPerms.has(permission)||Rbac.serverPerms.has("*");
+    },
+    hasFor(roleId,permission){const set=Rbac.rolePerms.get(String(roleId))||new Set();return set.has(permission)},
+    role:()=>Rbac.preview||Rbac.accountRoles.map(r=>r.code).filter(Boolean).join(",")||"",
+    roleLabel(){
+      if(Rbac.preview){const role=Rbac.roles.find(r=>String(r.id)===Rbac.preview);return `${roleName(role)}（预览）`}
+      const names=Rbac.accountRoles.map(roleName).filter(Boolean);
+      if(names.length)return names.join("、");
+      return Rbac.isSuper?"超级管理员":"未分配角色";
+    },
+    state:()=>Rbac,
+    matrix(){
+      const out={};
+      Rbac.roles.forEach(role=>{out[role.id]=[...(Rbac.rolePerms.get(String(role.id))||[])]});
+      return out;
+    }
   };
+  Permissions.apply=applyPermissions;
   window.XinlanPermissions=Permissions;
   function allRoots(){return [document,...["warp-beam","reed-management","customer-master","process-data","equipment-fault","workshop-calendar","system-settings","yarn-purchase","message-center"].map(n=>window.XinlanModuleRegistry?.getHost(n)?.shadowRoot).filter(Boolean)]}
   function assignPermission(root,id,permission){const el=root.getElementById?.(id)||root.querySelector?.(`#${CSS.escape(id)}`);if(el)el.dataset.permission=permission}
   function mapPermissionTargets(){
-    [[document,"autoScheduleBtn","schedule.run"],[document,"apsGenerateTrialBtn","schedule.run"],[document,"apsConfirmTrialBtn","plan.confirm"],[document,"apsDispatchMesBtn","dispatch.execute"],[document,"apsUnlockApprovalBtn","unlock.approve"],[document,"syncBtn","sync.execute"],[document,"exportBtn","export.plan"]].forEach(x=>assignPermission(...x));
-    const settings=window.XinlanModuleRegistry?.getHost("system-settings")?.shadowRoot;if(settings){["saveBtn","settings.manage"],["restoreBtn","settings.manage"],["importBtn","settings.manage"],["govRuleTrialBtn","settings.manage"],["govRulePublishBtn","settings.manage"],["createBackupBtn","backup.manage"],["syncAllBtn","sync.execute"],["syncRetryFailedBtn","sync.execute"],["auditExportBtn","audit.export"].forEach(x=>assignPermission(settings,...x));}
-    const fault=window.XinlanModuleRegistry?.getHost("equipment-fault")?.shadowRoot;if(fault){[["faultSyncBtn","sync.execute"],["faultRecalculateBtn","fault.view"],["faultExportBtn","fault.view"]].forEach(x=>assignPermission(fault,...x));}
-    const yarn=window.XinlanModuleRegistry?.getHost("yarn-purchase")?.shadowRoot;if(yarn){["syncBtn","sync.execute"],["calcBtn","inventory.view"],["pcGenerateBtn","purchase.view"],["pcBatchSubmitBtn","purchase.view"].forEach(x=>assignPermission(yarn,...x));}
+    // 码取该控件实际调用的接口所要求的 AuthPermission 码（后端 AuthPermission 是唯一闸门）。
+    [[document,"autoScheduleBtn","module_xinlan:schedule:generate"],[document,"apsGenerateTrialBtn","module_xinlan:schedule:generate"],[document,"apsConfirmTrialBtn","module_xinlan:schedule:confirm"],[document,"apsDispatchMesBtn","module_xinlan:schedule:dispatch"],[document,"apsUnlockApprovalBtn","module_xinlan:schedule:unlock"],[document,"syncBtn","module_xinlan:schedule:query"],[document,"exportBtn","module_xinlan:schedule:query"]].forEach(x=>assignPermission(...x));
+    const settings=window.XinlanModuleRegistry?.getHost("system-settings")?.shadowRoot;
+    if(settings){[["saveBtn","module_system:param:update"],["restoreBtn","module_system:param:update"],["importBtn","module_system:param:update"],["govRuleTrialBtn","module_xinlan:schedule:generate"],["govRulePublishBtn","module_system:param:update"],["createBackupBtn","module_xinlan:backup:create"],["syncExportBtn","module_xinlan:sync:query"],["auditExportBtn","module_system:log:export"]].forEach(x=>assignPermission(settings,...x));}
+    const fault=window.XinlanModuleRegistry?.getHost("equipment-fault")?.shadowRoot;if(fault){[["faultSyncBtn","module_xinlan:equipment_fault:query"],["faultRecalculateBtn","module_xinlan:equipment_fault:query"],["faultExportBtn","module_xinlan:equipment_fault:query"]].forEach(x=>assignPermission(fault,...x));}
+    const yarn=window.XinlanModuleRegistry?.getHost("yarn-purchase")?.shadowRoot;
+    if(yarn){[["syncBtn","module_xinlan:yarn:query"],["calcBtn","module_xinlan:yarn:query"],["pcGenerateBtn","module_xinlan:yarn:create"],["pcBatchSubmitBtn","module_xinlan:yarn:update"],["exportBtn","module_xinlan:yarn:query"]].forEach(x=>assignPermission(yarn,...x));}
+    const process=window.XinlanModuleRegistry?.getHost("process-data")?.shadowRoot;
+    if(process){[["processSyncBtn","module_xinlan:process_route:update"],["processImportBtn","module_xinlan:process_route:create"]].forEach(x=>assignPermission(process,...x));}
   }
   function applyPermissions(){
     mapPermissionTargets();
-    const roleSelect=document.getElementById("currentRoleSelect");if(roleSelect)roleSelect.value=currentRole;
+    const roleSelect=document.getElementById("currentRoleSelect");if(roleSelect)roleSelect.value=Rbac.preview;
     allRoots().forEach(root=>root.querySelectorAll?.("[data-permission]").forEach(el=>{const allowed=Permissions.has(el.dataset.permission);el.classList.toggle("permission-denied",!allowed);el.setAttribute("aria-disabled",String(!allowed));if("disabled" in el){if(!allowed)el.disabled=true;else if(!["apsConfirmTrialBtn","apsDispatchMesBtn"].includes(el.id))el.disabled=false}el.title=allowed?(el.dataset.permissionTitle||""):`当前角色“${Permissions.roleLabel()}”无此权限：${el.dataset.permission}`}));
-    injectPermissionPanel();
+    renderPermissionMatrix();
     queueMicrotask(()=>{window.XinlanDebug?.execution?.refreshBar?.();window.XinlanP1Execution?.renderDispatchOverview?.()});
   }
-  document.getElementById("currentRoleSelect")?.addEventListener("change",e=>Permissions.setRole(e.target.value));
+  document.getElementById("currentRoleSelect")?.addEventListener("change",e=>setPreviewRole(e.target.value));
   document.addEventListener("click",e=>{const target=e.target.closest?.("[data-permission]");if(target&&!Permissions.has(target.dataset.permission)){e.preventDefault();e.stopImmediatePropagation();Audit.log("权限拦截",target.textContent.trim().slice(0,40)||target.dataset.permission,{module:"权限管理",risk:"HIGH",result:"DENIED",detail:`${Permissions.roleLabel()}无权限：${target.dataset.permission}`});alert(`当前角色“${Permissions.roleLabel()}”没有此操作权限。`)}},true);
 
-  function injectPermissionPanel(){
-    const root=window.XinlanModuleRegistry?.getHost("system-settings")?.shadowRoot,panel=root?.getElementById("panel-permission");if(!panel||root.getElementById("livePermissionCard"))return;
-    const permissionDefs=[
-      ["schedule.run","执行排产计算"],["plan.confirm","正式排产"],["unlock.request","提交解锁"],["unlock.approve","审批解锁"],["exception.manage","异常事件处理/局部重排"],["dispatch.execute","下发MES/失败重试"],["customer.view","查看客户主数据"],["customer.manage","维护客户排产参数"],["reed.manage","维护钢筘"],["sync.execute","执行数据同步"],["audit.view","查看审计日志"],["audit.export","导出审计日志"],["backup.manage","备份与恢复"],["settings.manage","修改系统设置"]
-    ];
-    const card=document.createElement("div");card.id="livePermissionCard";card.className="section-card";card.innerHTML=`<div class="section-head"><span class="section-title">按钮级权限实时控制</span><span class="section-tip">勾选后立即作用于主页面和各业务模块；当前验证角色：${esc(Permissions.roleLabel())}</span></div><div class="table-wrap"><table class="matrix"><thead><tr><th>权限项</th>${Object.values(roleNames).map(n=>`<th>${n}</th>`).join("")}</tr></thead><tbody>${permissionDefs.map(([key,label])=>`<tr><td>${label}<div style="font-size:11px;color:#909399">${key}</div></td>${Object.keys(roleNames).map(role=>`<td><input type="checkbox" data-live-perm="${key}" data-live-role="${role}" ${Permissions.has(key,role)?"checked":""} ${currentRole!=="SYSTEM_ADMIN"?"disabled":""}></td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
-    panel.prepend(card);card.querySelectorAll("[data-live-perm]").forEach(cb=>cb.addEventListener("change",()=>Permissions.set(cb.dataset.liveRole,cb.dataset.livePerm,cb.checked)));
+  /* ===== 真实权限数据：/user/current/info + /menu/tree + /role/list + /role/detail ===== */
+  const PERM_GROUPS={schedule:"排产计算与计划",beam:"织轴台账",reed:"钢筘台账",customer:"客户主数据",calendar:"车间日历",operation:"工序字典",process_route:"工艺路线",process_operation:"工艺工序",process_precedence:"工序先后",process_constraint:"排产约束",resource_mapping:"设备产能映射",yarn:"纱线",order:"订单",equipment_fault:"设备状态与停机记录",sync:"数据同步与导出",param:"系统参数",role:"角色授权",log:"操作日志",user:"账号"};
+  const PLATFORM_CODES=["module_system:param:query","module_system:param:update","module_system:log:query","module_system:log:export","module_system:role:query","module_system:role:detail","module_system:role:permission","module_system:user:query","module_system:user:update"];
+  const permGroup=code=>{const seg=String(code).split(":")[1]||"";return PERM_GROUPS[seg]||seg||"其他"};
+  const permLabel=menu=>String(menu?.title||menu?.name||menu?.permission||"");
+  const flattenMenus=(nodes,out=[])=>{(nodes||[]).forEach(node=>{out.push(node);if(node?.children?.length)flattenMenus(node.children,out)});return out};
+  const canEditPermissions=()=>Rbac.isSuper||Rbac.serverPerms.has("module_system:role:permission");
+
+  async function loadRbac(){
+    try{
+      const info=await resourceApi("/system/user/current/info");
+      Rbac.isSuper=!!info?.is_superuser;
+      Rbac.username=String(info?.username||"");
+      Rbac.accountRoles=(info?.roles||[]).filter(role=>role&&role.status==="0");
+      Rbac.serverPerms=new Set(info?.permissions||[]);
+      const tree=await resourceApi("/system/menu/tree");
+      Rbac.buttons=flattenMenus(Array.isArray(tree)?tree:tree?.items).filter(menu=>menu&&menu.type===3&&menu.permission&&menu.status!=="1")
+        .sort((a,b)=>permGroup(a.permission).localeCompare(permGroup(b.permission),"zh-CN")||String(a.permission).localeCompare(String(b.permission)));
+      const roleData=await resourceApi("/system/role/list?page_no=1&page_size=100");
+      Rbac.roles=(Array.isArray(roleData)?roleData:roleData?.items||[]).filter(role=>role&&role.status==="0");
+      await Promise.all(Rbac.roles.map(async role=>{
+        const detail=await resourceApi(`/system/role/detail/${role.id}`);
+        const menus=Array.isArray(detail?.menus)?detail.menus:[];
+        const menuIds=menus.map(menu=>menu.id).filter(id=>Number.isInteger(id));
+        Rbac.roleState.set(String(role.id),{
+          data_scope:Number(detail?.data_scope??1),
+          menu_ids:menuIds.slice(),
+          dept_ids:(Array.isArray(detail?.depts)?detail.depts:[]).map(dept=>dept.id).filter(Boolean),
+          // 该角色是本账号的角色、却读到空菜单：说明读取不可靠，禁止回写以免清空授权
+          unverified:!menuIds.length&&Rbac.accountRoles.some(item=>String(item.id)===String(role.id))&&Rbac.serverPerms.size>0
+        });
+        Rbac.rolePerms.set(String(role.id),new Set(menus.map(menu=>menu.permission).filter(Boolean)));
+      }));
+      Rbac.loaded=true;Rbac.error="";
+    }catch(error){
+      Rbac.error=error?.message||String(error);
+    }
+    populateRoleSelect();applyPermissions();
+    return Rbac;
+  }
+
+  function populateRoleSelect(){
+    const select=document.getElementById("currentRoleSelect");if(!select)return;
+    const own=Rbac.accountRoles.map(roleName).join("、");
+    select.innerHTML=[`<option value="">本账号实际权限（${esc(own||(Rbac.isSuper?"超级管理员":"无角色"))}）</option>`]
+      .concat(Rbac.roles.map(role=>`<option value="${role.id}">预览角色：${esc(roleName(role))}</option>`)).join("");
+    select.value=Rbac.preview;
+    select.title="预览只改变界面按钮是否灰化；接口调用仍按登录账号的服务端权限校验";
+  }
+
+  function setPreviewRole(roleId){
+    const before=Permissions.roleLabel();
+    Rbac.preview=roleId?String(roleId):"";
+    applyPermissions();
+    Audit.log("切换权限预览角色",Permissions.roleLabel(),{module:"权限管理",risk:"NORMAL",before,after:Permissions.roleLabel(),detail:"仅界面预览，后端仍按登录账号校验"});
+    window.dispatchEvent(new CustomEvent("xinlan:permission-changed",{detail:{role:Permissions.role()}}));
+  }
+
+  async function toggleRolePermission(role,menu,enabled){
+    const state=Rbac.roleState.get(String(role.id));
+    if(!state)throw new Error(`角色「${roleName(role)}」的现有授权未加载`);
+    if(state.unverified)throw new Error(`角色「${roleName(role)}」的现有授权读取异常，已拒绝保存以免清空授权（请刷新重试）`);
+    const ids=new Set(state.menu_ids);
+    enabled?ids.add(menu.id):ids.delete(menu.id);
+    if(!ids.size)throw new Error("不能把角色的全部菜单授权清空，请先保留其所属页面菜单");
+    await resourceApi("/system/role/permission/setting",{method:"PATCH",body:JSON.stringify({role_ids:[Number(role.id)],data_scope:state.data_scope,menu_ids:[...ids],dept_ids:state.dept_ids})});
+    state.menu_ids=[...ids];
+    const set=Rbac.rolePerms.get(String(role.id))||new Set();
+    enabled?set.add(menu.permission):set.delete(menu.permission);
+    Rbac.rolePerms.set(String(role.id),set);
+  }
+
+  // 换模块时模板会重新克隆，分页条是全新节点，绑在旧节点上的翻页监听会随节点失效
+  let permPager=null,permPagerBar=null;
+  function permPagerFor(bar){
+    if(!bar)return null;
+    bar.style.display="";
+    if(permPager&&permPagerBar===bar)return permPager;
+    permPagerBar=bar;
+    permPager=window.XinlanPager?.create({bar,unit:"个权限项",pageSize:20,onChange:()=>renderPermissionMatrix()})||null;
+    return permPager;
+  }
+  const hidePermPager=root=>{const bar=root.getElementById("permissionPager");if(bar)bar.style.display="none"};
+
+  function renderPermissionMatrix(){
+    const root=window.XinlanModuleRegistry?.getHost("system-settings")?.shadowRoot;
+    const panel=root?.getElementById("panel-permission"),box=root?.getElementById("permissionMatrix");
+    if(!panel||!box)return;
+    if(!panel.__permBound){
+      panel.__permBound=true;
+      box.addEventListener("change",async event=>{
+        const cb=event.target;
+        if(!cb.matches?.("input[data-perm-code]"))return;
+        const role=Rbac.roles.find(item=>String(item.id)===cb.dataset.roleId);
+        const menu=Rbac.buttons.find(item=>String(item.id)===cb.dataset.menuId);
+        if(!role||!menu){cb.checked=!cb.checked;return}
+        cb.disabled=true;
+        try{
+          await toggleRolePermission(role,menu,cb.checked);
+          Audit.log(cb.checked?"授予角色权限":"回收角色权限",`${roleName(role)} / ${menu.permission}`,{module:"权限管理",risk:"HIGH",before:cb.checked?"无权限":"有权限",after:cb.checked?"有权限":"无权限",detail:permLabel(menu)});
+          summary(root,`已保存：${roleName(role)} · ${permLabel(menu)} → ${cb.checked?"允许":"禁止"}（后端权限缓存已即时清除）`);
+        }catch(error){
+          cb.checked=!cb.checked;
+          Audit.log("修改角色权限失败",menu.permission,{module:"权限管理",risk:"HIGH",result:"DENIED",detail:error?.message||String(error)});
+          summary(root,`保存失败：${error?.message||error}`,true);
+        }finally{cb.disabled=false}
+      });
+      root.getElementById("permissionRefreshBtn")?.addEventListener("click",()=>{permPager?.reset();loadRbac()});
+      root.getElementById("permissionOnlyXinlan")?.addEventListener("change",()=>{permPager?.reset();renderPermissionMatrix()});
+    }
+    const onlyXinlan=root.getElementById("permissionOnlyXinlan");
+    const inScope=menu=>!onlyXinlan?.checked||String(menu.permission).startsWith("module_xinlan:")||PLATFORM_CODES.includes(menu.permission);
+    const buttons=Rbac.buttons.filter(inScope);
+    permScopeCount=buttons.length;
+    if(!Rbac.loaded){
+      box.innerHTML=`<div class="empty">权限数据未加载：${esc(Rbac.error||"加载中…")}</div>`;
+      setSummary(root,`权限数据未加载：${Rbac.error||"加载中…"}`,true);
+      hidePermPager(root);
+      return;
+    }
+    if(!Rbac.roles.length){
+      box.innerHTML='<div class="empty">后端还没有任何角色（sys_role 为空）。请先在后台「角色管理」建立角色并分配账号，本页才有可写的列。</div>';
+      setSummary(root,"后端还没有任何角色",true);
+      hidePermPager(root);
+      return;
+    }
+    const editable=canEditPermissions();
+    const pager=permPagerFor(root.getElementById("permissionPager"));
+    const paged=pager?pager.slice(buttons):buttons;
+    let group="",rows="";
+    paged.forEach(menu=>{
+      const label=permGroup(menu.permission);
+      if(label!==group){group=label;rows+=`<tr class="perm-group-row"><td colspan="${Rbac.roles.length+2}"><b>${esc(group)}</b></td></tr>`}
+      rows+=`<tr><td>${esc(permLabel(menu))}<div style="font-size:11px;color:#909399">${esc(menu.permission)}</div></td>`
+        +Rbac.roles.map(role=>`<td><input type="checkbox" data-perm-code data-role-id="${role.id}" data-menu-id="${menu.id}" ${Permissions.hasFor(role.id,menu.permission)?"checked":""} ${editable?"":"disabled"}></td>`).join("")
+        +`<td><span class="tag ${Permissions.has(menu.permission)?"success":"denied"}">${Permissions.has(menu.permission)?"可用":"禁止"}</span></td></tr>`;
+    });
+    box.innerHTML=`<div class="table-wrap"><table class="matrix"><thead><tr><th>权限项（sys_menu）</th>${Rbac.roles.map(role=>`<th>${esc(roleName(role))}<div style="font-size:11px;color:#909399">${esc(role.code||role.id)}</div></th>`).join("")}<th>本账号</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+    const notes=root.getElementById("permissionNotes");
+    if(notes&&!notes.childElementCount){
+      notes.innerHTML=[
+        `共 ${Rbac.buttons.length} 个按钮级权限码（来自 sys_menu type=3），${Rbac.roles.length} 个角色（来自 sys_role）。`,
+        "勾选结果调用后端「角色授权」接口写入 sys_role_menus，并即时清除该角色下所有用户的权限缓存——不需要等 10 分钟。",
+        "真正的拦截在后端接口上：本页面把按钮变灰只是提示，绕过页面直接调接口同样会被拒绝（403）。",
+        Rbac.isSuper?"当前登录账号是超级管理员，后端对其全部放行，因此最后一列恒为「可用」；要验证权限是否真的生效，请用普通角色账号登录。":"当前账号不是超级管理员，最后一列即后端授予你的真实权限。",
+        "「下发MES」「导出计划」「配置的保存/导入/恢复」等控件当前不调用任何后端接口，其权限码只控制页面可用性；角色与账号的增删仍在后台「角色管理 / 用户管理」。",
+        "数据范围（仅本人/本部门）目前只对框架通用查询生效，排产业务查询未接入，因此本页不提供该设置。"
+      ].map(text=>`<p>${esc(text)}</p>`).join("");
+    }
+    setSummary(root,steadySummary());
+  }
+
+  // 摘要里的「权限码 N 项」必须跟表格实际渲染的那批一致，否则筛选后两个数字对不上
+  let permScopeCount=0;
+  const steadySummary=()=>`权限码 ${permScopeCount} 项${permScopeCount===Rbac.buttons.length?"":`（全部 ${Rbac.buttons.length} 项）`} · 角色 ${Rbac.roles.length} 个 · 数据源 sys_menu / sys_role_menus`;
+  function setSummary(root,text,isError){
+    const node=root.getElementById("permissionSummary");
+    if(!node)return;
+    node.textContent=text;
+    node.style.color=isError?"#f56c6c":"#606266";
+  }
+  function summary(root,text,isError){
+    setSummary(root,text,isError);
+    clearTimeout(summary.timer);
+    summary.timer=setTimeout(()=>setSummary(root,steadySummary()),4000);
   }
 
   /* ===== 钢筘台账 ===== */
@@ -211,28 +384,211 @@
   window.addEventListener("xinlan:master:plans",renderReeds);
   window.addEventListener("xinlan:module-changed",e=>{if(e.detail?.name==="reed-management")setTimeout(initReeds,0)});
 
-  /* ===== 数据同步中心 ===== */
-  const syncRoot=window.XinlanModuleRegistry?.getHost("system-settings")?.shadowRoot,SYNC_KEY="xinlan_aps_sync_jobs_v3";
-  // 数据同步中心不再内置演示接口清单：接口、状态与处理量由后端集成配置提供。
-  safeLocal.removeItem(SYNC_KEY);
-  let syncJobs=[];
+  /* ===== 数据同步中心（ERP→APS 迁移，只读观测） ===== */
+  const syncRoot=window.XinlanModuleRegistry?.getHost("system-settings")?.shadowRoot;
+  const syncState={sources:[],metrics:{},reconcile:{},steps:[],note:"",expanded:false,error:""};
+  // 旧版本把"同步接口清单"存在浏览器里，现在改读后端 stg.etl_log，清掉历史残留。
+  safeLocal.removeItem("xinlan_aps_sync_jobs_v3");
+  const SYNC_STAGE_TEXT={extract:"抽取",clean:"清洗",load:"回写",load_public:"回写"};
+  const SYNC_STATUS_TEXT={SUCCESS:"成功",PARTIAL:"部分成功",FAILED:"失败",RUNNING:"同步中",NEVER:"从未执行"};
+  const SYNC_TAG_CLASS={SUCCESS:"success",PARTIAL:"warning",FAILED:"failed",RUNNING:"running",NEVER:"warning"};
+  // 页面的状态筛选只有 成功/失败/同步中 三档，部分成功按失败归档。
+  const SYNC_FILTER_CLASS={SUCCESS:"success",PARTIAL:"failed",FAILED:"failed",RUNNING:"running",NEVER:"failed"};
   function syncToast(text){const el=syncRoot?.getElementById("syncToast");if(!el)return;el.textContent=text;el.classList.add("show");setTimeout(()=>el.classList.remove("show"),1800)}
-  function runSync(job){if(!Permissions.has("sync.execute"))return;job.status="running";renderSync();setTimeout(()=>{const before=job.lastAt;job.status="success";job.lastAt=now();job.count=job.id==="SCM-TRANSIT"?18:Math.max(1,job.count+Math.floor(Math.random()*5));job.duration=`${4+Math.floor(Math.random()*15)}秒`;job.nextAt=job.mode.includes("实时")?"实时":job.mode.includes("变更")?"变更触发":job.mode.includes("登录")?"下次登录":"30分钟后";job.error="";storage.set(SYNC_KEY,syncJobs);window.XinlanMasterData?.emit?.("sync:completed",clone(job));if(job.id==="ERP-ORDER"){window.dispatchEvent(new CustomEvent("xinlan:upstream-order-sync-completed",{detail:{source:"ERP",at:job.lastAt,count:job.count}}))}Audit.log("执行数据同步",`${job.system}/${job.object}`,{module:"数据同步",risk:"MEDIUM",before,after:job.lastAt,detail:`处理${job.count}条，耗时${job.duration}`});renderSync();syncToast(`${job.system} ${job.object} 同步成功`)},650)}
-  function renderSync(){if(!syncRoot)return;const failed=syncJobs.filter(x=>x.status==="failed").length,running=syncJobs.filter(x=>x.status==="running").length,success=syncJobs.filter(x=>x.status==="success").length,totalCount=syncJobs.reduce((s,x)=>s+(x.count||0),0);syncRoot.getElementById("syncMetrics").innerHTML=[["接",syncJobs.length,"同步接口",""],["成",success,"运行正常","green"],["败",failed,"同步失败","red"],["行",running,"正在同步","blue"],["量",totalCount,"最近处理量","orange"]].map(x=>`<div class="metric-card"><div class="metric-icon ${x[3]}">${x[0]}</div><div><div class="metric-value">${x[1]}</div><div class="metric-label">${x[2]}</div></div></div>`).join("");const q=(syncRoot.getElementById("syncSearch")?.value||"").toLowerCase(),status=syncRoot.getElementById("syncStatusFilter")?.value||"",rows=syncJobs.filter(x=>(!q||`${x.system} ${x.object} ${x.source}`.toLowerCase().includes(q))&&(!status||x.status===status));syncRoot.getElementById("syncBody").innerHTML=rows.map(j=>`<tr><td><b>${esc(j.system)}</b><div class="sub">${esc(j.source)}</div></td><td>${esc(j.object)}</td><td>${esc(j.direction)}</td><td>${esc(j.mode)}</td><td>${esc(j.lastAt)}</td><td>${j.count}条</td><td><span class="tag ${j.status}">${j.status==="success"?"成功":j.status==="failed"?"失败":"同步中"}</span>${j.error?`<div class="sub" style="color:#f56c6c">${esc(j.error)}</div>`:""}</td><td>${esc(j.duration)}</td><td>${esc(j.nextAt)}</td><td><span class="action" data-sync-detail="${j.id}">日志</span><span class="action" data-sync-run="${j.id}" data-permission="sync.execute">${j.status==="failed"?"重试":"立即同步"}</span></td></tr>`).join("")||`<tr><td colspan="10" class="empty">没有符合条件的同步任务</td></tr>`;const result=window.XinlanMasterData?.validate?.(),summary=result?.summary||{};syncRoot.getElementById("syncReconcile").innerHTML=`<div class="reconcile-grid"><div class="reconcile-card"><b>${result?.issues?.filter(x=>x.level==="error").length||0}</b><span>引用错误</span></div><div class="reconcile-card"><b>${result?.issues?.filter(x=>x.level==="warn").length||0}</b><span>待完善</span></div><div class="reconcile-card"><b>${summary.orders||0}</b><span>有效生产订单</span></div><div class="reconcile-card"><b>${summary.machines||0}/${summary.beams||0}/${summary.reeds||0}</b><span>设备/织轴/钢筘</span></div></div>`;applyPermissions()}
-  window.XinlanSyncCenter={run:id=>{const job=syncJobs.find(x=>x.id===id);if(!job)return false;runSync(job);return true;},jobs:()=>clone(syncJobs),render:renderSync};
-  function initSync(){if(!syncRoot)return;["syncSearch","syncStatusFilter"].forEach(id=>syncRoot.getElementById(id)?.addEventListener(id==="syncSearch"?"input":"change",renderSync));syncRoot.addEventListener("click",e=>{const run=e.target.closest("[data-sync-run]");if(run){runSync(syncJobs.find(x=>x.id===run.dataset.syncRun));return}const detail=e.target.closest("[data-sync-detail]");if(detail){const j=syncJobs.find(x=>x.id===detail.dataset.syncDetail);alert(`${j.system} / ${j.object}\n状态：${j.status}\n上次同步：${j.lastAt}\n处理量：${j.count}条\n${j.error||"最近同步无异常"}`)}});syncRoot.getElementById("syncRetryFailedBtn").onclick=()=>syncJobs.filter(x=>x.status==="failed").forEach(runSync);syncRoot.getElementById("syncAllBtn").onclick=()=>syncJobs.forEach((j,i)=>setTimeout(()=>runSync(j),i*120));syncRoot.getElementById("syncExportBtn").onclick=()=>download(`数据同步日志_${new Date().toISOString().slice(0,10)}.csv`,["系统,同步对象,方向,方式,上次同步,处理量,状态,耗时,下次执行",...syncJobs.map(j=>[j.system,j.object,j.direction,j.mode,j.lastAt,j.count,j.status,j.duration,j.nextAt].map(v=>`"${v}"`).join(","))].join("\n"));renderSync()}
+  // last_synced_at 后端已转成本地，next_synced_at 还是裸 ISO，直接上屏会出现 "2026-09-24T03:30:00" 混在本地时间里。
+  // 带 Z/偏移的按 UTC 解析再转本地，不带的按本地时间原样取值。
+  function syncTime(value){
+    const raw=String(value??"").trim();
+    if(!raw)return "—";
+    const matched=raw.match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2}):(\d{2})/);
+    if(!matched)return raw;
+    const sliced=`${matched[1]}-${matched[2]}-${matched[3]} ${matched[4]}:${matched[5]}:${matched[6]}`;
+    if(!/[zZ]$|[+-]\d{2}:?\d{2}$/.test(raw))return sliced;
+    const date=new Date(raw);
+    if(Number.isNaN(date.getTime()))return sliced;
+    const pad=n=>String(n).padStart(2,"0");
+    return `${date.getFullYear()}-${pad(date.getMonth()+1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+  }
+  // shadow root 对象在模板重克隆后仍是同一个，事件只能绑一次，否则一次点击会被处理多次。
+  let syncDelegated=false;
+  async function loadSync(){
+    if(!syncRoot||syncState.loading)return;
+    syncState.loading=true;
+    try{
+      const [overview,etl]=await Promise.all([
+        resourceApi("/xinlan/integration/sync-overview"),
+        resourceApi("/xinlan/integration/etl?limit=400"),
+      ]);
+      syncState.sources=Array.isArray(overview?.sources)?overview.sources:[];
+      syncState.metrics=overview?.metrics||{};
+      syncState.reconcile=overview?.reconcile||{};
+      syncState.note=overview?.trigger_note||"";
+      const latestBatch=syncState.sources[0]?.batch_id;
+      syncState.steps=(Array.isArray(etl?.rows)?etl.rows:[]).filter(row=>row.etl_batch_id===latestBatch);
+      syncState.error="";
+    }catch(error){
+      syncState.sources=[];syncState.steps=[];syncState.error=error.message||"接口不可用";
+    }finally{syncState.loading=false;renderSync()}
+  }
+  function syncStepRows(){
+    if(!syncState.steps.length)return `<tr><td colspan="10" class="empty">最近批次没有明细记录</td></tr>`;
+    const cells=syncState.steps.map(row=>`<tr><td><b>${esc(row.table_name||"—")}</b><div class="sub">${esc(row.src_factory||"")}${row.attempt_no>1?` · 第${row.attempt_no}次尝试`:""}</div></td><td>${esc(SYNC_STAGE_TEXT[row.stage]||row.stage||"—")}</td><td><span class="tag ${row.status==="SUCCESS"?"success":row.status==="FAILED"?"failed":"warning"}">${esc(row.status||"—")}</span></td><td>${esc(row.processed_rows??"0")}</td><td>${esc(row.rejected_rows??"0")}</td><td>${row.seconds===null||row.seconds===undefined?"—":`${Number(row.seconds).toFixed(2)}s`}</td><td class="sub" style="font-size:11px">${esc(row.error_text||"—")}</td></tr>`).join("");
+    return `<tr><td colspan="10" style="padding:0"><table style="width:100%"><thead><tr><th>表</th><th>阶段</th><th>状态</th><th>处理行数</th><th>拒绝行数</th><th>耗时</th><th>错误/说明</th></tr></thead><tbody>${cells}</tbody></table></td></tr>`;
+  }
+  function renderSync(){
+    if(!syncRoot)return;
+    const metrics=syncRoot.getElementById("syncMetrics"),body=syncRoot.getElementById("syncBody"),reconcile=syncRoot.getElementById("syncReconcile");
+    if(!metrics||!body||!reconcile)return;
+    const m=syncState.metrics;
+    metrics.innerHTML=[["接",m.interfaces??0,"同步接口",""],["成",m.healthy??0,"运行正常","green"],["败",m.failed??0,"同步失败","red"],["行",m.running??0,"正在同步","blue"],["量",m.processed_rows??0,"最近处理量","orange"]]
+      .map(x=>`<div class="metric-card"><div class="metric-icon ${x[3]}">${x[0]}</div><div><div class="metric-value">${esc(String(x[1]))}</div><div class="metric-label">${x[2]}</div></div></div>`).join("");
+    const q=String(syncRoot.getElementById("syncSearch")?.value||"").toLowerCase().trim();
+    const status=String(syncRoot.getElementById("syncStatusFilter")?.value||"");
+    const rows=syncState.sources.filter(x=>(!q||`${x.system} ${x.objects}`.toLowerCase().includes(q))&&(!status||SYNC_FILTER_CLASS[x.status]===status));
+    body.innerHTML=rows.map(j=>`<tr><td><b>${esc(j.system)}</b><div class="sub">${esc(j.cron||"")}</div></td><td>${esc(j.objects)}</td><td>${esc(j.direction)}</td><td>${esc(j.mode)}</td><td>${esc(syncTime(j.last_synced_at))}</td><td>${esc(j.processed_rows??0)}行${Number(j.rejected_rows||0)?`<div class="sub">拒绝 ${esc(j.rejected_rows)} 行</div>`:""}</td><td><span class="tag ${SYNC_TAG_CLASS[j.status]||"warning"}">${SYNC_STATUS_TEXT[j.status]||esc(j.status)}</span><div class="sub">${esc(j.steps??0)} 步：成 ${esc(j.success_steps??0)} / 部 ${esc(j.partial_steps??0)} / 败 ${esc(j.failed_steps??0)}</div></td><td>${esc(j.seconds??0)}s</td><td>${esc(syncTime(j.next_synced_at))}</td><td><span class="action" data-sync-detail="${esc(j.batch_id??"")}">${syncState.expanded?"收起日志":"日志"}</span></td></tr>`).join("")
+      + (rows.length&&syncState.expanded?syncStepRows():"")
+      || `<tr><td colspan="10" class="empty">${syncState.error?`同步总览加载失败：${esc(syncState.error)}`:"没有符合条件的同步任务"}</tr>`;
+    const r=syncState.reconcile;
+    const list=items=>(items||[]).map(x=>`${x.label} ${x.count}`).join(" · ");
+    reconcile.innerHTML=`<div class="reconcile-grid">
+      <div class="reconcile-card${Number(r.reference_errors||0)?" danger":""}"><b>${esc(r.reference_errors??0)}</b><span>引用错误</span><div class="sub" style="margin-top:6px">${esc(list(r.reference_error_items))||"排产任务、批次与工序引用完整"}</div></div>
+      <div class="reconcile-card"><b>${esc(r.to_improve??0)}</b><span>待完善</span><div class="sub" style="margin-top:6px">${esc(list(r.to_improve_items))}</div></div>
+      <div class="reconcile-card"><b>${esc(r.production_orders??0)}</b><span>有效生产订单</span><div class="sub" style="margin-top:6px">有批次 ${esc(r.orders_with_batch??0)} · 批次 ${esc(r.production_batches??0)} · 排产任务 ${esc(r.schedule_tasks??0)}</div></div>
+      <div class="reconcile-card"><b>${esc(r.machines??0)}/${esc(r.beams??0)}/${esc(r.combs??0)}</b><span>设备/织轴/钢筘</span></div>
+    </div>${syncState.note?`<div class="sub" style="margin-top:8px">${esc(syncState.note)}</div>`:""}`;
+    applyPermissions();
+  }
+  function bindSyncControls(){
+    if(!syncRoot)return false;
+    const exportBtn=syncRoot.getElementById("syncExportBtn");
+    if(!exportBtn||exportBtn.__syncBound)return false;
+    exportBtn.__syncBound=true;
+    let timer=null;
+    const reload=()=>{clearTimeout(timer);timer=setTimeout(renderSync,250)};
+    syncRoot.getElementById("syncSearch")?.addEventListener("input",reload);
+    syncRoot.getElementById("syncStatusFilter")?.addEventListener("change",reload);
+    if(!syncDelegated){
+      syncDelegated=true;
+      syncRoot.addEventListener("click",event=>{
+        const detail=event.target.closest?.("[data-sync-detail]");
+        if(!detail)return;
+        syncState.expanded=!syncState.expanded;
+        renderSync();
+      });
+    }
+    exportBtn.onclick=()=>{
+      const rows=syncState.steps.length?syncState.steps.map(row=>[row.etl_batch_id,row.table_name,row.stage,row.src_factory||"",row.status,row.processed_rows,row.rejected_rows,row.seconds??"",row.error_text||""]):syncState.sources.map(j=>[j.batch_id,j.system,j.objects,j.direction,j.status,j.processed_rows,j.rejected_rows,j.seconds??"",j.last_synced_at||""]);
+      const header=syncState.steps.length?["批次","表","阶段","来源工厂","状态","处理行数","拒绝行数","耗时秒","错误/说明"]:["批次","来源系统","同步对象","方向","状态","处理行数","拒绝行数","耗时秒","上次同步"];
+      download(`数据同步日志_${new Date().toISOString().slice(0,10)}.csv`,[header,...rows].map(cells=>cells.map(v=>`"${String(v??"").replaceAll('"','""')}"`).join(",")).join("\n"));
+      syncToast(`已导出 ${rows.length} 行`);
+    };
+    return true;
+  }
+  function initSync(){if(bindSyncControls()||!syncState.sources.length)loadSync()}
+  window.XinlanSyncCenter={refresh:loadSync,render:renderSync,jobs:()=>syncState.sources.map(row=>({...row}))};
+  window.addEventListener("xinlan:module-changed",event=>{if(event.detail?.name==="system-settings")setTimeout(initSync,0)});
 
-  /* ===== 审计查询 ===== */
+  /* ===== 审计查询（后端聚合：sys_log + 业务对象回查 + 变更前后值） ===== */
   const auditRoot=window.XinlanModuleRegistry?.getHost("system-settings")?.shadowRoot;
-  function renderAudit(){if(!auditRoot)return;const high=auditLogs.filter(x=>x.risk==="HIGH").length,denied=auditLogs.filter(x=>x.result==="DENIED").length,today=auditLogs.filter(x=>x.at.slice(0,10)===now().slice(0,10)).length,users=new Set(auditLogs.map(x=>x.operator)).size;auditRoot.getElementById("auditMetrics").innerHTML=[["日",today,"今日操作",""],["高",high,"高风险操作","red"],["拒",denied,"权限拦截","orange"],["人",users,"涉及操作人","blue"],["总",auditLogs.length,"日志总数","green"]].map(x=>`<div class="metric-card"><div class="metric-icon ${x[3]}">${x[0]}</div><div><div class="metric-value">${x[1]}</div><div class="metric-label">${x[2]}</div></div></div>`).join("");const moduleSelect=auditRoot.getElementById("auditModuleFilter");if(moduleSelect.options.length<=1)[...new Set(auditLogs.map(x=>x.module))].sort().forEach(v=>moduleSelect.add(new Option(v,v)));const q=(auditRoot.getElementById("auditSearch")?.value||"").toLowerCase(),module=moduleSelect.value,risk=auditRoot.getElementById("auditRiskFilter").value,result=auditRoot.getElementById("auditResultFilter").value,rows=auditLogs.filter(x=>(!q||`${x.action} ${x.object} ${x.operator} ${x.detail}`.toLowerCase().includes(q))&&(!module||x.module===module)&&(!risk||x.risk===risk)&&(!result||x.result===result));auditRoot.getElementById("auditCount").textContent=`当前 ${rows.length} 条`;auditRoot.getElementById("auditBody").innerHTML=rows.slice(0,500).map(x=>`<tr><td>${esc(x.at)}</td><td>${esc(x.module)}</td><td><b>${esc(x.action)}</b></td><td>${esc(x.object)}</td><td>${esc(x.operator)}<div class="sub">${esc(x.role)}</div></td><td><span class="tag ${x.risk.toLowerCase()}">${x.risk==="HIGH"?"高风险":x.risk==="MEDIUM"?"中风险":"普通"}</span></td><td><span class="tag ${x.result.toLowerCase()}">${x.result==="SUCCESS"?"成功":x.result==="DENIED"?"被拒绝":"失败"}</span></td><td class="audit-detail">${esc(x.detail)}</td><td class="audit-change">${esc(x.before)} → ${esc(x.after)}</td></tr>`).join("")||`<tr><td colspan="9" class="empty">没有符合条件的审计日志</td></tr>`;applyPermissions()}
-  function initAudit(){if(!auditRoot)return;["auditSearch","auditModuleFilter","auditRiskFilter","auditResultFilter"].forEach(id=>auditRoot.getElementById(id)?.addEventListener(id==="auditSearch"?"input":"change",renderAudit));auditRoot.getElementById("auditClearFilterBtn").onclick=()=>{["auditSearch","auditModuleFilter","auditRiskFilter","auditResultFilter"].forEach(id=>auditRoot.getElementById(id).value="");renderAudit()};auditRoot.getElementById("auditExportBtn").onclick=()=>{download(`APS审计日志_${new Date().toISOString().slice(0,10)}.csv`,["时间,模块,动作,对象,操作人,角色,风险,结果,详情,变更前,变更后",...auditLogs.map(x=>[x.at,x.module,x.action,x.object,x.operator,x.role,x.risk,x.result,x.detail,x.before,x.after].map(v=>`"${String(v||"").replaceAll('"','""')}"`).join(","))].join("\n"));Audit.log("导出审计日志",`${auditLogs.length}条`,{module:"审计日志",risk:"MEDIUM"})};renderAudit()}
+  const auditState={pageNo:1,pageSize:20,total:0,rows:[],metrics:{},modules:[],hasNext:false,error:""};
+  const auditVal=id=>String(auditRoot?.getElementById(id)?.value||"").trim();
+  const auditFilterIds=["auditSearch","auditModuleFilter","auditRiskFilter","auditResultFilter"];
+  const AUDIT_RISK_TEXT={HIGH:"高风险",MEDIUM:"中风险",NORMAL:"普通"};
+  const AUDIT_RESULT_TEXT={SUCCESS:"成功",DENIED:"被拒绝",FAILED:"失败"};
+  // 后端时间是不带时区的本地时间，直接截断显示，交给 Date 解析会再被浏览器时区偏移一次。
+  function auditTimeText(value){
+    const raw=String(value??"").trim();
+    if(!raw)return "—";
+    const matched=raw.match(/^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})(:\d{2})?/);
+    if(matched)return `${matched[1]} ${matched[2]}${matched[3]||":00"}`;
+    const date=new Date(raw);
+    return Number.isNaN(date.getTime())?raw:date.toLocaleString("zh-CN",{hour12:false});
+  }
+  function auditQuery(){
+    const params=new URLSearchParams();
+    params.set("page_no",String(auditState.pageNo));
+    params.set("page_size",String(auditState.pageSize));
+    const keyword=auditVal("auditSearch"),module=auditVal("auditModuleFilter"),risk=auditVal("auditRiskFilter"),result=auditVal("auditResultFilter");
+    if(keyword)params.set("keyword",keyword);
+    if(module)params.set("module",module);
+    if(risk)params.set("risk",risk);
+    if(result)params.set("result",result);
+    return params.toString();
+  }
+  async function loadAudit(){
+    if(!auditRoot)return;
+    try{
+      const page=await resourceApi(`/xinlan/integration/audit?${auditQuery()}`);
+      auditState.rows=Array.isArray(page?.items)?page.items:[];
+      auditState.total=Number(page?.total||0);
+      auditState.modules=Array.isArray(page?.modules)?page.modules:auditState.modules;
+      auditState.metrics=page?.metrics||{};
+      auditState.hasNext=Boolean(page?.has_next);
+      auditState.error="";
+    }catch(error){
+      auditState.rows=[];auditState.total=0;auditState.error=error.message||"接口不可用";
+    }
+    renderAudit();
+  }
+  function renderAudit(){
+    if(!auditRoot)return;
+    const metrics=auditRoot.getElementById("auditMetrics"),count=auditRoot.getElementById("auditCount"),body=auditRoot.getElementById("auditBody"),pager=auditRoot.getElementById("auditPager");
+    if(!metrics||!count||!body)return;
+    const m=auditState.metrics,pages=Math.max(1,Math.ceil(auditState.total/auditState.pageSize));
+    metrics.innerHTML=[["日",m.today??0,"今日操作",""],["高",m.high_risk??0,"高风险操作","red"],["拒",m.denied??0,"权限拦截","orange"],["人",m.operators??0,"涉及操作人","blue"],["总",m.total??0,"日志总数","green"]]
+      .map(x=>`<div class="metric-card"><div class="metric-icon ${x[3]}">${x[0]}</div><div><div class="metric-value">${esc(String(x[1]))}</div><div class="metric-label">${x[2]}</div></div></div>`).join("");
+    const moduleSelect=auditRoot.getElementById("auditModuleFilter");
+    if(moduleSelect&&moduleSelect.options.length<=1)auditState.modules.forEach(name=>moduleSelect.add(new Option(name,name)));
+    count.textContent=`共 ${auditState.total} 条`;
+    body.innerHTML=auditState.rows.map(row=>{
+      const change=row.before||row.after?`${esc(row.before||"—")} → ${esc(row.after||"—")}`:"—";
+      return `<tr><td>${esc(auditTimeText(row.created_time))}</td><td>${esc(row.module||"—")}</td><td><b>${esc(row.action||"—")}</b></td><td>${esc(row.object_label||"—")}</td><td>${esc(row.operator_name||"未记录")}<div class="sub">${esc(row.role_names||"—")}</div></td><td><span class="tag ${String(row.risk||"normal").toLowerCase()}">${AUDIT_RISK_TEXT[row.risk]||esc(row.risk||"—")}</span></td><td><span class="tag ${String(row.result||"failed").toLowerCase()}">${AUDIT_RESULT_TEXT[row.result]||esc(row.result||"—")}</span><div class="sub">${esc(row.response_code??"")}</div></td><td class="audit-detail">${esc(row.detail||"—")}${row.reason?`<div class="sub">原因：${esc(row.reason)}</div>`:""}</td><td class="audit-change">${change}</td></tr>`;
+    }).join("")||`<tr><td colspan="9" class="empty">${auditState.error?`审计日志加载失败：${esc(auditState.error)}`:"当前筛选条件下没有操作日志。本页只记录写操作（新增/修改/删除/排产/确认/下发/同步），查询和打开页面不入表。"}</td></tr>`;
+    if(pager){
+      pager.innerHTML=`<span class="sub">每页</span><select id="auditPageSize">${[20,50,100].map(n=>`<option${n===auditState.pageSize?" selected":""}>${n}</option>`).join("")}</select><button class="btn small" id="auditPrevBtn"${auditState.pageNo<=1?" disabled":""}>上一页</button><button class="btn small" id="auditNextBtn"${auditState.pageNo>=pages?" disabled":""}>下一页</button><span class="sub">第 ${auditState.pageNo} / ${pages} 页</span>`;
+      const pageSizeSelect=auditRoot.getElementById("auditPageSize");
+      if(pageSizeSelect)pageSizeSelect.onchange=event=>{auditState.pageSize=Number(event.target.value)||20;auditState.pageNo=1;loadAudit()};
+      const prevBtn=auditRoot.getElementById("auditPrevBtn");
+      if(prevBtn)prevBtn.onclick=()=>{if(auditState.pageNo>1){auditState.pageNo--;loadAudit()}};
+      const nextBtn=auditRoot.getElementById("auditNextBtn");
+      if(nextBtn)nextBtn.onclick=()=>{if(auditState.pageNo<pages){auditState.pageNo++;loadAudit()}};
+    }
+    applyPermissions();
+  }
+  // 模块每次被打开会重新克隆模板进 shadow root，绑在旧节点上的事件会随节点一起失效，
+  // 所以绑定标记写在元素上（__auditBound），发现是新节点就重新绑一次并补一次加载。
+  function bindAuditControls(){
+    if(!auditRoot)return false;
+    const search=auditRoot.getElementById("auditSearch");
+    if(!search||search.__auditBound)return false;
+    search.__auditBound=true;
+    let timer=null;
+    const reload=()=>{clearTimeout(timer);timer=setTimeout(()=>{auditState.pageNo=1;loadAudit()},400)};
+    auditFilterIds.forEach(id=>{const el=auditRoot.getElementById(id);if(el)el.addEventListener(id==="auditSearch"?"input":"change",reload)});
+    const clearBtn=auditRoot.getElementById("auditClearFilterBtn");
+    if(clearBtn)clearBtn.onclick=()=>{auditFilterIds.forEach(id=>{const el=auditRoot.getElementById(id);if(el)el.value=""});auditState.pageNo=1;loadAudit()};
+    const exportBtn=auditRoot.getElementById("auditExportBtn");
+    if(exportBtn)exportBtn.onclick=()=>{
+      const header=["时间","模块","动作","业务对象","操作人","角色","风险","结果","响应码","详情","变更前","变更后"];
+      const rows=auditState.rows.map(row=>[auditTimeText(row.created_time),row.module||"",row.action||"",row.object_label||"",row.operator_name||"",row.role_names||"",AUDIT_RISK_TEXT[row.risk]||row.risk||"",AUDIT_RESULT_TEXT[row.result]||row.result||"",row.response_code??"",row.detail||"",row.before||"",row.after||""]);
+      download(`审计日志_第${auditState.pageNo}页_${new Date().toISOString().slice(0,10)}.csv`,[header,...rows].map(cells=>cells.map(v=>`"${String(v??"").replaceAll('"','""')}"`).join(",")).join("\n"));
+      Audit.log("导出审计日志",`${auditState.rows.length}条`,{module:"审计日志",risk:"MEDIUM"});
+    };
+    return true;
+  }
+  function initAudit(){
+    if(bindAuditControls()||!auditState.rows.length)loadAudit();
+  }
+  window.XinlanAuditOps={refresh:loadAudit};
+  window.addEventListener("xinlan:module-changed",event=>{if(event.detail?.name==="system-settings")setTimeout(initAudit,0)});
 
   /* ===== 跨模块审计捕获 ===== */
-  const knownActions={autoScheduleBtn:["执行排产计算","计划排产","HIGH"],apsConfirmTrialBtn:["正式排产","计划排产","HIGH"],apsDispatchMesBtn:["下发MES","联动排产总览","HIGH"],apsUnlockApprovalBtn:["查看解锁审批","计划排产","HIGH"],apsGenerateTrialBtn:["执行排产计算","计划排产","HIGH"],syncBtn:["同步数据","数据同步","MEDIUM"],saveBtn:["保存系统设置草稿","系统设置","HIGH"],govRuleTrialBtn:["规则试算","系统设置","MEDIUM"],govRulePublishBtn:["发布规则","系统设置","HIGH"]};
+  const knownActions={createBackupBtn:["创建整库备份","备份与恢复","MEDIUM"],saveBackupPolicyBtn:["保存备份策略","备份与恢复","MEDIUM"],runDrillBtn:["恢复演练校验归档","备份与恢复","MEDIUM"],autoScheduleBtn:["执行排产计算","计划排产","HIGH"],apsConfirmTrialBtn:["正式排产","计划排产","HIGH"],apsDispatchMesBtn:["下发MES","联动排产总览","HIGH"],apsUnlockApprovalBtn:["查看解锁审批","计划排产","HIGH"],apsGenerateTrialBtn:["执行排产计算","计划排产","HIGH"],syncBtn:["同步数据","数据同步","MEDIUM"],saveBtn:["保存系统设置草稿","系统设置","HIGH"],govRuleTrialBtn:["规则试算","系统设置","MEDIUM"],govRulePublishBtn:["发布规则","系统设置","HIGH"]};
   function bindAuditRoot(root,moduleName){root?.addEventListener("click",e=>{const el=e.target.closest?.("button,.action-link,[data-account-action]");if(!el||el.closest?.("[data-reed-tab],[data-reed-detail],[data-reed-action],[data-sync-run],[data-sync-detail]")||el.id==="auditClearFilterBtn")return;const info=knownActions[el.id],label=(info?.[0]||el.textContent||"").trim().replace(/\s+/g," ").slice(0,50);if(!label)return;const risk=info?.[2]||(/锁定|解锁|发布|删除|恢复默认|导入/.test(label)?"HIGH":/同步|新增|修改|确认/.test(label)?"MEDIUM":"NORMAL");setTimeout(()=>Audit.log(label,el.dataset.detail||el.dataset.id||"页面操作",{module:info?.[1]||moduleName,risk,detail:`按钮操作：${label}`}),0)},true)}
   bindAuditRoot(document,"计划排产");allRoots().filter(x=>x!==document).forEach(root=>bindAuditRoot(root,root.host?.dataset?.integratedModule||"业务模块"));
   window.addEventListener("xinlan:rule-version-published",e=>Audit.log("发布规则",e.detail?.version||"新规则版本",{module:"系统设置",risk:"HIGH",detail:"规则试算完成后发布，影响下一次排产"}));
   window.addEventListener("xinlan:master:reed-flow",e=>{const r=e.detail?.row;if(r)Audit.log(r.action,r.code,{module:"钢筘管理",risk:/释放|维修/.test(r.action)?"MEDIUM":"NORMAL",detail:r.detail||""})});
 
-  initReeds();initSync();initAudit();applyPermissions();
+  window.XinlanRbac={state:()=>Rbac,reload:loadRbac,setPreview:setPreviewRole};
+  initReeds();initSync();initAudit();applyPermissions();loadRbac();
 })();

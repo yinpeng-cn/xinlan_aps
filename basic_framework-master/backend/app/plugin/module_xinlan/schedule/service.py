@@ -17,6 +17,8 @@ from app.core.exceptions import CustomException
 from app.plugin.module_xinlan.equipment.model import (
     MachineModel,
     ResourceCalendarModel,
+    ScheduleTaskSegmentModel,
+    ShiftTemplateModel,
     ScheduleTaskBatchModel,
     ScheduleTaskModel,
     WorkshopModel,
@@ -28,6 +30,7 @@ from app.plugin.module_xinlan.process_route.model import (
     ProcessOperationPrecedenceModel,
     ProductResourceMappingModel,
 )
+from app.utils.system_param_util import as_bool, get_json_param, get_param_value
 
 from .model import (
     ScheduleChangeAuditModel,
@@ -163,6 +166,29 @@ class ScheduleService:
                 row["merge_members"] = None
         return task_rows
 
+    @classmethod
+    async def _attach_task_segments(cls, session: AsyncSession, task_rows: list[dict], tenant_id: str) -> None:
+        task_ids = [int(row["id"]) for row in task_rows if row.get("id") is not None]
+        if not task_ids:
+            return
+        rows = (await session.scalars(
+            select(ScheduleTaskSegmentModel)
+            .where(ScheduleTaskSegmentModel.tenant_id == tenant_id, ScheduleTaskSegmentModel.task_id.in_(task_ids))
+            .order_by(ScheduleTaskSegmentModel.task_id, ScheduleTaskSegmentModel.segment_no)
+        )).all()
+        by_task: dict[int, list[dict]] = {}
+        for item in rows:
+            by_task.setdefault(int(item.task_id), []).append({
+                "segment_no": item.segment_no,
+                "machine_id": item.machine_id,
+                "start_at": item.start_at,
+                "end_at": item.end_at,
+                "processing_minutes": item.processing_minutes,
+                "shift_template_id": item.shift_template_id,
+            })
+        for row in task_rows:
+            row["segments"] = by_task.get(int(row["id"]), [])
+
     @staticmethod
     def _task_audit_value(task: ScheduleTaskModel) -> dict:
         """审计表使用 JSONB，时间字段先转换为 ISO 字符串。"""
@@ -180,20 +206,20 @@ class ScheduleService:
     @staticmethod
     def _operation_minutes(operation: ProcessOperationModel, quantity: Decimal) -> int:
         """把工艺卡的准备、换型和单位工时合成一个任务时长。"""
-        overhead = (operation.setup_minutes or 0) + (operation.changeover_minutes or 0)
+        overhead = (getattr(operation, "setup_minutes", 0) or 0) + (getattr(operation, "changeover_minutes", 0) or 0)
         # 节拍优先：ERP 车速能折算成「米/分钟」的工序按 加工量 ÷ 节拍 取时长，
         # 于是同一道工序在不同订单上得出不同工时，而不是统一一个默认值。
         rate = getattr(operation, "rate_m_per_min", None)
-        quantity_unit = (operation.quantity_unit or "").strip().upper()
+        quantity_unit = (getattr(operation, "quantity_unit", "") or "").strip().upper()
         if rate is not None and rate > 0 and quantity_unit in ("M", "米"):
             return max(1, overhead + ceil(quantity / Decimal(str(rate))))
         # FIXED 工序的 standard_qty 记的是「1 批 / 1 缸」而非计量单位，
         # 若按数量相乘会把一缸染色、一轴织造的固定时长放大成上百天。
-        if (operation.duration_mode or "").upper() == "FIXED":
-            return max(1, overhead + (operation.standard_minutes or 0))
-        standard_qty = Decimal(str(operation.standard_qty or 1))
+        if (getattr(operation, "duration_mode", "") or "").upper() == "FIXED":
+            return max(1, overhead + (getattr(operation, "standard_minutes", 0) or 0))
+        standard_qty = Decimal(str(getattr(operation, "standard_qty", 1) or 1))
         work_count = max(1, ceil(quantity / standard_qty))
-        return max(1, overhead + work_count * (operation.standard_minutes or 0))
+        return max(1, overhead + work_count * (getattr(operation, "standard_minutes", 0) or 0))
 
     @staticmethod
     def _machine_matches_operation(
@@ -721,7 +747,11 @@ class ScheduleService:
             # 试排过程中，新任务尚未 flush 到数据库，id 为 None。只有调用方
             # 明确传入真实任务 id 时，才可以跳过该任务本身的占用窗口。
             is_current_task = exclude_task_id is not None and task.id == exclude_task_id
-            if not is_current_task and task.machine_id == machine.id and cls._overlaps(start_at, end_at, task.start_at, task.end_at):
+            task_segments = getattr(task, "_calendar_segments", None) or [(task.start_at, task.end_at)]
+            if not is_current_task and task.machine_id == machine.id and any(
+                cls._overlaps(start_at, end_at, segment_start, segment_end)
+                for segment_start, segment_end in task_segments
+            ):
                 return True
         for reservation in reservations:
             if (
@@ -762,6 +792,93 @@ class ScheduleService:
         return None
 
     @classmethod
+    def _calendar_availability(
+        cls,
+        machines: list[MachineModel],
+        calendars: list[ResourceCalendarModel],
+        shift_templates: dict[int, dict],
+        epoch: datetime,
+        horizon_minutes: int,
+    ) -> dict[int, list[tuple[datetime, datetime]] | None]:
+        """把每日班次日历展开为 CP-SAT 可用的连续生产区间。
+
+        None 表示该设备没有维护工作日历，沿用原有全天候口径；空列表表示
+        已维护日历但当前 horizon 内没有合法班次。例外日历从工作区间中扣除。
+        """
+        window_end = epoch + timedelta(minutes=horizon_minutes)
+        result: dict[int, list[tuple[datetime, datetime]] | None] = {}
+        for machine in machines:
+            rows = [
+                row for row in calendars
+                if row.resource_code == machine.machine_code and str(row.status or "ACTIVE").upper() == "ACTIVE"
+            ]
+            work_rows = [row for row in rows if str(row.calendar_type or "").upper() == "WORK"]
+            exception_rows = [
+                row for row in rows
+                if str(row.calendar_type or "").upper() in {"MAINTENANCE", "STOP", "HOLIDAY"}
+            ]
+            if not work_rows:
+                # 没有工作日历配置时保持兼容：设备默认全天可用，再扣除停机例外。
+                segments = [(epoch, window_end)]
+            else:
+                segments: list[tuple[datetime, datetime]] = []
+                day = epoch.replace(hour=0, minute=0, second=0, microsecond=0)
+                while day < window_end:
+                    day_end = day + timedelta(days=1)
+                    day_rows = [
+                        row for row in work_rows
+                        if row.start_at < day_end and (row.end_at is None or row.end_at >= day)
+                    ]
+                    for row in day_rows:
+                        template = shift_templates.get(int(row.shift_template_id or 0))
+                        shifts = (template or {}).get("shifts") or []
+                        if not shifts:
+                            start_at = max(day, row.start_at, epoch)
+                            end_at = min(day_end, row.end_at or day_end, window_end)
+                            if start_at < end_at:
+                                segments.append((start_at, end_at))
+                            continue
+                        for shift in shifts:
+                            start_text = str(shift.get("start") or "00:00")
+                            end_text = str(shift.get("end") or "24:00")
+                            start_hour, start_minute = (int(x) for x in start_text.split(":")[:2])
+                            end_hour, end_minute = (int(x) for x in end_text.split(":")[:2])
+                            start_at = day + timedelta(hours=start_hour, minutes=start_minute)
+                            end_at = day + timedelta(hours=end_hour, minutes=end_minute)
+                            if end_at <= start_at:
+                                end_at += timedelta(days=1)
+                            start_at = max(start_at, row.start_at, epoch)
+                            end_at = min(end_at, row.end_at or window_end, window_end)
+                            if start_at < end_at:
+                                segments.append((start_at, end_at))
+                    day = day_end
+            # 合并重叠工作班次后，扣除维修/停产/节假日例外区间。
+            segments.sort(key=lambda item: item[0])
+            merged: list[tuple[datetime, datetime]] = []
+            for start_at, end_at in segments:
+                if merged and start_at <= merged[-1][1]:
+                    merged[-1] = (merged[-1][0], max(merged[-1][1], end_at))
+                else:
+                    merged.append((start_at, end_at))
+            for blocker in exception_rows:
+                block_start = max(blocker.start_at, epoch)
+                block_end = min(blocker.end_at or window_end, window_end)
+                if block_start >= block_end:
+                    continue
+                next_segments: list[tuple[datetime, datetime]] = []
+                for start_at, end_at in merged:
+                    if end_at <= block_start or start_at >= block_end:
+                        next_segments.append((start_at, end_at))
+                        continue
+                    if start_at < block_start:
+                        next_segments.append((start_at, block_start))
+                    if block_end < end_at:
+                        next_segments.append((block_end, end_at))
+                merged = next_segments
+            result[machine.id] = merged
+        return result
+
+    @classmethod
     def _solve_cp_sat(
         cls,
         batch_rows: list,
@@ -773,6 +890,8 @@ class ScheduleService:
         calendars: list[ResourceCalendarModel],
         now: datetime,
         precedence_rows: list[ProcessOperationPrecedenceModel] | None = None,
+        shift_templates: dict[int, dict] | None = None,
+        policy: dict | None = None,
     ) -> dict[tuple[int, int], tuple[MachineModel, datetime, datetime]] | None:
         """用 CP-SAT 做全局设备分配；返回 None 时由调用方使用顺序启发式。"""
         if cp_model is None or not batch_rows:
@@ -786,6 +905,13 @@ class ScheduleService:
         variables: dict[tuple[int, int], dict] = {}
         operation_vars: dict[int, dict[int, dict]] = {}
         lateness_vars = []
+        objective_terms = []
+        policy = policy or {}
+        weights = policy.get("weights") or {}
+        device_weights = policy.get("deviceWeights") or {}
+        due_weight = max(1, int(float(weights.get("due", 50))))
+        capacity_weight = max(0, int(float(device_weights.get("capacity", 30))))
+        load_weight = max(0, int(float(device_weights.get("load", 10))))
 
         def minute(value: datetime) -> int:
             return max(0, int((value - epoch).total_seconds() // 60))
@@ -803,7 +929,10 @@ class ScheduleService:
         # 这里只注入 NON-MACHINE 类型（BEAM/COMB/MATERIAL）——但它们是离散资源，
         # 用 Cumulative 表达更合适，暂不在 CP-SAT 中处理，交给顺序启发式。
         print(f"[CP-SAT] >>> 预占不注入 CP-SAT（机器锁定已由 task_windows 表达）", flush=True)
-        print(f"[CP-SAT] >>> 日历暂不注入 CP-SAT", flush=True)
+        # 将班次/工作日历解析成每台设备的可生产区间。CP-SAT 只允许候选工序
+        # 落在这些区间内；停机、节假日和维修区间会从可生产区间中扣除。
+        availability = cls._calendar_availability(machines, calendars, shift_templates or {}, epoch, horizon)
+        print(f"[CP-SAT] >>> 注入班次日历约束: machines={len(availability)}", flush=True)
 
         for batch in batch_rows:
             operations = operations_by_route.get(batch["route_id"], [])
@@ -834,10 +963,78 @@ class ScheduleService:
                 end = model.NewIntVar(0, horizon, f"end_{batch['id']}_{operation.id}")
                 choices = []
                 for machine in eligible:
+                    allowed_segments = availability.get(machine.id)
+                    if allowed_segments == []:
+                        continue
                     selected = model.NewBoolVar(f"machine_{batch['id']}_{operation.id}_{machine.id}")
-                    interval = model.NewOptionalIntervalVar(start, duration, end, selected, f"interval_{batch['id']}_{operation.id}_{machine.id}")
-                    machine_intervals[machine.id].append(interval)
+                    # 无日历限制或只有一个完整连续窗口时使用普通区间；
+                    # 分段片段模型只用于跨班次/停产窗口，避免多个批次在同一
+                    # 全天窗口下引入不必要的可选片段约束。
+                    full_window = bool(
+                        allowed_segments
+                        and len(allowed_segments) == 1
+                        and allowed_segments[0][0] <= epoch
+                        and allowed_segments[0][1] >= epoch + timedelta(minutes=horizon)
+                    )
+                    if allowed_segments is None or full_window:
+                        interval = model.NewOptionalIntervalVar(
+                            start, duration, end, selected,
+                            f"interval_{batch['id']}_{operation.id}_{machine.id}",
+                        )
+                        machine_intervals[machine.id].append(interval)
+                    else:
+                        # 可中断工序：每个班次窗口对应一个可选片段，片段加工分钟
+                        # 总和等于工序需求；片段之间允许跨休息/停产时间继续。
+                        segment_flags = []
+                        local_starts, local_ends, sizes = [], [], []
+                        for segment_index, (segment_start, segment_end) in enumerate(allowed_segments):
+                            seg_start = minute(segment_start)
+                            seg_end = minute(segment_end)
+                            if seg_end - seg_start <= 0:
+                                continue
+                            flag = model.NewBoolVar(
+                                f"calendar_{batch['id']}_{operation.id}_{machine.id}_{segment_index}"
+                            )
+                            chunk_start = model.NewIntVar(0, horizon, f"chunk_start_{batch['id']}_{operation.id}_{machine.id}_{segment_index}")
+                            chunk_end = model.NewIntVar(0, horizon, f"chunk_end_{batch['id']}_{operation.id}_{machine.id}_{segment_index}")
+                            chunk_size = model.NewIntVar(0, seg_end - seg_start, f"chunk_size_{batch['id']}_{operation.id}_{machine.id}_{segment_index}")
+                            model.Add(chunk_end == chunk_start + chunk_size)
+                            model.Add(chunk_start >= seg_start).OnlyEnforceIf(flag)
+                            model.Add(chunk_end <= seg_end).OnlyEnforceIf(flag)
+                            model.Add(chunk_size >= 1).OnlyEnforceIf(flag)
+                            model.Add(chunk_start == horizon).OnlyEnforceIf(flag.Not())
+                            model.Add(chunk_end == 0).OnlyEnforceIf(flag.Not())
+                            model.Add(chunk_size == 0).OnlyEnforceIf(flag.Not())
+                            interval = model.NewOptionalIntervalVar(
+                                chunk_start, chunk_size, chunk_end, flag,
+                                f"interval_{batch['id']}_{operation.id}_{machine.id}_{segment_index}",
+                            )
+                            machine_intervals[machine.id].append(interval)
+                            segment_flags.append(flag)
+                            local_starts.append(chunk_start)
+                            local_ends.append(chunk_end)
+                            sizes.append(chunk_size)
+                        if not segment_flags:
+                            continue
+                        model.Add(sum(segment_flags) >= selected)
+                        model.Add(sum(segment_flags) <= len(segment_flags) * selected)
+                        # 片段按时间顺序启用，避免同一工序片段乱序。
+                        for previous_flag, current_flag in zip(segment_flags, segment_flags[1:]):
+                            model.AddImplication(current_flag, previous_flag)
+                        model.Add(sum(sizes) == duration * selected)
+                        local_start = model.NewIntVar(0, horizon, f"local_start_{batch['id']}_{operation.id}_{machine.id}")
+                        local_end = model.NewIntVar(0, horizon, f"local_end_{batch['id']}_{operation.id}_{machine.id}")
+                        model.AddMinEquality(local_start, local_starts)
+                        model.AddMaxEquality(local_end, local_ends)
+                        model.Add(start == local_start).OnlyEnforceIf(selected)
+                        model.Add(end == local_end).OnlyEnforceIf(selected)
                     choices.append((selected, machine))
+                    # 设备权重进入 CP-SAT 目标：在满足时窗和工艺硬约束后，优先选择
+                    # 产能更高、优先级更高的设备（priority_no 越小越优）。
+                    machine_rank = max(0, int(machine.priority_no or 0))
+                    objective_terms.append(selected * machine_rank * max(1, capacity_weight + load_weight))
+                if not choices:
+                    return None
                 model.AddExactlyOne(selected for selected, _ in choices)
                 if previous_end is not None:
                     model.Add(start >= previous_end + int(operation.min_transfer_minutes or 0))
@@ -876,6 +1073,7 @@ class ScheduleService:
                     late = model.NewIntVar(0, horizon, f"late_{batch['id']}")
                     model.Add(late >= batch_ends[-1] - due_minute)
                     lateness_vars.append(late)
+                    objective_terms.append(late * due_weight)
 
         for intervals in machine_intervals.values():
             if intervals:
@@ -886,7 +1084,7 @@ class ScheduleService:
             return None
         makespan = model.NewIntVar(0, horizon, "makespan")
         model.AddMaxEquality(makespan, ends)
-        model.Minimize(makespan + sum(lateness_vars) * 1000)
+        model.Minimize(makespan * 100 + sum(objective_terms))
         solver = cp_model.CpSolver()
         solver.parameters.max_time_in_seconds = 300.0
         solver.parameters.num_search_workers = 8
@@ -961,6 +1159,7 @@ class ScheduleService:
             task_rows_by_plan[plan.id] = rows
             all_task_rows.extend(rows)
         await cls._attach_task_links(session, all_task_rows)
+        await cls._attach_task_segments(session, all_task_rows, tenant_id)
         return [
             {
                 "id": plan.id,
@@ -1066,6 +1265,7 @@ class ScheduleService:
                 for task in tasks
             ]
             await cls._attach_task_links(session, task_rows)
+            await cls._attach_task_segments(session, task_rows, tenant_id)
             return task_rows
 
         # 车间执行页以任务实际分配的设备为准：machine_type 与 WS-WV/WS-DY 车间编码
@@ -2123,7 +2323,8 @@ class ScheduleService:
                                  AND req.batch_id = b.id
                            ), 0) AS material_shortage_qty,
                            sol.product_id,
-                           so.promised_date::timestamptz AS due_at
+                           so.promised_date::timestamptz AS due_at,
+                           COALESCE(so.priority_level, 0) AS priority_level
                     FROM public.xinlan_production_batch AS b
                     JOIN public.xinlan_production_order AS po
                       ON po.tenant_id = b.tenant_id AND po.id = b.production_order_id
@@ -2425,10 +2626,25 @@ class ScheduleService:
                 select(ResourceCalendarModel).where(
                     ResourceCalendarModel.tenant_id == tenant_id,
                     ResourceCalendarModel.resource_type == "MACHINE",
-                    ResourceCalendarModel.calendar_type.in_(("MAINTENANCE", "STOP", "HOLIDAY")),
                 )
             )
         ).all()
+        shift_template_rows = (await session.scalars(
+            select(ShiftTemplateModel).where(
+                ShiftTemplateModel.tenant_id == tenant_id,
+                ShiftTemplateModel.active.is_(True),
+            )
+        )).all()
+        shift_templates = {
+            int(row.id): {"shifts": row.shifts or [], "template_code": row.template_code}
+            for row in shift_template_rows
+        }
+        # 顺序回退和冲突检查只把例外日历当作阻断；WORK 日历仅用于 CP-SAT
+        # 生成可生产班次区间。
+        exception_calendars = [
+            row for row in calendars
+            if str(row.calendar_type or "").upper() in {"MAINTENANCE", "STOP", "HOLIDAY"}
+        ]
         mappings = (
             await session.scalars(
                 select(ProductResourceMappingModel).where(
@@ -2456,6 +2672,8 @@ class ScheduleService:
                 )
             ).all()
         now = datetime.now(timezone.utc)
+        operational_rules = await get_json_param("xinlan_operational_rules", session, tenant_id=tenant_id)
+        policy_config = operational_rules.get("policy") or {}
         cp_solution = cls._solve_cp_sat(
             batch_rows,
             operations_by_route,
@@ -2466,6 +2684,8 @@ class ScheduleService:
             calendars,
             now,
             precedence_rows,
+            shift_templates,
+            policy_config,
         )
         tenant_name = batch_rows[0]["tenant_name"]
         snapshot = ScheduleSnapshotModel(
@@ -2550,6 +2770,11 @@ class ScheduleService:
                 version=1,
             )
             session.add(task)
+            task._calendar_segments = [
+                (max(start_at, segment_start), min(end_at, segment_end))
+                for segment_start, segment_end in (availability.get(machine.id) or [(start_at, end_at)])
+                if max(start_at, segment_start) < min(end_at, segment_end)
+            ]
             generated_tasks.append(task)
             task_batch_links.append(
                 (task, link_batch_id or batch["id"],
@@ -2568,9 +2793,18 @@ class ScheduleService:
                 # CP-SAT 模型不含合缸共享染色任务的变量，合缸任务由启发式单独排，
                 # 可能与 CP-SAT 分配的普通任务在同一设备同一时段重叠。
                 # 使用前必须校验 CP-SAT 时间窗不与已生成任务（含合缸共享任务）冲突。
-                if not cls._has_resource_conflict(
-                    cp_machine, cp_start, cp_end,
-                    task_windows + generated_tasks, reservations, calendars,
+                machine_segments = availability.get(cp_machine.id)
+                check_segments = [(cp_start, cp_end)] if machine_segments is None else [
+                    (max(cp_start, seg_start), min(cp_end, seg_end))
+                    for seg_start, seg_end in machine_segments
+                    if max(cp_start, seg_start) < min(cp_end, seg_end)
+                ]
+                if check_segments and all(
+                    not cls._has_resource_conflict(
+                        cp_machine, segment_start, segment_end,
+                        task_windows + generated_tasks, reservations, exception_calendars,
+                    )
+                    for segment_start, segment_end in check_segments
                 ):
                     return cp_assignment
                 # 有冲突则回退顺序启发式重新分配
@@ -2578,7 +2812,7 @@ class ScheduleService:
             for machine_candidate in eligible_machines:
                 window = cls._find_available_window(
                     machine_candidate, earliest, duration,
-                    task_windows + generated_tasks, reservations, calendars,
+                    task_windows + generated_tasks, reservations, exception_calendars,
                 )
                 if window:
                     candidates.append((window[0], machine_candidate.priority_no or 999999, machine_candidate, window))
@@ -2775,6 +3009,32 @@ class ScheduleService:
                 processed_batch_ids.update(member["batch"]["id"] for member in group["members"])
         if not generated_tasks:
             raise CustomException(msg="没有生成任务：请检查批次工艺和设备数据", status_code=400)
+        await session.flush()
+        # 为每条逻辑任务落库实际生产片段。跨班次任务的休息/停产间隔不计入
+        # processing_minutes，确认与甘特展示可据此恢复真实生产段。
+        for task in generated_tasks:
+            segments = availability.get(task.machine_id)
+            if segments is None:
+                segments = [(task.start_at, task.end_at)]
+            segment_no = 0
+            for segment_start, segment_end in segments:
+                start_at = max(task.start_at, segment_start)
+                end_at = min(task.end_at, segment_end)
+                if start_at >= end_at:
+                    continue
+                segment_no += 1
+                session.add(ScheduleTaskSegmentModel(
+                    tenant_id=tenant_id,
+                    task_id=task.id,
+                    segment_no=segment_no,
+                    machine_id=task.machine_id,
+                    start_at=start_at,
+                    end_at=end_at,
+                    processing_minutes=max(1, int((end_at - start_at).total_seconds() // 60)),
+                    created_time=now,
+                ))
+            if segment_no == 0:
+                raise CustomException(msg=f"任务 {task.task_no} 没有落在任何可生产班次内", status_code=400)
         await session.flush()
         # 持久化任务-批次关联（普通任务一条；合缸共享染色任务多条）。
         next_link_id = (
@@ -3008,6 +3268,20 @@ class ScheduleService:
                 )
             )
         ).all()
+        segment_rows = (await session.scalars(
+            select(ScheduleTaskSegmentModel).where(
+                ScheduleTaskSegmentModel.tenant_id == tenant_id,
+                ScheduleTaskSegmentModel.task_id.in_([task.id for task in tasks]),
+            )
+        )).all()
+        segments_by_task: dict[int, list[ScheduleTaskSegmentModel]] = {}
+        for segment in segment_rows:
+            segments_by_task.setdefault(int(segment.task_id), []).append(segment)
+        for task in tasks:
+            task._calendar_segments = [
+                (segment.start_at, segment.end_at)
+                for segment in segments_by_task.get(int(task.id), [])
+            ]
         task_specs: dict[int, list[tuple[str, str]]] = {}
         planned_support_codes: set[str] = set()
         for task in tasks:
@@ -3072,7 +3346,12 @@ class ScheduleService:
                         msg=f"任务 {task.task_no} 的{resource_type}资源 {resource_code} 已被占用，不能确认",
                         status_code=400,
                     )
-            if cls._has_resource_conflict(machine, task.start_at, task.end_at, tasks, reservations, calendars, task.id):
+            task_windows = segments_by_task.get(int(task.id)) or [
+                SimpleNamespace(start_at=task.start_at, end_at=task.end_at)
+            ]
+            if any(cls._has_resource_conflict(
+                machine, segment.start_at, segment.end_at, tasks, reservations, calendars, task.id
+            ) for segment in task_windows):
                 raise CustomException(msg=f"任务 {task.task_no} 存在设备时间窗冲突或停机，不能确认", status_code=400)
             pending_reservations.extend(
                 SimpleNamespace(
@@ -3093,12 +3372,19 @@ class ScheduleService:
                 reservations,
             )
         now = datetime.now(timezone.utc)
+        lock_rules = (await get_json_param("xinlan_operational_rules", session, tenant_id=tenant_id)).get("lock", {})
+        manual_confirm_lock = bool(lock_rules.get("manual_confirm", True))
+        try:
+            freeze_days = max(0, int(float(lock_rules.get("freeze_days", 0))))
+        except (TypeError, ValueError):
+            freeze_days = 0
+        freeze_cutoff = now + timedelta(days=freeze_days)
         # 正式排产确认必须同步落库任务与批次的执行状态，否则刷新页面后
         # 方案虽为 CONFIRMED，任务仍是 PLANNED/UNLOCKED、批次仍是 READY，
         # 前端只能把链路识别成“待排产”，表现为已排产结果每次刷新丢失。
         for task in tasks:
             task.status = "SCHEDULED"
-            task.lock_state = "LOCKED"
+            task.lock_state = "LOCKED" if manual_confirm_lock or (task.start_at and task.start_at <= freeze_cutoff) else "UNLOCKED"
             task.updated_time = now
         # 合缸共享任务通过任务-批次 M:N 服务多个成员批次，
         # 不能只置 task.batch_id 对应的主批次，成员批次也必须一并 SCHEDULED。
@@ -3159,6 +3445,7 @@ class ScheduleService:
         action: str,
         data: ScheduleLockSchema,
         operator_id: int | None,
+        release_resources: bool = True,
     ) -> dict:
         task = await cls._get_task(session, tenant_id, task_id)
         if action == "LOCK" and task.lock_state == "LOCKED":
@@ -3264,9 +3551,10 @@ class ScheduleService:
         else:
             task.lock_state = "UNLOCKED"
             # 解锁即释放本任务的资源预占：台账已放开而预占表仍记 HELD 会让重排误判冲突
-            for reservation in reservations:
-                if reservation.task_id == task.id and reservation.status == "HELD":
-                    reservation.status = "RELEASED"
+            if release_resources:
+                for reservation in reservations:
+                    if reservation.task_id == task.id and reservation.status == "HELD":
+                        reservation.status = "RELEASED"
         task.updated_time = now
         task.version = (task.version or 0) + 1
         await session.flush()
@@ -3275,7 +3563,7 @@ class ScheduleService:
         if action == "LOCK":
             await cls._mark_beams_in_use(session, tenant_id, [task.id], now)
             await cls._mark_combs_in_use(session, tenant_id, [task.id], now)
-        else:
+        elif release_resources:
             await cls._release_task_beams(session, tenant_id, [task.id], now)
             await cls._release_task_combs(session, tenant_id, [task.id], now)
         return cls._task_out(task)
@@ -3285,8 +3573,21 @@ class ScheduleService:
         return await cls._set_task_lock(session, tenant_id, task_id, "LOCK", data, operator_id)
 
     @classmethod
-    async def unlock_task(cls, session: AsyncSession, tenant_id: str, task_id: int, data: ScheduleLockSchema, operator_id: int | None) -> dict:
-        return await cls._set_task_lock(session, tenant_id, task_id, "UNLOCK", data, operator_id)
+    async def unlock_task(cls, session: AsyncSession, tenant_id: str, task_id: int, data: ScheduleLockSchema, operator_id: int | None, operator_roles: list[str] | None = None) -> dict:
+        # 与调整一致：解锁原因是否必填由运行参数决定，参数缺失时按「必填」处理
+        required = as_bool(
+            await get_param_value("xinlan_unlock_reason_required", session, default="true"),
+            default=True,
+        )
+        if required and not (data.reason or "").strip():
+            raise CustomException(msg="解锁排产任务必须填写原因", status_code=400)
+        rules = await get_json_param("xinlan_operational_rules", session, tenant_id=tenant_id)
+        required_role = str(rules.get("lock", {}).get("unlock_role") or "计划主管").strip()
+        role_names = {str(item).strip() for item in (operator_roles or [])}
+        if required_role and required_role not in role_names and "系统管理员" not in role_names:
+            raise CustomException(msg=f"解锁排产任务需要角色：{required_role}", status_code=403)
+        release = rules.get("lock", {}).get("resource_release", True)
+        return await cls._set_task_lock(session, tenant_id, task_id, "UNLOCK", data, operator_id, release_resources=bool(release))
 
     @classmethod
     async def adjust_task(
@@ -3637,7 +3938,12 @@ class ScheduleService:
 
         # §10.5 / §11.2：织轴了机后、钢筘下机后都还要经过周转缓冲才重新可用，
         # 因此占用时窗的结束点要叠加缓冲，否则会低估与后续计划的冲突。
-        buffer_minutes = int(param["turnover_buffer_minutes"] or 0)
+        rules = await get_json_param("xinlan_operational_rules", session, tenant_id=tenant_id)
+        configured_buffer = rules.get("resource", {}).get("beam_turnaround_hours")
+        try:
+            buffer_minutes = max(0, int(float(configured_buffer) * 60)) if configured_buffer not in (None, "") else int(param["turnover_buffer_minutes"] or 0)
+        except (TypeError, ValueError):
+            buffer_minutes = int(param["turnover_buffer_minutes"] or 0)
         if beam_span is not None:
             beam_span = (beam_span[0], beam_span[1] + timedelta(minutes=buffer_minutes))
         if reed_span is not None:
@@ -3670,6 +3976,15 @@ class ScheduleService:
             ]
             # 排产参数指定的首选织轴排到前面，方便计划员核对是否与正式排产一致。
             free_beams.sort(key=lambda beam: (0 if beam.beam_code == param["preferred_beam_code"] else 1, beam.id))
+            min_available = rules.get("resource", {}).get("beam_min_available")
+            try:
+                min_available = int(float(min_available)) if min_available not in (None, "") else 0
+            except (TypeError, ValueError):
+                min_available = 0
+            if min_available > 0 and len(free_beams) < min_available:
+                result["warnings"].append(
+                    f"织轴可用数量 {len(free_beams)} 根低于系统设置阈值 {min_available} 根，建议调拨或错峰。"
+                )
             need = demand["qty"] if demand["status"] == "OK" else 0
             gap = max(0, need - len(free_beams))
             blocked = demand["status"] == "OK" and gap > 0

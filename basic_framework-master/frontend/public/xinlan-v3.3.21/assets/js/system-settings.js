@@ -404,6 +404,16 @@
     }
     return `${kind}:${panelKey}:${sectionTitle}:${el.tagName}:${el.getAttribute('name')||el.className||'item'}`;
   }
+  function readCustomerRegions(){
+    const seen=new Set(),rows=[];
+    qsa('#panel-customer .table-wrap table tbody tr').forEach(tr=>{
+      const cells=[...tr.children],region=cleanKeyText(cells[0]?.textContent);
+      if(!region||seen.has(region))return;
+      const fields=[...tr.querySelectorAll('input')];
+      rows.push({region,default_days:Number(fields[0]?.value||0),transport_buffer_days:Number(fields[1]?.value||0),enabled:Boolean(fields[2]?.checked)});seen.add(region);
+    });
+    return rows;
+  }
   function buildConfigMap(selector,kind){
     const map=new Map();
     qsa(selector).forEach(el=>map.set(getConfigElementKey(el,kind),el));
@@ -417,12 +427,149 @@
       checks:qsa('input[type="checkbox"],input[type="radio"]').map(el=>({key:getConfigElementKey(el,'check'),checked:el.checked})),
       erp:JSON.parse(JSON.stringify(erpConfig)),
       fixedMappings:JSON.parse(JSON.stringify(window.XinlanMasterData?.state?.fixedMappings||[])),
+      customerRegions:readCustomerRegions(),
       capacityMatrix:JSON.parse(JSON.stringify(window.XinlanMasterData?.state?.capacityMatrix||[])),
       shiftTemplates:JSON.parse(JSON.stringify(window.XinlanMasterData?.state?.shiftTemplates||[])),
       resourceCalendars:JSON.parse(JSON.stringify(window.XinlanMasterData?.state?.resourceCalendars||[])),
       policyVersion:window.XinlanAPSPolicy?.getConfig?.().version||"默认规则"
     };
   }
+  function authToken(){
+    for(const storage of [window.localStorage,window.sessionStorage]){const raw=storage.getItem('access_token');if(!raw)continue;try{const value=JSON.parse(raw);return typeof value==='string'?value:(value?.access_token||raw)}catch(_){return raw}}
+    return '';
+  }
+  /* 拆并缸 / 计划锁定 / 资源与预警三块面板的每一项都直连 xinlan_operational_rules：
+     打开页面按库里的值回填，改一项立刻落库，后端排产引擎读的就是这同一份 JSON。
+     后端目前真正读取的只有 batch.max_batch_qty、lock 的 freeze_days/manual_confirm/
+     unlock_role/resource_release、resource 的 beam_turnaround_hours/beam_min_available；
+     其余字段只落库留痕，尚未接后端，改它们不会影响排产结果。 */
+  const RUNTIME_RULES_KEY='xinlan_operational_rules';
+  const RUNTIME_SECTIONS=['batch','lock','resource'];
+  const RUNTIME_PANELS=['panel-batch','panel-lock','panel-resource'];
+  const RUNTIME_FIELDS=[
+    {section:'batch',field:'max_batch_qty',panel:'panel-batch',label:'染缸最大批量',kind:'number'},
+    {section:'batch',field:'auto_generate',panel:'panel-batch',label:'拆缸建议自动生成',kind:'switch'},
+    {section:'batch',field:'min_batch_count',panel:'panel-batch',label:'最小缸数限制',kind:'number'},
+    {section:'batch',field:'small_qty_threshold',panel:'panel-batch',label:'小批量数量阈值',kind:'number'},
+    {section:'batch',field:'max_due_date_gap_days',panel:'panel-batch',label:'最大交期差距',kind:'number'},
+    {section:'batch',field:'color_rule',panel:'panel-batch',label:'颜色兼容要求',kind:'text'},
+    {section:'batch',field:'process_check',panel:'panel-batch',label:'工艺一致性校验',kind:'switch'},
+    {section:'lock',field:'freeze_days',panel:'panel-lock',label:'计划冷冻期',kind:'number'},
+    {section:'lock',field:'manual_confirm',panel:'panel-lock',label:'人工确认锁定',kind:'switch'},
+    {section:'lock',field:'first_report_lock',panel:'panel-lock',label:'首道报工自动锁定',kind:'switch'},
+    {section:'lock',field:'strict_readiness',panel:'panel-lock',label:'锁定前齐套校验',kind:'switch'},
+    {section:'lock',field:'unlock_role',panel:'panel-lock',label:'最低解锁角色',kind:'text'},
+    {section:'lock',field:'resource_release',panel:'panel-lock',label:'资源联动释放',kind:'switch'},
+    {section:'lock',field:'conflict_policy',panel:'panel-lock',label:'锁定冲突保存策略',kind:'text'},
+    {section:'resource',field:'beam_machine_ratio',panel:'panel-resource',label:'织机 : 织轴配比',kind:'number'},
+    {section:'resource',field:'beam_forecast_days',panel:'panel-resource',label:'织轴需求预测窗口',kind:'number'},
+    {section:'resource',field:'beam_turnaround_hours',panel:'panel-resource',label:'织轴了机周转缓冲',kind:'number'},
+    {section:'resource',field:'beam_min_available',panel:'panel-resource',label:'织轴最低可用阈值',kind:'number'}
+  ];
+  function runtimeControl(field){
+    const panel=root.getElementById(field.panel);if(!panel)return null;
+    const row=[...panel.querySelectorAll('.setting-row')].find(item=>cleanKeyText((item.querySelector('.setting-name')||{}).textContent)===field.label);
+    return row?row.querySelector(field.kind==='switch'?'.config-switch':'.config-input'):null;
+  }
+  function runtimeSwitchLabel(el,on){
+    const label=el&&el.nextElementSibling;
+    if(label&&label.classList.contains('switch-label'))label.textContent=on?(label.textContent==='严格校验'?'严格校验':'启用'):'停用';
+  }
+  function applyRuntimeRules(doc){
+    if(!doc)return;
+    RUNTIME_FIELDS.forEach(field=>{
+      const value=doc[field.section]?.[field.field];
+      if(value===undefined||value===null)return;
+      const el=runtimeControl(field);if(!el)return;
+      if(field.kind==='switch'){el.classList.toggle('on',Boolean(value));runtimeSwitchLabel(el,Boolean(value));}
+      else el.value=String(value);
+    });
+  }
+  function collectRuntimeRules(){
+    const rules={};
+    RUNTIME_FIELDS.forEach(field=>{
+      const el=runtimeControl(field);if(!el)return;
+      if(field.kind==='switch'){(rules[field.section]??={})[field.field]=el.classList.contains('on');return}
+      if(field.kind==='number'){
+        const value=Number(el.value);
+        if(Number.isFinite(value))(rules[field.section]??={})[field.field]=value;
+        return;
+      }
+      (rules[field.section]??={})[field.field]=el.value;
+    });
+    return rules;
+  }
+  async function readRuntimeDoc(){
+    const headers={},token=authToken();if(token)headers.Authorization=`Bearer ${token}`;
+    const response=await fetch('/api/v1/system/param/list?page_no=1&page_size=100',{headers,credentials:'include'});
+    if(!response.ok)throw new Error(`读取排产运行规则失败（${response.status}）`);
+    const body=await response.json(),row=((body.data||{}).items||[]).find(item=>item.config_key===RUNTIME_RULES_KEY);
+    let doc={};
+    if(row&&row.config_value){try{doc=JSON.parse(row.config_value)||{}}catch(_){doc={}}}
+    return {row,doc};
+  }
+  async function postRuntimeRules(row,rules){
+    const headers={'Content-Type':'application/json'},token=authToken();if(token)headers.Authorization=`Bearer ${token}`;
+    const data={config_name:'鑫兰排产运行规则',config_key:RUNTIME_RULES_KEY,config_value:JSON.stringify(rules),config_type:false,status:'0',description:'系统设置中的拆并缸、计划锁定和资源预警规则'};
+    const save=await fetch(row?`/api/v1/system/param/update/${row.id}`:'/api/v1/system/param/create',{method:row?'PUT':'POST',headers,credentials:'include',body:JSON.stringify(data)});
+    if(!save.ok)throw new Error('排产运行规则保存失败');
+    return rules;
+  }
+  async function writeRuntimeRules(patch){
+    // 先取库里最新一份再合并，避免覆盖另一处正在写的 policy（规则发布）或 fixed_mappings。
+    const {row,doc}=await readRuntimeDoc();
+    const rules={...doc};
+    RUNTIME_SECTIONS.forEach(section=>{if(patch[section])rules[section]={...(doc[section]||{}),...patch[section]}});
+    return postRuntimeRules(row,rules);
+  }
+  async function persistOperationalRules(payload){
+    const patch=collectRuntimeRules();
+    const {row,doc}=await readRuntimeDoc();
+    const rules={...doc,policy:payload.policy||doc.policy||null};
+    if(Array.isArray(payload.fixedMappings))rules.fixed_mappings=payload.fixedMappings;
+    if(Array.isArray(payload.customerRegions))rules.customer_regions=payload.customerRegions;
+    RUNTIME_SECTIONS.forEach(section=>{if(patch[section])rules[section]={...(doc[section]||{}),...patch[section]}});
+    return postRuntimeRules(row,rules);
+  }
+  // 输入框改完失焦、开关点一下，合并成一次写库，避免连点产生并发覆盖。
+  let runtimeTimer=0;
+  function queueRuntimeSave(){
+    clearTimeout(runtimeTimer);
+    runtimeTimer=setTimeout(async()=>{
+      try{
+        await writeRuntimeRules(collectRuntimeRules());
+        showToast('已写入排产运行规则，下一次排产计算按新值执行');
+      }catch(error){
+        showToast(error.message||'排产运行规则保存失败','error');
+      }
+    },450);
+  }
+  function runtimePanelOf(target){
+    const panel=target&&target.closest?target.closest('.setting-panel'):null;
+    return panel&&RUNTIME_PANELS.includes(panel.id)?panel:null;
+  }
+  root.addEventListener('change',event=>{if(runtimePanelOf(event.target)&&event.target.matches('.config-input'))queueRuntimeSave()});
+  root.addEventListener('click',event=>{if(runtimePanelOf(event.target)&&event.target.matches('.config-switch'))queueRuntimeSave()});
+  async function loadOperationalRules(){
+    try{
+      const {doc:rules}=await readRuntimeDoc();
+      if(rules.policy&&window.XinlanAPSPolicy){window.XinlanAPSPolicy.persist(rules.policy,{commit:false,silent:true});window.XinlanAPSPolicy.applyToSettings(root);}
+      if(Array.isArray(rules.fixed_mappings))window.XinlanMasterData?.registerFixedMappings?.(rules.fixed_mappings);
+      if(Array.isArray(rules.customer_regions)){
+        const byRegion=new Map(rules.customer_regions.map(item=>[String(item.region),item]));
+        qsa('#panel-customer .table-wrap table tbody tr').forEach(tr=>{
+          const region=cleanKeyText(tr.children[0]?.textContent),item=byRegion.get(region),fields=[...tr.querySelectorAll('input')];
+          if(!item||!fields.length)return;
+          if(fields[0])fields[0].value=item.default_days??0;
+          if(fields[1])fields[1].value=item.transport_buffer_days??0;
+          if(fields[2])fields[2].checked=item.enabled!==false;
+        });
+      }
+      applyRuntimeRules(rules);
+    }catch(_){/* 后端参数不可用时保留本地已加载策略 */}
+  }
+  // 每次进入系统设置都重读一遍，保证页面显示就是排产引擎实际读取的值。
+  window.addEventListener('xinlan:module-changed',event=>{if(event.detail?.name==='system-settings')loadOperationalRules()});
   function applyConfig(data){
     // 旧版按数组序号保存的配置会在页面结构变化后错位，因此不再导入其普通表单字段。
     const keyed=Array.isArray(data.inputs)&&data.inputs.every(x=>x&&typeof x.key==='string');
@@ -443,7 +590,7 @@
     syncMasterDataViews();
     setDirty(false);
   }
-  qs('#saveBtn').addEventListener('click',()=>{
+  qs('#saveBtn').addEventListener('click',async()=>{
     const orderTotal=Number(qs('#weightTotal strong').textContent.replace('%','')),
       deviceTotal=Number(qs('#deviceWeightTotal strong').textContent.replace('%',''));
     if(orderTotal!==100){showToast('订单及链路权重合计必须为 100%','error');return;}
@@ -453,6 +600,7 @@
     const draft=window.XinlanRuleGovernance?.saveDraft?.(draftConfig,{settingsPayload:payload,root});
     payload.policyVersion=window.XinlanAPSPolicy?.getConfig?.().version||payload.policyVersion;
     payload.policyDraftVersion=draft?.draftNo||'';
+    try{await persistOperationalRules({...payload,policy:draft?.config||window.XinlanAPSPolicy?.getConfig?.()})}catch(error){showToast(error.message||'运行规则保存失败','error');return}
     safeStorage.setItem(SETTINGS_STORAGE_KEY,JSON.stringify(payload));
     safeStorage.removeItem(LEGACY_SETTINGS_STORAGE_KEY);
     setDirty(false);showToast(draft?`规则草稿 ${draft.draftNo} 已保存，请先试算再发布`:'系统设置草稿已保存');
@@ -481,6 +629,7 @@
   window.XinlanAPSPolicy?.applyToSettings(root);
   updateWeight();
 
+  loadOperationalRules();
   // 集成测试与 ERP 配置
   updateErpCard();
   qs('#erpConfigBtn').addEventListener('click',()=>openErpModal('connection'));
@@ -653,6 +802,19 @@
   let lastDragKey='';
   const selection={dyeing:new Set(),weaving:new Set()};
   const savedCalendar={dyeing:{},weaving:{}};
+  const workshopCodes={dyeing:'WS-DY-01',weaving:'WS-WV-01'};
+  let persistedTemplates=[];
+  const calendarToken=()=>{for(const storage of [window.localStorage,window.sessionStorage]){const raw=storage.getItem('access_token');if(raw){try{const v=JSON.parse(raw);return typeof v==='string'?v:(v?.access_token||raw)}catch(_){return raw}}}return ''};
+  async function calendarApi(path,options={}){const response=await fetch(`/api/v1${path}`,{...options,credentials:'include',headers:{'Content-Type':'application/json',...(calendarToken()?{Authorization:`Bearer ${calendarToken()}`}:{}) ,...(options.headers||{})}});const body=await response.json().catch(()=>({}));if(!response.ok)throw new Error(body.detail||body.msg||`请求失败（${response.status}）`);return body.data;}
+  async function loadUnifiedCalendar(){
+    try{
+      const [rows,templates]=await Promise.all([calendarApi('/xinlan/workshop-calendars'),calendarApi('/xinlan/shift-templates')]);
+      persistedTemplates=Array.isArray(templates)?templates:[];
+      Object.keys(savedCalendar).forEach(key=>{savedCalendar[key]={};});
+      (Array.isArray(rows)?rows:[]).forEach(row=>{const key=String(row.resource_code||'').includes('WV')?'weaving':String(row.resource_code||'').includes('DY')?'dyeing':null;if(!key)return;const date=String(row.start_at||'').slice(0,10);if(!date)return;const type=String(row.calendar_type||'WORK').toLowerCase();savedCalendar[key][date]={type:type==='holiday'?'holiday':(type==='stop'||type==='maintenance')?'off':'work',remark:row.reason||row.shift_name||'',shifts:row.shift_name||''};});
+      renderWorkshopCalendar();
+    }catch(error){if(typeof showToast==='function')showToast(`车间日历加载失败：${error.message}`,'error');}
+  }
   const fixedHolidays={
     '2026-10-01':'国庆节','2026-10-02':'国庆节','2026-10-03':'国庆节',
     '2026-09-25':'中秋节','2026-01-01':'元旦'
@@ -750,7 +912,7 @@
   workshopSelect.addEventListener('change',()=>{updateImpactOptions();renderWorkshopCalendar();});
   shiftCount.addEventListener('change',updateShifts);
   document.getElementById('calendarClearBtn').addEventListener('click',()=>{activeSet().clear();renderWorkshopCalendar();});
-  document.getElementById('calendarApplyBtn').addEventListener('click',()=>{
+  document.getElementById('calendarApplyBtn').addEventListener('click',async()=>{
     const set=activeSet();
     if(!set.size){if(typeof showToast==='function')showToast('请先选择需要设置的日期','error');else alert('请先选择日期');return;}
     const type=document.getElementById('calendarType').value;
@@ -758,7 +920,17 @@
     const lines=[...impactRange.selectedOptions].map(x=>x.value);
     const nonProdHours=Number(document.getElementById('calendarNonProdHours').value||0);
     const remark=document.getElementById('calendarRemark').value.trim();
-    set.forEach(key=>savedCalendar[activeWorkshop()][key]={type,shifts,lines,nonProdHours,remark});
+    const workshop=activeWorkshop(), calendarType=type==='holiday'?'HOLIDAY':type==='off'?'STOP':'WORK';
+    let template=persistedTemplates.find(row=>Array.isArray(row.shifts)&&row.shifts.length===shifts);
+    try{
+      if(!template){
+        const generated=(shiftTemplates[shifts]||shiftTemplates[2]).map(item=>{const parts=item[1].split(' - ');return {name:item[0],start:parts[0],end:parts[1],breakMinutes:0};});
+        template=await calendarApi('/xinlan/shift-templates',{method:'POST',body:JSON.stringify({template_code:`${workshop.toUpperCase()}-${shifts}SHIFT`,template_name:`${workshop==='dyeing'?'染色':'织造'}${shifts}班模板`,shifts:generated,active:true})});
+        persistedTemplates.push(template);
+      }
+      await Promise.all([...set].map(key=>calendarApi('/xinlan/workshop-calendars',{method:'POST',body:JSON.stringify({resource_type:'WORKSHOP',resource_code:workshopCodes[workshop],calendar_type:calendarType,shift_template_id:calendarType==='WORK'?template.id:null,start_at:`${key}T00:00:00`,end_at:`${key}T23:59:59`,shift_name:(template.shifts||[]).map(item=>`${item.name} ${item.start}—${item.end}`).join('、'),reason:remark||'系统设置维护',status:'ACTIVE'})})));
+      set.forEach(key=>savedCalendar[workshop][key]={type,shifts,lines,nonProdHours,remark});
+    }catch(error){if(typeof showToast==='function')showToast(`日历保存失败：${error.message}`,'error');return;}
     if(typeof showToast==='function')showToast(`已应用到 ${set.size} 个日期`);else alert(`已应用到 ${set.size} 个日期`);
     renderWorkshopCalendar();
   });
@@ -766,7 +938,7 @@
     if(typeof showToast==='function')showToast(`${workshopSelect.options[workshopSelect.selectedIndex].text}日历已同步至排产引擎`);
     else alert('日历设置已同步至排产引擎');
   });
-  updateImpactOptions();updateShifts();renderWorkshopCalendar();
+  updateImpactOptions();updateShifts();renderWorkshopCalendar();loadUnifiedCalendar();
 })();
 
 
