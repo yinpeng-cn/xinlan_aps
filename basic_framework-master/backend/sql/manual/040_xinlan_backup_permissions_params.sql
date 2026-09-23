@@ -1,5 +1,5 @@
 -- ============================================================================
--- 鑫兰辅助排程 · 036：设置页「备份与恢复」做实所需的底座
+-- 鑫兰辅助排程 · 040：设置页「备份与恢复」做实所需的底座
 -- 目标库：xinlan_auxiliary_schedule
 --
 -- 两段写操作 + 一段说明：
@@ -20,8 +20,8 @@ BEGIN;
 -- § 1 备份相关的按钮权限码
 --
 -- 现状：只有超管账号能访问（超管绕过校验），普通角色点「创建当前备份」会 403。
--- 口径：与 035 里 xinlan-sync-query 同形 —— type=3（按钮）、parent_id 留空、
---       hidden=TRUE、status='0'、tenant_id='1'；序号接 035 的 353 之后。
+-- 口径：与 039 里 xinlan-sync-query 同形 —— type=3（按钮）、parent_id 留空、
+--       hidden=TRUE、status='0'、tenant_id='1'；序号接 039 的 353 之后。
 -- ----------------------------------------------------------------------------
 INSERT INTO public.sys_menu
     (name, type, "order", permission, icon, route_name, route_path, component_path,
