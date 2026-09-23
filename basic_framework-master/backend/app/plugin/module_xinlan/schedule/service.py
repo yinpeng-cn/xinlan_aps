@@ -2678,6 +2678,11 @@ class ScheduleService:
                 )
             ).all()
         now = datetime.now(timezone.utc)
+        # 设备可生产区间：CP-SAT 分配校验、任务区间落库和顺序回退都要用，
+        # epoch/horizon 必须与 _solve_cp_sat 内部同口径，否则两边算出的区间不一致。
+        epoch = now.replace(second=0, microsecond=0)
+        horizon = 365 * 24 * 60
+        availability = cls._calendar_availability(machines, calendars, shift_templates, epoch, horizon)
         operational_rules = await get_json_param("xinlan_operational_rules", session, tenant_id=tenant_id)
         policy_config = operational_rules.get("policy") or {}
         cp_solution = cls._solve_cp_sat(
