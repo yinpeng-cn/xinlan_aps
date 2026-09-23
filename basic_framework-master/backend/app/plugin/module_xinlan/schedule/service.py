@@ -1753,6 +1753,8 @@ class ScheduleService:
         ).mappings().all()
         workshop_rows = [dict(row) for row in rows if row["workshop_kind"] == workshop_kind]
         await cls._attach_task_links(session, workshop_rows)
+        # 车间页的甘特图要按生产片段绘制才能看出跨假期的空档，这条查询路径同样要挂 segments。
+        await cls._attach_task_segments(session, workshop_rows, tenant_id)
         if include == "dye_resources" and workshop_rows:
             # 物料齐套率是批次级口径（批次 BOM × 合格库存），织造与染色的同一批次
             # 得到同一个值；完整 dye_resources 负载仍只挂在染色行，避免织造页因为

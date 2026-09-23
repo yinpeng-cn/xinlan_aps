@@ -69,6 +69,14 @@ async def delete_shift_template(
     return ResponseSchema(data={"id": row_id}, msg="班次模板删除成功")
 
 
+@ResourceRouter.get("/workshops", summary="查询车间列表")
+async def list_workshops(
+    db: Annotated[AsyncSession, Depends(db_getter)],
+    auth: Annotated[AuthSchema, Depends(AuthPermission(["module_xinlan:calendar:query"]))],
+) -> ResponseSchema[list[dict]]:
+    return ResponseSchema(data=await ResourceService.workshops(db, auth.tenant_id), msg="车间列表查询成功")
+
+
 @ResourceRouter.get("/workshop-calendars", summary="查询车间日历")
 async def list_calendars(query: Annotated[CalendarQuery, Depends()], db: Annotated[AsyncSession, Depends(db_getter)], auth: Annotated[AuthSchema, Depends(AuthPermission(["module_xinlan:calendar:query"]))]) -> ResponseSchema[list[dict]]:
     return ResponseSchema(data=await ResourceService.calendars(db, auth.tenant_id, query), msg="车间日历查询成功")

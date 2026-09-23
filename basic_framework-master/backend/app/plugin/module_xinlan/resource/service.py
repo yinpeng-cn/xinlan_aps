@@ -73,6 +73,37 @@ class ResourceService:
         return [cls._shift_template_out(row) for row in rows]
 
     @classmethod
+    async def workshops(cls, session: AsyncSession, tenant_id: str) -> list[dict]:
+        """车间下拉的真实来源；machine_count 用于提示该车间日历会展开到几台设备。"""
+        rows = (await session.execute(
+            select(
+                WorkshopModel.id,
+                WorkshopModel.workshop_code,
+                WorkshopModel.workshop_name,
+                func.count(MachineModel.id),
+            )
+            .outerjoin(
+                MachineModel,
+                and_(
+                    MachineModel.tenant_id == WorkshopModel.tenant_id,
+                    MachineModel.workshop_id == WorkshopModel.id,
+                ),
+            )
+            .where(WorkshopModel.tenant_id == tenant_id)
+            .group_by(WorkshopModel.id, WorkshopModel.workshop_code, WorkshopModel.workshop_name)
+            .order_by(WorkshopModel.id)
+        )).all()
+        return [
+            {
+                "id": row[0],
+                "workshop_code": row[1],
+                "workshop_name": row[2],
+                "machine_count": int(row[3] or 0),
+            }
+            for row in rows
+        ]
+
+    @classmethod
     async def save_shift_template(
         cls, session: AsyncSession, tenant_id: str, data: ShiftTemplateCreate | ShiftTemplateUpdate,
         row_id: int | None = None, user_id: int | None = None,

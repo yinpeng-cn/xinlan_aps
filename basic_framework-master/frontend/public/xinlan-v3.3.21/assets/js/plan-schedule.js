@@ -2402,6 +2402,29 @@
     const start = xinlanGanttStartDate(plan);
     return start ? xinlanAddGanttEffectiveHours(start, xinlanGanttDurationHours(plan), plan?.machine) : null;
   }
+  // 甘特条仍按任务整段时窗绘制（拖拽与冲突校验的口径不变），但片段之外的时间
+  // （班次外、节假日、停产日）并不生产，单独返回这些空档用于覆盖标记。
+  function xinlanGanttGapSpans(plan, barLeft, barWidth) {
+    const windows = (Array.isArray(plan?.ganttSegments) ? plan.ganttSegments : [])
+      .map((item) => ({ start: xinlanParseGanttDateTime(item.start, 0), end: xinlanParseGanttDateTime(item.end, 0) }))
+      .filter((item) => item.start && item.end && item.end > item.start)
+      .sort((left, right) => left.start - right.start);
+    if (!windows.length) return [];
+    const barStart = xinlanGanttStartDate(plan), barEnd = xinlanGanttEndDate(plan);
+    if (!barStart || !barEnd || barEnd <= barStart) return [];
+    const spans = [];
+    let cursor = barStart;
+    windows.forEach((window) => {
+      if (window.start > cursor) spans.push({ start: cursor, end: window.start });
+      if (window.end > cursor) cursor = window.end;
+    });
+    if (cursor < barEnd) spans.push({ start: cursor, end: barEnd });
+    return spans.map((span) => {
+      const left = 92 * xinlanGanttOffsetDays(span.start) - barLeft;
+      const right = 92 * xinlanGanttOffsetDays(span.end) - barLeft;
+      return { left: Math.max(0, left), right: Math.min(barWidth, right) };
+    }).filter((span) => span.right - span.left >= 3);
+  }
   function xinlanGanttOffsetDays(date, rangeStart = s) {
     if (!(date instanceof Date)) return 0;
     const base = new Date(rangeStart);
@@ -3099,7 +3122,11 @@
         const sourceBadge = plan.ganttDraft ? '<span class="task-draft-badge">待确认</span>' : plan.manualAdjusted ? `<span class="task-manual-badge">${F(plan.manualAdjustmentLabel || "人工调整")}</span>` : "";
         const lockBadge = lockText ? `<span class="task-lock" title="${F(lockText)}">🔒</span>` : "";
         const handles = ganttEditMode && xinlanGanttBaseAdjustable(plan) && !xinlanGanttPlanNeedsUnlock(plan) ? '<span class="task-resize left" data-resize="left"></span><span class="task-resize right" data-resize="right"></span>' : "";
-        bars.push(`<div class="${classes}" data-task="${plan.id}" draggable="false" title="${F(plan.order)}｜${F(me(plan.machine)?.name || plan.machine)}｜${xinlanFormatGanttDateTime(start)} → ${xinlanFormatGanttDateTime(end)}${lockText ? `｜${lockText}` : ""}" style="left:${left}px;width:${Math.max(42, width)}px"><div class="task-title">${F(plan.order)} · ${F(plan.color)}</div><div class="task-meta">${plan.qty.toLocaleString()}米 · ${F(plan.process)} · ${String(start.getHours()).padStart(2,"0")}:${String(start.getMinutes()).padStart(2,"0")}</div>${sourceBadge}${lockBadge}${handles}</div>`);
+        const barWidth = Math.max(42, width);
+        const gapSpans = xinlanGanttGapSpans(plan, left, barWidth);
+        const gapHtml = gapSpans.map((span) => `<span class="task-gap" style="left:${span.left}px;width:${span.right - span.left}px"></span>`).join("");
+        const gapTitle = gapSpans.length ? `｜非生产空档 ${gapSpans.length} 段（按车间日历与班次）` : "";
+        bars.push(`<div class="${classes}" data-task="${plan.id}" draggable="false" title="${F(plan.order)}｜${F(me(plan.machine)?.name || plan.machine)}｜${xinlanFormatGanttDateTime(start)} → ${xinlanFormatGanttDateTime(end)}${lockText ? `｜${lockText}` : ""}${gapTitle}" style="left:${left}px;width:${barWidth}px">${gapHtml}<div class="task-title">${F(plan.order)} · ${F(plan.color)}</div><div class="task-meta">${plan.qty.toLocaleString()}米 · ${F(plan.process)} · ${String(start.getHours()).padStart(2,"0")}:${String(start.getMinutes()).padStart(2,"0")}</div>${sourceBadge}${lockBadge}${handles}</div>`);
       });
       rows.push(`<div class="timeline-row" data-machine="${machine.id}">${bars.join("")}</div>`);
     });
@@ -14855,6 +14882,11 @@
           ganttStartAt: task.start_at || "",
           ganttEndAt: task.end_at || "",
           ganttDurationHours: exactHours,
+          // 后端把任务按班次日历切成生产片段（xinlan_schedule_task_segment）。任务时窗
+          // 跨越假期时首尾之间是空档，甘特条要按片段把不生产的部分标出来。
+          ganttSegments: Array.isArray(task.segments)
+            ? task.segments.map((item) => ({ start: item.start_at, end: item.end_at }))
+            : [],
           start,
           duration,
           status: task.lock_state === "LOCKED" ? "locked" :

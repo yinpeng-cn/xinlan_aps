@@ -920,15 +920,43 @@ class ReadinessService:
                     {"tenant_id": tenant_id, "plan_id": plan_id},
                 )
             ).mappings().all()
+            # 任务时窗在日历上按班次分段，跨停产日/周末时中间没有生产片段。
+            # 冲突判定必须按片段比对：用整段 [start_at, end_at] 会把“跨过 10/15
+            # 停产日”的织造长任务判成与停机日历重叠（正式排产假阻断）。
+            # confirm_plan 就是按 _calendar_segments 校验的，两处不变量必须一致。
+            task_ids = [int(r["id"]) for r in task_rows]
+            segments_by_task: dict[int, list[tuple]] = {}
+            if task_ids:
+                segment_rows = (
+                    await session.execute(
+                        text(
+                            """
+                            SELECT task_id, start_at, end_at
+                            FROM public.xinlan_schedule_task_segment
+                            WHERE tenant_id = :tenant_id
+                              AND task_id = ANY(:task_ids)
+                            ORDER BY task_id, start_at
+                            """
+                        ),
+                        {"tenant_id": tenant_id, "task_ids": task_ids},
+                    )
+                ).mappings().all()
+                for row in segment_rows:
+                    segments_by_task.setdefault(int(row["task_id"]), []).append(
+                        (row["start_at"], row["end_at"])
+                    )
             cache["tasks"] = [
                 SimpleNamespace(
                     id=int(r["id"]),
                     machine_id=r["machine_id"],
                     start_at=r["start_at"],
                     end_at=r["end_at"],
+                    # 没有片段（旧数据或未展开）时回退整段，保持旧口径。
+                    _calendar_segments=segments_by_task.get(int(r["id"])) or None,
                 )
                 for r in task_rows
             ]
+            cache["segments"] = segments_by_task
             reservation_rows = (
                 await session.execute(
                     text(
@@ -958,6 +986,7 @@ class ReadinessService:
                         FROM public.xinlan_resource_calendar
                         WHERE tenant_id = :tenant_id
                           AND COALESCE(status, 'ACTIVE') NOT IN ('CANCELLED', 'CANCELED')
+                          AND UPPER(COALESCE(calendar_type, '')) IN ('MAINTENANCE', 'STOP', 'HOLIDAY')
                         """
                     ),
                     {"tenant_id": tenant_id},
@@ -1002,14 +1031,20 @@ class ReadinessService:
             if machine is None:
                 continue
             checked += 1
-            if ScheduleService._has_resource_conflict(
-                machine,
-                start_at,
-                end_at,
-                cache["tasks"],
-                cache["reservations"],
-                cache["calendars"],
-                exclude_task_id=int(task_id),
+            # 当前任务同样按生产片段逐段比对：整段 [start_at, end_at] 跨过停产日
+            # 时必然与停机日历重叠，只有片段级判定才与 confirm_plan 同口径。
+            task_segments = cache["segments"].get(int(task_id)) or [(start_at, end_at)]
+            if any(
+                ScheduleService._has_resource_conflict(
+                    machine,
+                    segment_start,
+                    segment_end,
+                    cache["tasks"],
+                    cache["reservations"],
+                    cache["calendars"],
+                    exclude_task_id=int(task_id),
+                )
+                for segment_start, segment_end in task_segments
             ):
                 label = task.get("task_no") or task_id
                 conflicts.append(f"{label}（{machine.machine_code}）")

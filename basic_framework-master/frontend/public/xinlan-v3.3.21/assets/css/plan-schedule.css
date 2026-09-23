@@ -1179,6 +1179,9 @@ body[data-plan-mode="dye"] .module-head {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  /* 空档斜纹是绝对定位覆盖层，文字要压在它上面，否则空档占比大的条看不清任务号。 */
+  position: relative;
+  z-index: 5;
 }
 .task-meta {
   font-size: 9px;
@@ -1187,6 +1190,8 @@ body[data-plan-mode="dye"] .module-head {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  position: relative;
+  z-index: 5;
 }
 .task-lock {
   position: absolute;
@@ -1205,6 +1210,18 @@ body[data-plan-mode="dye"] .module-head {
 }
 .task-bar.locked .task-resize {
   display: none;
+}
+/* 任务时窗内不生产的部分（班次外、节假日、停产日）：条上留斜纹空档，
+   一眼能看出计划跨了假期，而不是整段都在生产。 */
+.task-gap {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: repeating-linear-gradient(135deg, rgba(17, 24, 39, 0.5) 0 5px, rgba(17, 24, 39, 0.22) 5px 10px);
+  border-left: 1px dashed rgba(255, 255, 255, 0.5);
+  border-right: 1px dashed rgba(255, 255, 255, 0.5);
+  pointer-events: none;
+  z-index: 4;
 }
 .maintain-bar {
   position: absolute;
