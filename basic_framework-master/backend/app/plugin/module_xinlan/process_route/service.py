@@ -1,5 +1,6 @@
 from datetime import datetime, timezone
 
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .crud import (
@@ -406,6 +407,7 @@ class ProductResourceMappingService:
             "efficiency_factor": model.efficiency_factor,
             "min_batch_qty": model.min_batch_qty,
             "max_batch_qty": model.max_batch_qty,
+            "source": model.source,
             "effective_from": model.effective_from,
             "effective_to": model.effective_to,
             "status": model.status,
@@ -418,6 +420,87 @@ class ProductResourceMappingService:
         return ProductResourceMappingOutSchema.model_validate(
             data
         ).model_dump(mode="json")
+
+    @classmethod
+    async def capacity_matrix_service(
+        cls,
+        session: AsyncSession,
+        tenant_id: str,
+    ) -> list[dict]:
+        """按系统设置页需要的粒度聚合产品、工序、设备及能力字段。"""
+        result = await session.execute(
+            text(
+                """
+                SELECT
+                    mapping.id,
+                    mapping.tenant_id,
+                    mapping.product_id,
+                    product.product_code,
+                    product.product_name,
+                    mapping.operation_id,
+                    operation.operation_code,
+                    operation.operation_name,
+                    mapping.resource_type,
+                    mapping.resource_code,
+                    mapping.mapping_type,
+                    mapping.efficiency_factor,
+                    mapping.min_batch_qty,
+                    mapping.max_batch_qty,
+                    mapping.source,
+                    mapping.effective_from,
+                    mapping.effective_to,
+                    mapping.status,
+                    machine.id AS machine_id,
+                    machine.machine_code,
+                    machine.machine_name,
+                    machine.machine_type,
+                    machine.batch_capacity,
+                    machine.capacity_unit,
+                    machine.priority_no,
+                    machine.status AS machine_status,
+                    machine.source_system AS machine_source_system,
+                    workshop.workshop_name
+                FROM public.xinlan_product_resource_mapping AS mapping
+                JOIN public.xinlan_product AS product
+                  ON product.id = mapping.product_id
+                 AND product.tenant_id = mapping.tenant_id
+                JOIN public.xinlan_operation AS operation
+                  ON operation.id = mapping.operation_id
+                 AND operation.tenant_id = mapping.tenant_id
+                LEFT JOIN public.xinlan_machine AS machine
+                  ON machine.tenant_id = mapping.tenant_id
+                 AND machine.machine_code = mapping.resource_code
+                 AND mapping.resource_type = 'MACHINE'
+                LEFT JOIN public.xinlan_workshop AS workshop
+                  ON workshop.tenant_id = machine.tenant_id
+                 AND workshop.id = machine.workshop_id
+                WHERE mapping.tenant_id = :tenant_id
+                  AND mapping.status = 'ACTIVE'
+                ORDER BY
+                    product.product_code,
+                    operation.operation_code,
+                    mapping.resource_code,
+                    mapping.id
+                """
+            ),
+            {"tenant_id": tenant_id},
+        )
+        rows = []
+        numeric_fields = {
+            "efficiency_factor",
+            "min_batch_qty",
+            "max_batch_qty",
+            "batch_capacity",
+            "priority_no",
+        }
+        for raw in result.mappings().all():
+            row = dict(raw)
+            for field in numeric_fields:
+                value = row.get(field)
+                if value is not None:
+                    row[field] = float(value) if field != "priority_no" else int(value)
+            rows.append(row)
+        return rows
 
     @classmethod
     async def get_list_service(

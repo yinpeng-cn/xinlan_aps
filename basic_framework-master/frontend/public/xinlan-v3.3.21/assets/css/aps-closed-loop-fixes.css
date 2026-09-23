@@ -6361,10 +6361,12 @@ body[data-plan-mode="weaving"] .pool-panel .panel-head .pool-status-pills{
 }
 .linkage-panel.readable .overview-preparation-task-list {
   min-width: 0 !important;
-  max-height: 105px !important;
-  overflow-y: auto !important;
+  /* 折叠时不再开内滚窗口：行高 154px 下这格只有约 110px 可视高度，装不下多批次，
+     所以折叠只留首批次的任务行，其余批次随点击展开整体显示（见下方展开块）。 */
+  max-height: none !important;
+  overflow-y: hidden !important;
   overflow-x: hidden !important;
-  scrollbar-width: thin;
+  scrollbar-width: none;
 }
 .linkage-panel.readable .overview-preparation-group,
 .linkage-panel.readable .overview-task-line {
@@ -6434,8 +6436,12 @@ body[data-plan-mode="weaving"] .pool-panel .panel-head .pool-status-pills{
 .linkage-panel.readable .linkage-stage[data-weave-overview-expand]{
   cursor:pointer;
 }
+/* 带 :hover 的同名选择器一并列出：V3.2.43 遗留的 .has-weave-expanded:hover 权重更高，
+   鼠标停在展开行上时会把这行压回 145px，只有织造任务会跳，其他三类展开不会。 */
 .linkage-panel.readable .linkage-row.has-stage-expanded,
-.linkage-panel.readable .linkage-row.has-weave-expanded{
+.linkage-panel.readable .linkage-row.has-weave-expanded,
+.linkage-panel.readable .linkage-row.has-stage-expanded:hover,
+.linkage-panel.readable .linkage-row.has-weave-expanded:hover{
   height:154px !important;
   min-height:154px !important;
   max-height:none !important;
@@ -6541,6 +6547,28 @@ body[data-plan-mode="weaving"] .pool-panel .panel-head .pool-status-pills{
 .linkage-panel.readable .linkage-row.has-stage-expanded .dye-task-overview-main .scheme-recommendation-list{
   max-height:none !important;
   overflow:visible !important;
+}
+/* ===== 任务清单折叠只显示首批次，其余批次点击展开才列出 =====
+   批次数在列头已有「N批」，批次号本身也在任务编号里，所以折叠时省掉批次脚注行，
+   两行任务正好落在可视高度内，不再需要内滚。 */
+.linkage-panel.readable .preparation-task-stage .overview-preparation-group:not(:first-child){
+  display:none !important;
+}
+.linkage-panel.readable .preparation-task-stage .overview-preparation-batch{
+  display:none !important;
+}
+/* 折叠时首批次是唯一的组，去掉它自己的内边距，两行任务才能在 154px 行高里留出身位。 */
+.linkage-panel.readable .preparation-task-stage .overview-preparation-group:first-child{
+  padding-top:0 !important;
+  padding-bottom:0 !important;
+  border-bottom:0 !important;
+}
+.linkage-panel.readable .linkage-row.has-stage-expanded > .preparation-task-stage.is-expanded .overview-preparation-group{
+  display:flex !important;
+  padding:3px 0 4px !important;
+}
+.linkage-panel.readable .linkage-row.has-stage-expanded > .preparation-task-stage.is-expanded .overview-preparation-batch{
+  display:block !important;
 }
 .linkage-panel.readable .linkage-row.has-stage-expanded .dye-task-overview-main > b,
 .linkage-panel.readable .linkage-row.has-stage-expanded .dye-task-overview-main .scheme-recommendation-row > span{

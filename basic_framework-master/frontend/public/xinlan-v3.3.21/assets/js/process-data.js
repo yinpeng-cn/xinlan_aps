@@ -14,6 +14,11 @@
     onChange:()=>render()
   })||{slice:value=>value,reset(){}};
   const now=()=>new Date().toLocaleString("zh-CN",{hour12:false}).replaceAll("/","-");
+  // 后端 updated_time 是带时区的 UTC ISO 串，本页其余同步时间（now()）都是本地文本，
+  // 直接上屏会比北京时间早 8 小时，这里统一转成本地。
+  const localStamp=value=>{const raw=String(value??"").trim();if(!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(raw))return raw;const date=new Date(raw);return Number.isNaN(date.getTime())?raw:date.toLocaleString("zh-CN",{hour12:false}).replaceAll("/","-");};
+  // 生效日期在后端是 timestamp，但语义只到「日」；按本地日期取，避免显示成 2026-02-01T00:00:00Z。
+  const localDate=value=>{const raw=String(value??"").trim();if(!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(raw))return raw.slice(0,10);const date=new Date(raw);if(Number.isNaN(date.getTime()))return raw.slice(0,10);const pad2=n=>String(n).padStart(2,"0");return `${date.getFullYear()}-${pad2(date.getMonth()+1)}-${pad2(date.getDate())}`;};
   const batchNo=prefix=>`${prefix}-${new Date().toISOString().replace(/[-:TZ.]/g,"").slice(0,14)}`;
   function toast(text){const el=$("processToast");if(!el)return;el.textContent=text;el.classList.add("show");clearTimeout(toast.timer);toast.timer=setTimeout(()=>el.classList.remove("show"),2200);}
   function download(name,text){const blob=new Blob(["\ufeff",text],{type:"text/csv;charset=utf-8"}),url=URL.createObjectURL(blob),a=document.createElement("a");a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),500);}
@@ -127,7 +132,7 @@ async function startSync() {
 
     const syncInfo = result.data || {};
     updateNotice(
-      `后端工艺数据刷新成功：当前 ${syncInfo.route_count || 0} 条路线，来源：${syncInfo.source || "后端数据库"}，同步时间：${syncInfo.sync_time || now()}`,
+      `后端工艺数据刷新成功：当前 ${syncInfo.route_count || 0} 条路线，来源：${syncInfo.source || "后端数据库"}，同步时间：${localStamp(syncInfo.sync_time) || now()}`,
       "success",
     );
 
@@ -260,12 +265,12 @@ async function startSync() {
         version: route.route_version,
         product: `产品 ID：${route.product_id}`,
         spec: "",
-        effectiveFrom: route.effective_from,
+        effectiveFrom: localDate(route.effective_from),
         active: route.status !== "INACTIVE",
         source: route.source_system || "后端数据库",
         sourceSystem: route.source_system || "后端数据库",
         syncBatch: route.source_version || "",
-        syncedAt: route.updated_time,
+        syncedAt: localStamp(route.updated_time),
 
         steps: operationRows.map((operation) => ({
           seq: operation.seq_no,

@@ -416,7 +416,7 @@
       // 这里的数据全部来自后端 machine-load 接口，不能用原型主数据补回不存在的车间。
       devices=rows.map(row=>{const load=Number(row.load_percent||0);return {code:row.machine_code,name:row.machine_name||row.machine_code,workshop:row.workshop_name||"未分配车间",type:row.machine_type||"未维护机型",load,available:Number(row.available_minutes||0)/60,occupied:Number(row.planned_minutes||0)/60,locked:Number(row.locked_minutes||0)/60,free:formatDateTime(row.earliest_available_at),orders:Number(row.task_count||0),state:row.status==="AVAILABLE"?"运行":"停机",risk:["OVERLOAD","HIGH"].includes(row.risk_level)?"高负荷":row.risk_level==="STOPPED"?"停机":"可承接",bars:Array(14).fill(load)};});
       const windowInfo=rows[0]?.window;
-      if(windowInfo?.from_at&&windowInfo?.to_at){const date=value=>String(value).slice(0,10).replaceAll("-","/");loadWindowLabel=`统计窗口 ${date(windowInfo.from_at)} 至 ${date(windowInfo.to_at)}`;}
+      if(windowInfo?.from_at&&windowInfo?.to_at){const date=value=>formatDateTime(value).slice(0,10);loadWindowLabel=`统计窗口 ${date(windowInfo.from_at)} 至 ${date(windowInfo.to_at)}`;}
       else loadWindowLabel=starts.length?"当前方案任务时间窗":"未来14天统计窗口";
       const available=devices.reduce((sum,row)=>sum+row.available,0),occupied=devices.reduce((sum,row)=>sum+row.occupied,0);loadStats={...loadStats,available,occupied,avg:available?Math.round(occupied/available*100):0,high:devices.filter(row=>row.risk==="高负荷").length,stopped:devices.filter(row=>row.state==="停机").length};
       workshops=buildWorkshops();

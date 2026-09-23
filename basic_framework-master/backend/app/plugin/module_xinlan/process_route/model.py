@@ -386,6 +386,7 @@ class ProductResourceMappingModel(MappedBase):
     efficiency_factor: Mapped[float] = mapped_column(nullable=False)
     min_batch_qty: Mapped[float | None] = mapped_column(nullable=True)
     max_batch_qty: Mapped[float | None] = mapped_column(nullable=True)
+    source: Mapped[str | None] = mapped_column(String, nullable=True)
     effective_from: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
