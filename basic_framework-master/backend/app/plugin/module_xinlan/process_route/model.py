@@ -1,6 +1,7 @@
 from datetime import datetime
+from decimal import Decimal
 
-from sqlalchemy import BigInteger, DateTime, Integer, String
+from sqlalchemy import BigInteger, DateTime, Integer, Numeric, String
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.base_model import MappedBase
@@ -302,6 +303,18 @@ class ProcessOperationModel(MappedBase):
     version: Mapped[int] = mapped_column(
         Integer,
         nullable=False,
+    )
+
+    # 工序节拍（米/分钟），来自 ERP 各工序车速列；为空表示 ERP 无来源，退回 duration_mode 口径
+    rate_m_per_min: Mapped[Decimal | None] = mapped_column(
+        Numeric(18, 6),
+        nullable=True,
+    )
+
+    # 节拍来源说明（ERP 表.列，或「项目侧默认」），供数据字典与页面溯源
+    rate_source: Mapped[str | None] = mapped_column(
+        String,
+        nullable=True,
     )
 
 

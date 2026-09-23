@@ -116,6 +116,59 @@ def _percent(completed: Decimal, planned: Decimal) -> Decimal:
     return min(Decimal("100"), (completed / planned * 100).quantize(Decimal("0.1")))
 
 
+def _line_metrics(row: dict) -> dict:
+    """单条订单明细的绝对量；百分比由绝对量现算，不能跨行相加。"""
+
+    planned = max(_decimal(row["batch_qty"]), _decimal(row["line_qty"]))
+    return {
+        "planned": planned,
+        "completed": min(_decimal(row["completed_qty"]), planned),
+        "dye_qty": _decimal(row["dye_qty"]),
+        "weave_qty": _decimal(row["weave_qty"]),
+        "shortage": _decimal(row["material_shortage_qty"]),
+        "received": _decimal(row["material_received_qty"]),
+    }
+
+
+def _sum_metrics(rows: list[dict]) -> dict:
+    totals = {key: Decimal("0") for key in _line_metrics(rows[0])}
+    for row in rows:
+        for key, value in _line_metrics(row).items():
+            totals[key] += value
+    return totals
+
+
+def _join_unique(values: list[str]) -> str | None:
+    return "、".join(dict.fromkeys(value for value in values if value)) or None
+
+
+def _merge_by_order(rows: list[dict]) -> list[tuple[dict, list[dict]]]:
+    """同一销售订单可能有多条明细行，按订单头合并为一条展示。
+
+    数量口径：订单数量取各明细行计划量之和（单行计划量仍为该行的
+    max(批次数, 明细数)，与行级口径一致），避免同一订单在列表里重复出现。
+    """
+
+    groups: dict[object, list[dict]] = {}
+    for row in rows:
+        groups.setdefault(row["sales_order_id"], []).append(row)
+
+    merged_pairs = []
+    for group in groups.values():
+        head = dict(group[0])
+        head["production_order_id"] = next(
+            (row["production_order_id"] for row in group if row["production_order_id"]), None
+        )
+        head["production_order_no"] = _join_unique([row["production_order_no"] for row in group])
+        head["product_name"] = _join_unique([row["product_name"] for row in group])
+        for field in ("line_qty", "batch_qty", "batch_count", "task_count", "completed_task_count"):
+            head[field] = sum((_decimal(row[field]) for row in group), Decimal("0"))
+        updated = [row["updated_at"] for row in group if row["updated_at"]]
+        head["updated_at"] = max(updated) if updated else None
+        merged_pairs.append((head, group))
+    return merged_pairs
+
+
 def _status(row: dict, progress: Decimal, shortage: Decimal) -> tuple[str, str]:
     if not row["production_order_id"] or row["batch_count"] == 0:
         return "待排产", "待建立生产批次"
@@ -149,14 +202,15 @@ def _stage(name: str, completed: Decimal, planned: Decimal, status: str) -> dict
     }
 
 
-def _to_output(row: dict) -> dict:
-    planned = max(_decimal(row["batch_qty"]), _decimal(row["line_qty"]))
-    completed = min(_decimal(row["completed_qty"]), planned)
-    dye = _percent(_decimal(row["dye_qty"]), planned)
-    weave = _percent(_decimal(row["weave_qty"]), planned)
+def _to_output(row: dict, metrics: dict | None = None) -> dict:
+    totals = metrics or _line_metrics(row)
+    planned = totals["planned"]
+    completed = totals["completed"]
+    dye = _percent(totals["dye_qty"], planned)
+    weave = _percent(totals["weave_qty"], planned)
     progress = _percent(completed, planned)
-    shortage = _decimal(row["material_shortage_qty"])
-    received = _decimal(row["material_received_qty"])
+    shortage = totals["shortage"]
+    received = totals["received"]
     status, stage_text = _status({**row, "completed_qty": completed}, progress, shortage)
     risk, risk_text = _risk(row["due_date"], progress, shortage)
     return {
@@ -183,8 +237,8 @@ def _to_output(row: dict) -> dict:
         "source_note": "本地 PostgreSQL 聚合；ERP/MES/WMS 尚未接入",
         "stages": [
             _stage("采购", Decimal("0") if shortage > 0 else planned, planned, "缺料" if shortage > 0 else "完成"),
-            _stage("印染", _decimal(row["dye_qty"]), planned, "进行中" if dye < 100 else "完成"),
-            _stage("织造", _decimal(row["weave_qty"]), planned, "进行中" if weave < 100 else "完成"),
+            _stage("印染", totals["dye_qty"], planned, "进行中" if dye < 100 else "完成"),
+            _stage("织造", totals["weave_qty"], planned, "进行中" if weave < 100 else "完成"),
             _stage("出货", Decimal("0"), planned, "待外部系统"),
         ],
         "updated_at": row["updated_at"],
@@ -205,4 +259,7 @@ class OrderProgressService:
                 "sales_order_no": f"%{sales_order_no}%" if sales_order_no else None,
             },
         )
-        return [_to_output(dict(row)) for row in result.mappings().all()]
+        rows = [dict(row) for row in result.mappings().all()]
+        return [
+            _to_output(head, _sum_metrics(group)) for head, group in _merge_by_order(rows)
+        ]

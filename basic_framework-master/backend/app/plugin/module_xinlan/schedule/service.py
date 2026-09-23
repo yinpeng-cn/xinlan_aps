@@ -181,6 +181,12 @@ class ScheduleService:
     def _operation_minutes(operation: ProcessOperationModel, quantity: Decimal) -> int:
         """把工艺卡的准备、换型和单位工时合成一个任务时长。"""
         overhead = (operation.setup_minutes or 0) + (operation.changeover_minutes or 0)
+        # 节拍优先：ERP 车速能折算成「米/分钟」的工序按 加工量 ÷ 节拍 取时长，
+        # 于是同一道工序在不同订单上得出不同工时，而不是统一一个默认值。
+        rate = getattr(operation, "rate_m_per_min", None)
+        quantity_unit = (operation.quantity_unit or "").strip().upper()
+        if rate is not None and rate > 0 and quantity_unit in ("M", "米"):
+            return max(1, overhead + ceil(quantity / Decimal(str(rate))))
         # FIXED 工序的 standard_qty 记的是「1 批 / 1 缸」而非计量单位，
         # 若按数量相乘会把一缸染色、一轴织造的固定时长放大成上百天。
         if (operation.duration_mode or "").upper() == "FIXED":

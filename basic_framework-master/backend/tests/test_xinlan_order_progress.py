@@ -1,7 +1,12 @@
 from datetime import date
 from decimal import Decimal
 
-from app.plugin.module_xinlan.order_progress.service import _PROGRESS_SQL, _to_output
+from app.plugin.module_xinlan.order_progress.service import (
+    _PROGRESS_SQL,
+    _merge_by_order,
+    _sum_metrics,
+    _to_output,
+)
 
 
 def _row(**overrides):
@@ -27,6 +32,27 @@ def _row(**overrides):
     }
     row.update(overrides)
     return row
+
+
+def _line(order_id: int, qty: str, **overrides) -> dict:
+    """一条无生产订单、无报工的明细行。"""
+
+    defaults = {
+        "sales_order_id": order_id,
+        "line_qty": Decimal(qty),
+        "batch_qty": Decimal("0"),
+        "production_order_id": None,
+        "production_order_no": None,
+        "batch_count": 0,
+        "task_count": 0,
+        "completed_qty": Decimal("0"),
+        "dye_qty": Decimal("0"),
+        "weave_qty": Decimal("0"),
+        "material_shortage_qty": Decimal("0"),
+        "material_received_qty": Decimal("0"),
+    }
+    defaults.update(overrides)
+    return _row(**defaults)
 
 
 def test_progress_output_calculates_stage_percentages_and_material_state() -> None:
@@ -55,3 +81,64 @@ def test_progress_sql_uses_latest_valid_report_snapshot() -> None:
     assert "r.is_valid = TRUE" in sql
     assert "ORDER BY r.tenant_id, r.task_id, r.reported_at DESC" in sql
     assert "module_xinlan" not in sql
+
+
+def test_merge_by_order_collapses_duplicate_lines() -> None:
+    rows = [
+        _line(9, "1219.8"),
+        _line(9, "1219.8"),
+        _line(
+            9,
+            "1219.8",
+            production_order_id=77,
+            production_order_no="MO-9",
+            batch_qty=Decimal("1219.8"),
+            batch_count=1,
+            completed_qty=Decimal("500"),
+        ),
+    ]
+
+    merged = _merge_by_order(rows)
+
+    assert len(merged) == 1
+    head, group = merged[0]
+    result = _to_output(head, _sum_metrics(group))
+    assert result["qty"] == Decimal("3659.4")
+    assert result["mo"] == "MO-9"
+    assert result["status"] == "生产中"
+
+
+def test_merge_by_order_recomputes_percent_from_totals() -> None:
+    rows = [
+        _line(11, "1000", batch_qty=Decimal("1000"), batch_count=1, completed_qty=Decimal("500")),
+        _line(11, "1000", batch_qty=Decimal("1000"), batch_count=1, completed_qty=Decimal("500")),
+    ]
+
+    head, group = _merge_by_order(rows)[0]
+    result = _to_output(head, _sum_metrics(group))
+
+    # 两行各 50% 不能相加成 100%，必须按合计数量重算。
+    assert result["progress"] == Decimal("50.0")
+    assert result["qty"] == Decimal("2000")
+
+
+def test_merge_by_order_keeps_orders_separate_and_joins_names() -> None:
+    merged = _merge_by_order([_line(1, "10"), _line(2, "20")])
+    assert len(merged) == 2
+
+    rows = [
+        _line(5, "10", product_name="A"),
+        _line(5, "10", product_name="B"),
+        _line(5, "10", product_name="B"),
+    ]
+    head, _ = _merge_by_order(rows)[0]
+    assert head["product_name"] == "A、B"
+
+
+def test_merge_by_order_keeps_waiting_status_without_production_order() -> None:
+    head, group = _merge_by_order([_line(3, "50"), _line(3, "50")])[0]
+    result = _to_output(head, _sum_metrics(group))
+
+    assert result["status"] == "待排产"
+    assert result["mo"] is None
+    assert result["qty"] == Decimal("100")
