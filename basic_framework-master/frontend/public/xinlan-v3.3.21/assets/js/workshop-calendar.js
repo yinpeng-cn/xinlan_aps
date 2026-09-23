@@ -48,7 +48,32 @@
     if(!response.ok)throw new Error(body.detail||body.msg||`请求失败（${response.status}）`);
     return body.data;
   }
-  function calendarDate(value){return String(value||'').slice(0,10);}
+  // 后端日历时间列是带时区的 UTC ISO 串（...Z），直接截串会把 UTC 数字当本地时间显示，
+  // 凌晨时段还会落到前一天。这里统一先转成浏览器本地时间再取日期/时分。
+  function calendarMoment(value){
+    const text=String(value||'').trim();
+    if(!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(text))return null;
+    const date=new Date(text);
+    return Number.isNaN(date.getTime())?null:date;
+  }
+  function calendarDate(value){
+    const date=calendarMoment(value);
+    return date?`${date.getFullYear()}-${pad(date.getMonth()+1)}-${pad(date.getDate())}`:String(value||'').slice(0,10);
+  }
+  function calendarTime(value){
+    if(!value)return '';
+    const date=calendarMoment(value);
+    if(!date)return String(value).replace('T',' ').slice(0,16);
+    return `${calendarDate(value)} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  }
+  // 表单里是本地墙上时间（日历日期、datetime-local），落库前必须换算成真实瞬时。
+  // 否则后端按会话时区 Etc/UTC 解释无偏移的字符串，停机时窗会整体偏 8 小时。
+  function calendarInstant(value){
+    const match=String(value||'').trim().replaceAll('/','-').match(/^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{1,2}):(\d{1,2})(?::(\d{1,2}))?)?/);
+    if(!match)return null;
+    const date=new Date(Number(match[1]),Number(match[2])-1,Number(match[3]),Number(match[4]||0),Number(match[5]||0),Number(match[6]||0),0);
+    return Number.isNaN(date.getTime())?null:date.toISOString();
+  }
   function shiftDurationHours(shift){
     const parse=value=>{const m=String(value||'').match(/^(\d{1,2}):(\d{2})$/);return m?Number(m[1])*60+Number(m[2]):null;};
     const start=parse(shift?.start),end=parse(shift?.end);if(start===null||end===null)return Number(shift?.hours||0);
@@ -80,7 +105,7 @@
         const type=String(row.calendar_type||'WORK').toLowerCase(),label=row.reason||row.shift_name||typeLabel[type]||'特殊日历';
         // 排产引擎用的设备级派生日历（后端 WSFAN: 前缀）不在停产计划列表里重复展开，
         // 否则一次车间停机会按设备数显示几十条同样的记录。
-        if((type.includes('stop')||type.includes('shutdown'))&&!String(row.source_version||'').startsWith('WSFAN:'))nextShutdowns.push({id:row.id,workshop,start: String(row.start_at||'').replace('T',' ').slice(0,16),end:String(row.end_at||'').replace('T',' ').slice(0,16),shifts:row.shift_name||'全部班次',reason:row.reason||'计划停产',affected:0,status:row.status==='ACTIVE'?'待生效':'已结束'});
+        if((type.includes('stop')||type.includes('shutdown'))&&!String(row.source_version||'').startsWith('WSFAN:'))nextShutdowns.push({id:row.id,workshop,start: calendarTime(row.start_at),end:calendarTime(row.end_at),shifts:row.shift_name||'全部班次',reason:row.reason||'计划停产',affected:0,status:row.status==='ACTIVE'?'待生效':'已结束'});
         nextExceptions[workshop]??={};nextExceptions[workshop][start]={type:type==='holiday'?'holiday':type==='stop'?'stop':'special',label,shifts:row.shift_name?[row.shift_name]:[],remark:row.reason||''};
       });
       exceptions=nextExceptions;
@@ -215,15 +240,15 @@
   $('calendarModalConfirm').addEventListener('click',async()=>{
     if(state.modalAction==='batch'){
       const type=$('xlwcBatchType').value,label=$('xlwcBatchLabel').value.trim()||typeLabel[type],remark=$('xlwcBatchRemark').value.trim(),template=shiftTemplates.find(x=>String(x.id)===String($('xlwcBatchShift').value)),shifts=type==='stop'?['全部班次停产']:type==='holiday'?['无生产班次']:(template?.shifts||[]).map(s=>`${s.name} ${s.start}—${s.end==='00:00'?'24:00':s.end}`);
-      const calendarType=type==='holiday'?'HOLIDAY':type==='off'?'STOP':'WORK';
+      const calendarType=type==='holiday'?'HOLIDAY':type==='stop'?'STOP':'WORK';
       const templateId=template?.id&&calendarType==='WORK'?Number(template.id):null;
-      try{await Promise.all([...state.selected].map(key=>calendarApi('/xinlan/workshop-calendars',{method:'POST',body:JSON.stringify({resource_type:'WORKSHOP',resource_code:state.workshop,calendar_type:calendarType,shift_template_id:templateId,start_at:`${key}T00:00:00`,end_at:`${key}T23:59:59`,shift_name:shifts.join('、'),reason:remark||label,status:'ACTIVE'})})));state.selected.forEach(key=>currentExceptions()[key]={type,label,shifts,remark});logs.unshift({time:new Date().toLocaleString('zh-CN',{hour12:false}),type:'日期设置',object:`${state.workshop} / ${state.selected.size}天`,summary:`批量设置为${label}`,user:currentUser(),result:'成功',trace:`TR-CAL-${Date.now().toString().slice(-4)}`});state.selected.clear();closeModal();renderCalendar();toast('日期设置已保存到后端');}catch(error){toast(`保存失败：${error.message}`,'warn')}return;
+      try{await Promise.all([...state.selected].map(key=>calendarApi('/xinlan/workshop-calendars',{method:'POST',body:JSON.stringify({resource_type:'WORKSHOP',resource_code:state.workshop,calendar_type:calendarType,shift_template_id:templateId,start_at:calendarInstant(`${key}T00:00:00`),end_at:calendarInstant(`${key}T23:59:59`),shift_name:shifts.join('、'),reason:remark||label,status:'ACTIVE'})})));state.selected.forEach(key=>currentExceptions()[key]={type,label,shifts,remark});logs.unshift({time:new Date().toLocaleString('zh-CN',{hour12:false}),type:'日期设置',object:`${state.workshop} / ${state.selected.size}天`,summary:`批量设置为${label}`,user:currentUser(),result:'成功',trace:`TR-CAL-${Date.now().toString().slice(-4)}`});state.selected.clear();closeModal();renderCalendar();toast('日期设置已保存到后端');}catch(error){toast(`保存失败：${error.message}`,'warn')}return;
     }
     if(state.modalAction==='shift'){
       const data={template_code:$('xlwcShiftId').value.trim(),template_name:$('xlwcShiftName').value.trim(),shifts:$('xlwcShiftDesc').value.split(/\n+/).map((line,index)=>{const m=line.trim().match(/^(.+?)\s+(\d{1,2}:\d{2})[—-](\d{1,2}:\d{2})$/);return m?{name:m[1].trim(),start:m[2],end:m[3],breakMinutes:0}:{name:line.trim()||`班次${index+1}`,start:'08:00',end:'16:00',breakMinutes:0};}).filter(item=>item.name),active:true};try{const path=state.editingId?`/xinlan/shift-templates/${state.editingId}`:'/xinlan/shift-templates';await calendarApi(path,{method:state.editingId?'PUT':'POST',body:JSON.stringify(data)});await loadCalendarData();closeModal();toast('班次模板已保存到后端');}catch(error){toast(`保存失败：${error.message}`,'warn')}return;
     }
     if(state.modalAction==='shutdown'){
-      const data={id:$('xlwcStopId').value.trim(),workshop:$('xlwcStopWorkshop').value,start:$('xlwcStopStart').value.replace('T',' '),end:$('xlwcStopEnd').value.replace('T',' '),shifts:$('xlwcStopShifts').value.trim(),reason:$('xlwcStopReason').value.trim(),affected:0,status:'待生效'};try{const payload={resource_type:'WORKSHOP',resource_code:data.workshop,calendar_type:'STOP',start_at:data.start.replace(' ','T')+':00',end_at:data.end.replace(' ','T')+':00',shift_name:data.shifts,reason:data.reason,status:'ACTIVE'};const saved=Number(state.editingId)?await calendarApi(`/xinlan/workshop-calendars/${state.editingId}`,{method:'PUT',body:JSON.stringify(payload)}):await calendarApi('/xinlan/workshop-calendars',{method:'POST',body:JSON.stringify(payload)});data.id=saved?.id||data.id;const index=shutdownPlans.findIndex(x=>String(x.id)===String(state.editingId));if(index>=0)shutdownPlans[index]={...shutdownPlans[index],...data};else shutdownPlans.push(data);closeModal();renderShutdowns();toast('停产计划已保存到后端');}catch(error){toast(`保存失败：${error.message}`,'warn')}return;
+      const data={id:$('xlwcStopId').value.trim(),workshop:$('xlwcStopWorkshop').value,start:$('xlwcStopStart').value.replace('T',' '),end:$('xlwcStopEnd').value.replace('T',' '),shifts:$('xlwcStopShifts').value.trim(),reason:$('xlwcStopReason').value.trim(),affected:0,status:'待生效'};try{const payload={resource_type:'WORKSHOP',resource_code:data.workshop,calendar_type:'STOP',start_at:calendarInstant(data.start),end_at:calendarInstant(data.end),shift_name:data.shifts,reason:data.reason,status:'ACTIVE'};const saved=Number(state.editingId)?await calendarApi(`/xinlan/workshop-calendars/${state.editingId}`,{method:'PUT',body:JSON.stringify(payload)}):await calendarApi('/xinlan/workshop-calendars',{method:'POST',body:JSON.stringify(payload)});data.id=saved?.id||data.id;const index=shutdownPlans.findIndex(x=>String(x.id)===String(state.editingId));if(index>=0)shutdownPlans[index]={...shutdownPlans[index],...data};else shutdownPlans.push(data);closeModal();renderShutdowns();toast('停产计划已保存到后端');}catch(error){toast(`保存失败：${error.message}`,'warn')}return;
     }
     closeModal();
   });

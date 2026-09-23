@@ -31,15 +31,99 @@
       if(body)body.innerHTML=`<tr><td colspan="6" class="empty-cell">班次模板加载失败：${escapeHtml(error.message)}</td></tr>`;
     }
   }
+  // 产能矩阵接共用翻页控件：翻页条插在表格外层之后，行序按后端返回顺序原样保留。
+  // 延迟到首次渲染才建条，避免脚本执行时影子 DOM 里还没有 .table-wrap。
+  let capacityPager=null;
+  function capacityPagerFor(){
+    if(!capacityPager)capacityPager=window.XinlanPager?.create({after:()=>$("#p0CapacityBody")?.closest(".table-wrap"),unit:"条",onChange:()=>renderCapacity()})||{slice:rows=>rows,reset(){}};
+    return capacityPager;
+  }
+  let backendCapacityReady=false;
   const escapeHtml=value=>String(value??"").replace(/[&<>"']/g,ch=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[ch]);
   const today=()=>new Date().toISOString().slice(0,10);
+  function readToken(storage){
+    const value=storage.getItem("access_token");
+    if(!value)return "";
+    try{
+      const parsed=JSON.parse(value);
+      return typeof parsed==="string"?parsed:"";
+    }catch{
+      return value;
+    }
+  }
+  function authFetch(url,options={}){
+    const token=readToken(localStorage)||readToken(sessionStorage);
+    return fetch(url,{
+      ...options,
+      credentials:"include",
+      headers:{
+        ...(options.body?{"Content-Type":"application/json"}:{}),
+        ...(options.headers||{}),
+        ...(token?{Authorization:`Bearer ${token}`}:{})
+      }
+    });
+  }
+  async function api(url,options={}){
+    const response=await authFetch(url,options);
+    const result=await response.json().catch(()=>({}));
+    if(!response.ok)throw new Error(result.msg||result.detail||`HTTP ${response.status}`);
+    return result.data??result;
+  }
   function load(){
     if(!md.state.processRoutes.length)md.registerProcessRoutes([]);
     if(!md.state.capacityMatrix.length)md.registerCapacityMatrix([]);
     if(!md.state.shiftTemplates.length)md.registerShiftTemplates([]);
     if(!md.state.resourceCalendars.length)md.registerResourceCalendars([]);
   }
-  function persist(){try{localStorage.setItem(STORAGE_KEY,JSON.stringify({processRoutes:md.state.processRoutes,capacityMatrix:md.state.capacityMatrix,shiftTemplates:md.state.shiftTemplates,resourceCalendars:md.state.resourceCalendars,savedAt:new Date().toISOString()}));}catch(_){}}
+  function persist(){try{localStorage.setItem(STORAGE_KEY,JSON.stringify({processRoutes:md.state.processRoutes,shiftTemplates:md.state.shiftTemplates,resourceCalendars:md.state.resourceCalendars,savedAt:new Date().toISOString()}));}catch(_){}}
+  function normalizeBackendCapacity(row,index){
+    const machineId=String(row.machine_code||row.resource_code||"").trim();
+    return {
+      id:String(row.id??`PG-CAP-${index+1}`),
+      backendId:row.id,
+      productId:row.product_id,
+      operationId:row.operation_id,
+      mappingType:row.mapping_type||"ALLOWED",
+      product:String(row.product_code||row.product_name||row.product_id||"").trim(),
+      process:String(row.operation_name||row.operation_code||row.operation_id||"").trim(),
+      machineId,
+      standardCapacity:Number(row.batch_capacity||0),
+      actualCapacity:Number(row.max_batch_qty||0),
+      efficiency:Math.max(0,Number(row.efficiency_factor??1)*100),
+      minRunQty:Number(row.min_batch_qty||0),
+      unit:row.capacity_unit||"米",
+      source:String(row.source||"").trim(),
+      effectiveFrom:String(row.effective_from||"").slice(0,10)||today(),
+      active:row.status==="ACTIVE",
+      machineStatus:row.machine_status||"",
+      machineName:row.machine_name||machineId,
+      workshopName:row.workshop_name||"",
+    };
+  }
+  async function loadBackendCapacity(showNotice=false){
+    try{
+      const rows=await api("/api/v1/xinlan/process-routes/capacity-matrix");
+      const machines=[...new Map((rows||[]).filter(row=>row.machine_code).map(row=>[String(row.machine_code),{
+        id:String(row.machine_code),
+        name:row.machine_name||row.machine_code,
+        workshop:row.workshop_name||"",
+        type:row.machine_type||"",
+        capacity:Number(row.batch_capacity||0),
+        capacityUnit:row.capacity_unit||"",
+        status:row.machine_status||"UNKNOWN",
+        priority:Number(row.priority_no||0),
+        sourceSystem:row.machine_source_system||"PG"
+      }])).values()];
+      md.registerMachines(machines);
+      md.registerCapacityMatrix((rows||[]).map(normalizeBackendCapacity));
+      backendCapacityReady=true;
+      renderAll();
+      if(showNotice)toast(`已从 PG 同步 ${Array.isArray(rows)?rows.length:0} 条产品×设备产能映射`);
+    }catch(err){
+      backendCapacityReady=false;
+      if(showNotice)toast(`产能矩阵后端同步失败：${err.message||"请检查登录或服务状态"}`,"error");
+    }
+  }
   function toast(text,type="success"){
     const t=$("#toast"),msg=$("#toastText"),icon=$("#toastIcon");if(!t)return;
     msg.textContent=text;icon.textContent=type==="success"?"✓":"!";t.className=`toast show ${type}`;clearTimeout(toast.timer);toast.timer=setTimeout(()=>t.className="toast",2400);
@@ -61,7 +145,12 @@
   function renderCapacity(){
     const rows=md.state.capacityMatrix,avg=rows.length?Math.round(rows.reduce((n,x)=>n+x.efficiency,0)/rows.length):0;
     $("#capacityMatrixBadge").textContent=rows.length;$("#p0CapacityRows").textContent=rows.length;$("#p0CapacityMachines").textContent=new Set(rows.map(x=>x.machineId)).size;$("#p0CapacityProducts").textContent=new Set(rows.map(x=>x.product)).size;$("#p0CapacityEfficiency").textContent=`${avg}%`;
-    $("#p0CapacityBody").innerHTML=rows.map(row=>{const machine=md.getMachine(row.machineId),effective=Math.round(row.actualCapacity*row.efficiency/100);return `<tr><td><b>${escapeHtml(row.product)}</b></td><td>${escapeHtml(row.process)}</td><td><span class="p0-code">${escapeHtml(row.machineId)}</span><div class="p0-sub">${escapeHtml(machine?.name||"设备缺失")}</div></td><td>${row.standardCapacity.toLocaleString()} ${escapeHtml(row.unit)}</td><td>${row.actualCapacity.toLocaleString()} ${escapeHtml(row.unit)}</td><td>${row.efficiency}%</td><td><b>${effective.toLocaleString()}</b> ${escapeHtml(row.unit)}</td><td>${row.minRunQty.toLocaleString()}米</td><td>${escapeHtml(row.source)}</td><td><span class="p0-action" data-capacity-edit="${row.id}">编辑</span><span class="p0-action danger" data-capacity-delete="${row.id}">删除</span></td></tr>`}).join("")||'<tr><td colspan="10" class="empty-cell">暂无产能记录</td></tr>';
+    $("#p0CapacityBody").innerHTML=capacityPagerFor().slice(rows).map(row=>{
+      const machine=md.getMachine(row.machineId);
+      const standard=Number(row.standardCapacity||0),actual=Number(row.actualCapacity||0),efficiency=Number(row.efficiency||0),minRun=Number(row.minRunQty||0);
+      const effective=Math.round(actual*efficiency/100);
+      return `<tr><td><b>${escapeHtml(row.product)}</b></td><td>${escapeHtml(row.process)}</td><td><span class="p0-code">${escapeHtml(row.machineId)}</span><div class="p0-sub">${escapeHtml(machine?.name||row.machineName||"设备缺失")}</div></td><td>${standard.toLocaleString()} ${escapeHtml(row.unit)}</td><td>${actual.toLocaleString()} ${escapeHtml(row.unit)}</td><td>${efficiency}%</td><td><b>${effective.toLocaleString()}</b> ${escapeHtml(row.unit)}</td><td>${minRun.toLocaleString()}米</td><td>${escapeHtml(row.source||"—")}</td><td><span class="p0-action" data-capacity-edit="${row.id}">编辑</span><span class="p0-action danger" data-capacity-delete="${row.id}">删除</span></td></tr>`;
+    }).join("")||'<tr><td colspan="10" class="empty-cell">暂无产能记录</td></tr>';
   }
   function renderCalendar(){
     const scopeName={factory:"工厂",workshop:"车间",workCenter:"工作中心",machine:"设备"},weekName=["日","一","二","三","四","五","六"];
@@ -69,13 +158,7 @@
     $("#p0CalendarBody").innerHTML=md.state.resourceCalendars.map(row=>{const shift=md.state.shiftTemplates.find(x=>String(x.id)===String(row.shiftTemplateId));return `<tr><td>${scopeName[row.scope]||row.scope}</td><td><span class="p0-code">${escapeHtml(row.resourceName||row.resourceId)}</span><div class="p0-sub">${escapeHtml(row.resourceId)}</div></td><td>${escapeHtml(shift?.name||row.shiftTemplateId)}</td><td>${row.weekdays.map(x=>`周${weekName[x]}`).join("、")}</td><td>${escapeHtml(row.effectiveFrom)}</td><td>${row.inherit?'继承上级例外':'独立日历'}</td><td><span class="p0-action" data-calendar-edit="${row.id}">编辑</span><span class="p0-action danger" data-calendar-delete="${row.id}">删除</span></td></tr>`}).join("")||'<tr><td colspan="7" class="empty-cell">暂无资源日历</td></tr>';
   }
   function ensureSourceBadges(){
-    const capacityPanel=$("#panel-capacity .panel-heading"), calendarPanel=$("#panel-shiftcalendar .panel-heading");
-    if(capacityPanel&&!$(".p0-capacity-source",capacityPanel)){
-      const badge=document.createElement("span");
-      badge.className="master-source-badge p0-capacity-source";
-      badge.textContent="正式字段：product_resource_mapping.max_batch_qty / machine.batch_capacity；数据由后端 xinlan_product_resource_mapping 与 xinlan_machine.batch_capacity 提供";
-      capacityPanel.appendChild(badge);
-    }
+    const calendarPanel=$("#panel-shiftcalendar .panel-heading");
     if(calendarPanel&&!$(".p0-calendar-source",calendarPanel)){
       const badge=document.createElement("span");
       badge.className="master-source-badge p0-calendar-source";
@@ -89,13 +172,44 @@
     const box=document.createElement("div");box.className="p0-modal-mask";box.id="p0ModalMask";box.innerHTML='<div class="p0-modal"><div class="p0-modal-head"><span id="p0ModalTitle"></span><button class="p0-modal-close" id="p0ModalClose">×</button></div><div class="p0-modal-body" id="p0ModalBody"></div><div class="p0-modal-foot"><button class="btn" id="p0ModalCancel">取消</button><button class="btn primary" id="p0ModalSave">保存</button></div></div>';root.appendChild(box);$("#p0ModalClose").onclick=$("#p0ModalCancel").onclick=()=>box.classList.remove("open");
   }
   let modalSave=null;
-  function openModal(title,html,onSave){ensureModal();$("#p0ModalTitle").textContent=title;$("#p0ModalBody").innerHTML=html;modalSave=onSave;$("#p0ModalMask").classList.add("open");$("#p0ModalSave").onclick=async()=>{const button=$("#p0ModalSave");if(button.disabled)return;button.disabled=true;try{if(await modalSave?.()!==false)$("#p0ModalMask").classList.remove("open")}catch(err){toast(err.message||"保存失败","error")}finally{button.disabled=false}};}
+  function openModal(title,html,onSave){
+    ensureModal();$("#p0ModalTitle").textContent=title;$("#p0ModalBody").innerHTML=html;modalSave=onSave;$("#p0ModalMask").classList.add("open");
+    $("#p0ModalSave").onclick=async()=>{
+      const saveButton=$("#p0ModalSave");
+      try{
+        saveButton.disabled=true;
+        const result=modalSave?.();
+        if(result&&typeof result.then==="function")await result;
+        if(result!==false)$("#p0ModalMask").classList.remove("open");
+      }catch(err){
+        toast(err.message||"保存失败","error");
+      }finally{
+        saveButton.disabled=false;
+      }
+    };
+  }
   function nextId(prefix,rows){return `${prefix}-${String(Math.max(0,...rows.map(row=>Number(String(row.id).match(/(\d+)$/)?.[1]||0)))+1).padStart(3,"0")}`;}
   function capacityForm(row){
-    row=row||{id:nextId("CAP",md.state.capacityMatrix),product:"",process:"织造",machineId:"",standardCapacity:"",actualCapacity:"",efficiency:100,minRunQty:0,unit:"米/日",source:"xinlan_product_resource_mapping / xinlan_machine.batch_capacity",effectiveFrom:today(),active:true};
+    const backendRow=!!row?.backendId;
+    row=row||{id:nextId("CAP",md.state.capacityMatrix),product:"",process:"织造",machineId:"",standardCapacity:"",actualCapacity:"",efficiency:100,minRunQty:0,unit:"米/日",source:"",effectiveFrom:today(),active:true};
     const machines=md.getMachines().map(m=>`<option value="${m.id}" ${m.id===row.machineId?'selected':''}>${escapeHtml(m.id)} · ${escapeHtml(m.name)}</option>`).join("");
-    openModal("维护产品×设备产能",`<div class="p0-form-grid"><div class="p0-form-label">记录编号</div><div class="p0-form-control"><input id="p0CapId" value="${row.id}" readonly></div><div class="p0-form-label">生效日期</div><div class="p0-form-control"><input id="p0CapEffective" type="date" value="${row.effectiveFrom}"></div><div class="p0-form-label">产品</div><div class="p0-form-control"><input id="p0CapProduct" value="${escapeHtml(row.product)}"></div><div class="p0-form-label">工序</div><div class="p0-form-control"><select id="p0CapProcess"><option ${row.process==='片染'?'selected':''}>片染</option><option ${row.process==='束染'?'selected':''}>束染</option><option ${row.process==='织造'?'selected':''}>织造</option></select></div><div class="p0-form-label">设备</div><div class="p0-form-control full"><select id="p0CapMachine">${machines}</select></div><div class="p0-form-label">标准产能</div><div class="p0-form-control"><input id="p0CapStandard" type="number" min="1" value="${row.standardCapacity}"></div><div class="p0-form-label">实际产能</div><div class="p0-form-control"><input id="p0CapActual" type="number" min="1" value="${row.actualCapacity}"></div><div class="p0-form-label">效率系数</div><div class="p0-form-control"><input id="p0CapEfficiency" type="number" min="1" max="120" value="${row.efficiency}"></div><div class="p0-form-label">最小连续量</div><div class="p0-form-control"><input id="p0CapMin" type="number" min="0" value="${row.minRunQty}"></div><div class="p0-form-label">数据来源</div><div class="p0-form-control full"><input id="p0CapSource" value="${escapeHtml(row.source)}"></div></div>`,()=>{
-      const next={id:$("#p0CapId").value,product:$("#p0CapProduct").value.trim(),process:$("#p0CapProcess").value,machineId:$("#p0CapMachine").value,standardCapacity:Number($("#p0CapStandard").value),actualCapacity:Number($("#p0CapActual").value),efficiency:Number($("#p0CapEfficiency").value),minRunQty:Number($("#p0CapMin").value),unit:"米/日",source:$("#p0CapSource").value.trim(),effectiveFrom:$("#p0CapEffective").value,active:true};if(!next.product)throw new Error("请填写产品");if(next.actualCapacity<=0)throw new Error("实际产能必须大于0");md.upsertCapacityRow(next);markChanged("产能矩阵");
+    const processControl=backendRow
+      ? `<input id="p0CapProcess" value="${escapeHtml(row.process)}" readonly>`
+      : `<select id="p0CapProcess"><option ${row.process==='片染'?'selected':''}>片染</option><option ${row.process==='束染'?'selected':''}>束染</option><option ${row.process==='织造'?'selected':''}>织造</option></select>`;
+    openModal("维护产品×设备产能",`<div class="p0-form-grid"><div class="p0-form-label">记录编号</div><div class="p0-form-control"><input id="p0CapId" value="${row.id}" readonly></div><div class="p0-form-label">生效日期</div><div class="p0-form-control"><input id="p0CapEffective" type="date" value="${row.effectiveFrom}"></div><div class="p0-form-label">产品</div><div class="p0-form-control"><input id="p0CapProduct" value="${escapeHtml(row.product)}" ${backendRow?"readonly":""}></div><div class="p0-form-label">工序</div><div class="p0-form-control">${processControl}</div><div class="p0-form-label">设备</div><div class="p0-form-control full"><select id="p0CapMachine">${machines}</select></div><div class="p0-form-label">标准产能</div><div class="p0-form-control"><input id="p0CapStandard" type="number" min="1" value="${row.standardCapacity}" ${backendRow?"readonly":""}></div><div class="p0-form-label">实际产能</div><div class="p0-form-control"><input id="p0CapActual" type="number" min="1" value="${row.actualCapacity}"></div><div class="p0-form-label">效率系数</div><div class="p0-form-control"><input id="p0CapEfficiency" type="number" min="1" max="120" value="${row.efficiency}"></div><div class="p0-form-label">最小连续量</div><div class="p0-form-control"><input id="p0CapMin" type="number" min="0" value="${row.minRunQty}"></div><div class="p0-form-label">数据来源</div><div class="p0-form-control full"><input id="p0CapSource" value="${escapeHtml(row.source||"")}" maxlength="255" placeholder="人工填写，如：近90天MES报工均值"></div></div>`,async()=>{
+      const next={id:$("#p0CapId").value,product:$("#p0CapProduct").value.trim(),process:$("#p0CapProcess").value,machineId:$("#p0CapMachine").value,standardCapacity:Number($("#p0CapStandard").value),actualCapacity:Number($("#p0CapActual").value),efficiency:Number($("#p0CapEfficiency").value),minRunQty:Number($("#p0CapMin").value),unit:row.unit||"米/日",source:$("#p0CapSource").value.trim(),effectiveFrom:$("#p0CapEffective").value,active:true};
+      if(!next.product)throw new Error("请填写产品");
+      if(next.actualCapacity<=0)throw new Error("实际产能必须大于0");
+      if(next.efficiency<=0||next.efficiency>120)throw new Error("效率系数必须在 1% 到 120% 之间");
+      if(backendRow){
+        const payload={operation_id:row.operationId,resource_type:"MACHINE",resource_code:next.machineId,mapping_type:row.mappingType||"ALLOWED",efficiency_factor:next.efficiency/100,min_batch_qty:next.minRunQty||null,max_batch_qty:next.actualCapacity,source:next.source,effective_from:next.effectiveFrom?`${next.effectiveFrom}T00:00:00Z`:undefined,status:"ACTIVE"};
+        await api(`/api/v1/xinlan/process-routes/products/${row.productId}/resource-mappings/${row.backendId}`,{method:"PUT",body:JSON.stringify(payload)});
+        await loadBackendCapacity(false);
+        toast("产能矩阵已回写 PG");
+      }else{
+        md.upsertCapacityRow(next);
+        markChanged("产能矩阵");
+      }
     });
   }
   function shiftForm(row){
@@ -122,10 +236,26 @@
     openModal("维护资源日历",`<div class="p0-form-grid"><div class="p0-form-label">日历编号</div><div class="p0-form-control"><input id="p0CalId" value="${row.id}" readonly></div><div class="p0-form-label">生效日期</div><div class="p0-form-control"><input id="p0CalEffective" type="date" value="${row.effectiveFrom}"></div><div class="p0-form-label">日历层级</div><div class="p0-form-control"><select id="p0CalScope">${scopeOptions}</select></div><div class="p0-form-label">班次模板</div><div class="p0-form-control"><select id="p0CalShift">${shifts}</select></div><div class="p0-form-label">资源编码</div><div class="p0-form-control"><input id="p0CalResourceId" value="${escapeHtml(row.resourceId)}"></div><div class="p0-form-label">资源名称</div><div class="p0-form-control"><input id="p0CalResourceName" value="${escapeHtml(row.resourceName||row.resourceId)}"></div><div class="p0-form-label">生产日</div><div class="p0-form-control full"><div class="p0-weekdays">${weekdays}</div></div><div class="p0-form-label">继承规则</div><div class="p0-form-control"><select id="p0CalInherit"><option value="1" ${row.inherit?'selected':''}>继承上级例外</option><option value="0" ${!row.inherit?'selected':''}>独立日历</option></select></div><div class="p0-form-label">状态</div><div class="p0-form-control"><select id="p0CalActive"><option value="1" ${row.active?'selected':''}>启用</option><option value="0" ${!row.active?'selected':''}>停用</option></select></div></div>`,()=>{const next={id:$("#p0CalId").value,scope:$("#p0CalScope").value,resourceId:$("#p0CalResourceId").value.trim(),resourceName:$("#p0CalResourceName").value.trim(),shiftTemplateId:$("#p0CalShift").value,weekdays:$$('[data-weekday]',$("#p0ModalBody")).filter(x=>x.checked).map(x=>Number(x.dataset.weekday)),inherit:$("#p0CalInherit").value==="1",effectiveFrom:$("#p0CalEffective").value,active:$("#p0CalActive").value==="1"};if(!next.resourceId)throw new Error("请填写资源编码");if(!next.weekdays.length)throw new Error("至少选择一个生产日");md.upsertResourceCalendar(next);markChanged("资源日历");});
   }
   function showCheck(id,issues,okText){const node=$(id);node.className=`p0-check-result show ${issues.length?'error':''}`;node.innerHTML=issues.length?`<b>发现 ${issues.length} 项问题：</b><br>${issues.map(escapeHtml).join("<br>")}`:`<b>检查通过：</b>${escapeHtml(okText)}`;}
+  async function removeCapacity(row){
+    if(row?.backendId){
+      await api(`/api/v1/xinlan/process-routes/products/${row.productId}/resource-mappings/${row.backendId}`,{method:"DELETE"});
+      await loadBackendCapacity(false);
+      toast("产能映射已停用并回写 PG");
+      return;
+    }
+    md.removeCapacityRow(row?.id);
+    markChanged("产能矩阵");
+  }
   let calendarBound=false;
   function bind(){
     const addCapacity=$("#p0AddCapacity"),addShift=$("#p0AddShift"),addCalendar=$("#p0AddCalendar"),syncCalendar=$("#p0SyncCalendar"),capacityCheck=$("#p0CapacityCheck");
-    if(addCapacity)addCapacity.onclick=()=>capacityForm(null);
+    if(addCapacity)addCapacity.onclick=()=>{
+      if(backendCapacityReady){
+        toast("新增映射请进入“工艺数据 → 设备能力”，绑定真实产品 ID、工序 ID 后保存","error");
+        return;
+      }
+      capacityForm(null);
+    };
     if(capacityCheck)capacityCheck.onclick=()=>showCheck("#p0CapacityCheckResult",capacityIssues(),`当前${md.state.capacityMatrix.length}条产能记录已覆盖生效工艺。`);
     if(addShift)addShift.onclick=()=>shiftForm(null);
     if(addCalendar)addCalendar.onclick=()=>calendarForm(null);
@@ -135,7 +265,10 @@
     root.addEventListener("click",e=>{
       const editCap=e.target.closest('[data-capacity-edit]'),deleteCap=e.target.closest('[data-capacity-delete]'),editShift=e.target.closest('[data-shift-edit]'),deleteShift=e.target.closest('[data-shift-delete]'),editCal=e.target.closest('[data-calendar-edit]'),deleteCal=e.target.closest('[data-calendar-delete]');
       if(editCap)capacityForm(md.state.capacityMatrix.find(x=>x.id===editCap.dataset.capacityEdit));
-      if(deleteCap&&confirm(`确认删除产能记录 ${deleteCap.dataset.capacityDelete}？`)){md.removeCapacityRow(deleteCap.dataset.capacityDelete);markChanged("产能矩阵");}
+      if(deleteCap&&confirm(`确认停用产能记录 ${deleteCap.dataset.capacityDelete}？`)){
+        const row=md.state.capacityMatrix.find(x=>x.id===deleteCap.dataset.capacityDelete);
+        removeCapacity(row).catch(err=>toast(err.message||"停用失败","error"));
+      }
       if(editShift)shiftForm(md.state.shiftTemplates.find(x=>String(x.id)===String(editShift.dataset.shiftEdit)));
       if(deleteShift&&confirm(`确认删除班次模板 ${deleteShift.dataset.shiftDelete}？`)){
         if(md.state.resourceCalendars.some(x=>String(x.shiftTemplateId)===String(deleteShift.dataset.shiftDelete))){toast("该班次模板仍被资源日历引用，不能删除","error");}
@@ -149,6 +282,6 @@
     root.addEventListener("click",event=>{if(event.target.closest('.setting-nav-item[data-panel="shiftcalendar"]'))loadShiftTemplates();});
     $("#saveBtn")?.addEventListener("click",()=>persist(),true);
   }
-  load();renderAll();bind();loadShiftTemplates();
+  load();renderAll();bind();loadShiftTemplates();loadBackendCapacity();
   window.XinlanP0Foundation={render:renderAll,validate:()=>({process:processIssues(),capacity:capacityIssues(),calendar:calendarIssues()}),persist};
 })();

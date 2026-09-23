@@ -1,0 +1,564 @@
+[
+  {
+    "id": "55f1e432d6792b6f",
+    "type": "tab",
+    "label": "APS 本地 - 销售拆单客户端",
+    "disabled": false,
+    "info": "部署到 APS 本地 Node-RED。所有通信都由本地向云端发起：定时从 APS 拉取原始订单转发云端；定时拉取云端待同步拆单，批量 UPSERT 到本地 PostgreSQL 后再 ACK 云端。云端不访问本地 APS。",
+    "env": [
+      {
+        "name": "CLOUD_URL",
+        "value": "http://47.99.190.112:8089/nodered-api",
+        "type": "str"
+      },
+      {
+        "name": "SALES_SPLIT_SYNC_API_KEY",
+        "value": "ea3cf1cb28006be8f26e10cd9fd5b72235e9ab38f6460f47d74f0db83f4ff716",
+        "type": "str"
+      },
+      {
+        "name": "APS_LOCAL_URL",
+        "value": "http://192.168.16.131:8002",
+        "type": "str"
+      },
+      {
+        "name": "TENANT_ID",
+        "value": "1",
+        "type": "str"
+      },
+      {
+        "name": "TENANT_NAME",
+        "value": "玖蕴智能",
+        "type": "str"
+      },
+      {
+        "name": "DEFAULT_CUSTOMER_ID",
+        "value": "1",
+        "type": "num"
+      },
+      {
+        "name": "DEFAULT_PRODUCT_ID",
+        "value": "1",
+        "type": "num"
+      },
+      {
+        "name": "QUANTITY_UNIT",
+        "value": "M",
+        "type": "str"
+      }
+    ]
+  },
+  {
+    "id": "1fa75d64e68e4ae7",
+    "type": "catch",
+    "z": "55f1e432d6792b6f",
+    "name": "捕获云端连接错误",
+    "scope": [
+      "ee954d99e468f2b6",
+      "37ee1048b5252c3b",
+      "4a9f14f62ac2b1e8"
+    ],
+    "uncaught": false,
+    "x": 220,
+    "y": 760,
+    "wires": [
+      [
+        "45afb0eca13d3634"
+      ]
+    ]
+  },
+  {
+    "id": "45afb0eca13d3634",
+    "type": "debug",
+    "z": "55f1e432d6792b6f",
+    "name": "云端连接测试网络错误",
+    "active": true,
+    "tosidebar": true,
+    "console": true,
+    "tostatus": true,
+    "complete": "error",
+    "targetType": "full",
+    "x": 560,
+    "y": 760,
+    "wires": []
+  },
+  {
+    "id": "747121335aa9f7f8",
+    "type": "inject",
+    "z": "55f1e432d6792b6f",
+    "name": "定时拉取原始订单",
+    "props": [
+      {
+        "p": "payload"
+      }
+    ],
+    "repeat": "7200",
+    "crontab": "",
+    "once": true,
+    "onceDelay": 10,
+    "topic": "",
+    "payload": "",
+    "payloadType": "date",
+    "x": 170,
+    "y": 220,
+    "wires": [
+      [
+        "3668b5281bf02f45"
+      ]
+    ]
+  },
+  {
+    "id": "3668b5281bf02f45",
+    "type": "function",
+    "z": "55f1e432d6792b6f",
+    "name": "准备拉取原始订单",
+    "func": "const aps=String(env.get('APS_LOCAL_URL')||'').replace(/\\/$/,'');if(!aps){node.error('APS 本地地址未配置');return null;}msg.method='GET';msg.url=aps+'/api/v1/xinlan/orders/original-orders/claim';msg.headers={};delete msg.payload;return msg;",
+    "outputs": 1,
+    "x": 400,
+    "y": 220,
+    "wires": [
+      [
+        "4a9f14f62ac2b1e8"
+      ]
+    ]
+  },
+  {
+    "id": "4a9f14f62ac2b1e8",
+    "type": "http request",
+    "z": "55f1e432d6792b6f",
+    "name": "拉取 APS 原始订单",
+    "method": "use",
+    "ret": "obj",
+    "paytoqs": "ignore",
+    "url": "",
+    "tls": "",
+    "persist": false,
+    "proxy": "",
+    "insecureHTTPParser": false,
+    "authType": "",
+    "senderr": false,
+    "headers": [],
+    "x": 620,
+    "y": 220,
+    "wires": [
+      [
+        "e9a51d08b2134e2f"
+      ]
+    ]
+  },
+  {
+    "id": "e9a51d08b2134e2f",
+    "type": "function",
+    "z": "55f1e432d6792b6f",
+    "name": "转换并转发原始订单",
+    "func": "const status=Number(msg.statusCode||0);const body=msg.payload||{};if(status<200||status>=300||body.success===false){node.error('拉取 APS 原始订单失败：HTTP '+status+' '+String(body.msg||''),msg);return null;}const rows=Array.isArray(body.data)?body.data:[];if(rows.length===0){node.status({fill:'green',shape:'ring',text:'暂无原始订单'});return null;}const cloud=String(env.get('CLOUD_URL')||'').replace(/\\/$/,'');const key=String(env.get('SALES_SPLIT_SYNC_API_KEY')||'');if(!cloud||!key){node.error('云端地址或同步密钥未配置');return null;}const dateOrNull=value=>{const text=String(value||'').trim().slice(0,10);return text||null;};const orders=rows.map(r=>({source_order_no:String(r.order_no||''),sales_order_no:String(r.order_no||''),customer_code:null,customer_name:null,salesperson:String(r.salesperson_id||'').trim()||null,product_code:String(r.production_product_no||r.order_product_no||''),product_name:String(r.production_product_no||r.order_product_no||''),color:[String(r.warp_color||'').trim(),String(r.weft_color||'').trim()].filter(Boolean).join(' / '),warp_color:String(r.warp_color||'').trim()||null,weft_color:String(r.weft_color||'').trim()||null,raw_payload:r,specification:String(r.product_spec||''),original_quantity:Number(r.order_quantity||r.production_quantity||0),erp_due_date:dateOrNull(r.first_delivery_date),sync_status:'synced',erp_updated_at:dateOrNull(r.updated_time)}));msg._originalOrderNos=orders.map(function(o){return o.source_order_no;});msg.method='POST';msg.url=cloud+'/integration/erp/sales-source-orders';msg.headers={'content-type':'application/json','x-sales-split-key':key};msg.payload={orders};node.status({fill:'green',shape:'dot',text:'转发 '+orders.length+' 条原始订单到云端'});return msg;",
+    "outputs": 1,
+    "x": 840,
+    "y": 220,
+    "wires": [
+      [
+        "ded305884ea7db7f"
+      ]
+    ]
+  },
+  {
+    "id": "ded305884ea7db7f",
+    "type": "http request",
+    "z": "55f1e432d6792b6f",
+    "name": "POST 云端网关",
+    "method": "use",
+    "ret": "obj",
+    "paytoqs": "ignore",
+    "url": "",
+    "tls": "",
+    "persist": false,
+    "proxy": "",
+    "insecureHTTPParser": false,
+    "authType": "",
+    "senderr": false,
+    "headers": [],
+    "x": 1060,
+    "y": 220,
+    "wires": [
+      [
+        "504f526d305312e9"
+      ]
+    ]
+  },
+  {
+    "id": "504f526d305312e9",
+    "type": "function",
+    "z": "55f1e432d6792b6f",
+    "name": "记录原始订单转发结果",
+    "func": "const status=Number(msg.statusCode||0);const body=msg.payload||{};const ok=status>=200&&status<300&&body.success!==false;const count=Array.isArray(msg._originalOrderNos)?msg._originalOrderNos.length:0;const line='[原始订单转发云端] '+(ok?'成功':'失败')+' | HTTP '+status+' | '+(body.msg||'');if(ok){node.status({fill:'green',shape:'dot',text:'已转发 '+count+' 条'});node.log(line);msg._orderNos=msg._originalOrderNos||[];return[msg,null];}else{node.status({fill:'red',shape:'ring',text:'转发失败'});node.error(line,msg);return[null,msg];}",
+    "outputs": 2,
+    "x": 1280,
+    "y": 220,
+    "wires": [
+      [
+        "090bfe44e39d7a21"
+      ],
+      [
+        "d0e7fcb050a42223"
+      ]
+    ]
+  },
+  {
+    "id": "090bfe44e39d7a21",
+    "type": "function",
+    "z": "55f1e432d6792b6f",
+    "name": "准备确认原始订单",
+    "func": "const aps=String(env.get('APS_LOCAL_URL')||'').replace(/\\/$/,'');if(!aps){node.error('APS 本地地址未配置');return null;}const orderNos=msg._orderNos||[];if(orderNos.length===0){node.status({fill:'yellow',shape:'ring',text:'无订单编号可确认'});return null;}msg.method='POST';msg.url=aps+'/api/v1/xinlan/orders/original-orders/confirm';msg.headers={'content-type':'application/json'};msg.payload={order_nos:orderNos};node.status({fill:'blue',shape:'dot',text:'确认 '+orderNos.length+' 条订单'});return msg;",
+    "outputs": 1,
+    "x": 1500,
+    "y": 220,
+    "wires": [
+      [
+        "b2d01a3da875d9a0"
+      ]
+    ]
+  },
+  {
+    "id": "b2d01a3da875d9a0",
+    "type": "http request",
+    "z": "55f1e432d6792b6f",
+    "name": "POST 确认原始订单",
+    "method": "use",
+    "ret": "obj",
+    "paytoqs": "ignore",
+    "url": "",
+    "tls": "",
+    "persist": false,
+    "proxy": "",
+    "insecureHTTPParser": false,
+    "authType": "",
+    "senderr": false,
+    "headers": [],
+    "x": 1720,
+    "y": 220,
+    "wires": [
+      [
+        "aee60b6f9a90eaba"
+      ]
+    ]
+  },
+  {
+    "id": "aee60b6f9a90eaba",
+    "type": "function",
+    "z": "55f1e432d6792b6f",
+    "name": "记录确认结果",
+    "func": "const status=Number(msg.statusCode||0);const body=msg.payload||{};const ok=status>=200&&status<300&&body.success!==false;const count=Array.isArray(msg._orderNos)?msg._orderNos.length:0;const line='[确认原始订单] '+(ok?'成功':'失败')+' | HTTP '+status+' | '+(body.msg||body.message||'');if(ok){node.status({fill:'green',shape:'dot',text:'已确认 '+count+' 条'});node.log(line);}else{node.status({fill:'red',shape:'ring',text:'确认失败'});node.error(line,msg);}return msg;",
+    "outputs": 1,
+    "x": 1940,
+    "y": 220,
+    "wires": [
+      [
+        "d0e7fcb050a42223"
+      ]
+    ]
+  },
+  {
+    "id": "d0e7fcb050a42223",
+    "type": "debug",
+    "z": "55f1e432d6792b6f",
+    "name": "原始订单转发结果",
+    "active": true,
+    "tosidebar": true,
+    "console": true,
+    "tostatus": false,
+    "complete": "payload",
+    "targetType": "msg",
+    "x": 2160,
+    "y": 220,
+    "wires": []
+  },
+  {
+    "id": "57b5022a59875c61",
+    "type": "inject",
+    "z": "55f1e432d6792b6f",
+    "name": "启动后及每 2 小时同步",
+    "props": [
+      {
+        "p": "payload"
+      }
+    ],
+    "repeat": "7200",
+    "crontab": "",
+    "once": true,
+    "onceDelay": 10,
+    "topic": "",
+    "payload": "",
+    "payloadType": "date",
+    "x": 170,
+    "y": 540,
+    "wires": [
+      [
+        "213218f797ec1cab"
+      ]
+    ]
+  },
+  {
+    "id": "213218f797ec1cab",
+    "type": "function",
+    "z": "55f1e432d6792b6f",
+    "name": "请求云端待同步拆单",
+    "func": "const cloud=String(env.get('CLOUD_URL')||'').replace(/\\/$/,'');const key=String(env.get('SALES_SPLIT_SYNC_API_KEY')||'');if(!cloud||!key){node.error('云端地址或同步密钥未配置');return null;}msg.method='GET';msg.url=cloud+'/integration/erp/sales-split-results';msg.headers={'x-sales-split-key':key};msg._syncFetchRequest={method:msg.method,url:msg.url,headers:msg.headers};delete msg.payload;return msg;",
+    "outputs": 1,
+    "x": 440,
+    "y": 540,
+    "wires": [
+      [
+        "b6ccea49498a6d26"
+      ]
+    ]
+  },
+  {
+    "id": "b6ccea49498a6d26",
+    "type": "http request",
+    "z": "55f1e432d6792b6f",
+    "name": "拉取云端拆单",
+    "method": "use",
+    "ret": "obj",
+    "paytoqs": "ignore",
+    "url": "",
+    "tls": "",
+    "persist": false,
+    "proxy": "",
+    "insecureHTTPParser": false,
+    "authType": "",
+    "senderr": false,
+    "headers": [],
+    "x": 660,
+    "y": 540,
+    "wires": [
+      [
+        "3a14c2f6ebd913d2"
+      ]
+    ]
+  },
+  {
+    "id": "3a14c2f6ebd913d2",
+    "type": "function",
+    "z": "55f1e432d6792b6f",
+    "name": "云端拆单获取失败重试（最多 5 次）",
+    "func": "const status=Number(msg.statusCode||0);const body=msg.payload||{};const ok=status>=200&&status<300&&body.success!==false;if(ok){delete msg._syncFetchRetry;return[msg,null];}const retry=Number(msg._syncFetchRetry||0);if(retry>=5){node.error('云端拆单获取失败，已重试 5 次：HTTP '+(status||'无响应')+' '+String(body.msg||''),msg);delete msg._syncFetchRetry;return[msg,null];}msg._syncFetchRetry=retry+1;msg.delay=2000;return[null,msg];",
+    "outputs": 2,
+    "x": 940,
+    "y": 540,
+    "wires": [
+      [
+        "88d82a540ef78bae"
+      ],
+      [
+        "0ab1be27973a95ce"
+      ]
+    ]
+  },
+  {
+    "id": "0ab1be27973a95ce",
+    "type": "delay",
+    "z": "55f1e432d6792b6f",
+    "name": "等待 2 秒后重试",
+    "pauseType": "delay",
+    "timeout": "2",
+    "timeoutUnits": "seconds",
+    "rate": "1",
+    "nbRateUnits": "1",
+    "rateUnits": "second",
+    "randomFirst": "1",
+    "randomLast": "5",
+    "randomUnits": "seconds",
+    "drop": false,
+    "allowrate": false,
+    "outputs": 1,
+    "x": 1200,
+    "y": 540,
+    "wires": [
+      [
+        "a0ca12f385c1039b"
+      ]
+    ]
+  },
+  {
+    "id": "a0ca12f385c1039b",
+    "type": "function",
+    "z": "55f1e432d6792b6f",
+    "name": "准备第 msg._syncFetchRetry 次重试",
+    "func": "const request=msg._syncFetchRequest||{};msg.method=request.method||'GET';msg.url=request.url||'';msg.headers=request.headers||{};delete msg.payload;delete msg.statusCode;return msg;",
+    "outputs": 1,
+    "x": 1400,
+    "y": 580,
+    "wires": [
+      [
+        "b6ccea49498a6d26"
+      ]
+    ]
+  },
+  {
+    "id": "88d82a540ef78bae",
+    "type": "function",
+    "z": "55f1e432d6792b6f",
+    "name": "校验并准备批量入库",
+    "func": "const status=Number(msg.statusCode||0);const body=msg.payload||{};if(status<200||status>=300||body.success===false){node.error('拉取云端拆单失败：HTTP '+status+' '+String(body.msg||''),msg);return null;}const rows=Array.isArray(body.data)?body.data:[];if(rows.length===0){node.status({fill:'green',shape:'ring',text:'暂无待同步拆单'});return null;}const invalid=rows.find(row=>!row||!row.source_order_no||!row.split_order_no||!row.sales_order_no||row.quantity===undefined||Number(row.quantity)<=0||!row.delivery_date);if(invalid){node.error('云端拆单缺少必填字段或数量<=0，本批未入库',msg);return null;}const tenantId=String(env.get('TENANT_ID')||'1');const tenantName=String(env.get('TENANT_NAME')||'玖蕴智能');const customerId=Number(env.get('DEFAULT_CUSTOMER_ID')||1);const productId=Number(env.get('DEFAULT_PRODUCT_ID')||1);const unit=String(env.get('QUANTITY_UNIT')||'M');msg.pendingSplitNos=rows.map(row=>String(row.split_order_no));msg.expectedRowCount=rows.length;msg.params=[JSON.stringify(rows),customerId,productId,tenantId,tenantName,unit];delete msg.statusCode;delete msg.headers;return msg;",
+    "outputs": 1,
+    "x": 1080,
+    "y": 480,
+    "wires": [
+      [
+        "2087f6fba1d8b8e0"
+      ]
+    ]
+  },
+  {
+    "id": "2087f6fba1d8b8e0",
+    "type": "postgresql",
+    "z": "55f1e432d6792b6f",
+    "name": "批量 UPSERT 本地四张表",
+    "query": "WITH incoming AS (\n  SELECT *\n  FROM jsonb_to_recordset($1::jsonb) AS row_data(\n    source_order_no text,\n    split_order_no text,\n    sales_order_no text,\n    customer_name text,\n    salesperson text,\n    quantity numeric,\n    delivery_date date,\n    delivery_note text,\n    dispatch_flag boolean,\n    status text,\n    created_by text,\n    created_at timestamptz,\n    updated_at timestamptz,\n    product_name text,\n    color text\n  )\n),\n-- 目录体检：产品没录进 xinlan_product、或录了但没有 ACTIVE 工艺路线的，整批失败（不 ACK，下次重试）。\n-- 宁可这批不落库，也不能写进环境变量的兜底 id —— public 里 id=1 的客户/产品根本不存在，写进去就是悬空行。\n-- 借 ::int 抛错把名单带进日志。\nguard AS (\n  SELECT (\n    SELECT string_agg(DISTINCT x.product_name, ', ')\n    FROM incoming x\n    WHERE NOT EXISTS (\n      SELECT 1 FROM xinlan_product p\n      WHERE p.tenant_id = $4 AND p.status = 'ACTIVE'\n        AND (p.product_name = x.product_name OR p.product_code = x.product_name))\n  ) AS no_product,\n  (\n    SELECT string_agg(DISTINCT x.product_name, ', ')\n    FROM incoming x\n    JOIN xinlan_product p ON p.tenant_id = $4 AND p.status = 'ACTIVE'\n      AND (p.product_name = x.product_name OR p.product_code = x.product_name)\n    WHERE NOT EXISTS (\n      SELECT 1 FROM xinlan_process_route r\n      WHERE r.tenant_id = $4 AND r.status = 'ACTIVE' AND r.product_id = p.id)\n  ) AS no_route\n),\nblocked AS (\n  SELECT CASE WHEN no_product IS NOT NULL OR no_route IS NOT NULL\n              THEN ('拆单入库中止：目录缺产品[' || coalesce(no_product, '') || ']，缺 ACTIVE 工艺路线['\n                    || coalesce(no_route, '') || ']')::int\n              ELSE 0 END AS ok\n  FROM guard\n),\nso AS (\n  INSERT INTO xinlan_sales_order (\n    tenant_id, tenant_name, sales_order_no, customer_id, order_date, promised_date,\n    priority_level, status, source_system, source_version, remark,\n    created_time, updated_time, created_id, updated_id, version,\n    salesperson_name, delivery_mode\n  )\n  SELECT DISTINCT ON (r.sales_order_no)\n    $4, $5, r.sales_order_no, COALESCE(c.id, uk.id, $2),\n    COALESCE(r.created_at::date, CURRENT_DATE), r.delivery_date,\n    3, 'PENDING', 'MARKETING', 'V1', COALESCE(r.delivery_note, ''),\n    NOW(), NOW(), 1, 1, 1, r.salesperson, NULL\n  FROM incoming r\n  CROSS JOIN blocked b\n  LEFT JOIN LATERAL (\n    SELECT c0.id\n    FROM xinlan_customer c0\n    WHERE c0.tenant_id = $4\n      AND c0.status = 'ACTIVE'\n      AND (c0.customer_name = r.customer_name OR c0.customer_code = r.customer_name)\n    ORDER BY (c0.customer_name = r.customer_name) DESC, c0.id\n    LIMIT 1\n  ) c ON true\n  -- 客户名匹配不上时退到目录里真实存在的「未知客户」，而不是 env 里那个可能不存在的 $2\n  LEFT JOIN LATERAL (\n    SELECT u0.id\n    FROM xinlan_customer u0\n    WHERE u0.tenant_id = $4 AND u0.status = 'ACTIVE' AND u0.customer_code = 'UNKNOWN'\n    ORDER BY u0.id\n    LIMIT 1\n  ) uk ON true\n  WHERE b.ok = 0\n  ORDER BY r.sales_order_no, r.created_at DESC NULLS LAST\n  ON CONFLICT (tenant_id, sales_order_no) DO UPDATE SET\n    -- promised_date 不再覆盖：交期以 ERP 台账为准（迁移 21 写），否则一次拆单就把合同交期换成云端拆单交期\n    remark = COALESCE(NULLIF(EXCLUDED.remark, ''), xinlan_sales_order.remark),\n    salesperson_name = COALESCE(EXCLUDED.salesperson_name, xinlan_sales_order.salesperson_name),\n    updated_time = NOW(),\n    updated_id = 1,\n    version = xinlan_sales_order.version + 1\n  RETURNING id, sales_order_no\n),\nsol AS (\n  INSERT INTO xinlan_sales_order_line (\n    tenant_id, tenant_name, sales_order_id, line_no, product_id, color_code,\n    quantity, quantity_unit, status,\n    created_time, updated_time, created_id, updated_id, version\n  )\n  SELECT $4, $5, so.id, g.line_no, p.id, COALESCE(NULLIF(g.color, ''), p.default_color),\n    g.total_qty, COALESCE(p.quantity_unit, $6), 'PENDING',\n    NOW(), NOW(), 1, 1, 1\n  FROM (\n    SELECT sales_order_no, product_name, MAX(color) AS color,\n           ROW_NUMBER() OVER (PARTITION BY sales_order_no ORDER BY product_name) AS line_no,\n           SUM(quantity) AS total_qty\n    FROM incoming\n    GROUP BY sales_order_no, product_name\n  ) g\n  JOIN so ON so.sales_order_no = g.sales_order_no\n  JOIN LATERAL (\n    SELECT p0.id, p0.default_color, p0.quantity_unit\n    FROM xinlan_product p0\n    WHERE p0.tenant_id = $4\n      AND p0.status = 'ACTIVE'\n      AND (p0.product_name = g.product_name OR p0.product_code = g.product_name)\n    ORDER BY (p0.product_name = g.product_name) DESC, p0.id\n    LIMIT 1\n  ) p ON true\n  ON CONFLICT (tenant_id, sales_order_id, line_no) DO UPDATE SET\n    -- color_code / quantity 不再覆盖：迁移过的行以 ERP 为准（21 回写），未迁移的行由上面的插入分支给值\n    updated_time = NOW(),\n    updated_id = 1,\n    version = xinlan_sales_order_line.version + 1\n  RETURNING id, sales_order_id, line_no\n),\npo AS (\n  INSERT INTO xinlan_production_order (\n    tenant_id, tenant_name, production_order_no, sales_order_line_id, split_proposal_item_id,\n    quantity, quantity_unit, status,\n    created_time, updated_time, created_id, updated_id, version\n  )\n  SELECT $4, $5, r.split_order_no, sol.id, NULL,\n    r.quantity, $6, 'DRAFT',\n    NOW(), NOW(), 1, 1, 1\n  FROM (\n    SELECT split_order_no, sales_order_no, quantity,\n           DENSE_RANK() OVER (PARTITION BY sales_order_no ORDER BY product_name) AS line_no\n    FROM incoming\n  ) r\n  JOIN so ON so.sales_order_no = r.sales_order_no\n  JOIN sol ON sol.sales_order_id = so.id AND sol.line_no = r.line_no\n  ON CONFLICT (tenant_id, production_order_no) DO UPDATE SET\n    sales_order_line_id = EXCLUDED.sales_order_line_id,\n    quantity = EXCLUDED.quantity,\n    updated_time = NOW(),\n    updated_id = 1,\n    version = xinlan_production_order.version + 1\n  RETURNING id, production_order_no AS split_order_no, quantity, sales_order_line_id\n),\nbatch AS (\n  INSERT INTO xinlan_production_batch (\n    tenant_id, tenant_name, batch_no, production_order_id, route_id,\n    quantity, status, created_time, updated_time, created_id, updated_id, version\n  )\n  SELECT $4, $5, 'PB-' || po.split_order_no || '-P01', po.id, rt.id,\n    po.quantity, 'MATERIAL_WAIT',\n    NOW(), NOW(), 1, 1, 1\n  FROM po\n  JOIN xinlan_sales_order_line sl ON sl.id = po.sales_order_line_id\n  -- 路线按批次产品的 ACTIVE 路线取（原来是无排序 LIMIT 1，会把别人的工艺路线绑上来）\n  JOIN LATERAL (\n    SELECT r0.id\n    FROM xinlan_process_route r0\n    WHERE r0.tenant_id = $4 AND r0.status = 'ACTIVE' AND r0.product_id = sl.product_id\n    ORDER BY r0.route_version DESC, r0.id DESC\n    LIMIT 1\n  ) rt ON true\n  ON CONFLICT (tenant_id, batch_no) DO UPDATE SET\n    quantity = EXCLUDED.quantity,\n    updated_time = NOW(),\n    updated_id = 1,\n    version = xinlan_production_batch.version + 1\n  WHERE xinlan_production_batch.status = 'MATERIAL_WAIT'\n)\nSELECT split_order_no FROM po;",
+    "postgreSQLConfig": "6a024842dab15cc3",
+    "split": false,
+    "rowsPerMsg": 1,
+    "outputs": 1,
+    "x": 230,
+    "y": 640,
+    "wires": [
+      [
+        "3347d42bfd9084b6"
+      ]
+    ]
+  },
+  {
+    "id": "3347d42bfd9084b6",
+    "type": "function",
+    "z": "55f1e432d6792b6f",
+    "name": "入库成功后准备 ACK",
+    "func": "const written=Number(msg.pgsql&&msg.pgsql.rowCount||0);const expected=Number(msg.expectedRowCount||0);if(expected<1||written!==expected){node.error('本地 PostgreSQL 写入数量不一致：期望 '+expected+'，实际 '+written+'，未 ACK 云端',msg);return null;}const cloud=String(env.get('CLOUD_URL')||'').replace(/\\/$/,'');const key=String(env.get('SALES_SPLIT_SYNC_API_KEY')||'');if(!cloud||!key){node.error('云端地址或同步密钥未配置，未 ACK 云端',msg);return null;}msg.method='POST';msg.url=cloud+'/integration/erp/sales-split-results/ack';msg.headers={'content-type':'application/json','x-sales-split-key':key};msg.payload={split_order_nos:msg.pendingSplitNos};return msg;",
+    "outputs": 1,
+    "x": 500,
+    "y": 640,
+    "wires": [
+      [
+        "9f6aa94c4209b8cc"
+      ]
+    ]
+  },
+  {
+    "id": "9f6aa94c4209b8cc",
+    "type": "http request",
+    "z": "55f1e432d6792b6f",
+    "name": "ACK 云端已同步",
+    "method": "use",
+    "ret": "obj",
+    "paytoqs": "ignore",
+    "url": "",
+    "tls": "",
+    "persist": false,
+    "proxy": "",
+    "insecureHTTPParser": false,
+    "authType": "",
+    "senderr": false,
+    "headers": [],
+    "x": 750,
+    "y": 640,
+    "wires": [
+      [
+        "2a9aeec1d5fbd3b3"
+      ]
+    ]
+  },
+  {
+    "id": "2a9aeec1d5fbd3b3",
+    "type": "function",
+    "z": "55f1e432d6792b6f",
+    "name": "记录同步结果",
+    "func": "const status=Number(msg.statusCode||0);const body=msg.payload||{};const ok=status>=200&&status<300&&body.success!==false;const count=Array.isArray(msg.pendingSplitNos)?msg.pendingSplitNos.length:0;const line='[拆单写入 APS PostgreSQL] '+(ok?'成功':'ACK 失败')+' | '+count+' 条 | HTTP '+status;if(ok){node.status({fill:'green',shape:'dot',text:'已同步 '+count+' 条'});node.log(line);}else{node.status({fill:'red',shape:'ring',text:'ACK 失败'});node.error(line+' | '+String(body.msg||''),msg);}return msg;",
+    "outputs": 1,
+    "x": 980,
+    "y": 640,
+    "wires": [
+      [
+        "16f8f3632a2bfbc8"
+      ]
+    ]
+  },
+  {
+    "id": "16f8f3632a2bfbc8",
+    "type": "debug",
+    "z": "55f1e432d6792b6f",
+    "name": "PostgreSQL 同步结果",
+    "active": true,
+    "tosidebar": true,
+    "console": true,
+    "tostatus": false,
+    "complete": "payload",
+    "targetType": "msg",
+    "x": 1210,
+    "y": 640,
+    "wires": []
+  },
+  {
+    "id": "779ce7114f972ec1",
+    "type": "catch",
+    "z": "55f1e432d6792b6f",
+    "name": "捕获 PostgreSQL 同步错误",
+    "scope": [
+      "2087f6fba1d8b8e0"
+    ],
+    "uncaught": false,
+    "x": 240,
+    "y": 720,
+    "wires": [
+      [
+        "32d5c8e528585305"
+      ]
+    ]
+  },
+  {
+    "id": "32d5c8e528585305",
+    "type": "debug",
+    "z": "55f1e432d6792b6f",
+    "name": "PostgreSQL 写入失败（不 ACK）",
+    "active": true,
+    "tosidebar": true,
+    "console": true,
+    "tostatus": true,
+    "complete": "true",
+    "targetType": "full",
+    "x": 530,
+    "y": 720,
+    "wires": []
+  },
+  {
+    "id": "6a024842dab15cc3",
+    "type": "postgreSQLConfig",
+    "name": "APS本地PostgreSQL（请修改）",
+    "host": "192.168.16.188",
+    "hostFieldType": "str",
+    "port": 5432,
+    "portFieldType": "num",
+    "database": "xinlan_auxiliary_schedule",
+    "databaseFieldType": "str",
+    "ssl": "false",
+    "sslFieldType": "bool",
+    "applicationName": "node-red-sales-split-sync",
+    "applicationNameType": "str",
+    "max": 5,
+    "maxFieldType": "num",
+    "idle": 1000,
+    "idleFieldType": "num",
+    "connectionTimeout": 10000,
+    "connectionTimeoutFieldType": "num",
+    "user": "admin",
+    "userFieldType": "cred",
+    "password": "admin123",
+    "passwordFieldType": "cred"
+  },
+  {
+    "id": "5b844a848e794a6d",
+    "type": "global-config",
+    "env": [],
+    "modules": {
+      "node-red-contrib-postgresql": "0.15.4"
+    }
+  }
+]

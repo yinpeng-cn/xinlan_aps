@@ -428,7 +428,6 @@
       erp:JSON.parse(JSON.stringify(erpConfig)),
       fixedMappings:JSON.parse(JSON.stringify(window.XinlanMasterData?.state?.fixedMappings||[])),
       customerRegions:readCustomerRegions(),
-      capacityMatrix:JSON.parse(JSON.stringify(window.XinlanMasterData?.state?.capacityMatrix||[])),
       shiftTemplates:JSON.parse(JSON.stringify(window.XinlanMasterData?.state?.shiftTemplates||[])),
       resourceCalendars:JSON.parse(JSON.stringify(window.XinlanMasterData?.state?.resourceCalendars||[])),
       policyVersion:window.XinlanAPSPolicy?.getConfig?.().version||"默认规则"
@@ -583,7 +582,6 @@
     }
     if(data.erp){erpConfig=normalizeErpConfig(data.erp)}
     if(Array.isArray(data.fixedMappings))window.XinlanMasterData?.registerFixedMappings?.(data.fixedMappings);
-    if(Array.isArray(data.capacityMatrix))window.XinlanMasterData?.registerCapacityMatrix?.(data.capacityMatrix);
     if(Array.isArray(data.shiftTemplates))window.XinlanMasterData?.registerShiftTemplates?.(data.shiftTemplates);
     if(Array.isArray(data.resourceCalendars))window.XinlanMasterData?.registerResourceCalendars?.(data.resourceCalendars);
     updateErpCard();updateWeight();
