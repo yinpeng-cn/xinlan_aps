@@ -187,7 +187,7 @@ CREATE TABLE IF NOT EXISTS sys_param (
   updated_time TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   config_name VARCHAR(64) NOT NULL,
   config_key VARCHAR(500) NOT NULL,
-  config_value VARCHAR(500),
+  config_value TEXT,
   config_type BOOLEAN DEFAULT FALSE
 );
 

@@ -127,6 +127,38 @@
     </tr>`).join('');
   }
 
+  const forecastStateMeta={
+    ok:{tag:'正常',border:'#67c23a',badge:'#f0f9eb',text:'#529b2e'},
+    bad:{tag:'需关注',border:'#f56c6c',badge:'#fef0f0',text:'#c45656'},
+    skip:{tag:'未配置',border:'#dcdfe6',badge:'#f4f4f5',text:'#909399'},
+    info:{tag:'统计',border:'#409eff',badge:'#ecf5ff',text:'#337ecc'}
+  };
+  // 需求预测按系统设置「资源与预警」的口径核对：织机×配比、台账总轴数对最低可用阈值、
+  // 预测窗口内的上机与了机释放。每次进入该页重新拉取，改完设置不必刷浏览器。
+  function renderForecast(data){
+    const body=document.getElementById('beamForecastBody');
+    if(!body)return;
+    const checks=Array.isArray(data.checks)?data.checks:[];
+    body.innerHTML=`<div style="display:grid;gap:12px;">${checks.map(item=>{
+      const meta=forecastStateMeta[item.state]||forecastStateMeta.info;
+      return `<div style="border:1px solid ${meta.border};border-radius:8px;background:#fff;padding:14px 16px;">
+        <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px;"><span style="display:inline-block;padding:1px 8px;border-radius:10px;font-size:12px;background:${meta.badge};color:${meta.text};">${meta.tag}</span><b>${escapeHtml(item.label||'')}</b></div>
+        <div style="color:#606266;line-height:1.7;font-size:13px;">${escapeHtml(item.main||'')}</div>
+      </div>`;
+    }).join('')}</div>`;
+    const windowEl=document.getElementById('beamForecastWindow');
+    if(windowEl)windowEl.textContent=Number(data.forecast_days)>0?`预测窗口：未来 ${Number(data.forecast_days)} 天（来自系统设置）`:'系统设置里未填预测窗口天数';
+  }
+  async function loadForecast(){
+    const body=document.getElementById('beamForecastBody');
+    if(body)body.innerHTML='<div style="border:1px dashed #dcdfe6;border-radius:6px;background:#fff;padding:36px 20px;text-align:center;color:#909399">正在读取织轴需求预测…</div>';
+    try{
+      renderForecast(await beamApi('/xinlan/beams/forecast')||{});
+    }catch(error){
+      if(body)body.innerHTML=`<div style="border:1px dashed #dcdfe6;border-radius:6px;background:#fff;padding:36px 20px;text-align:center;color:#f56c6c">读取失败：${escapeHtml(error.message)}</div>`;
+    }
+  }
+
   function applyFilters(){
     const kw=document.getElementById('searchInput').value.trim().toLowerCase();
     const type=document.getElementById('typeFilter').value;
@@ -187,15 +219,17 @@
     setButtonText(document.getElementById('syncBtn'),cfg.syncText);
     setButtonText(document.getElementById('exportBtn'),cfg.exportText);
     document.getElementById('addBtn').style.display=cfg.showAdd?'inline-flex':'none';
+    if(name==='forecast')loadForecast();
   }
 
   document.querySelectorAll('.beam-submenu-item').forEach(t=>t.addEventListener('click',()=>switchTab(t.dataset.beamTab)));
   document.querySelectorAll('[data-open-tab]').forEach(el=>el.addEventListener('click',()=>{
     if(el.id==='beamAlertAction' && document.querySelector('.beam-submenu-item.active')?.dataset.beamTab==='forecast'){
-      showToast('织轴需求预测已重新测算');return;
+      loadForecast();loadBeams();return;
     }
     switchTab(el.dataset.openTab);
   }));
+  document.getElementById('beamForecastRefresh')?.addEventListener('click',()=>{loadBeams();loadForecast();});
   ['searchInput','typeFilter','statusFilter','areaFilter'].forEach(id=>document.getElementById(id).addEventListener(id==='searchInput'?'input':'change',applyFilters));
   document.getElementById('resetFilter').addEventListener('click',()=>{['searchInput','typeFilter','statusFilter','areaFilter'].forEach(id=>document.getElementById(id).value='');applyFilters();});
   document.getElementById('selectAll').addEventListener('change',e=>document.querySelectorAll('.row-check').forEach(c=>c.checked=e.target.checked));

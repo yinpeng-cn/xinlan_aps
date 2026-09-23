@@ -362,6 +362,76 @@
   let P = "";
   let B = [], T = [], N = [];
 
+  // 拆并缸规则的权威来源是系统设置里的 xinlan_operational_rules（batch 段）。
+  // 「单批参考容量」默认值、并缸推荐阈值、合缸兼容判定都读这同一份口径，否则
+  // 设置页显示 4000 而拆合缸界面仍按订单整量拆缸，口径会分裂。
+  // 每次加载订单前重读一遍：改完设置不必刷浏览器就能按新值重算。
+  const xinlanOperationalRules = { batch: {} };
+  async function xinlanFetchOperationalRules() {
+    const readToken = () => {
+      for (const storage of [window.localStorage, window.sessionStorage]) {
+        const raw = storage.getItem("access_token");
+        if (!raw) continue;
+        try {
+          const value = JSON.parse(raw);
+          if (typeof value === "string") return value;
+          if (value?.access_token) return value.access_token;
+        } catch (_) {
+          return raw;
+        }
+      }
+      return "";
+    };
+    const token = readToken();
+    try {
+      const response = await fetch("/api/v1/system/param/list?page_no=1&page_size=100", {
+        credentials: "include",
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
+      if (!response.ok) return xinlanOperationalRules;
+      const body = await response.json();
+      const row = ((body?.data || {}).items || []).find(
+        (item) => item.config_key === "xinlan_operational_rules",
+      );
+      let doc = {};
+      if (row?.config_value) {
+        try {
+          doc = JSON.parse(row.config_value) || {};
+        } catch (_) {
+          doc = {};
+        }
+      }
+      xinlanOperationalRules.batch =
+        doc.batch && typeof doc.batch === "object" ? doc.batch : {};
+    } catch (error) {
+      console.warn("拆并缸规则读取失败，本次按未配置口径计算", error);
+    }
+    return xinlanOperationalRules;
+  }
+  const xinlanPositiveNumber = (value, fallback) => {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+  };
+  // 染缸最大批量：单批参考容量的默认值，也是计划员改大时的提示线。
+  const xinlanBatchMaxQty = () =>
+    xinlanPositiveNumber(xinlanOperationalRules.batch.max_batch_qty, 4000);
+  // 小批量数量阈值：低于该数量的工单才进入并缸候选。
+  const xinlanSmallQtyThreshold = () =>
+    xinlanPositiveNumber(xinlanOperationalRules.batch.small_qty_threshold, 3000);
+  // 最大交期差距：两个订单交期相差超过该值不推荐并缸。
+  const xinlanMergeDueWindowDays = () =>
+    xinlanPositiveNumber(xinlanOperationalRules.batch.max_due_date_gap_days, 7);
+  // 颜色兼容要求：只有明确选「不限制颜色」才放开同色判定。
+  // 「允许同色系」目前没有颜色族主数据，按必须同色处理——宁严不宽，不放开错合缸。
+  const xinlanMergeColorStrict = () =>
+    String(xinlanOperationalRules.batch.color_rule || "").trim() !== "不限制颜色";
+  // 工艺一致性校验：关闭后不再要求同首道工艺路线与同染色方式。
+  const xinlanMergeProcessCheck = () =>
+    xinlanOperationalRules.batch.process_check !== false;
+  // 拆缸建议自动生成：关闭后不再自动请求后端重算，改由计划员点「重新计算方案」。
+  const xinlanSplitAutoGenerate = () =>
+    xinlanOperationalRules.batch.auto_generate !== false;
+
   // V3.3.21：染色任务织轴需求统一改为“历史实际用轴”口径。
   // 匹配维度：同品种 + 同原纱规格；样本：全部有效历史。
   // 每条历史先算单轴米数 = 历史染色米数 / 实际使用空轴数，再对全部匹配历史取算术平均；本次需求向上取整。
@@ -373,6 +443,7 @@
     const bridge = window.XinlanBackend?.productionBatches;
     if (!bridge?.list || !bridge?.context) return false;
 
+    await xinlanFetchOperationalRules();
     const batchRows = await bridge.list();
     const activeBatchRows = (batchRows || []).filter(
       (row) => String(row.status || "").toUpperCase() !== "CANCELLED",
@@ -462,6 +533,8 @@
         .filter((row) => String(row.status || "").toUpperCase() !== "CANCELLED")
         .reduce((sum, row) => sum + numberValue(row.quantity), 0);
       // 单批容量以产品资源映射中的 max_batch_qty 为准；数据库已有批次只是当前拆分结果，不能反向抬高上限。
+      // 映射没维护时取系统设置的「染缸最大批量」，最后才退回订单整量——
+      // 之前的整量兜底会让页面直接拆出比染缸上限还大的一缸。
       const configuredBatchCapacity = numberValue(context.batch_capacity);
       // 有效方案快照中的容量是本轮确认时的业务参数，优先于产品资源
       // 映射的默认值；重新计算回滚后该快照会由后端移除，再恢复默认容量。
@@ -480,7 +553,7 @@
           ? persistedBatchCapacity
         : configuredBatchCapacity > 0
           ? configuredBatchCapacity
-        : Math.max(1, ...batches.map((row) => numberValue(row.quantity)), productionQty);
+        : xinlanBatchMaxQty();
       // READY 只表示物料已备齐，尚未进入排产；不能计入已排/已锁数量。
       // 只有已排产或已完成的批次才会从订单未排数量中扣除。
       const confirmedQty = batches
@@ -761,6 +834,9 @@
   // 打开待确认订单时补齐合缸候选；返回是否真的发起了生成（调用方据此决定刷新）。
   async function xinlanEnsureMergeProposals(order) {
     if (!xinlanMergeGeneratable(order)) return false;
+    // 系统设置里关掉「拆缸建议自动生成」后不再自动请求重算，
+    // 改由计划员在方案页点「重新计算方案」显式触发。
+    if (!xinlanSplitAutoGenerate()) return false;
     if ((order.mergeProposals || []).length > 0) return false;
     const capacity = xinlanMergeCapacity(order);
     const attemptKey = `${order.order}@${capacity}`;
@@ -3868,12 +3944,16 @@
     if (!e || !t || e.id === t.id)
       return { spec: !1, color: !1, dyeProcess: !1, due: !1, dueGap: 1 / 0 };
     const a = Math.abs(Z(e.due, t.due));
+    // 三条兼容判定全部读系统设置的「并缸推荐规则」，与后端合缸来源查询同口径：
+    // 颜色兼容要求 / 工艺一致性校验关闭后对应条件不再参与判定，
+    // 最大交期差距决定交期差放宽到几天。
     return {
       spec: e.spec === t.spec,
-      color: e.color === t.color,
+      color: !xinlanMergeColorStrict() || e.color === t.color,
       dyeProcess:
-        e.route[0] === t.route[0] && e.techCard.dyeMode === t.techCard.dyeMode,
-      due: a <= 7,
+        !xinlanMergeProcessCheck() ||
+        (e.route[0] === t.route[0] && e.techCard.dyeMode === t.techCard.dyeMode),
+      due: a <= xinlanMergeDueWindowDays(),
       dueGap: a,
     };
   }
@@ -3967,7 +4047,7 @@
       confirmed: e.confirmed,
       preconfirmed: !!e.preconfirmed,
       status: e.status,
-      match: "同规格、同色、同染色工艺；交期差在7天内",
+      match: `同规格、同色、同染色工艺；交期差在${xinlanMergeDueWindowDays()}天内`,
       sources: [e],
     }));
     for (let e = 0; e < s.length; e++)
@@ -3996,7 +4076,7 @@
             confirmed: c,
             preconfirmed: o,
             status: c ? (o ? "预确认就绪" : "已确认可用") : "含未确认方案",
-            match: "三个批次同规格、同色、同染色工艺；交期差在7天内",
+            match: `三个批次同规格、同色、同染色工艺；交期差在${xinlanMergeDueWindowDays()}天内`,
             sources: d,
             groupSize: 3,
           });
@@ -4177,7 +4257,7 @@
         batches,
         capacity,
         scheduleQty,
-        mergePlanningThreshold: 5000,
+        mergePlanningThreshold: xinlanSmallQtyThreshold(),
         tailQty: tail?.qty || 0,
         allCandidates: proposals,
         candidates: proposals,
@@ -4231,7 +4311,7 @@
         batches: r,
         capacity: i,
         scheduleQty: d,
-        mergePlanningThreshold: 5e3,
+        mergePlanningThreshold: xinlanSmallQtyThreshold(),
         tailQty: u?.qty || 0,
         allCandidates: v,
         candidates: p,
@@ -5160,8 +5240,12 @@
                   })(n, i) &&
                   (pt(),
                   he(
-                    `单批参考容量已改为 ${i.toLocaleString()} 米，生产批次已重新计算`,
-                    "success",
+                    // 超过系统设置的染缸最大批量只提示、不阻断：染缸能不能一次染这么多
+                    // 由计划员判断，但他必须在改大前看到这条口径。
+                    i > xinlanBatchMaxQty()
+                      ? `单批参考容量已改为 ${i.toLocaleString()} 米，已超过系统设置的染缸最大批量 ${xinlanBatchMaxQty().toLocaleString()} 米，请确认染缸能一次生产该数量；生产批次已按新容量重新计算`
+                      : `单批参考容量已改为 ${i.toLocaleString()} 米，生产批次已重新计算`,
+                    i > xinlanBatchMaxQty() ? "error" : "success",
                   ),
                   void xinlanRecalculateMergeProposals(n))
                 : bt();
@@ -8574,7 +8658,7 @@
   (e("helpBtn").addEventListener("click", function () {
     (Je(
       "染织联动计划排产操作帮助",
-      '<div class="help-tabs"><button class="help-tab active" data-help-tab="operation">操作帮助</button><button class="help-tab" data-help-tab="scheduleStep">排产结论 STEP</button><button class="help-tab" data-help-tab="batchRule">排单、尾量与历史规则</button><button class="help-tab" data-help-tab="scheduleLogic">排产逻辑</button></div>\n<div class="help-pane active" data-help-pane="operation"><div class="help-list">\n  <div class="help-item"><b>1. 同步订单与确认方案</b><p>同步订单后核对 ERP 数量、交期及技术工艺卡。在拆合缸方案页确认后，系统直接生成染色任务、织轴需求单和织造任务，无需再次点击生成链路。</p></div>\n  <div class="help-item"><b>2. 固定容量拆批</b><p>单批容量是固定值，不是范围值。正常批次必须等于固定容量，本次排单数量除以固定容量后的余数识别为尾量，不进行均衡拆批。方案确认前可删除不需要生产的建议批次；删除后，相应数量移回未排范围，系统重新合计本次排单数量、连续生成批次号，并刷新尾量与合缸推荐。删除后可使用标题栏“撤销上次删除”；“恢复初始方案”可恢复进入本轮时的排单数量和单批容量，再按当前候选池重新计算。尾量处理区固定保留5个选项；无尾量时自动选择“无尾量，按当前批次生产”，其余选项置灰。</p></div>\n  <div class="help-item"><b>3. 批量联动排产</b><p>计划员勾选原纱预校验通过的链路后点击“联动排产”，系统按批次计算，并将成功结果同步写入染色与织造甘特图。</p></div>\n  <div class="help-item"><b>4. 继续排单</b><p>一轮方案确认后，如果仍有无批次号未排数，订单显示“继续排单”。下一轮只能使用无批次号未排数，不能重复使用候选池尾量。</p></div>\n  <div class="help-item"><b>5. 车间甘特人工调整</b><p>染色与织造车间页默认处于浏览模式。计划员点击“调整计划”后，可按30分钟粒度移动任务、拉伸时长或更换兼容设备；可连续调整多条任务，并使用撤销、重做和恢复原计划。点击“确认调整”后统一执行整条生产批次的设备、纱线、织轴、钢筘、工序衔接和交期校验，硬约束冲突时整批不提交，风险约束可提示后确认。MES已下发任务需有权限人员填写原因后解锁；生产中、已完成任务完全只读。已确认人工计划成为新的正式计划，历史版本仅在调整记录中追溯。</p></div>\n</div></div>\n<div class="help-pane" data-help-pane="scheduleStep"><div class="help-rule-grid"><div class="help-rule-card"><span>完整流程</span><b>STEP 1 → STEP 7</b></div><div class="help-rule-card"><span>正式排产前</span><b>检查并确认可排产条件</b></div><div class="help-rule-card"><span>正式排产后</span><b>锁定资源并进入MES执行</b></div></div><div class="help-list">\n  <div class="help-item"><b>STEP 1｜待检查</b><p>尚未生成可检查的生产批次或排产链路。需要先完成拆合缸方案确认并生成染色、织轴和织造任务链路。</p></div>\n  <div class="help-item"><b>STEP 2｜前置检查</b><p>检查工艺、任务、原纱、设备、织轴、钢筘、任务时窗和资源占用。硬约束未满足时显示“不可排产”；仅存在可确认风险时，进入下一步风险确认。</p></div>\n  <div class="help-item"><b>STEP 3｜排产准备</b><p>根据前置检查结果显示“可排产”“有风险可排产／风险确认”或“部分可排产”。计划员只可选择满足正式排产条件的链路执行排产。</p></div>\n  <div class="help-item"><b>STEP 4｜正式排产</b><p>系统计算染色、织轴交接和织造时窗，并对机台、织轴等资源形成硬锁定，钢筘按规格数量形成穿综＋织造＋周转时窗硬预占。可能显示“已排产”“部分已排产”或“已排产异常”。</p></div>\n  <div class="help-item"><b>STEP 5｜MES下发</b><p>正式排产完成后进入MES下发与回执阶段。可能显示“待下发MES”“MES下发中”“已下发MES”“MES部分失败”“MES下发失败”或“MES已撤回”。</p></div>\n  <div class="help-item"><b>STEP 6｜生产中</b><p>MES已返回开工或报工记录，当前方案进入生产执行。生产中链路不再重复执行正式排产前置检查，只监控设备、物料、进度和MES执行异常。</p></div>\n  <div class="help-item"><b>STEP 7｜已完成</b><p>当前方案内全部生产任务均已完成，可查看实际完工、资源释放和执行记录。</p></div>\n  <div class="help-item"><b>流程说明</b><p>正常顺序为：待检查 → 前置检查 → 可排产／风险确认 → 已排产 → MES下发 → 生产中 → 已完成。若某一步出现硬阻断，系统停留在对应阶段并展示具体原因，处理后再重新执行。</p></div>\n</div></div>\n<div class="help-pane" data-help-pane="batchRule"><div class="help-rule-grid"><div class="help-rule-card"><span>数量守恒</span><b>订单量 = 已锁 + 未排 + 候选池</b></div><div class="help-rule-card"><span>下一轮可排</span><b>仅无批次号未排数</b></div><div class="help-rule-card"><span>确认结果</span><b>自动建链并写历史</b></div></div><div class="help-list">\n  <div class="help-item"><b>1. 尾量处理选项始终可见</b><p>尾量可与候选批次合缸、独立生产、进入合缸候选池或进入未排数。“进入未排数”固定显示但只允许计划员人工选择，系统永不将其作为推荐项；本轮无尾量时保持禁用并提示无需处理。</p></div>\n  <div class="help-item"><b>2. 合缸优先推荐</b><p>无论是否部分先排，系统都先搜索满足规格、颜色、工艺、交期与容量条件的合缸候选；存在候选时优先推荐合缸。没有候选时，才根据5,000米规划阈值和交期紧迫度推荐进入候选池或独立生产。</p></div>\n  <div class="help-item"><b>3. 全局候选匹配、拟方案与交期优先</b><p>系统同时遍历已确认候选池尾量和其他订单未确认方案中的拟尾量，按规格、颜色、染色工艺、7天交期差和固定容量筛选。系统可随状态变化重新判断最佳推荐，但页面候选方案首次生成后固定使用方案A、B、C等编号，并始终按字母顺序展示，不因预确认或推荐变化上下移动。默认展示前三个方案，其余方案通过“更多方案”展开；当前选择、预确认就绪或系统推荐位于方案D以后时自动展开，确保关键方案不被隐藏。选中“拟PC-XX / 预选方案”后，可在右侧抽屉预确认来源方案；预确认只保存一条单向占用关系，不生成链路、不增加已锁数量、不写有效历史。来源订单会优先自动选中包含当前订单的对应合缸方案；双方固定容量差超过20%且超过1,500米、合缸超容量或工艺条件不满足时，自动回退“进入合缸候选池”。该自动选择不是反向预占，撤销预确认后恢复来源订单原选择。切换或浏览其他方案不会自动撤销已建预方案；最终采用时一次性转为正式并生成双方链路，最终未采用时必须明确撤销后才能确认其他方案。</p></div>\n  <div class="help-item"><b>4. 批次号规则</b><p>确认前为拟批次号。正常生产、独立生产、合缸或进入候选池后正式占号；进入未排数则撤销拟号。下一轮从当前最大正式批次号加一开始。</p></div>\n  <div class="help-item"><b>5. 多轮方案</b><p>每次确认形成独立轮次。确认前未排、本次申请排单、实际建链、确认后未排、尾量去向及链路编号均保存为不可覆盖的方案快照。</p></div>\n  <div class="help-item"><b>6. 尾量长期显示</b><p>进入候选池的正式尾量批次在“尾量批次”页签长期保留。被其他订单合缸后只更新为“已合缸”并补充合缸对象、合缸单和链路，不从记录中删除。</p></div>\n  <div class="help-item"><b>7. 订单链路历史</b><p>“订单链路历史”按轮次展示有效确认方案。后续预占、合缸、转独立生产和作废作为事件追加，不覆盖原始确认快照；作废记录保留以便审计。</p></div>\n  <div class="help-item"><b>8. 事务校验</b><p>批次正式化、任务建链、三类数量更新和历史写入必须同时成功。任一步失败整轮回滚，禁止出现数量已扣但链路未生成的情况。</p></div>\n</div></div>\n<div class="help-pane" data-help-pane="scheduleLogic"><article class="help-logic-doc">\n  <p class="help-logic-lead">收到，<strong>总体方向是对的，但不是先判断交期、再依次挑资源，而是把订单、时间窗口和资源放在一起做全局联动优化。</strong></p>\n  <h3>正确的排产逻辑</h3>\n  <p>当存在多条待排订单或链路时，系统应一次性纳入本轮计算，综合考虑：</p>\n  <ul>\n    <li>客户交期、优先级、订单数量；</li>\n    <li>已锁计划和冷冻期；</li>\n    <li>工艺卡及固定生产线路；</li>\n    <li>原纱现货、采购保障量及最迟到仓时间；</li>\n    <li>染色设备能力和可用日历；</li>\n    <li>织轴编号、轴型、绑定车间、目标织机兼容、未来释放和交接周期；</li>\n    <li>钢筘工艺规格、库存数量及占用时窗；</li>\n    <li>织机能力、门幅、设备日历；</li>\n    <li>染色、织轴交接、织造的前后衔接；</li>\n    <li>同订单多批次连续性；</li>\n    <li>同色连续生产和换线、改机成本。</li>\n  </ul>\n  <p>然后<strong>同时确定</strong>：</p>\n  <pre>哪些订单先排\n每个订单分配到哪些批次\n使用哪条染色线\n染色安排在哪个时窗\n使用哪些具体织轴编号\n使用哪种钢筘规格及其时窗容量\n使用哪台织机\n织造安排在哪个时窗</pre>\n  <p>不能先把订单逐条排完，再看剩余资源，否则容易出现前面的订单占用了关键窗口，导致后面多个订单逾期。</p>\n\n  <h3>优化目标的优先顺序</h3>\n  <p>建议采用分层目标，而不是把所有目标简单相加。</p>\n\n  <h4>第一层：硬约束必须满足</h4>\n  <p>包括：</p>\n  <ul>\n    <li>工序顺序正确；</li>\n    <li>工艺与设备匹配；</li>\n    <li>固定线路不得自动变更；</li>\n    <li>原纱编码、需求与供给数据必须完整；已知数量缺口形成最迟到仓风险，生产开工前必须实际齐套；</li>\n    <li>织轴按具体编号从染色开始预占，不能重复占用，执行延期时保留原计划并形成红色资源冲突；钢筘按产品绑定规格，以同时织机数计算需求，并校验穿综＋织造＋下机周转时窗内的数量容量；</li>\n    <li>设备时间不能冲突；</li>\n    <li>正式排产但未下发MES的计划可在车间甘特“调整模式”中受控修改；MES已下发任务需有权限人员填写原因解锁后调整；生产中、已完成任务不可移动；</li>\n    <li>染色完成后才能交接织轴；</li>\n    <li>织轴必须完成染色成为满轴，并进入上织机流程后才能开始织造；了机后经过周转缓冲才重新成为空轴。</li>\n  </ul>\n  <p>违反硬约束的方案直接淘汰。</p>\n\n  <h4>第二层：尽最大可能满足交期</h4>\n  <p>核心目标不是只满足“订单条数”，而是综合考虑：</p>\n  <pre>最大化按期完成的订单数量\n最大化按期完成的生产数量\n最大化高优先级订单的按期完成率\n最小化总逾期时间\n最小化最大单笔逾期时间</pre>\n  <p>例如，一个低优先级订单提前两天，与三个急单全部逾期相比，系统应允许适当后移低优先级订单，从而保障更多急单按期完成。</p>\n  <p>但这种调整必须在允许的优先级规则和人工权限范围内进行。</p>\n\n  <h4>第三层：在交期尽量满足的前提下选择更优资源</h4>\n  <p>这时再比较资源方案：</p>\n  <ul>\n    <li>更合适的染色线；</li>\n    <li>更连续的染色窗口；</li>\n    <li>更少等待的织轴交接；</li>\n    <li>目标织造时窗内钢筘规格数量可用；</li>\n    <li>更早可用且效率更高的织机；</li>\n    <li>更少换色和改机；</li>\n    <li>更少中间等待；</li>\n    <li>更均衡的设备负荷。</li>\n  </ul>\n  <p>因此“最优资源”不是单独看设备效率最高，而是看它对<strong>整个订单集合</strong>的影响。</p>\n  <p>例如：</p>\n  <pre>织机A效率更高，但要等4天；\n织机B效率略低，但明天可以开机。</pre>\n  <p>若使用织机B可以保证订单交期，织机B才是当前全局方案中的最优选择。</p>\n\n  <h3>固定工艺和非固定工艺要区别处理</h3>\n  <h4>固定工艺</h4>\n  <p>工艺卡指定：</p>\n  <ul>\n    <li>染色线；</li>\n    <li>织机；</li>\n    <li>织轴类型；</li>\n    <li>钢筘规格。</li>\n  </ul>\n  <p>系统不能重新选择设备，只能优化：</p>\n  <ul>\n    <li>批次顺序；</li>\n    <li>染色时窗；</li>\n    <li>织轴交接；</li>\n    <li>织造时窗。</li>\n  </ul>\n  <p>固定设备没有可行窗口时，系统应提示：</p>\n  <blockquote>固定线路下无可行排产方案。</blockquote>\n  <p>需要在系统设置修改固定工艺映射并发布新规则版本，排产页面不能临时越过。</p>\n\n  <h4>非固定工艺</h4>\n  <p>系统先形成符合工艺能力的候选资源池，然后在全局排产中选择：</p>\n  <ul>\n    <li>最优染色设备和时窗；</li>\n    <li>目标织机兼容且目标时窗可用的具体织轴编号；</li>\n    <li>满足工艺要求且目标时窗数量可用的钢筘规格；</li>\n    <li>最优织机和时窗。</li>\n  </ul>\n\n  <h3>推荐的完整计算流程</h3>\n  <pre>读取本轮全部待排链路\n        ↓\n冻结已锁定计划和资源\n        ↓\n检查工艺卡、物料与资源基础数据\n        ↓\n为每个批次生成合法候选资源池\n        ↓\n按照交期倒推可行时间范围\n        ↓\n订单、批次、设备、时窗联合优化\n        ↓\n优先最大化整体按期完成率\n        ↓\n优化连续生产、资源切换和等待时间\n        ↓\n生成方案级排产结果\n        ↓\n按实际染色时窗进行原纱二次校验\n        ↓\n校验具体织轴编号、设备兼容、未来释放、钢筘规格数量及时窗与设备最终占用\n        ↓\n染色与织造任务同时保存并锁定</pre>\n\n  <h3>对当前原型逻辑的确认</h3>\n  <p>当前已经确定的“同一订单多个批次整体排程”是正确的一步，但最终正式排产引擎还应再提升一层：</p>\n  <blockquote><strong>不是只对某一个订单的几个批次整体优化，而是把本轮选中的所有待排方案放在一起进行全局优化。</strong></blockquote>\n  <p>页面上的选择框应决定本轮参与优化的方案范围。用户选择多条方案并点击“联动排产”后，系统对这些方案共同计算，而不是按勾选顺序逐条执行。</p>\n  <p>最终结论应分别提供：</p>\n  <ul>\n    <li>本轮整体按期完成率；</li>\n    <li>各生产订单结论；</li>\n    <li>各方案结论；</li>\n    <li>各批次资源与时窗；</li>\n    <li>未能按期完成的原因；</li>\n    <li>为了整体最优而发生的资源取舍；</li>\n    <li>可供计划员选择的替代方案。</li>\n  </ul>\n  <p>所以，更准确的业务表述是：</p>\n  <blockquote><strong>系统在满足工艺、物料、设备、织轴、钢筘规格数量与使用时窗、日历及锁定计划等约束的基础上，对本轮所有待排方案进行联合排程，优先最大化高优先级订单和生产数量的按期完成率，再优化染色窗口、织轴交接、钢筘规格数量及时窗、织机选择、同色连续性和设备负荷，最终形成整体最优或近似最优的联动排产方案。</strong></blockquote>\n</article></div>',
+      '<div class="help-tabs"><button class="help-tab active" data-help-tab="operation">操作帮助</button><button class="help-tab" data-help-tab="scheduleStep">排产结论 STEP</button><button class="help-tab" data-help-tab="batchRule">排单、尾量与历史规则</button><button class="help-tab" data-help-tab="scheduleLogic">排产逻辑</button></div>\n<div class="help-pane active" data-help-pane="operation"><div class="help-list">\n  <div class="help-item"><b>1. 同步订单与确认方案</b><p>同步订单后核对 ERP 数量、交期及技术工艺卡。在拆合缸方案页确认后，系统直接生成染色任务、织轴需求单和织造任务，无需再次点击生成链路。</p></div>\n  <div class="help-item"><b>2. 固定容量拆批</b><p>单批容量是固定值，不是范围值。正常批次必须等于固定容量，本次排单数量除以固定容量后的余数识别为尾量，不进行均衡拆批。方案确认前可删除不需要生产的建议批次；删除后，相应数量移回未排范围，系统重新合计本次排单数量、连续生成批次号，并刷新尾量与合缸推荐。删除后可使用标题栏“撤销上次删除”；“恢复初始方案”可恢复进入本轮时的排单数量和单批容量，再按当前候选池重新计算。尾量处理区固定保留5个选项；无尾量时自动选择“无尾量，按当前批次生产”，其余选项置灰。</p></div>\n  <div class="help-item"><b>3. 批量联动排产</b><p>计划员勾选原纱预校验通过的链路后点击“联动排产”，系统按批次计算，并将成功结果同步写入染色与织造甘特图。</p></div>\n  <div class="help-item"><b>4. 继续排单</b><p>一轮方案确认后，如果仍有无批次号未排数，订单显示“继续排单”。下一轮只能使用无批次号未排数，不能重复使用候选池尾量。</p></div>\n  <div class="help-item"><b>5. 车间甘特人工调整</b><p>染色与织造车间页默认处于浏览模式。计划员点击“调整计划”后，可按30分钟粒度移动任务、拉伸时长或更换兼容设备；可连续调整多条任务，并使用撤销、重做和恢复原计划。点击“确认调整”后统一执行整条生产批次的设备、纱线、织轴、钢筘、工序衔接和交期校验，硬约束冲突时整批不提交，风险约束可提示后确认。MES已下发任务需有权限人员填写原因后解锁；生产中、已完成任务完全只读。已确认人工计划成为新的正式计划，历史版本仅在调整记录中追溯。</p></div>\n</div></div>\n<div class="help-pane" data-help-pane="scheduleStep"><div class="help-rule-grid"><div class="help-rule-card"><span>完整流程</span><b>STEP 1 → STEP 7</b></div><div class="help-rule-card"><span>正式排产前</span><b>检查并确认可排产条件</b></div><div class="help-rule-card"><span>正式排产后</span><b>锁定资源并进入MES执行</b></div></div><div class="help-list">\n  <div class="help-item"><b>STEP 1｜待检查</b><p>尚未生成可检查的生产批次或排产链路。需要先完成拆合缸方案确认并生成染色、织轴和织造任务链路。</p></div>\n  <div class="help-item"><b>STEP 2｜前置检查</b><p>检查工艺、任务、原纱、设备、织轴、钢筘、任务时窗和资源占用。硬约束未满足时显示“不可排产”；仅存在可确认风险时，进入下一步风险确认。</p></div>\n  <div class="help-item"><b>STEP 3｜排产准备</b><p>根据前置检查结果显示“可排产”“有风险可排产／风险确认”或“部分可排产”。计划员只可选择满足正式排产条件的链路执行排产。</p></div>\n  <div class="help-item"><b>STEP 4｜正式排产</b><p>系统计算染色、织轴交接和织造时窗，并对机台、织轴等资源形成硬锁定，钢筘按规格数量形成穿综＋织造＋周转时窗硬预占。可能显示“已排产”“部分已排产”或“已排产异常”。</p></div>\n  <div class="help-item"><b>STEP 5｜MES下发</b><p>正式排产完成后进入MES下发与回执阶段。可能显示“待下发MES”“MES下发中”“已下发MES”“MES部分失败”“MES下发失败”或“MES已撤回”。</p></div>\n  <div class="help-item"><b>STEP 6｜生产中</b><p>MES已返回开工或报工记录，当前方案进入生产执行。生产中链路不再重复执行正式排产前置检查，只监控设备、物料、进度和MES执行异常。</p></div>\n  <div class="help-item"><b>STEP 7｜已完成</b><p>当前方案内全部生产任务均已完成，可查看实际完工、资源释放和执行记录。</p></div>\n  <div class="help-item"><b>流程说明</b><p>正常顺序为：待检查 → 前置检查 → 可排产／风险确认 → 已排产 → MES下发 → 生产中 → 已完成。若某一步出现硬阻断，系统停留在对应阶段并展示具体原因，处理后再重新执行。</p></div>\n</div></div>\n<div class="help-pane" data-help-pane="batchRule"><div class="help-rule-grid"><div class="help-rule-card"><span>数量守恒</span><b>订单量 = 已锁 + 未排 + 候选池</b></div><div class="help-rule-card"><span>下一轮可排</span><b>仅无批次号未排数</b></div><div class="help-rule-card"><span>确认结果</span><b>自动建链并写历史</b></div></div><div class="help-list">\n  <div class="help-item"><b>1. 尾量处理选项始终可见</b><p>尾量可与候选批次合缸、独立生产、进入合缸候选池或进入未排数。“进入未排数”固定显示但只允许计划员人工选择，系统永不将其作为推荐项；本轮无尾量时保持禁用并提示无需处理。</p></div>\n  <div class="help-item"><b>2. 合缸优先推荐</b><p>无论是否部分先排，系统都先搜索满足规格、颜色、工艺、交期与容量条件的合缸候选；存在候选时优先推荐合缸。没有候选时，才根据' + xinlanSmallQtyThreshold().toLocaleString() + '米规划阈值和交期紧迫度推荐进入候选池或独立生产。</p></div>\n  <div class="help-item"><b>3. 全局候选匹配、拟方案与交期优先</b><p>系统同时遍历已确认候选池尾量和其他订单未确认方案中的拟尾量，按规格、颜色、染色工艺、' + xinlanMergeDueWindowDays() + '天交期差和固定容量筛选。系统可随状态变化重新判断最佳推荐，但页面候选方案首次生成后固定使用方案A、B、C等编号，并始终按字母顺序展示，不因预确认或推荐变化上下移动。默认展示前三个方案，其余方案通过“更多方案”展开；当前选择、预确认就绪或系统推荐位于方案D以后时自动展开，确保关键方案不被隐藏。选中“拟PC-XX / 预选方案”后，可在右侧抽屉预确认来源方案；预确认只保存一条单向占用关系，不生成链路、不增加已锁数量、不写有效历史。来源订单会优先自动选中包含当前订单的对应合缸方案；双方固定容量差超过20%且超过1,500米、合缸超容量或工艺条件不满足时，自动回退“进入合缸候选池”。该自动选择不是反向预占，撤销预确认后恢复来源订单原选择。切换或浏览其他方案不会自动撤销已建预方案；最终采用时一次性转为正式并生成双方链路，最终未采用时必须明确撤销后才能确认其他方案。</p></div>\n  <div class="help-item"><b>4. 批次号规则</b><p>确认前为拟批次号。正常生产、独立生产、合缸或进入候选池后正式占号；进入未排数则撤销拟号。下一轮从当前最大正式批次号加一开始。</p></div>\n  <div class="help-item"><b>5. 多轮方案</b><p>每次确认形成独立轮次。确认前未排、本次申请排单、实际建链、确认后未排、尾量去向及链路编号均保存为不可覆盖的方案快照。</p></div>\n  <div class="help-item"><b>6. 尾量长期显示</b><p>进入候选池的正式尾量批次在“尾量批次”页签长期保留。被其他订单合缸后只更新为“已合缸”并补充合缸对象、合缸单和链路，不从记录中删除。</p></div>\n  <div class="help-item"><b>7. 订单链路历史</b><p>“订单链路历史”按轮次展示有效确认方案。后续预占、合缸、转独立生产和作废作为事件追加，不覆盖原始确认快照；作废记录保留以便审计。</p></div>\n  <div class="help-item"><b>8. 事务校验</b><p>批次正式化、任务建链、三类数量更新和历史写入必须同时成功。任一步失败整轮回滚，禁止出现数量已扣但链路未生成的情况。</p></div>\n</div></div>\n<div class="help-pane" data-help-pane="scheduleLogic"><article class="help-logic-doc">\n  <p class="help-logic-lead">收到，<strong>总体方向是对的，但不是先判断交期、再依次挑资源，而是把订单、时间窗口和资源放在一起做全局联动优化。</strong></p>\n  <h3>正确的排产逻辑</h3>\n  <p>当存在多条待排订单或链路时，系统应一次性纳入本轮计算，综合考虑：</p>\n  <ul>\n    <li>客户交期、优先级、订单数量；</li>\n    <li>已锁计划和冷冻期；</li>\n    <li>工艺卡及固定生产线路；</li>\n    <li>原纱现货、采购保障量及最迟到仓时间；</li>\n    <li>染色设备能力和可用日历；</li>\n    <li>织轴编号、轴型、绑定车间、目标织机兼容、未来释放和交接周期；</li>\n    <li>钢筘工艺规格、库存数量及占用时窗；</li>\n    <li>织机能力、门幅、设备日历；</li>\n    <li>染色、织轴交接、织造的前后衔接；</li>\n    <li>同订单多批次连续性；</li>\n    <li>同色连续生产和换线、改机成本。</li>\n  </ul>\n  <p>然后<strong>同时确定</strong>：</p>\n  <pre>哪些订单先排\n每个订单分配到哪些批次\n使用哪条染色线\n染色安排在哪个时窗\n使用哪些具体织轴编号\n使用哪种钢筘规格及其时窗容量\n使用哪台织机\n织造安排在哪个时窗</pre>\n  <p>不能先把订单逐条排完，再看剩余资源，否则容易出现前面的订单占用了关键窗口，导致后面多个订单逾期。</p>\n\n  <h3>优化目标的优先顺序</h3>\n  <p>建议采用分层目标，而不是把所有目标简单相加。</p>\n\n  <h4>第一层：硬约束必须满足</h4>\n  <p>包括：</p>\n  <ul>\n    <li>工序顺序正确；</li>\n    <li>工艺与设备匹配；</li>\n    <li>固定线路不得自动变更；</li>\n    <li>原纱编码、需求与供给数据必须完整；已知数量缺口形成最迟到仓风险，生产开工前必须实际齐套；</li>\n    <li>织轴按具体编号从染色开始预占，不能重复占用，执行延期时保留原计划并形成红色资源冲突；钢筘按产品绑定规格，以同时织机数计算需求，并校验穿综＋织造＋下机周转时窗内的数量容量；</li>\n    <li>设备时间不能冲突；</li>\n    <li>正式排产但未下发MES的计划可在车间甘特“调整模式”中受控修改；MES已下发任务需有权限人员填写原因解锁后调整；生产中、已完成任务不可移动；</li>\n    <li>染色完成后才能交接织轴；</li>\n    <li>织轴必须完成染色成为满轴，并进入上织机流程后才能开始织造；了机后经过周转缓冲才重新成为空轴。</li>\n  </ul>\n  <p>违反硬约束的方案直接淘汰。</p>\n\n  <h4>第二层：尽最大可能满足交期</h4>\n  <p>核心目标不是只满足“订单条数”，而是综合考虑：</p>\n  <pre>最大化按期完成的订单数量\n最大化按期完成的生产数量\n最大化高优先级订单的按期完成率\n最小化总逾期时间\n最小化最大单笔逾期时间</pre>\n  <p>例如，一个低优先级订单提前两天，与三个急单全部逾期相比，系统应允许适当后移低优先级订单，从而保障更多急单按期完成。</p>\n  <p>但这种调整必须在允许的优先级规则和人工权限范围内进行。</p>\n\n  <h4>第三层：在交期尽量满足的前提下选择更优资源</h4>\n  <p>这时再比较资源方案：</p>\n  <ul>\n    <li>更合适的染色线；</li>\n    <li>更连续的染色窗口；</li>\n    <li>更少等待的织轴交接；</li>\n    <li>目标织造时窗内钢筘规格数量可用；</li>\n    <li>更早可用且效率更高的织机；</li>\n    <li>更少换色和改机；</li>\n    <li>更少中间等待；</li>\n    <li>更均衡的设备负荷。</li>\n  </ul>\n  <p>因此“最优资源”不是单独看设备效率最高，而是看它对<strong>整个订单集合</strong>的影响。</p>\n  <p>例如：</p>\n  <pre>织机A效率更高，但要等4天；\n织机B效率略低，但明天可以开机。</pre>\n  <p>若使用织机B可以保证订单交期，织机B才是当前全局方案中的最优选择。</p>\n\n  <h3>固定工艺和非固定工艺要区别处理</h3>\n  <h4>固定工艺</h4>\n  <p>工艺卡指定：</p>\n  <ul>\n    <li>染色线；</li>\n    <li>织机；</li>\n    <li>织轴类型；</li>\n    <li>钢筘规格。</li>\n  </ul>\n  <p>系统不能重新选择设备，只能优化：</p>\n  <ul>\n    <li>批次顺序；</li>\n    <li>染色时窗；</li>\n    <li>织轴交接；</li>\n    <li>织造时窗。</li>\n  </ul>\n  <p>固定设备没有可行窗口时，系统应提示：</p>\n  <blockquote>固定线路下无可行排产方案。</blockquote>\n  <p>需要在系统设置修改固定工艺映射并发布新规则版本，排产页面不能临时越过。</p>\n\n  <h4>非固定工艺</h4>\n  <p>系统先形成符合工艺能力的候选资源池，然后在全局排产中选择：</p>\n  <ul>\n    <li>最优染色设备和时窗；</li>\n    <li>目标织机兼容且目标时窗可用的具体织轴编号；</li>\n    <li>满足工艺要求且目标时窗数量可用的钢筘规格；</li>\n    <li>最优织机和时窗。</li>\n  </ul>\n\n  <h3>推荐的完整计算流程</h3>\n  <pre>读取本轮全部待排链路\n        ↓\n冻结已锁定计划和资源\n        ↓\n检查工艺卡、物料与资源基础数据\n        ↓\n为每个批次生成合法候选资源池\n        ↓\n按照交期倒推可行时间范围\n        ↓\n订单、批次、设备、时窗联合优化\n        ↓\n优先最大化整体按期完成率\n        ↓\n优化连续生产、资源切换和等待时间\n        ↓\n生成方案级排产结果\n        ↓\n按实际染色时窗进行原纱二次校验\n        ↓\n校验具体织轴编号、设备兼容、未来释放、钢筘规格数量及时窗与设备最终占用\n        ↓\n染色与织造任务同时保存并锁定</pre>\n\n  <h3>对当前原型逻辑的确认</h3>\n  <p>当前已经确定的“同一订单多个批次整体排程”是正确的一步，但最终正式排产引擎还应再提升一层：</p>\n  <blockquote><strong>不是只对某一个订单的几个批次整体优化，而是把本轮选中的所有待排方案放在一起进行全局优化。</strong></blockquote>\n  <p>页面上的选择框应决定本轮参与优化的方案范围。用户选择多条方案并点击“联动排产”后，系统对这些方案共同计算，而不是按勾选顺序逐条执行。</p>\n  <p>最终结论应分别提供：</p>\n  <ul>\n    <li>本轮整体按期完成率；</li>\n    <li>各生产订单结论；</li>\n    <li>各方案结论；</li>\n    <li>各批次资源与时窗；</li>\n    <li>未能按期完成的原因；</li>\n    <li>为了整体最优而发生的资源取舍；</li>\n    <li>可供计划员选择的替代方案。</li>\n  </ul>\n  <p>所以，更准确的业务表述是：</p>\n  <blockquote><strong>系统在满足工艺、物料、设备、织轴、钢筘规格数量与使用时窗、日历及锁定计划等约束的基础上，对本轮所有待排方案进行联合排程，优先最大化高优先级订单和生产数量的按期完成率，再优化染色窗口、织轴交接、钢筘规格数量及时窗、织机选择、同色连续性和设备负荷，最终形成整体最优或近似最优的联动排产方案。</strong></blockquote>\n</article></div>',
       () => !0,
       "我知道了",
     ),

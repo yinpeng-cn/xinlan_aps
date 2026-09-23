@@ -298,6 +298,11 @@
     opacity:1;visibility:visible;transform:translateX(-50%) translateY(0);
   }
   .weight-total.invalid strong{color:var(--danger)}
+  /* 未接入后端算法的权重项：置灰只读，避免误以为能调参 */
+  .weight-row.aps-row-unwired{opacity:.55}
+  .weight-row.aps-row-unwired .drag{cursor:not-allowed}
+  .aps-wired-tag{font-size:12px;font-weight:400;color:#98a2b3;background:#f2f3f5;border-radius:4px;padding:0 6px;line-height:18px;white-space:nowrap}
+  .aps-wired-tag.on{color:var(--green);background:rgba(16,185,129,.12)}
 
   /* 表格 */
   .table-wrap{overflow:auto}

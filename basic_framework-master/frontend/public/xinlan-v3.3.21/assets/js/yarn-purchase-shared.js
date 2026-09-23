@@ -290,12 +290,37 @@ stock-=demand;
 const avg=demandOf(m,h)/h;
 return avg>0?h+Math.max(0,stock)/avg:999;
 }
+// 纱线库存颜色按「可支撑生产天数」判定，四档天数读系统设置「资源与预警」；
+// 档案里的安全库存公斤数仍用于采购缺口与详情展示，不再决定颜色。
+const YARN_SAFETY_DAYS={sufficient:7,tightFrom:4,tightTo:6,shortage:3};
+async function loadYarnSafetyDays(){
+try{
+const headers={},token=yarnToken();if(token)headers.Authorization=`Bearer ${token}`;
+const response=await fetch('/api/v1/system/param/list?page_no=1&page_size=100',{headers,credentials:'include'});
+if(!response.ok)return;
+const body=await response.json();
+const row=((body.data||{}).items||[]).find(item=>item.config_key==='xinlan_operational_rules');
+if(!row||!row.config_value)return;
+const resource=(JSON.parse(row.config_value)||{}).resource||{};
+const pick=(value,fallback)=>{const num=Number(value);return Number.isFinite(num)&&num>=0?num:fallback};
+YARN_SAFETY_DAYS.sufficient=pick(resource.yarn_sufficient_days,7);
+YARN_SAFETY_DAYS.tightFrom=pick(resource.yarn_tight_from_days,4);
+YARN_SAFETY_DAYS.tightTo=pick(resource.yarn_tight_to_days,6);
+YARN_SAFETY_DAYS.shortage=pick(resource.yarn_shortage_days,3);
+}catch(error){console.warn('纱线安全库存天数读取失败，按默认 7/4-6/3 天判定',error)}
+}
+// 可支撑天数 = 预计断料日距今天数；窗口内不断料时按窗口长度计。
+// 推演窗口至少取到「充足线」那么长，否则窗口 7 天会把撑得更久的物料压成同一档。
+function yarnSupportDays(m,h){
+const horizon=Number(h)||7,span=Math.max(horizon,YARN_SAFETY_DAYS.sufficient);
+const risk=riskOf(m,span);
+return risk.firstShort===null?span:risk.firstShort;
+}
 function statusOf(m,h=currentHorizon()){
-const risk=riskOf(m,Number(h)||7);
-// 主列表库存状态与详情页风险判断一致：断料优先，其次低于安全库存，否则充足
-if(risk.firstShort!==null)return 'shortage';
-if(risk.firstSafety!==null)return 'tight';
-return 'sufficient';
+const days=yarnSupportDays(m,Number(h)||7);
+if(days<=YARN_SAFETY_DAYS.shortage)return 'shortage';
+if(days>=YARN_SAFETY_DAYS.sufficient)return 'sufficient';
+return 'tight';
 }
 function demandOf(m,h){return reservedOf(m,Number(h)||currentHorizon())}
 function effectiveTransitOf(m,h){return effectiveTransitsOf(m,h).reduce((s,t)=>s+Math.max(0,Number(t.qty||0)-Number(t.received||0)),0)}
@@ -1258,7 +1283,8 @@ renderNoticeCenter();
 clearYarnViewData();
 bindPurchaseEvents();renderPurchasePage();renderInventory();renderForecast();renderTransits();renderLeftovers();applyShellMode(host?.dataset?.initialMode||'inventory');
 // 页面只展示 PostgreSQL 后端返回的数据；后端不可用时保持空态，不使用原型演示数据。
-loadYarnFromBackend(false);
+// 先读系统设置「资源与预警」里的纱线安全库存天数，再拉数据，保证首屏颜色按最新阈值判定。
+loadYarnSafetyDays().finally(()=>loadYarnFromBackend(false));
 })();
 
 

@@ -1,13 +1,14 @@
 (function(){
   "use strict";
   const STORAGE_KEY="xinlan-aps-policy-v2";
+  const RATIO_MIGRATION_KEY="xinlan-aps-policy-ratio-v3";
   const BASE_DATE=(()=>{const d=new Date(),p=n=>String(n).padStart(2,"0");return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())}`;})();
   const defaults={
     version:"APS-POLICY-3.0-R000",
     revision:0,
     savedAt:"",
-    weights:{due:50,color:20,customer:0,continuity:30},
-    deviceWeights:{completion:35,capacity:30,setup:20,load:10,energy:5},
+    weights:{due:40,color:20,customer:20,continuity:20},
+    deviceWeights:{completion:40,capacity:30,setup:20,load:10},
     dueSegments:[
       {maxDays:10,factor:1.8,label:"近期0–10天"},
       {maxDays:30,factor:1.35,label:"短期11–30天"},
@@ -38,12 +39,22 @@
     });
     return out;
   }
+  // 旧版默认配比（交期50/客户等级0/等待30；设备卡 35/30/20/10 + 能耗5）换算到新版。
+  // 迁移在用户真正保存/发布（commit）后才落标记：此前每次加载（含后端旧策略回填）都会换算，
+  // 之后历史版本回滚与用户自定义配比都不会被改写。
+  function migrateLegacyRatios(merged){
+    if(ratioMigrated())return merged;
+    const w=merged.weights||{},d=merged.deviceWeights||{};
+    if(num(w.due,0)===50&&num(w.color,20)===20&&num(w.customer,0)===0&&num(w.continuity,0)===30){w.due=40;w.customer=20;w.continuity=20;}
+    if(num(d.completion,0)===35&&num(d.capacity,0)===30&&num(d.setup,0)===20&&num(d.load,0)===10)d.completion=40;
+    return merged;
+  }
+  function ratioMigrated(){try{return localStorage.getItem(RATIO_MIGRATION_KEY)==="1"}catch(_){return false}}
+  function markRatioMigrated(commit){if(!commit)return;try{localStorage.setItem(RATIO_MIGRATION_KEY,"1")}catch(_){}}
   function normalize(next){
     const merged=merge(defaults,next||{});
     if(Object.prototype.hasOwnProperty.call(next?.weights||{},"cash"))merged.weights.due=defaults.weights.due;
-    // 客户等级不再参与排产评分；兼容旧配置时把原权重转入跨工序连续性。
-    const legacyCustomer=num(merged.weights?.customer,0);
-    if(legacyCustomer>0){merged.weights.continuity=num(merged.weights?.continuity,0)+legacyCustomer;merged.weights.customer=0;}
+    migrateLegacyRatios(merged);
     merged.weights=Object.fromEntries(Object.keys(defaults.weights).map(key=>[key,num(merged.weights?.[key],defaults.weights[key])]));
     merged.deviceWeights=Object.fromEntries(Object.keys(defaults.deviceWeights).map(key=>[key,num(merged.deviceWeights?.[key],defaults.deviceWeights[key])]));
     return merged;
@@ -65,7 +76,7 @@
       config.version=config.version||`APS-POLICY-3.0-R${String(config.revision).padStart(3,"0")}`;
       config.savedAt=config.savedAt||previous.savedAt||defaults.savedAt;
     }
-    try{localStorage.setItem(STORAGE_KEY,JSON.stringify(config));}catch(err){}
+    try{localStorage.setItem(STORAGE_KEY,JSON.stringify(config));markRatioMigrated(commit);}catch(err){}
     if(!options.silent)window.dispatchEvent(new CustomEvent("xinlan:aps-policy-changed",{detail:{config:clone(config)}}));
     return clone(config);
   }
@@ -166,12 +177,13 @@
   }
   function scoreScheme(scheme,context={}){
     const due=dueComponent(scheme,context.baseDate),grade=customerGrade(scheme);
+    const gradeFactor=num(config.customerFactors[grade],1),gradeBoost=Math.max(0,Math.round((gradeFactor-1)*100));
     const sameColor=Boolean(context.previousColor&&scheme.color===context.previousColor),colorRaw=!config.general.sameColor?50:context.previousColor?(sameColor?100:20):55;
     const continuity=continuityComponent(scheme);
-    const raw={due:due.raw,color:colorRaw,customer:0,continuity:continuity.raw};
+    const raw={due:due.raw,color:colorRaw,customer:Math.min(100,gradeBoost),continuity:continuity.raw};
     const weighted={};let score=0;
     Object.keys(config.weights).forEach(key=>{weighted[key]=Number((raw[key]*config.weights[key]/100).toFixed(2));score+=weighted[key];});
-    const reasons=[due.reason,"客户等级不参与排产评分",continuity.reason];
+    const reasons=[due.reason,`客户等级${grade}，优先系数${gradeFactor}，高出基准${gradeBoost}%的幅度计入末道工序完成时刻`,continuity.reason];
     if(context.previousColor)reasons.push(sameColor?`与上一方案同为${scheme.color}，命中同色连续`:`颜色由${context.previousColor}切换为${scheme.color}`);
     if((scheme.chains?.length||0)>1)reasons.push(`同方案${scheme.chains.length}个批次按PC顺序连续安排`);
     return {score:Number(score.toFixed(2)),raw,weighted,grade,dueDays:due.days,reasons,weights:clone(config.weights)};
@@ -205,14 +217,10 @@
       sameSetup=Boolean(plan?.color&&(machine.currentColor===plan.color||machine.lastColor===plan.color)),
       setupRaw=sameSetup?100:machine.status==="busy"?55:75,
       loadRaw=machine.status==="normal"?100:machine.status==="standby"?80:machine.status==="busy"?50:0,
-      energyValues=(candidates||[]).map(row=>num(row.energyCost||row.energyPerUnit,0)).filter(value=>value>0),
-      energyValue=num(machine.energyCost||machine.energyPerUnit,0),
-      energyRaw=energyValues.length&&energyValue>0?Math.round(Math.min(...energyValues)/energyValue*100):50,
-      raw={completion:completionRaw,capacity:capacityRaw,setup:setupRaw,load:loadRaw,energy:energyRaw},weighted={};
+      raw={completion:completionRaw,capacity:capacityRaw,setup:setupRaw,load:loadRaw},weighted={};
     Object.keys(config.deviceWeights).forEach(key=>{weighted[key]=Number((num(raw[key],50)*config.deviceWeights[key]/100).toFixed(2));score+=weighted[key];});
     if(machine.currentStatus==="fault"&&machine.unavailableUntil)reasons.push(`设备故障至${String(machine.unavailableUntil).replaceAll("-","/")}，仅恢复后的时窗可参与`);
     reasons.push(`最早完成能力${completionRaw}分`,`产品×设备实际产能${cap.toLocaleString()}，候选池比${capacityRaw}%`,sameSetup?"当前颜色一致，无需换色换型":"计入换色、换型及改机准备",`设备负荷得分${loadRaw}`);
-    if(!energyValues.length)reasons.push("能耗数据未维护，运行成本按中性分计算");
     return {score:hardBlocked?10000:Number((100-score).toFixed(2)),performance:Number(score.toFixed(2)),raw,weighted,hardBlocked,reasons,weights:clone(config.deviceWeights),policy:{...config.device}};
   }
   function scoreMachine(plan,machine,candidates=[]){return machineDecision(plan,machine,candidates);}

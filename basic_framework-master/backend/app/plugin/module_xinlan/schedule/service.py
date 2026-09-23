@@ -239,6 +239,37 @@ class ScheduleService:
         return False
 
     @staticmethod
+    def _effective_capacity(
+        machine: MachineModel,
+        operation_mappings: list[ProductResourceMappingModel],
+        basis: str,
+    ) -> float:
+        """该产品在这台设备上的有效产能（与产能矩阵页「有效产能」同口径）。
+
+        设备台账日产能 × 该产品在本设备上的效率系数；「设备额定产能」口径不乘产品级
+        效率系数。没有产能数据的设备返回 0，调用方按「不计罚分」处理，不用假数据填充。
+        """
+        raw = getattr(machine, "batch_capacity", None)
+        try:
+            capacity = float(raw) if raw is not None else 0.0
+        except (TypeError, ValueError):
+            return 0.0
+        if capacity <= 0:
+            return 0.0
+        if basis != "设备额定产能":
+            row = next(
+                (item for item in operation_mappings if item.resource_code == machine.machine_code),
+                None,
+            )
+            factor = getattr(row, "efficiency_factor", None) if row is not None else None
+            try:
+                if factor is not None and float(factor) > 0:
+                    capacity *= float(factor)
+            except (TypeError, ValueError):
+                pass
+        return capacity
+
+    @staticmethod
     def _has_machine_capability(
         operation: ProcessOperationModel,
         product_id: int,
@@ -774,10 +805,30 @@ class ScheduleService:
         task_windows: list[ScheduleTaskModel],
         reservations: list[ScheduleResourceReservationModel],
         calendars: list[ResourceCalendarModel],
+        availability: list[tuple[datetime, datetime]] | None = None,
     ) -> tuple[datetime, datetime] | None:
-        """从最早允许时间开始向后找一个没有冲突的连续时间窗。"""
+        """从最早允许时间开始向后找一个没有冲突的连续时间窗。
+
+        availability 是该设备由班次日历展开出的可生产区间（None 表示未维护
+        日历、全天可用）。传入后窗口起点会被吸附进可生产区间，否则任务会落在
+        班次间隙里，落库时无法展开出任何生产片段。
+        """
+
+        def _snap_to_producible(moment: datetime) -> datetime | None:
+            for segment_start, segment_end in availability or []:
+                if segment_start <= moment < segment_end:
+                    return moment
+                if moment < segment_start:
+                    return segment_start
+            return None
+
         start_at = earliest
         for _ in range(365):
+            if availability is not None:
+                snapped = _snap_to_producible(start_at)
+                if snapped is None:
+                    return None
+                start_at = snapped
             end_at = start_at + timedelta(minutes=minutes)
             if not cls._has_resource_conflict(machine, start_at, end_at, task_windows, reservations, calendars):
                 return start_at, end_at
@@ -822,7 +873,14 @@ class ScheduleService:
                 segments = [(epoch, window_end)]
             else:
                 segments: list[tuple[datetime, datetime]] = []
-                day = epoch.replace(hour=0, minute=0, second=0, microsecond=0)
+                # 班次模板里写的是北京时间墙钟（如 "08:00"），车间日历行也按北京
+                # 当天 00:00 存储（如 2026-08-31 16:00+00）。日边界必须锚在本地
+                # 零点，直接用 epoch 的 UTC 零点会把整段窗口偏移 8 小时。
+                day = (
+                    epoch.astimezone(cls.CALENDAR_TIMEZONE)
+                    .replace(hour=0, minute=0, second=0, microsecond=0)
+                    .astimezone(timezone.utc)
+                )
                 while day < window_end:
                     day_end = day + timedelta(days=1)
                     day_rows = [
@@ -878,6 +936,158 @@ class ScheduleService:
             result[machine.id] = merged
         return result
 
+    # 车间作息时区。班次模板存的是北京时间墙钟，车间日历行按北京当天 00:00 落库，
+    # 两边都以北京时间为准，展开可生产区间时按它锚定日边界。
+    CALENDAR_TIMEZONE = timezone(timedelta(hours=8))
+
+    # 页面「排产策略」两张权重卡的默认口径，与前端 aps-policy.js 的 defaults 对齐。
+    # 第一张卡四项（交期/同色/客户等级/跨工序等待）合计 100%，
+    # 第二张卡四项（最早完成/产能/换色换型/负荷）合计 100%；能耗无字段，页面上已删除。
+    PLANNING_POLICY_DEFAULTS: dict = {
+        "weights": {"due": 40, "color": 20, "customer": 20, "continuity": 20},
+        "deviceWeights": {"completion": 40, "capacity": 30, "setup": 20, "load": 10},
+        "customerFactors": {"S": 1.5, "A": 1.25, "B": 1.1, "C": 1.0},
+        "dueSegments": [
+            {"maxDays": 10, "factor": 1.8},
+            {"maxDays": 30, "factor": 1.35},
+            {"maxDays": 60, "factor": 1.1},
+            {"maxDays": 9999, "factor": 1.0},
+        ],
+    }
+    # 换一次色/换一次型的当量加工分钟。工艺路线的 setup/changeover_minutes 当前全为 0，
+    # 没有可读的真实值，这里用一个声明的当量常数，不做成假数据。
+    CHANGEOVER_EQUIVALENT_MINUTES = 720
+    # 总工期在目标里的基础权重。没有它，交期宽松的订单会被一路推到交期前一天，
+    # 排出来的计划不具可执行性。
+    MAKESPAN_BASE_WEIGHT = 10
+    # 客户等级 → 允许延期天数，与页面「客户等级」面板的默认档一致。
+    # 有效交期 = 订单承诺交期 + 该等级的延期天数，只用于排产目标（交期紧迫度分段
+    # 与延误惩罚）；页面展示交期与交期基础预检仍用原始承诺交期。
+    GRADE_DELAY_DEFAULTS: dict = {"S": 0, "A": 1, "B": 2, "C": 3}
+
+    @classmethod
+    def _customer_delay_days(cls, operational_rules: dict | None) -> dict[str, int]:
+        """读取「等级 → 允许延期天数」映射；等级未维护/为空时不修正（0 天）。"""
+        result = dict(cls.GRADE_DELAY_DEFAULTS)
+        rules = operational_rules or {}
+        rows = rules.get("customer_levels")
+        if not isinstance(rows, list):
+            # 没有独立等级键时用页面默认档。历史阶段 customer_regions 里混过 S/A/B/C
+            # 四行，但那里的 default_days 存的是优先系数（1.5/1.25/1.1/1.0），
+            # 不是延期天数，不能拿来当交期修正。
+            return result
+        for item in rows:
+            if not isinstance(item, dict):
+                continue
+            grade = str(item.get("grade") or "").strip().upper()
+            if grade not in cls.GRADE_DELAY_DEFAULTS:
+                continue
+            try:
+                result[grade] = max(0, int(float(item.get("delay_days"))))
+            except (TypeError, ValueError):
+                continue
+        return result
+
+    @classmethod
+    def _planning_objective_params(cls, policy: dict) -> dict:
+        """把页面下发的权重翻译成目标函数系数（系数单位：每 1 分钟）。
+
+        页面权重是百分比，直接乘不同量纲的项（分钟/次数）没有意义，因此先把每一项
+        折算成分钟口径，再让百分比决定各项之间的相对轻重。
+        """
+        defaults = cls.PLANNING_POLICY_DEFAULTS
+        weights = policy.get("weights") or {}
+        device_weights = policy.get("deviceWeights") or {}
+        general = policy.get("general") or {}
+
+        def percent(source: dict, key: str, fallback: int) -> int:
+            try:
+                return max(0, int(round(float(source.get(key, fallback)))))
+            except (TypeError, ValueError):
+                return fallback
+
+        segments: list[tuple[int, int]] = []
+        raw_segments = policy.get("dueSegments") or defaults["dueSegments"]
+        for index, row in enumerate(list(raw_segments)[:4]):
+            if not isinstance(row, dict):
+                continue
+            fallback = defaults["dueSegments"][index] if index < len(defaults["dueSegments"]) else None
+            if fallback is None:
+                continue
+            try:
+                max_days = max(0, int(float(row.get("maxDays", fallback["maxDays"]))))
+                factor_percent = max(0, int(round(float(row.get("factor", fallback["factor"])) * 100)))
+            except (TypeError, ValueError):
+                continue
+            segments.append((max_days, factor_percent))
+        if not segments:
+            segments = [
+                (row["maxDays"], int(round(row["factor"] * 100)))
+                for row in defaults["dueSegments"]
+            ]
+        # 页面上的「同色连续生产」开关同时管同色连续与减少换色换型两项。
+        same_color = general.get("sameColor", True) is not False
+        # 「高产能设备优先」开关关掉后，产能这一项不再计入优化目标（与页面说明一致）。
+        device_config = policy.get("device") or {}
+        high_capacity = device_config.get("highCapacity", True) is not False
+        raw_factors = policy.get("customerFactors") or defaults["customerFactors"]
+        grade_factors: dict[str, int] = {}
+        for grade, fallback in defaults["customerFactors"].items():
+            try:
+                value = float(raw_factors.get(grade, fallback))
+            except (TypeError, ValueError):
+                value = fallback
+            grade_factors[grade] = max(0, int(round(value * 100)))
+        return {
+            "due_weight": percent(weights, "due", 40),
+            "completion_weight": percent(device_weights, "completion", 40),
+            "color_weight": percent(weights, "color", 20) if same_color else 0,
+            "setup_weight": percent(device_weights, "setup", 20) if same_color else 0,
+            "continuity_weight": percent(weights, "continuity", 20) if general.get("continuity", True) is not False else 0,
+            "load_weight": percent(device_weights, "load", 10),
+            "customer_weight": percent(weights, "customer", 20),
+            "capacity_weight": percent(device_weights, "capacity", 30) if high_capacity else 0,
+            "capacity_basis": str(device_config.get("capacityBasis") or "产品 × 设备实际产能"),
+            "grade_factors": grade_factors,
+            "due_segments": segments,
+        }
+
+    @classmethod
+    async def _machine_current_colors(cls, session: AsyncSession, tenant_id: str) -> dict[int, str]:
+        """各设备当前在产颜色，取该设备最近一条排产任务所属订单行的颜色。
+
+        换色代价需要一个“设备现在是什么颜色”的基准；没有历史任务的设备颜色未知，
+        不参与换色代价计算。
+        """
+        rows = (
+            await session.execute(
+                text(
+                    """
+                    SELECT DISTINCT ON (t.machine_id) t.machine_id, sol.color_code
+                    FROM public.xinlan_schedule_task AS t
+                    JOIN public.xinlan_schedule_task_batch AS tb
+                      ON tb.task_id = t.id AND tb.tenant_id = t.tenant_id
+                    JOIN public.xinlan_production_batch AS pb
+                      ON pb.id = tb.batch_id AND pb.tenant_id = t.tenant_id
+                    JOIN public.xinlan_production_order AS po
+                      ON po.id = pb.production_order_id AND po.tenant_id = t.tenant_id
+                    JOIN public.xinlan_sales_order_line AS sol
+                      ON sol.id = po.sales_order_line_id AND sol.tenant_id = t.tenant_id
+                    WHERE t.tenant_id = :tenant_id
+                      AND t.machine_id IS NOT NULL
+                      AND sol.color_code IS NOT NULL
+                    ORDER BY t.machine_id, t.end_at DESC NULLS LAST, t.id DESC
+                    """
+                ),
+                {"tenant_id": tenant_id},
+            )
+        ).mappings().all()
+        return {
+            int(row["machine_id"]): str(row["color_code"]).strip().upper()
+            for row in rows
+            if row["color_code"]
+        }
+
     @classmethod
     def _solve_cp_sat(
         cls,
@@ -892,26 +1102,48 @@ class ScheduleService:
         precedence_rows: list[ProcessOperationPrecedenceModel] | None = None,
         shift_templates: dict[int, dict] | None = None,
         policy: dict | None = None,
-    ) -> dict[tuple[int, int], tuple[MachineModel, datetime, datetime]] | None:
-        """用 CP-SAT 做全局设备分配；返回 None 时由调用方使用顺序启发式。"""
+        machine_colors: dict[int, str] | None = None,
+        customer_delay_days: dict[str, int] | None = None,
+    ) -> dict[tuple[int, int], tuple[MachineModel, datetime, datetime, list[tuple[datetime, datetime]] | None]] | None:
+        """用 CP-SAT 做全局设备分配；返回 None 时由调用方使用顺序启发式。
+
+        目标函数按页面「排产策略」下发的权重构造：交期紧迫度（含交期分段系数）、
+        客户等级（等级越高越早完成）、最早可完成时间、同色连续与减少换色换型、
+        跨工序等待、设备负荷均衡、候选设备产能高低、总工期。
+
+        每个工序的赋值是 (设备, 开始, 结束, 实际加工片段)；片段为 None 表示该
+        设备没有班次日历限制（或只有一个覆盖全周期的窗口），此时整段都是加工时间。
+        """
         if cp_model is None or not batch_rows:
             print(f"[CP-SAT] 跳过: cp_model={'OK' if cp_model else 'None'}, batch_rows={len(batch_rows)}")
             return None
         epoch = now.replace(second=0, microsecond=0)
-        print(f"[CP-SAT] === V2 with proper expiration filtering ===", flush=True)
+        print(f"[CP-SAT] === V3 policy-driven objective ===", flush=True)
         horizon = 365 * 24 * 60
         model = cp_model.CpModel()
         machine_intervals: dict[int, list] = {machine.id: [] for machine in machines}
+        machine_assignments: dict[int, list] = {machine.id: [] for machine in machines}
         variables: dict[tuple[int, int], dict] = {}
         operation_vars: dict[int, dict[int, dict]] = {}
-        lateness_vars = []
         objective_terms = []
-        policy = policy or {}
-        weights = policy.get("weights") or {}
-        device_weights = policy.get("deviceWeights") or {}
-        due_weight = max(1, int(float(weights.get("due", 50))))
-        capacity_weight = max(0, int(float(device_weights.get("capacity", 30))))
-        load_weight = max(0, int(float(device_weights.get("load", 10))))
+        params = cls._planning_objective_params(policy or {})
+        due_weight = params["due_weight"]
+        completion_weight = params["completion_weight"]
+        continuity_weight = params["continuity_weight"]
+        load_weight = params["load_weight"]
+        customer_weight = params["customer_weight"]
+        capacity_weight = params["capacity_weight"]
+        capacity_basis = params["capacity_basis"]
+        grade_factors = params["grade_factors"]
+        changeover_weight = params["color_weight"] + params["setup_weight"]
+        changeover_cost = cls.CHANGEOVER_EQUIVALENT_MINUTES * changeover_weight // 100
+        due_segments: list[tuple[int, int]] = params["due_segments"]
+
+        def due_factor_percent(days_to_due: float) -> int:
+            for max_days, factor_percent in due_segments:
+                if days_to_due <= max_days:
+                    return factor_percent
+            return due_segments[-1][1]
 
         def minute(value: datetime) -> int:
             return max(0, int((value - epoch).total_seconds() // 60))
@@ -933,6 +1165,25 @@ class ScheduleService:
         # 落在这些区间内；停机、节假日和维修区间会从可生产区间中扣除。
         availability = cls._calendar_availability(machines, calendars, shift_templates or {}, epoch, horizon)
         print(f"[CP-SAT] >>> 注入班次日历约束: machines={len(availability)}", flush=True)
+        # 「最早可完成时间」和「设备负荷均衡」都要一个设备侧的基准量：已锁定任务到
+        # 什么时候结束、已经占了多少分钟。班次日历把最早可开工时间再往后压。
+        machine_free_minute: dict[int, int] = {machine.id: 0 for machine in machines}
+        machine_locked_minutes: dict[int, int] = {machine.id: 0 for machine in machines}
+        for task in task_windows:
+            if task.machine_id not in machine_intervals or not task.start_at or not task.end_at:
+                continue
+            machine_free_minute[task.machine_id] = max(
+                machine_free_minute[task.machine_id], minute(task.end_at)
+            )
+            machine_locked_minutes[task.machine_id] += max(
+                1, minute(task.end_at) - minute(task.start_at)
+            )
+        for machine in machines:
+            segments = availability.get(machine.id)
+            if segments:
+                machine_free_minute[machine.id] = max(
+                    machine_free_minute[machine.id], minute(segments[0][0])
+                )
 
         for batch in batch_rows:
             operations = operations_by_route.get(batch["route_id"], [])
@@ -959,9 +1210,30 @@ class ScheduleService:
                           f"无可用设备 (product_id={batch['product_id']}, mappings={len(operation_mappings)})", flush=True)
                     return None
                 duration = cls._operation_minutes(operation, Decimal(str(batch["quantity"])))
+                # 「候选设备产能高低」：同一工序的候选设备产能不一致时，选低产能设备的
+                # 代价按「本工序加工分钟 ×（1 − 该设备有效产能 ÷ 候选最高有效产能）」
+                # 折算成分钟当量，再按产能权重缩放。候选设备产能相同或没有产能数据时
+                # 这一项恒为 0，不影响结果。
+                capacity_penalty: dict[int, int] = {}
+                if capacity_weight:
+                    caps = {
+                        machine.id: cls._effective_capacity(machine, operation_mappings, capacity_basis)
+                        for machine in eligible
+                    }
+                    best_cap = max(caps.values(), default=0.0)
+                    if best_cap > 0:
+                        for machine in eligible:
+                            cap = caps.get(machine.id, 0.0)
+                            if cap <= 0 or cap >= best_cap:
+                                continue
+                            ratio_percent = int(round((best_cap - cap) / best_cap * 100))
+                            coefficient = ratio_percent * capacity_weight // 100
+                            if coefficient:
+                                capacity_penalty[machine.id] = max(1, duration * coefficient // 100)
                 start = model.NewIntVar(0, horizon, f"start_{batch['id']}_{operation.id}")
                 end = model.NewIntVar(0, horizon, f"end_{batch['id']}_{operation.id}")
                 choices = []
+                segment_vars: dict[int, list] = {}
                 for machine in eligible:
                     allowed_segments = availability.get(machine.id)
                     if allowed_segments == []:
@@ -998,7 +1270,11 @@ class ScheduleService:
                             chunk_start = model.NewIntVar(0, horizon, f"chunk_start_{batch['id']}_{operation.id}_{machine.id}_{segment_index}")
                             chunk_end = model.NewIntVar(0, horizon, f"chunk_end_{batch['id']}_{operation.id}_{machine.id}_{segment_index}")
                             chunk_size = model.NewIntVar(0, seg_end - seg_start, f"chunk_size_{batch['id']}_{operation.id}_{machine.id}_{segment_index}")
-                            model.Add(chunk_end == chunk_start + chunk_size)
+                            # 这条等式必须跟着 flag 走：若无条件成立，flag 为假时
+                            # chunk_start=horizon、chunk_end=0、chunk_size=0 会直接矛盾，
+                            # 从而把所有片段逼成"必选"，与"未选中设备的 total 必须为 0"冲突，
+                            # 整模型恒 INFEASIBLE（多设备候选时必现）。
+                            model.Add(chunk_end == chunk_start + chunk_size).OnlyEnforceIf(flag)
                             model.Add(chunk_start >= seg_start).OnlyEnforceIf(flag)
                             model.Add(chunk_end <= seg_end).OnlyEnforceIf(flag)
                             model.Add(chunk_size >= 1).OnlyEnforceIf(flag)
@@ -1018,9 +1294,10 @@ class ScheduleService:
                             continue
                         model.Add(sum(segment_flags) >= selected)
                         model.Add(sum(segment_flags) <= len(segment_flags) * selected)
-                        # 片段按时间顺序启用，避免同一工序片段乱序。
-                        for previous_flag, current_flag in zip(segment_flags, segment_flags[1:]):
-                            model.AddImplication(current_flag, previous_flag)
+                        # 片段不要求从最早窗口起连续启用：工序从真正排得下的那个
+                        # 班次开始，中间被别的批次占用的窗口允许空着，start/end
+                        # 取实际选中片段的下界/上界。加回"从头连续"的约束会让
+                        # 开工时间虚钉在最早窗口，且实测求解更慢。
                         model.Add(sum(sizes) == duration * selected)
                         local_start = model.NewIntVar(0, horizon, f"local_start_{batch['id']}_{operation.id}_{machine.id}")
                         local_end = model.NewIntVar(0, horizon, f"local_end_{batch['id']}_{operation.id}_{machine.id}")
@@ -1028,20 +1305,44 @@ class ScheduleService:
                         model.AddMaxEquality(local_end, local_ends)
                         model.Add(start == local_start).OnlyEnforceIf(selected)
                         model.Add(end == local_end).OnlyEnforceIf(selected)
+                        segment_vars[machine.id] = list(zip(local_starts, local_ends, segment_flags, strict=True))
                     choices.append((selected, machine))
-                    # 设备权重进入 CP-SAT 目标：在满足时窗和工艺硬约束后，优先选择
-                    # 产能更高、优先级更高的设备（priority_no 越小越优）。
-                    machine_rank = max(0, int(machine.priority_no or 0))
-                    objective_terms.append(selected * machine_rank * max(1, capacity_weight + load_weight))
+                    machine_assignments[machine.id].append((selected, duration))
+                    # 设备侧「最早可完成时间」：设备越早空出来越优，这一项是静态量，
+                    # 落在候选设备的选择变量上。
+                    if completion_weight:
+                        objective_terms.append(
+                            selected * machine_free_minute.get(machine.id, 0) * completion_weight
+                        )
+                    # 设备侧「产品 × 设备实际产能」：产能越低于候选池最高值的设备罚分越大。
+                    capacity_term = capacity_penalty.get(machine.id)
+                    if capacity_term:
+                        objective_terms.append(selected * capacity_term)
+                    # 设备侧「减少换色、换型和改机」：设备当前颜色与批次颜色不一致时
+                    # 计入一次换色当量。颜色未知（无历史任务）不计，不臆造损耗。
+                    if changeover_cost:
+                        batch_color = str(batch.get("color_code") or "").strip().upper()
+                        machine_color = str((machine_colors or {}).get(machine.id) or "").strip().upper()
+                        if batch_color and machine_color and batch_color != machine_color:
+                            objective_terms.append(selected * changeover_cost)
                 if not choices:
                     return None
                 model.AddExactlyOne(selected for selected, _ in choices)
                 if previous_end is not None:
-                    model.Add(start >= previous_end + int(operation.min_transfer_minutes or 0))
+                    transfer_minutes = int(operation.min_transfer_minutes or 0)
+                    model.Add(start >= previous_end + transfer_minutes)
+                    # 订单侧「跨工序等待时间优化」：工序之间除必须的交接时间之外多等
+                    # 出来的空档要罚分，减少染色与织造之间的断档。
+                    if continuity_weight:
+                        wait = model.NewIntVar(0, horizon, f"wait_{batch['id']}_{operation.id}")
+                        model.Add(wait >= start - previous_end - transfer_minutes)
+                        objective_terms.append(wait * continuity_weight)
                 ready_at = batch["material_ready_at"]
                 if ready_at:
                     model.Add(start >= minute(ready_at))
-                variables[(batch["id"], operation.id)] = {"start": start, "end": end, "choices": choices}
+                variables[(batch["id"], operation.id)] = {
+                    "start": start, "end": end, "choices": choices, "segment_vars": segment_vars,
+                }
                 operation_vars[batch["id"]][operation.operation_id] = variables[(batch["id"], operation.id)]
                 previous_end = end
 
@@ -1063,7 +1364,15 @@ class ScheduleService:
                     model.Add(successor["start"] >= predecessor["end"] + lag)
 
             if batch.get("due_at"):
-                due_minute = minute(batch["due_at"])
+                # 有效交期 = 承诺交期 + 该客户等级的允许延期天数（等级未维护则不修正）。
+                # 只改目标函数里的交期口径，不动页面展示与预检用的原始交期。
+                effective_due = batch["due_at"]
+                delay_days = (customer_delay_days or {}).get(
+                    str(batch.get("customer_level") or "").strip().upper(), 0,
+                )
+                if delay_days:
+                    effective_due = effective_due + timedelta(days=delay_days)
+                due_minute = minute(effective_due)
                 batch_ends = [
                     operation_vars[batch["id"]][operation.operation_id]["end"]
                     for operation in operations
@@ -1072,8 +1381,48 @@ class ScheduleService:
                 if batch_ends:
                     late = model.NewIntVar(0, horizon, f"late_{batch['id']}")
                     model.Add(late >= batch_ends[-1] - due_minute)
-                    lateness_vars.append(late)
-                    objective_terms.append(late * due_weight)
+                    # 「交期紧迫度」叠加「交期分段权重」：命中哪一段，就用哪一段的
+                    # 系数放大交期权重，越接近交期每迟到一分钟罚得越重。
+                    days_to_due = max(0.0, (effective_due - epoch).total_seconds() / 86400.0)
+                    due_coefficient = max(0, due_weight * due_factor_percent(days_to_due) // 100)
+                    if due_coefficient:
+                        objective_terms.append(late * due_coefficient)
+
+            # 订单侧「客户等级」：等级越高的客户订单越早完成。以 C 级（系数 1.0）为基准，
+            # B/A/S 按高出基准的幅度对末道工序完成时刻计罚；等级未维护与 C 级相同，
+            # 不额外加权——与「未维护不做交期修正」保持同一口径。
+            if customer_weight:
+                factor_percent = grade_factors.get(
+                    str(batch.get("customer_level") or "").strip().upper(), 100,
+                )
+                grade_coefficient = max(0, factor_percent - 100) * customer_weight // 100
+                batch_end_vars = [
+                    operation_vars[batch["id"]][operation.operation_id]["end"]
+                    for operation in operations
+                    if operation.operation_id in operation_vars[batch["id"]]
+                ]
+                if batch_end_vars and grade_coefficient:
+                    objective_terms.append(batch_end_vars[-1] * grade_coefficient)
+
+        # 「设备负荷均衡」：让最忙的那台设备尽量不忙。已锁定任务占用作为常量计入，
+        # 否则刚排过活的设备会显得很空闲而被重复塞单。
+        if load_weight:
+            machine_load_vars = []
+            for machine in machines:
+                assignments = machine_assignments.get(machine.id) or []
+                if not assignments:
+                    continue
+                load = model.NewIntVar(0, horizon, f"load_{machine.id}")
+                model.Add(
+                    load
+                    == machine_locked_minutes.get(machine.id, 0)
+                    + sum(selected * duration for selected, duration in assignments)
+                )
+                machine_load_vars.append(load)
+            if machine_load_vars:
+                peak_load = model.NewIntVar(0, horizon, "peak_load")
+                model.AddMaxEquality(peak_load, machine_load_vars)
+                objective_terms.append(peak_load * load_weight)
 
         for intervals in machine_intervals.values():
             if intervals:
@@ -1084,10 +1433,17 @@ class ScheduleService:
             return None
         makespan = model.NewIntVar(0, horizon, "makespan")
         model.AddMaxEquality(makespan, ends)
-        model.Minimize(makespan * 100 + sum(objective_terms))
+        model.Minimize(makespan * cls.MAKESPAN_BASE_WEIGHT + sum(objective_terms))
         solver = cp_model.CpSolver()
         solver.parameters.max_time_in_seconds = 300.0
         solver.parameters.num_search_workers = 8
+        print(
+            f"[CP-SAT] 目标系数: 交期={due_weight}(分段={due_segments}) 客户等级={customer_weight}(系数={grade_factors}) "
+            f"最早完成={completion_weight} 产能={capacity_weight}(口径={capacity_basis}) "
+            f"跨工序等待={continuity_weight} 换色换型={changeover_weight}(单次{changeover_cost}分钟) "
+            f"负荷均衡={load_weight} 总工期={cls.MAKESPAN_BASE_WEIGHT}",
+            flush=True,
+        )
         print(f"[CP-SAT] 开始求解: batches={len(batch_rows)}, variables={len(variables)}, 时间上限=300s")
         t0 = datetime.now()
         status = solver.Solve(model)
@@ -1101,7 +1457,18 @@ class ScheduleService:
             machine = next(machine for selected, machine in item["choices"] if solver.BooleanValue(selected))
             start = epoch + timedelta(minutes=solver.Value(item["start"]))
             end = epoch + timedelta(minutes=solver.Value(item["end"]))
-            result[key] = (machine, start, end)
+            chunk_vars = (item.get("segment_vars") or {}).get(machine.id)
+            chunks = None
+            if chunk_vars:
+                chunks = sorted(
+                    (
+                        epoch + timedelta(minutes=solver.Value(chunk_start)),
+                        epoch + timedelta(minutes=solver.Value(chunk_end)),
+                    )
+                    for chunk_start, chunk_end, flag in chunk_vars
+                    if solver.BooleanValue(flag)
+                )
+            result[key] = (machine, start, end, chunks)
         return result
 
     @classmethod
@@ -2323,7 +2690,9 @@ class ScheduleService:
                                  AND req.batch_id = b.id
                            ), 0) AS material_shortage_qty,
                            sol.product_id,
+                           sol.color_code,
                            so.promised_date::timestamptz AS due_at,
+                           c.customer_level AS customer_level,
                            COALESCE(so.priority_level, 0) AS priority_level
                     FROM public.xinlan_production_batch AS b
                     JOIN public.xinlan_production_order AS po
@@ -2332,6 +2701,8 @@ class ScheduleService:
                       ON sol.tenant_id = po.tenant_id AND sol.id = po.sales_order_line_id
                     JOIN public.xinlan_sales_order AS so
                       ON so.tenant_id = sol.tenant_id AND so.id = sol.sales_order_id
+                    LEFT JOIN public.xinlan_customer AS c
+                      ON c.tenant_id = so.tenant_id AND c.id = so.customer_id
                     WHERE b.tenant_id = :tenant_id
                       AND b.status = 'READY'
                       AND (cardinality(CAST(:order_nos AS VARCHAR[])) = 0
@@ -2679,6 +3050,7 @@ class ScheduleService:
         availability = cls._calendar_availability(machines, calendars, shift_templates, epoch, horizon)
         operational_rules = await get_json_param("xinlan_operational_rules", session, tenant_id=tenant_id)
         policy_config = operational_rules.get("policy") or {}
+        machine_colors = await cls._machine_current_colors(session, tenant_id)
         cp_solution = cls._solve_cp_sat(
             batch_rows,
             operations_by_route,
@@ -2691,6 +3063,8 @@ class ScheduleService:
             precedence_rows,
             shift_templates,
             policy_config,
+            machine_colors,
+            cls._customer_delay_days(operational_rules),
         )
         tenant_name = batch_rows[0]["tenant_name"]
         snapshot = ScheduleSnapshotModel(
@@ -2754,7 +3128,8 @@ class ScheduleService:
             ]
 
         def _add_task(batch: dict, operation: ProcessOperationModel, machine, start_at, end_at,
-                      link_batch_id: int | None = None, link_quantity: Decimal | None = None):
+                      link_batch_id: int | None = None, link_quantity: Decimal | None = None,
+                      segments: list[tuple[datetime, datetime]] | None = None):
             task = ScheduleTaskModel(
                 tenant_id=tenant_id,
                 tenant_name=tenant_name,
@@ -2775,11 +3150,14 @@ class ScheduleService:
                 version=1,
             )
             session.add(task)
-            task._calendar_segments = [
-                (max(start_at, segment_start), min(end_at, segment_end))
-                for segment_start, segment_end in (availability.get(machine.id) or [(start_at, end_at)])
-                if max(start_at, segment_start) < min(end_at, segment_end)
-            ]
+            if segments is not None:
+                task._calendar_segments = list(segments)
+            else:
+                task._calendar_segments = [
+                    (max(start_at, segment_start), min(end_at, segment_end))
+                    for segment_start, segment_end in (availability.get(machine.id) or [(start_at, end_at)])
+                    if max(start_at, segment_start) < min(end_at, segment_end)
+                ]
             generated_tasks.append(task)
             task_batch_links.append(
                 (task, link_batch_id or batch["id"],
@@ -2794,16 +3172,11 @@ class ScheduleService:
                 if cp_solution and allow_cp else None
             )
             if cp_assignment:
-                cp_machine, cp_start, cp_end = cp_assignment
+                cp_machine, cp_start, cp_end, cp_chunks = cp_assignment
                 # CP-SAT 模型不含合缸共享染色任务的变量，合缸任务由启发式单独排，
                 # 可能与 CP-SAT 分配的普通任务在同一设备同一时段重叠。
                 # 使用前必须校验 CP-SAT 时间窗不与已生成任务（含合缸共享任务）冲突。
-                machine_segments = availability.get(cp_machine.id)
-                check_segments = [(cp_start, cp_end)] if machine_segments is None else [
-                    (max(cp_start, seg_start), min(cp_end, seg_end))
-                    for seg_start, seg_end in machine_segments
-                    if max(cp_start, seg_start) < min(cp_end, seg_end)
-                ]
+                check_segments = cp_chunks or [(cp_start, cp_end)]
                 if check_segments and all(
                     not cls._has_resource_conflict(
                         cp_machine, segment_start, segment_end,
@@ -2813,20 +3186,29 @@ class ScheduleService:
                 ):
                     return cp_assignment
                 # 有冲突则回退顺序启发式重新分配
+            # 顺序回退与 CP-SAT 用同一口径排序候选设备：先看最早可开工时间（最早可
+            # 完成时间），其次看能否避免换色，最后才回到设备台账顺序号。
+            batch_color = str(batch.get("color_code") or "").strip().upper()
             candidates = []
             for machine_candidate in eligible_machines:
                 window = cls._find_available_window(
                     machine_candidate, earliest, duration,
                     task_windows + generated_tasks, reservations, exception_calendars,
+                    availability.get(machine_candidate.id),
                 )
                 if window:
-                    candidates.append((window[0], machine_candidate.priority_no or 999999, machine_candidate, window))
+                    machine_color = str(machine_colors.get(machine_candidate.id) or "").strip().upper()
+                    changeover = 1 if (batch_color and machine_color and batch_color != machine_color) else 0
+                    candidates.append((
+                        window[0], changeover,
+                        machine_candidate.priority_no or 999999, machine_candidate, window,
+                    ))
             if not candidates:
                 return None
-            _, _, machine, (start_at, end_at) = min(
-                candidates, key=lambda item: (item[0], item[1], item[2].id)
+            _, _, _, machine, (start_at, end_at) = min(
+                candidates, key=lambda item: (item[0], item[1], item[2], item[3].id)
             )
-            return machine, start_at, end_at
+            return machine, start_at, end_at, None
 
         def _schedule_operation(batch: dict, operation: ProcessOperationModel,
                                 operation_tasks: dict, earliest, *, allow_cp: bool = True):
@@ -2862,8 +3244,8 @@ class ScheduleService:
             if not assignment:
                 warnings.append(f"批次 {batch['batch_no']} 的工序 {operation.seq_no} 没有可用设备时间窗")
                 return None
-            machine, start_at, end_at = assignment
-            task = _add_task(batch, operation, machine, start_at, end_at)
+            machine, start_at, end_at, segments = assignment
+            task = _add_task(batch, operation, machine, start_at, end_at, segments=segments)
             operation_tasks[operation.operation_id] = task
             return end_at + timedelta(minutes=operation.min_transfer_minutes or 0)
 
@@ -2955,12 +3337,13 @@ class ScheduleService:
             if not assignment:
                 warnings.append(f"合缸方案 {group['proposal_no']} 没有可用染缸时间窗，合缸任务未生成")
                 return
-            machine, start_at, end_at = assignment
+            machine, start_at, end_at, segments = assignment
             # 共享任务主批次取首个成员；其余成员通过 task_batch 多对多关联。
             shared_task = _add_task(
                 first_batch, dye_process_op, machine, start_at, end_at,
                 link_batch_id=first_batch["id"],
                 link_quantity=Decimal(str(first_batch["quantity"])),
+                segments=segments,
             )
             for member, batch, _tasks, _earliest in member_states[1:]:
                 task_batch_links.append(
@@ -3018,7 +3401,9 @@ class ScheduleService:
         # 为每条逻辑任务落库实际生产片段。跨班次任务的休息/停产间隔不计入
         # processing_minutes，确认与甘特展示可据此恢复真实生产段。
         for task in generated_tasks:
-            segments = availability.get(task.machine_id)
+            # 片段用任务的实际加工区间（CP-SAT 选中的片段 / 启发式裁剪出的窗口），
+            # 不再按设备全部日历窗口重新裁剪，否则未使用的班次会被算成工时。
+            segments = getattr(task, "_calendar_segments", None)
             if segments is None:
                 segments = [(task.start_at, task.end_at)]
             segment_no = 0

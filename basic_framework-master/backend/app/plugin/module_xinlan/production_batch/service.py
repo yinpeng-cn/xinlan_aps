@@ -51,12 +51,45 @@ _BATCH_SELECT = text(
     """
 )
 
-# 合缸兼容窗口：交期相差不超过 7 天（与页面 ze()/Ue() 的判定保持一致）。
+# 合缸兼容窗口默认值：系统设置未配置「最大交期差距」时按 7 天
+# （与页面 ze()/Ue() 的判定保持一致）。
 _MERGE_DUE_WINDOW_DAYS = 7
 
 # 每个订单最多保留三条合缸候选：整缸全组合，以及各去掉一个来源的组合，
 # 按合缸总量从大到小取前三个（数量最多的三个），避免候选列表被小组合淹没。
 _MERGE_MAX_CANDIDATES = 3
+
+
+async def _read_batch_rules(session: AsyncSession, tenant_id: str) -> dict:
+    """读取系统设置里的拆并缸规则（xinlan_operational_rules 的 batch 段）。
+
+    未配置或格式异常时返回空字典，调用方各自回退到声明默认值。
+    """
+    rules = await get_json_param("xinlan_operational_rules", session, tenant_id=tenant_id)
+    batch = rules.get("batch") if isinstance(rules, dict) else None
+    return batch if isinstance(batch, dict) else {}
+
+
+def _merge_due_window_days(batch_rules: dict) -> int:
+    """最大交期差距：两个订单交期相差超过该值不推荐并缸。"""
+    try:
+        value = int(batch_rules.get("max_due_date_gap_days"))
+    except (TypeError, ValueError):
+        return _MERGE_DUE_WINDOW_DAYS
+    return value if value > 0 else _MERGE_DUE_WINDOW_DAYS
+
+
+def _merge_color_strict(batch_rules: dict) -> bool:
+    """颜色兼容要求：只有明确选「不限制颜色」才放开同色判定。
+
+    「允许同色系」当前没有颜色族主数据，按必须同色处理——判定更严，不会放开错合缸。
+    """
+    return str(batch_rules.get("color_rule") or "").strip() != "不限制颜色"
+
+
+def _merge_process_check(batch_rules: dict) -> bool:
+    """工艺一致性校验：关闭后不再要求同首道工艺路线与同染色方式。"""
+    return batch_rules.get("process_check") is not False
 
 
 # 合缸来源查询。
@@ -65,8 +98,9 @@ _MERGE_MAX_CANDIDATES = 3
 # tailBatches[].status = 'waiting'（页面选择“进入合缸候选池”）且被选中的那条，
 # 并回表校验批次仍然存在、仍是未正式排产状态、数量与快照完全一致；快照里数量
 # 与真实批次对不上的旧数据不会进入候选。
-# 兼容条件与前端 ze()/Ue() 一致：同规格、同颜色、同首道工艺路线、同染色方式，
-# 且交期相差不超过 _MERGE_DUE_WINDOW_DAYS 天。
+# 兼容条件与前端 ze()/Ue() 一致：同规格必选；同颜色、同首道工艺路线与同染色方式
+# 由系统设置的「颜色兼容要求」「工艺一致性校验」控制；交期差窗口取「最大交期差距」，
+# 未配置时才用 _MERGE_DUE_WINDOW_DAYS。
 _MERGE_SOURCE_SELECT = text(
     """
     WITH order_profile AS (
@@ -144,9 +178,11 @@ _MERGE_SOURCE_SELECT = text(
       AND tail ->> 'status' = 'waiting'
       AND member.order_id <> target.order_id
       AND member.specification IS NOT DISTINCT FROM target.specification
-      AND member.color_code IS NOT DISTINCT FROM target.color_code
-      AND member.route_code IS NOT DISTINCT FROM target.route_code
-      AND member.dye_mode IS NOT DISTINCT FROM target.dye_mode
+      AND (CAST(:color_strict AS BOOLEAN) = FALSE
+           OR member.color_code IS NOT DISTINCT FROM target.color_code)
+      AND (CAST(:process_check AS BOOLEAN) = FALSE
+           OR (member.route_code IS NOT DISTINCT FROM target.route_code
+               AND member.dye_mode IS NOT DISTINCT FROM target.dye_mode))
       AND member.promised_date IS NOT NULL
       AND target.promised_date IS NOT NULL
       AND ABS(member.promised_date - target.promised_date) <= :due_window_days
@@ -1516,12 +1552,15 @@ class ProductionBatchService:
         production_order_no: str,
         user_id: int | None,
         batch_capacity: Decimal | None = None,
+        batch_rules: dict | None = None,
     ) -> int:
         """按已入池的相容尾量，为该生产订单重建合缸候选，返回有效候选提案数。
 
         幂等：同一 (本单, 来源单) 组合只保留一条 PROPOSED 提案；不再成立的旧
         草案转为 REJECTED 作审计，已 ACCEPTED/CONFIRMED 的提案不会被改写。
         单批容量以页面传入值为准，未传时才回退到产品资源映射的参考值。
+        合缸兼容条件（颜色 / 工艺 / 交期差窗口）取系统设置的并缸推荐规则；
+        批量重算的调用方可以把已读到的 batch_rules 传进来，避免逐单重复读参数。
         """
         context = await cls.get_order_context(session, tenant_id, production_order_no)
         if context is None:
@@ -1535,12 +1574,19 @@ class ProductionBatchService:
         # 跳过它继续尝试更小的来源，尽量把这一缸填满。
         compatible: list[dict] = []
         if tail_quantity > 0:
+            rules = (
+                batch_rules
+                if batch_rules is not None
+                else await _read_batch_rules(session, tenant_id)
+            )
             source_result = await session.execute(
                 _MERGE_SOURCE_SELECT,
                 {
                     "tenant_id": tenant_id,
                     "production_order_no": production_order_no,
-                    "due_window_days": _MERGE_DUE_WINDOW_DAYS,
+                    "due_window_days": _merge_due_window_days(rules),
+                    "color_strict": _merge_color_strict(rules),
+                    "process_check": _merge_process_check(rules),
                 },
             )
             for row in source_result.mappings().all():
@@ -1798,10 +1844,13 @@ class ProductionBatchService:
             ),
             {"tenant_id": tenant_id, "exclude_order_no": exclude_order_no},
         )
+        # 拆并缸规则对所有待确认订单是同一份，读一次传下去，避免逐单重复读参数。
+        batch_rules = await _read_batch_rules(session, tenant_id)
         refreshed = 0
         for row in pending_result.mappings().all():
             refreshed += await cls.refresh_merge_proposals(
-                session, tenant_id, row["production_order_no"], user_id
+                session, tenant_id, row["production_order_no"], user_id,
+                batch_rules=batch_rules,
             )
         return refreshed
 
@@ -1818,6 +1867,8 @@ class ProductionBatchService:
         context = await cls.get_order_context(session, tenant_id, production_order_no)
         if context is None:
             raise CustomException(msg="生产订单不存在", status_code=404)
+        # 系统设置的拆并缸规则：单批容量与合缸兼容条件都取这同一份。
+        batch_rules = await _read_batch_rules(session, tenant_id)
 
         order = context["production_order"] or {}
         product = context["product"] or {}
@@ -1835,15 +1886,15 @@ class ProductionBatchService:
             # 与拆缸前提无关：必须照常重算，否则确认过一轮方案的订单永远看不到
             # 合缸候选。这里不能抛异常，异常会连同合缸候选一起回滚。
             await cls.refresh_merge_proposals(
-                session, tenant_id, production_order_no, user_id, batch_capacity=batch_capacity
+                session, tenant_id, production_order_no, user_id,
+                batch_capacity=batch_capacity, batch_rules=batch_rules,
             )
             return await cls.get_order_context(session, tenant_id, production_order_no)
         # 单批容量以计划员在页面上设定的值为准；页面未传时才回退到产品资源映射。
         max_batch_qty = batch_capacity
         if max_batch_qty is None:
             # 系统设置中的“染缸最大批量”是后端默认值；接口传入的单次覆盖值优先。
-            rules = await get_json_param("xinlan_operational_rules", session, tenant_id=tenant_id)
-            configured = rules.get("batch", {}).get("max_batch_qty")
+            configured = batch_rules.get("max_batch_qty")
             if configured not in (None, ""):
                 try:
                     max_batch_qty = Decimal(str(configured))
@@ -1865,7 +1916,8 @@ class ProductionBatchService:
         if max_batch_qty is None or Decimal(str(max_batch_qty)) <= 0:
             # 没有可用容量就无法拆分；合缸候选仍按上下文容量重算一次。
             await cls.refresh_merge_proposals(
-                session, tenant_id, production_order_no, user_id, batch_capacity=batch_capacity
+                session, tenant_id, production_order_no, user_id,
+                batch_capacity=batch_capacity, batch_rules=batch_rules,
             )
             return await cls.get_order_context(session, tenant_id, production_order_no)
 
@@ -1893,7 +1945,8 @@ class ProductionBatchService:
         if existing_current.scalar_one_or_none() is not None:
             # 拆分建议已是最新，但合缸候选仍要按当前候选池重算。
             await cls.refresh_merge_proposals(
-                session, tenant_id, production_order_no, user_id, batch_capacity=max_batch_qty
+                session, tenant_id, production_order_no, user_id,
+                batch_capacity=max_batch_qty, batch_rules=batch_rules,
             )
             return await cls.get_order_context(session, tenant_id, production_order_no)
 
@@ -1990,7 +2043,8 @@ class ProductionBatchService:
         await session.flush()
         # 拆分建议落库后同步重算合缸候选，页面刷新即可看到候选池里相容的尾量。
         await cls.refresh_merge_proposals(
-            session, tenant_id, production_order_no, user_id, batch_capacity=max_batch_qty
+            session, tenant_id, production_order_no, user_id,
+            batch_capacity=max_batch_qty, batch_rules=batch_rules,
         )
         return await cls.get_order_context(session, tenant_id, production_order_no)
 

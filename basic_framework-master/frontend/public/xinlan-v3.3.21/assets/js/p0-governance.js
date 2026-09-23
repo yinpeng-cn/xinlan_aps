@@ -116,7 +116,7 @@
   }
   function applyDraftToForm(config){
     if(!config)return;
-    root.querySelectorAll(".weight-row[data-key]").forEach(row=>{const input=row.querySelector(".weight-input"),v=config.weights?.[row.dataset.key];if(input&&v!=null)input.value=v});
+    root.querySelectorAll(".weight-row[data-key]").forEach(row=>{const input=row.querySelector(".weight-input"),bucket=row.dataset.scope==="device"?config.deviceWeights:config.weights,v=bucket?.[row.dataset.key];if(input&&v!=null)input.value=v});
     const val=(id,v)=>{const el=root.getElementById(id);if(el&&v!=null)el.value=v};
     const sw=(id,v)=>{const el=root.getElementById(id);if(el)el.classList.toggle("on",!!v)};
     sw("apsHighCapacitySwitch",config.device?.highCapacity);val("apsCapacityBasis",config.device?.capacityBasis);val("apsDeviceTieBreak",config.device?.tieBreak);sw("apsStrictDeviceCheck",config.device?.strictCheck);

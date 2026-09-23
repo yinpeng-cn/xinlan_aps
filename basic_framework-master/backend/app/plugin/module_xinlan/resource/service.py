@@ -1,7 +1,8 @@
 import re
 from datetime import datetime, timezone
+from math import ceil
 
-from sqlalchemy import and_, or_, select, text
+from sqlalchemy import and_, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.module_system.tenant.model import TenantModel
@@ -12,6 +13,7 @@ from app.plugin.module_xinlan.equipment.model import (
     ShiftTemplateModel,
     WorkshopModel,
 )
+from app.utils.system_param_util import get_json_param
 
 from .model import BeamModel, CombModel
 from .schema import (
@@ -492,6 +494,153 @@ class ResourceService:
             )
             for row, workshop in rows
         ]
+
+    @classmethod
+    async def beam_forecast(cls, session: AsyncSession, tenant_id: str) -> dict:
+        """织轴需求预测：按系统设置「资源与预警」的配比、预测窗口与最低可用阈值核对织轴配置。
+
+        配比与最低可用阈值都按织轴台账总轴数判断（页面口径：「台账总轴数低于阈值才提醒」）；
+        窗口内的上机需求与了机释放分别用已锁定任务时窗和台账预计了机时间统计，不另建第二状态源。
+        """
+        rules = await get_json_param("xinlan_operational_rules", session, tenant_id=tenant_id)
+        resource_rules = rules.get("resource") or {}
+
+        def _number(value: object) -> float:
+            try:
+                return float(value)  # type: ignore[arg-type]
+            except (TypeError, ValueError):
+                return 0.0
+
+        machine_ratio = _number(resource_rules.get("beam_machine_ratio"))
+        forecast_days = _number(resource_rules.get("beam_forecast_days"))
+        min_available = _number(resource_rules.get("beam_min_available"))
+
+        machine_count = int(
+            await session.scalar(
+                select(func.count())
+                .select_from(MachineModel)
+                .where(MachineModel.tenant_id == tenant_id, MachineModel.machine_type == "WEAVING")
+            )
+            or 0
+        )
+        beams = (await session.scalars(select(BeamModel).where(BeamModel.tenant_id == tenant_id))).all()
+        total = len(beams)
+        available = sum(1 for row in beams if (row.status or "") in ("AVAILABLE", "READY", "空闲", "可用"))
+        occupied = sum(1 for row in beams if (row.status or "") == "OCCUPIED")
+
+        window_need = 0
+        window_release = 0
+        if forecast_days > 0:
+            days = int(forecast_days)
+            window_need = int(
+                await session.scalar(
+                    text(
+                        """
+                        SELECT COUNT(DISTINCT t.beam_id)
+                        FROM public.xinlan_schedule_task AS t
+                        WHERE t.tenant_id = :tenant_id
+                          AND t.lock_state = 'LOCKED'
+                          AND t.beam_id IS NOT NULL
+                          AND t.start_at > now()
+                          AND t.start_at <= now() + make_interval(days => :days)
+                        """
+                    ),
+                    {"tenant_id": tenant_id, "days": days},
+                )
+                or 0
+            )
+            window_release = int(
+                await session.scalar(
+                    text(
+                        """
+                        SELECT COUNT(*)
+                        FROM public.xinlan_beam
+                        WHERE tenant_id = :tenant_id
+                          AND expected_off_machine_at > now()
+                          AND expected_off_machine_at <= now() + make_interval(days => :days)
+                        """
+                    ),
+                    {"tenant_id": tenant_id, "days": days},
+                )
+                or 0
+            )
+
+        checks: list[dict] = []
+        expected_beams = ceil(machine_count * machine_ratio) if machine_ratio > 0 else None
+        if expected_beams is None:
+            checks.append({
+                "key": "ratio",
+                "state": "skip",
+                "label": "织机与织轴配比",
+                "main": "系统设置里未填织机与织轴配比，本次不核对。",
+            })
+        else:
+            ratio_ok = total >= expected_beams
+            checks.append({
+                "key": "ratio",
+                "state": "ok" if ratio_ok else "bad",
+                "label": "织机与织轴配比",
+                "main": (
+                    f"织机 {machine_count} 台 × 配比 {machine_ratio:g} ≈ 应配 {expected_beams} 根，"
+                    f"台账现有 {total} 根"
+                    + ("，配置充足。" if ratio_ok else f"，缺 {expected_beams - total} 根，建议补充织轴或调整配比。")
+                ),
+            })
+
+        if min_available <= 0:
+            checks.append({
+                "key": "threshold",
+                "state": "skip",
+                "label": "织轴最低可用阈值",
+                "main": "系统设置里未填最低可用阈值，本次不核对。",
+            })
+        else:
+            threshold_ok = total >= min_available
+            checks.append({
+                "key": "threshold",
+                "state": "ok" if threshold_ok else "bad",
+                "label": "织轴最低可用阈值",
+                "main": (
+                    f"台账 {total} 根"
+                    + (
+                        f"，不低于最低可用阈值 {min_available:g} 根。"
+                        if threshold_ok
+                        else f"，低于最低可用阈值 {min_available:g} 根，建议调拨、错峰或拆批。"
+                    )
+                ),
+            })
+
+        if forecast_days <= 0:
+            checks.append({
+                "key": "window",
+                "state": "skip",
+                "label": "织轴需求预测窗口",
+                "main": "系统设置里未填预测窗口天数，本次不做窗口统计。",
+            })
+        else:
+            checks.append({
+                "key": "window",
+                "state": "info",
+                "label": f"未来 {forecast_days:g} 天滚动",
+                "main": (
+                    f"窗口内预计上机 {window_need} 根、了机释放 {window_release} 根；"
+                    f"当前空轴 {available} 根、占用 {occupied} 根。"
+                ),
+            })
+
+        return {
+            "total": total,
+            "available": available,
+            "occupied": occupied,
+            "machine_count": machine_count,
+            "machine_ratio": machine_ratio,
+            "expected_beams": expected_beams,
+            "forecast_days": forecast_days,
+            "min_available": min_available,
+            "window_need": window_need,
+            "window_release": window_release,
+            "checks": checks,
+        }
 
     @classmethod
     async def save_beam(cls, session: AsyncSession, tenant_id: str, data: BeamCreate | BeamUpdate, row_id: int | None = None) -> dict | None:

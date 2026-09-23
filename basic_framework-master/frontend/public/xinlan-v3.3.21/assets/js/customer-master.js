@@ -31,7 +31,9 @@
       id:row.id,
       code:row.customer_code,
       name:row.customer_name,
-      grade:row.customer_level||"B",
+      // 等级留空表示「未维护」：排产对它不做交期修正，与显式维护成 B 级不是一回事，
+      // 所以不再用 B 兜底显示。
+      grade:row.customer_level||"",
       region:row.region_code||"",
       source:row.source_system||"MANUAL",
       sourceVersion:row.source_version||"V1",
@@ -42,6 +44,7 @@
   }
   function customerPayload(value){
     // priority_score 页面无维护入口，不再提交，避免把库中已有分值清零。
+    // 等级选「未维护」时发 null：后端只更新非空字段，等于保持原样，不会把已维护的等级清空。
     return {customer_code:value.code,customer_name:value.name,customer_level:value.grade||null,region_code:value.region||null,quality_requirement:(value.quality||"").trim(),status:value.status==="disabled"?"INACTIVE":"ACTIVE",source_system:value.source||"MANUAL",source_version:value.sourceVersion||"V1"};
   }
   // 只有人工点击客户弹窗中的“保存”才标记为 user-edit。
@@ -59,18 +62,18 @@
   function render(){
     const q=($("customerSearch").value||"").toLowerCase(),grade=$("customerGradeFilter").value;
     const rows=customers.filter(x=>(!q||`${x.code} ${x.name} ${x.region} ${x.quality}`.toLowerCase().includes(q))&&(!grade||x.grade===grade));
-    $("customerBody").innerHTML=pager.slice(rows).map(x=>`<tr><td><div class="code">${esc(x.code)}</div></td><td><div class="main">${esc(x.name)}</div><div class="sub">${esc(x.region)}</div></td><td><span class="tag ${x.grade==="S"?"high":x.grade==="A"?"temporary":x.grade==="B"?"medium":""}">${x.grade}级</span></td><td>${esc(x.quality)}</td><td>${esc(x.source||"ERP")}<div class="sub">${x.status==="active"?"生效":"停用"}</div></td><td><span class="link" data-customer-edit="${esc(x.code)}">编辑APS参数</span></td></tr>`).join("")||'<tr><td colspan="6" class="empty">没有符合条件的客户</td></tr>';
+    $("customerBody").innerHTML=pager.slice(rows).map(x=>`<tr><td><div class="code">${esc(x.code)}</div></td><td><div class="main">${esc(x.name)}</div><div class="sub">${esc(x.region)}</div></td><td><span class="tag ${x.grade==="S"?"high":x.grade==="A"?"temporary":x.grade==="B"?"medium":""}">${esc(x.grade?x.grade+"级":"未维护")}</span></td><td>${esc(x.quality)}</td><td>${esc(x.source||"ERP")}<div class="sub">${x.status==="active"?"生效":"停用"}</div></td><td><span class="link" data-customer-edit="${esc(x.code)}">编辑APS参数</span></td></tr>`).join("")||'<tr><td colspan="6" class="empty">没有符合条件的客户</td></tr>';
   }
   function editDialog(row){
     if(!requirePermission("module_xinlan:customer:update"))return;
     editingCustomer=row||null;
-    const x=row||{code:"",name:"",grade:"B",region:"",quality:"",source:"ERP",status:"active"};
-    openDialog(row?`编辑客户排产参数 · ${x.name}`:"新增客户规则",`<div class="form-grid"><label>客户编码</label><input id="cCode" value="${esc(x.code)}" ${row?"readonly":""}><label>客户名称</label><input id="cName" value="${esc(x.name)}"><label>客户等级</label><select id="cGrade"><option ${x.grade==="S"?"selected":""}>S</option><option ${x.grade==="A"?"selected":""}>A</option><option ${x.grade==="B"?"selected":""}>B</option><option ${x.grade==="C"?"selected":""}>C</option></select><label>地区</label><input id="cRegion" value="${esc(x.region)}"><label>状态</label><select id="cStatus"><option value="active" ${x.status==="active"?"selected":""}>生效</option><option value="disabled" ${x.status!=="active"?"selected":""}>停用</option></select><label>特殊质量要求</label><textarea id="cQuality" class="full">${esc(x.quality)}</textarea></div>`,async()=>{
+    const x=row||{code:"",name:"",grade:"",region:"",quality:"",source:"ERP",status:"active"};
+    openDialog(row?`编辑客户排产参数 · ${x.name}`:"新增客户规则",`<div class="form-grid"><label>客户编码</label><input id="cCode" value="${esc(x.code)}" ${row?"readonly":""}><label>客户名称</label><input id="cName" value="${esc(x.name)}"><label>客户等级</label><select id="cGrade"><option value="" ${x.grade?"":"selected"}>未维护</option><option value="S" ${x.grade==="S"?"selected":""}>S</option><option value="A" ${x.grade==="A"?"selected":""}>A</option><option value="B" ${x.grade==="B"?"selected":""}>B</option><option value="C" ${x.grade==="C"?"selected":""}>C</option></select><label>地区</label><input id="cRegion" value="${esc(x.region)}"><label>状态</label><select id="cStatus"><option value="active" ${x.status==="active"?"selected":""}>生效</option><option value="disabled" ${x.status!=="active"?"selected":""}>停用</option></select><label>特殊质量要求</label><textarea id="cQuality" class="full">${esc(x.quality)}</textarea></div>`,async()=>{
       const code=$("cCode").value.trim(),name=$("cName").value.trim();if(!code||!name){toast("请填写客户编码和名称","error");return false}
       const next={code,name,grade:$("cGrade").value,region:$("cRegion").value.trim(),quality:$("cQuality").value.trim(),source:"ERP",status:$("cStatus").value};
       const saved=editingCustomer?.id?await customerApi("/xinlan/customers/"+editingCustomer.id,{method:"PUT",body:JSON.stringify(customerPayload(next))}):await customerApi("/xinlan/customers",{method:"POST",body:JSON.stringify(customerPayload(next))});
       next.id=saved?.id;
-      const i=customers.findIndex(c=>c.code===code);if(i>=0)customers[i]=next;else customers.push(next);save("user-edit");audit(row?"修改客户排产参数":"新增客户排产参数",code,{risk:"MEDIUM",detail:`${name}/${next.grade}级`});render();toast("客户排产参数已保存");return true;
+      const i=customers.findIndex(c=>c.code===code);if(i>=0)customers[i]=next;else customers.push(next);save("user-edit");audit(row?"修改客户排产参数":"新增客户排产参数",code,{risk:"MEDIUM",detail:`${name}/${next.grade?next.grade+"级":"未维护"}`});render();toast("客户排产参数已保存");return true;
     });
   }
   function exportCsv(){const rows=["客户编码,客户名称,地区,等级,质量要求,状态",...customers.map(x=>[x.code,x.name,x.region,x.grade,x.quality,x.status].map(v=>`"${String(v??"").replaceAll('"','""')}"`).join(","))];const b=new Blob(["\ufeff"+rows.join("\n")],{type:"text/csv;charset=utf-8"}),u=URL.createObjectURL(b),a=document.createElement("a");a.href=u;a.download=`客户主数据_${new Date().toISOString().slice(0,10)}.csv`;a.click();setTimeout(()=>URL.revokeObjectURL(u),500)}

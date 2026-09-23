@@ -111,12 +111,7 @@ async def list_beams(query: Annotated[ResourceQuery, Depends()], db: Annotated[A
 
 @ResourceRouter.get("/beams/forecast", summary="查询织轴需求预测")
 async def beam_forecast(db: Annotated[AsyncSession, Depends(db_getter)], auth: Annotated[AuthSchema, Depends(AuthPermission(["module_xinlan:beam:query"]))]) -> ResponseSchema[dict]:
-    rows = await ResourceService.beams(
-        db,
-        auth.tenant_id,
-        ResourceQuery(keyword=None, status=None, workshop_id=None),
-    )
-    return ResponseSchema(data={"total": len(rows), "available": sum(row["status"] == "AVAILABLE" for row in rows), "occupied": sum(row["status"] == "OCCUPIED" for row in rows), "rows": rows}, msg="织轴需求预测查询成功")
+    return ResponseSchema(data=await ResourceService.beam_forecast(db, auth.tenant_id), msg="织轴需求预测查询成功")
 
 
 @ResourceRouter.get("/beams/usage-history", summary="查询织轴使用历史")

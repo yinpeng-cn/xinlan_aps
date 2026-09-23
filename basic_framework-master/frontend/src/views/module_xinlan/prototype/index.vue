@@ -117,7 +117,8 @@ function toLegacyCustomer(customer: XinlanCustomer): LegacyCustomer {
   return {
     code: customer.customer_code,
     name: customer.customer_name,
-    grade: customer.customer_level || "B",
+    // 等级空 = 未维护，与显式 B 级不同（排产对未维护不做交期修正），故不做兜底。
+    grade: customer.customer_level || "",
     region: customer.region_code || "-",
     transportBuffer: 2,
     maxEarlyDays: 10,
@@ -192,7 +193,9 @@ function installCustomerBridge() {
             if (legacyCustomer.name !== saved.customer_name) {
               changes.customer_name = legacyCustomer.name;
             }
-            if (comparableText(legacyCustomer.grade, "B") !== comparableText(saved.customer_level, "B")) {
+            // 等级按原值比对：页面「未维护」为空，与库中空值等价；显式选了 B 就是一次真实改动。
+            // （后端只更新非空字段，所以这里不回传空值去清空等级。）
+            if (legacyCustomer.grade && legacyCustomer.grade !== (saved.customer_level || "")) {
               changes.customer_level = legacyCustomer.grade;
             }
             if (comparableText(legacyCustomer.region, "-") !== comparableText(saved.region_code, "-")) {

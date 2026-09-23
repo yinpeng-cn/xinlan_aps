@@ -404,15 +404,25 @@
     }
     return `${kind}:${panelKey}:${sectionTitle}:${el.tagName}:${el.getAttribute('name')||el.className||'item'}`;
   }
+  // 「地区特殊交期」只扫地区表；等级规则另存 customer_levels，两表不再混写。
   function readCustomerRegions(){
     const seen=new Set(),rows=[];
-    qsa('#panel-customer .table-wrap table tbody tr').forEach(tr=>{
+    qsa('#customerRegionTable tbody tr').forEach(tr=>{
       const cells=[...tr.children],region=cleanKeyText(cells[0]?.textContent);
       if(!region||seen.has(region))return;
       const fields=[...tr.querySelectorAll('input')];
       rows.push({region,default_days:Number(fields[0]?.value||0),transport_buffer_days:Number(fields[1]?.value||0),enabled:Boolean(fields[2]?.checked)});seen.add(region);
     });
     return rows;
+  }
+  // 等级 → 优先系数 / 允许延期天数。允许延期是排产交期的放宽幅度（S=0 最紧），
+  // 后端排产读同一份；优先系数当前只落库留痕。
+  function readCustomerLevels(){
+    return ['S','A','B','C'].map(grade=>{
+      const factor=root.getElementById(`apsCustomerFactor${grade}`),delay=root.getElementById(`apsCustomerDelay${grade}`);
+      if(!factor&&!delay)return null;
+      return {grade,factor:Number(factor?.value||0),delay_days:Number(delay?.value||0)};
+    }).filter(Boolean);
   }
   function buildConfigMap(selector,kind){
     const map=new Map();
@@ -428,6 +438,7 @@
       erp:JSON.parse(JSON.stringify(erpConfig)),
       fixedMappings:JSON.parse(JSON.stringify(window.XinlanMasterData?.state?.fixedMappings||[])),
       customerRegions:readCustomerRegions(),
+      customerLevels:readCustomerLevels(),
       shiftTemplates:JSON.parse(JSON.stringify(window.XinlanMasterData?.state?.shiftTemplates||[])),
       resourceCalendars:JSON.parse(JSON.stringify(window.XinlanMasterData?.state?.resourceCalendars||[])),
       policyVersion:window.XinlanAPSPolicy?.getConfig?.().version||"默认规则"
@@ -439,9 +450,10 @@
   }
   /* 拆并缸 / 计划锁定 / 资源与预警三块面板的每一项都直连 xinlan_operational_rules：
      打开页面按库里的值回填，改一项立刻落库，后端排产引擎读的就是这同一份 JSON。
-     后端目前真正读取的只有 batch.max_batch_qty、lock 的 freeze_days/manual_confirm/
+     已接消费方：后端读 batch.max_batch_qty、lock 的 freeze_days/manual_confirm/
      unlock_role/resource_release、resource 的 beam_turnaround_hours/beam_min_available；
-     其余字段只落库留痕，尚未接后端，改它们不会影响排产结果。 */
+     织轴管理「需求预测」页读 resource 的 beam_machine_ratio/beam_forecast_days，
+     纱线看板读 resource 的 yarn_* 天数档；其余字段只落库留痕，改它们不影响任何结果。 */
   const RUNTIME_RULES_KEY='xinlan_operational_rules';
   const RUNTIME_SECTIONS=['batch','lock','resource'];
   const RUNTIME_PANELS=['panel-batch','panel-lock','panel-resource'];
@@ -463,9 +475,15 @@
     {section:'resource',field:'beam_machine_ratio',panel:'panel-resource',label:'织机 : 织轴配比',kind:'number'},
     {section:'resource',field:'beam_forecast_days',panel:'panel-resource',label:'织轴需求预测窗口',kind:'number'},
     {section:'resource',field:'beam_turnaround_hours',panel:'panel-resource',label:'织轴了机周转缓冲',kind:'number'},
-    {section:'resource',field:'beam_min_available',panel:'panel-resource',label:'织轴最低可用阈值',kind:'number'}
+    {section:'resource',field:'beam_min_available',panel:'panel-resource',label:'织轴最低可用阈值',kind:'number'},
+    {section:'resource',field:'yarn_sufficient_days',panel:'panel-resource',label:'纱线安全库存充足天数',kind:'number',id:'yarnSafeGreenDays'},
+    {section:'resource',field:'yarn_tight_from_days',panel:'panel-resource',label:'纱线安全库存紧张起始天数',kind:'number',id:'yarnSafeTightFromDays'},
+    {section:'resource',field:'yarn_tight_to_days',panel:'panel-resource',label:'纱线安全库存紧张结束天数',kind:'number',id:'yarnSafeTightToDays'},
+    {section:'resource',field:'yarn_shortage_days',panel:'panel-resource',label:'纱线安全库存紧缺天数',kind:'number',id:'yarnSafeShortageDays'}
   ];
   function runtimeControl(field){
+    // 表格里的控件没有 .setting-name 行，按 id 直接定位（纱线安全库存四档天数）。
+    if(field.id){const byId=root.getElementById(field.id);if(byId)return byId}
     const panel=root.getElementById(field.panel);if(!panel)return null;
     const row=[...panel.querySelectorAll('.setting-row')].find(item=>cleanKeyText((item.querySelector('.setting-name')||{}).textContent)===field.label);
     return row?row.querySelector(field.kind==='switch'?'.config-switch':'.config-input'):null;
@@ -527,6 +545,7 @@
     const rules={...doc,policy:payload.policy||doc.policy||null};
     if(Array.isArray(payload.fixedMappings))rules.fixed_mappings=payload.fixedMappings;
     if(Array.isArray(payload.customerRegions))rules.customer_regions=payload.customerRegions;
+    if(Array.isArray(payload.customerLevels))rules.customer_levels=payload.customerLevels;
     RUNTIME_SECTIONS.forEach(section=>{if(patch[section])rules[section]={...(doc[section]||{}),...patch[section]}});
     return postRuntimeRules(row,rules);
   }
@@ -556,7 +575,7 @@
       if(Array.isArray(rules.fixed_mappings))window.XinlanMasterData?.registerFixedMappings?.(rules.fixed_mappings);
       if(Array.isArray(rules.customer_regions)){
         const byRegion=new Map(rules.customer_regions.map(item=>[String(item.region),item]));
-        qsa('#panel-customer .table-wrap table tbody tr').forEach(tr=>{
+        qsa('#customerRegionTable tbody tr').forEach(tr=>{
           const region=cleanKeyText(tr.children[0]?.textContent),item=byRegion.get(region),fields=[...tr.querySelectorAll('input')];
           if(!item||!fields.length)return;
           if(fields[0])fields[0].value=item.default_days??0;
@@ -564,6 +583,17 @@
           if(fields[2])fields[2].checked=item.enabled!==false;
         });
       }
+      // 等级规则优先读 customer_levels；旧版把 S/A/B/C 混存在 customer_regions 里，
+      // 只回填优先系数，延期天数保持页面默认（那时还没有这个口径）。
+      const levelRows=Array.isArray(rules.customer_levels)?rules.customer_levels
+        :(Array.isArray(rules.customer_regions)?rules.customer_regions.filter(item=>['S','A','B','C'].includes(String(item?.region))).map(item=>({grade:String(item.region),factor:item.default_days})):[]);
+      levelRows.forEach(item=>{
+        const grade=String(item?.grade||'').toUpperCase();
+        if(!['S','A','B','C'].includes(grade))return;
+        const factor=root.getElementById(`apsCustomerFactor${grade}`),delay=root.getElementById(`apsCustomerDelay${grade}`);
+        if(factor&&item.factor!==undefined&&item.factor!==null)factor.value=item.factor;
+        if(delay&&item.delay_days!==undefined&&item.delay_days!==null)delay.value=item.delay_days;
+      });
       applyRuntimeRules(rules);
     }catch(_){/* 后端参数不可用时保留本地已加载策略 */}
   }
