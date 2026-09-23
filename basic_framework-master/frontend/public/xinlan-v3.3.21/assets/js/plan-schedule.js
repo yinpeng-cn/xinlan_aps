@@ -441,7 +441,7 @@
         }))
         : [];
       const backendSchemeHistory = Array.isArray(context.scheme_history)
-        ? context.scheme_history.map((snapshot) =>
+        ? xinlanDedupeSchemeHistory(context.scheme_history).map((snapshot) =>
             snapshot
               ? {
                   ...snapshot,
@@ -5193,9 +5193,7 @@
             ? `系统已自动选中与 ${e?.order || "来源订单"} 对应的方案 ${t.displayCode || ""}，仅同步选择结果，不新增反向预占。`
             : `${t?.reason || "未找到可用对应方案，系统已自动选择进入合缸候选池。"}`;
       a.innerHTML = `<div class="pending-confirm-note"><span class="review-badge batch">关联预确认占用</span><span>本方案拟尾量已由 ${e?.order || "其他订单"} 的合缸方案预确认。${s} 撤销来源预确认后，本订单恢复原选择。</span></div><button class="btn primary" type="button" disabled>${"counterpart" === t?.mode ? "对应方案已选中" : "已回退候选池"}</button>`;
-    } else if (n.splitMergeConfirmed && !n.batchConfirmed) {
-      a.innerHTML = `<div class="pending-confirm-note"><span class="review-badge ok">拆合缸方案已确认</span><span>该订单来自旧版拆合缸确认状态；新流程不再提供独立建链按钮，请重新计算并按“确认方案并生成排产链路”一次提交。</span></div><button class="btn" id="pendingHistoryBtn" type="button">查看链路历史</button><button class="btn primary" id="pendingRecalculateCandidatesBtn" type="button">重新计算方案</button>`;
-    } else if (n.batchConfirmed) {
+    } else if (n.batchConfirmed || n.splitMergeConfirmed) {
       const e = n.unplannedQty > 0,
         t = it(n) > 0;
       a.innerHTML = `<div class="pending-confirm-note"><span class="review-badge ok">第 ${n.schemeHistory.length} 轮已确认</span><span>有效方案已写入订单链路历史。${e ? `还有 ${n.unplannedQty.toLocaleString()} 米无批次号未排，可创建下一轮方案。` : t ? "当前仅剩候选尾量待后续合缸。" : "订单数量已全部形成有效链路。"}</span></div><button class="btn" id="pendingHistoryBtn" type="button">查看链路历史</button>${e ? '<button class="btn primary" id="pendingContinueBtn" type="button">继续排单</button>' : `<button class="btn primary" type="button" disabled>${t ? "尾量待合缸" : "订单已全部建链"}</button>`}`;
@@ -6051,6 +6049,21 @@
     if (Number.isNaN(date.getTime())) return raw;
     const pad = (num) => String(num).padStart(2, "0");
     return `${date.getFullYear()}/${pad(date.getMonth() + 1)}/${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+  }
+  // 重排会把同一条方案审计复制到新的 plan_id（快照 id、轮次、确认时间都不变），而历史查询按
+  // 该订单关联的全部 plan_id 取，一次确认就会显示成 N 轮。按快照 id 只保留最新一份。
+  function xinlanDedupeSchemeHistory(rows) {
+    const seen = new Set();
+    return [...rows]
+      .reverse()
+      .filter((snapshot) => {
+        const key = String(snapshot?.id ?? "");
+        if (!key) return true;
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      })
+      .reverse();
   }
   function ce() {
     xinlanCloseDyeOverviewPopover();

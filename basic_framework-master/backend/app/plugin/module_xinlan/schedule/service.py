@@ -1770,6 +1770,11 @@ class ScheduleService:
         # ERP 的订单备纱既登记成预占、又体现为该订单的车间已领料批次，
         # 算本订单可用量时再扣一次会让库存与预占相互抵消成 0；其他订单的预占照常扣减。
         own_order_no = str(context["production_order_no"] or "").strip().casefold()
+        # 备纱预占登记在 ERP 主单号（MW261994），本订单是拆单号（MW261994-01），
+        # 只比全等会让本单备纱被当成他人占用扣成净可用 0，所以主单号也要认。
+        own_root_no = own_order_no.rsplit("-", 1)[0] \
+            if own_order_no.rsplit("-", 1)[-1].isdigit() else own_order_no
+        own_reservation_keys = {own_order_no, own_root_no}
         # 同一物料可能同时承担经纱和纬纱角色，详情中只展示一次并合并角色。
         material_roles: dict[int, list[str]] = {}
         if context["warp_material_id"] is not None:
@@ -1798,7 +1803,8 @@ class ScheduleService:
                     for row in reserved_rows_by_material.get(material_id, [])
                     if row["planned_use_at"] is not None
                     and row["planned_use_at"] <= cutoff
-                    and str(row["production_order_no"] or "").strip().casefold() != own_order_no
+                    and str(row["production_order_no"] or "").strip().casefold()
+                    not in own_reservation_keys
                 ),
                 Decimal(0),
             )
