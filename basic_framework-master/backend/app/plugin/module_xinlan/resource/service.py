@@ -457,7 +457,24 @@ class ResourceService:
                       AND t.lock_state = 'LOCKED'
                       AND t.beam_id = ANY(:ids)
                     GROUP BY t.beam_id, t.batch_id, b.batch_no, po.production_order_no
-                    ORDER BY t.beam_id, start_at
+                    UNION ALL
+                    -- 一次锁定多根轴时，第二根及以后只写在 beam_ids 里，台账也要认。
+                    SELECT extra.beam_id, t.batch_id, b.batch_no, po.production_order_no,
+                           MIN(t.start_at) AS start_at, MAX(t.end_at) AS end_at
+                    FROM public.xinlan_schedule_task t
+                    CROSS JOIN LATERAL (
+                        SELECT DISTINCT elem.value::bigint AS beam_id
+                        FROM jsonb_array_elements_text(COALESCE(t.beam_ids, '[]'::jsonb)) AS elem(value)
+                    ) extra
+                    LEFT JOIN public.xinlan_production_batch b
+                      ON b.tenant_id = t.tenant_id AND b.id = t.batch_id
+                    LEFT JOIN public.xinlan_production_order po
+                      ON po.tenant_id = b.tenant_id AND po.id = b.production_order_id
+                    WHERE t.tenant_id = :tenant_id
+                      AND t.lock_state = 'LOCKED'
+                      AND extra.beam_id = ANY(:ids)
+                    GROUP BY extra.beam_id, t.batch_id, b.batch_no, po.production_order_no
+                    ORDER BY beam_id, start_at
                     """
                 ),
                 {"tenant_id": tenant_id, "ids": list(set(beam_ids))},
@@ -570,13 +587,27 @@ class ResourceService:
                 await session.scalar(
                     text(
                         """
-                        SELECT COUNT(DISTINCT t.beam_id)
-                        FROM public.xinlan_schedule_task AS t
-                        WHERE t.tenant_id = :tenant_id
-                          AND t.lock_state = 'LOCKED'
-                          AND t.beam_id IS NOT NULL
-                          AND t.start_at > now()
-                          AND t.start_at <= now() + make_interval(days => :days)
+                        SELECT COUNT(DISTINCT beam_id)
+                        FROM (
+                            SELECT t.beam_id
+                            FROM public.xinlan_schedule_task AS t
+                            WHERE t.tenant_id = :tenant_id
+                              AND t.lock_state = 'LOCKED'
+                              AND t.beam_id IS NOT NULL
+                              AND t.start_at > now()
+                              AND t.start_at <= now() + make_interval(days => :days)
+                            UNION ALL
+                            SELECT extra.beam_id
+                            FROM public.xinlan_schedule_task AS t
+                            CROSS JOIN LATERAL (
+                                SELECT DISTINCT elem.value::bigint AS beam_id
+                                FROM jsonb_array_elements_text(COALESCE(t.beam_ids, '[]'::jsonb)) AS elem(value)
+                            ) extra
+                            WHERE t.tenant_id = :tenant_id
+                              AND t.lock_state = 'LOCKED'
+                              AND t.start_at > now()
+                              AND t.start_at <= now() + make_interval(days => :days)
+                        ) window_beams
                         """
                     ),
                     {"tenant_id": tenant_id, "days": days},
@@ -943,36 +974,143 @@ class ResourceService:
         return True
 
     @staticmethod
-    async def beam_usage_history(session: AsyncSession, tenant_id: str) -> list[dict]:
-        """查询织轴使用历史，用于前端按同品种、同原纱规格倒算每轴米数。"""
-        rows = (
-            await session.execute(
-                text(
-                    """
-                    SELECT id, product_code, product_name, yarn_spec,
-                           dye_meters, empty_beam_qty, beam_type, production_date
-                    FROM public.xinlan_beam_usage_history
-                    WHERE tenant_id = :tenant_id
-                    ORDER BY product_code, production_date
-                    """
-                ),
-                {"tenant_id": tenant_id},
-            )
-        ).mappings().all()
-        return [
+    async def beam_meters_baseline(session: AsyncSession, tenant_id: str) -> dict:
+        """查询织轴单轴米数基准表，供前端按「同规格 → 同轴类 → 全厂」倒算本次轴数。"""
+        return await beam_meters_statistics(session, tenant_id)
+
+
+# 单轴米数样本区间：真实织轴 460–3,320 米。上界用于剔除历史种子/异常大轴
+# （7,950–23,950 米，共 10 根），它们会把小样本规格组的中位数整体抬高。
+BEAM_METERS_SAMPLE_MIN = 1
+BEAM_METERS_SAMPLE_MAX = 6000
+
+
+def _beam_meters_quantile(values: list[float], ratio: float) -> float | None:
+    if not values:
+        return None
+    ordered = sorted(values)
+    position = (len(ordered) - 1) * ratio
+    lower = int(position)
+    upper = min(lower + 1, len(ordered) - 1)
+    if lower == upper:
+        return round(ordered[lower], 1)
+    return round(ordered[lower] * (upper - position) + ordered[upper] * (position - lower), 1)
+
+
+async def beam_meters_statistics(session: AsyncSession, tenant_id: str) -> dict:
+    """织轴单轴米数三级基准（全厂 / 按轴类 / 按轴类+规格），一律取中位数。
+
+    数据源 public.xinlan_beam.capacity，即 ERP X_ZHIZAOZHIZHOUGUANLI.LENGTH 的逐轴米数。
+    取中位数而不是均值：样本里混有异常大轴时中位数不受影响（全厂均值 2,397 米 vs 中位 2,450 米）。
+    """
+    rows = (
+        await session.execute(
+            text(
+                """
+                SELECT beam_type, specification, capacity
+                FROM public.xinlan_beam
+                WHERE tenant_id = :tenant_id
+                  AND capacity IS NOT NULL
+                  AND capacity >= :min_meters
+                  AND capacity < :max_meters
+                """
+            ),
             {
-                "id": row["id"],
-                "product_code": row["product_code"],
-                "product": row["product_name"],
-                "product_name": row["product_name"],
-                "yarn_spec": row["yarn_spec"],
-                "yarnSpec": row["yarn_spec"],
-                "dye_meters": float(row["dye_meters"]),
-                "dyeMeters": float(row["dye_meters"]),
-                "empty_beam_qty": int(row["empty_beam_qty"]),
-                "emptyBeamQty": int(row["empty_beam_qty"]),
-                "beam_type": row["beam_type"],
-                "production_date": row["production_date"],
+                "tenant_id": tenant_id,
+                "min_meters": BEAM_METERS_SAMPLE_MIN,
+                "max_meters": BEAM_METERS_SAMPLE_MAX,
+            },
+        )
+    ).mappings().all()
+
+    def summarize(values: list[float]) -> dict:
+        return {
+            "meters": _beam_meters_quantile(values, 0.5),
+            "sample_count": len(values),
+            "p10": _beam_meters_quantile(values, 0.1),
+            "p90": _beam_meters_quantile(values, 0.9),
+        }
+
+    plant: list[float] = []
+    by_type: dict[str, list[float]] = {}
+    by_spec: dict[tuple[str, str], list[float]] = {}
+    for row in rows:
+        meters = float(row["capacity"])
+        beam_type = str(row["beam_type"] or "").strip()
+        spec = str(row["specification"] or "").strip()
+        plant.append(meters)
+        if beam_type:
+            by_type.setdefault(beam_type, []).append(meters)
+        if beam_type and spec:
+            by_spec.setdefault((beam_type, spec), []).append(meters)
+
+    return {
+        "sample_rule": (
+            f"public.xinlan_beam.capacity ∈ [{BEAM_METERS_SAMPLE_MIN}, {BEAM_METERS_SAMPLE_MAX}) 米，"
+            "取中位数（已剔除 ≥6,000 米的异常大轴/历史种子行）"
+        ),
+        "source": "public.xinlan_beam.capacity ← ERP X_ZHIZAOZHIZHOUGUANLI.LENGTH（逐轴米数）",
+        "computed_at": datetime.now(timezone.utc).isoformat(),
+        "plant": summarize(plant),
+        "types": [
+            {"beam_type": key, **summarize(values)} for key, values in sorted(by_type.items())
+        ],
+        "specs": [
+            {"beam_type": key[0], "specification": key[1], **summarize(values)}
+            for key, values in sorted(by_spec.items())
+        ],
+    }
+
+
+def pick_beam_meters(baseline: dict, beam_type: str | None, beam_spec: str | None) -> dict:
+    """按「同轴类+同规格 → 同轴类 → 全厂」三级择优取单轴米数。
+
+    三级都取不到样本时返回 meters=None，由调用方按「数据缺失」提示处理，不得编造需求量。
+    """
+    wanted_type = str(beam_type or "").strip()
+    wanted_spec = str(beam_spec or "").strip()
+    candidates = (
+        (
+            "SPEC",
+            "同轴类+同规格",
+            next(
+                (
+                    row
+                    for row in baseline.get("specs", [])
+                    if row["beam_type"] == wanted_type and row["specification"] == wanted_spec
+                ),
+                None,
+            ),
+        ),
+        (
+            "TYPE",
+            "同轴类",
+            next(
+                (row for row in baseline.get("types", []) if row["beam_type"] == wanted_type),
+                None,
+            ),
+        ),
+        ("PLANT", "全厂", baseline.get("plant")),
+    )
+    for level, level_label, row in candidates:
+        if row and row.get("meters"):
+            return {
+                "meters": float(row["meters"]),
+                "level": level,
+                "level_label": level_label,
+                "sample_count": int(row.get("sample_count") or 0),
+                "p10": row.get("p10"),
+                "p90": row.get("p90"),
+                "beam_type": wanted_type or None,
+                "beam_spec": wanted_spec or None,
             }
-            for row in rows
-        ]
+    return {
+        "meters": None,
+        "level": None,
+        "level_label": "无样本",
+        "sample_count": 0,
+        "p10": None,
+        "p90": None,
+        "beam_type": wanted_type or None,
+        "beam_spec": wanted_spec or None,
+    }
