@@ -432,9 +432,10 @@
   const xinlanSplitAutoGenerate = () =>
     xinlanOperationalRules.batch.auto_generate !== false;
 
-  // V3.3.21：染色任务织轴需求统一改为“历史实际用轴”口径。
-  // 匹配维度：同品种 + 同原纱规格；样本：全部有效历史。
-  // 每条历史先算单轴米数 = 历史染色米数 / 实际使用空轴数，再对全部匹配历史取算术平均；本次需求向上取整。
+  // 织轴需求口径：本次轴数 = 本次需要米数 ÷ 单轴米数，向上取整，最少 1 轴。
+  // 单轴米数取织轴台账逐轴米数（public.xinlan_beam.capacity = ERP 织轴台账 LENGTH）的
+  // 中位数，按「同轴类 + 同规格 → 同轴类 → 全厂」三级择优；取中位数而非均值，
+  // 台账里少量异常大轴不会把基准整体抬高。后端 /beams/meters-baseline 聚合，前端只做择优与取整。
   /**
    * 从后端加载生产批次页面的真实订单上下文。
    * 页面没有可用后端数据时保持空列表，避免把原型订单当成数据库订单。
@@ -720,6 +721,8 @@
           dyeLine: dyeLine || (hasDyeOperation ? "待维护候选染色设备" : "本路线不涉及染色工序"),
           // beamType 参与「织轴台账轴型兼容」判定，取台账轴类（必佳乐新/宽必佳乐…）；无轴类才退回规格/编号
           beamType: String(scheduling.beam_type || scheduling.beam_specification || scheduling.beam_code || "待维护"),
+          // 织轴规格原值（台账 GEIGE）：单轴米数基准按「同轴类+同规格」择优时的匹配键
+          beamSpecification: String(scheduling.beam_specification || "").trim(),
           // 卡片「织轴规格」显示口径（2026-09-22 修正）：台账 GEIGE 规格 · 轴类 · 配布门幅（不加字段名前缀）
           beamSpecText: beamSpecText || String(scheduling.beam_specification || scheduling.beam_code || "待维护"),
           beamRule: "按生产订单数量及实际批次数量计算",
@@ -728,7 +731,6 @@
           fixedRoutePolicy: "排产时根据资源能力、日历与交期自动推荐资源。",
           // 单批参考容量来自产品资源映射；无配置时才使用订单批次作为兼容回退。
           beamCapacity: batchCapacity,
-          beamHistoryBaselineMeters: 0,
           reedSpec: combSpec || "待维护",
           // 卡片「钢筘规格」显示口径（2026-09-22 修正）：幅宽(米) + 筘号# + 穿入数；reedSpec 仍保留台账规格串给资源匹配用
           reedSpecText: reedSpecText || combSpec || "待维护",
@@ -929,63 +931,41 @@
   T.splice(0, T.length);
   N.splice(0, N.length);
 
-  const xinlanBeamUsageHistory = [];
-  function xinlanRegisterBeamUsageHistory(rows = []) {
-    rows.forEach((row, index) => {
-      const product = String(row?.product || row?.productName || "").trim(),
-        yarnSpec = String(row?.yarnSpec || row?.warpYarn || "").trim(),
-        dyeMeters = Number(row?.dyeMeters ?? row?.meters ?? row?.qty ?? row?.quantity ?? 0),
-        emptyBeamQty = Number(row?.emptyBeamQty ?? row?.beamQty ?? row?.usedBeamQty ?? 0);
-      if (!product || !yarnSpec || dyeMeters <= 0 || emptyBeamQty <= 0) return;
-      xinlanBeamUsageHistory.push({
-        ...row,
-        id: row?.id || `HIST-BEAM-IMPORT-${String(index + 1).padStart(3, "0")}`,
-        product,
-        yarnSpec,
-        dyeMeters,
-        emptyBeamQty,
-        valid: row?.valid !== false,
-        source: row?.source || "历史数据导入",
-      });
-    });
-  }
-  xinlanRegisterBeamUsageHistory(window.XinlanMasterData?.state?.beamUsageHistory || []);
-  // 织轴需求必须按「同品种 + 同原纱规格」的历史每轴米数倒算（见
-  // xinlanBeamDemandFromHistory）。历史数据存放在后端 xinlan_beam_usage_history，
-  // 必须主动拉取并注册；之前没有任何地方填充它，数组恒为空，于是每个订单都会被
-  // 硬约束判成“缺少同品种、同原纱规格有效历史数据”而阻断排产。
-  (function xinlanLoadBeamUsageHistory() {
-    const readToken = () => {
-      for (const storage of [window.localStorage, window.sessionStorage]) {
-        const raw = storage.getItem("access_token");
-        if (!raw) continue;
-        try {
-          const value = JSON.parse(raw);
-          if (typeof value === "string") return value;
-          if (value?.access_token) return value.access_token;
-        } catch (_) {
-          return raw;
-        }
+  function xinlanReadAccessToken() {
+    for (const storage of [window.localStorage, window.sessionStorage]) {
+      const raw = storage.getItem("access_token");
+      if (!raw) continue;
+      try {
+        const value = JSON.parse(raw);
+        if (typeof value === "string") return value;
+        if (value?.access_token) return value.access_token;
+      } catch (_) {
+        return raw;
       }
-      return "";
-    };
-    const token = readToken();
-    fetch("/api/v1/xinlan/beams/usage-history", {
+    }
+    return "";
+  }
+  // 单轴米数基准必须主动拉取：没拉到基准就只能判「台账无样本」，
+  // 轴数会退化成每个织造分支 1 轴的兜底值，页面看到的数字就不是台账口径。
+  let xinlanBeamMetersBaseline = null;
+  (function xinlanLoadBeamMetersBaseline() {
+    const token = xinlanReadAccessToken();
+    fetch("/api/v1/xinlan/beams/meters-baseline", {
       credentials: "include",
       headers: token ? { Authorization: `Bearer ${token}` } : {},
     })
       .then((response) => (response.ok ? response.json() : null))
       .then((body) => {
-        const rows = Array.isArray(body?.data) ? body.data : [];
-        if (!rows.length) return;
-        xinlanRegisterBeamUsageHistory(rows);
+        const baseline = body?.data;
+        if (!Number(baseline?.plant?.meters || 0)) return;
+        xinlanBeamMetersBaseline = baseline;
         try {
           Pt();
         } catch (error) {
-          console.warn("织轴历史加载后重绘失败", error);
+          console.warn("织轴单轴米数基准加载后重绘失败", error);
         }
       })
-      .catch((error) => console.warn("织轴使用历史加载失败", error));
+      .catch((error) => console.warn("织轴单轴米数基准加载失败", error));
   })();
   // 正式排产在任务上只写织轴数字 id（task.beam_id），把 id 还原成编号必须查织轴台账。
   // 台账原本只在织轴管理页加载，原型页的资源面板会一直解析不出编号，这里补一个入口。
@@ -1036,21 +1016,7 @@
   }
   (function xinlanLoadBeamLedger() {
     if ((window.XinlanMasterData?.getBeams?.() || []).length) return;
-    const readToken = () => {
-      for (const storage of [window.localStorage, window.sessionStorage]) {
-        const raw = storage.getItem("access_token");
-        if (!raw) continue;
-        try {
-          const value = JSON.parse(raw);
-          if (typeof value === "string") return value;
-          if (value?.access_token) return value.access_token;
-        } catch (_) {
-          return raw;
-        }
-      }
-      return "";
-    };
-    const token = readToken();
+    const token = xinlanReadAccessToken();
     fetch("/api/v1/xinlan/beams", {
       credentials: "include",
       headers: token ? { Authorization: `Bearer ${token}` } : {},
@@ -1071,32 +1037,57 @@
   function xinlanBeamDemandContext(input = {}) {
     const orderNo = String(input.order || input.orderNo || "").trim(),
       sourceOrder = O.find((row) => row.order === orderNo) || null,
+      techCard = sourceOrder?.techCard || {},
       product = String(input.product || sourceOrder?.product || "").trim(),
-      yarnSpec = String(input.yarnSpec || input.warpYarn || sourceOrder?.techCard?.warpYarn || String(input.spec || sourceOrder?.spec || "").split("/")[0] || "").trim(),
+      yarnSpec = String(input.yarnSpec || input.warpYarn || techCard.warpYarn || String(input.spec || sourceOrder?.spec || "").split("/")[0] || "").trim(),
+      // 台账匹配键用订单排产参数里的织轴轴类与织轴规格（都取自织轴台账本身），
+      // 不再用「品种 + 原纱规格」——那是染色用纱口径，台账里没有这两个字段。
+      beamType = String(input.beamType || techCard.beamType || "").trim(),
+      beamSpec = String(input.beamSpec || techCard.beamSpecification || "").trim(),
       qty = Math.max(0, Number(input.qty || input.meters || 0));
-    return { orderNo, sourceOrder, product, yarnSpec, qty };
+    return { orderNo, sourceOrder, product, yarnSpec, beamType, beamSpec, qty };
+  }
+  // 三级择优：同轴类 + 同规格 → 同轴类 → 全厂。三级都取不到样本才算「台账无样本」。
+  function xinlanBeamMetersPick(ctx = {}) {
+    const baseline = xinlanBeamMetersBaseline;
+    if (!baseline) return null;
+    const bySpec = ctx.beamType && ctx.beamSpec
+        ? (baseline.specs || []).find((row) => row.beam_type === ctx.beamType && row.specification === ctx.beamSpec)
+        : null,
+      byType = ctx.beamType ? (baseline.types || []).find((row) => row.beam_type === ctx.beamType) : null,
+      levels = [[bySpec, "同轴类+同规格"], [byType, "同轴类"], [baseline.plant, "全厂"]];
+    for (const [row, level] of levels) {
+      const meters = Number(row?.meters || 0);
+      if (meters > 0) {
+        return {
+          meters,
+          level,
+          historyCount: Number(row?.sample_count || 0),
+          p10: Number(row?.p10 || 0) || null,
+          p90: Number(row?.p90 || 0) || null,
+        };
+      }
+    }
+    return null;
   }
   function xinlanBeamDemandFromHistory(input = {}) {
     const ctx = xinlanBeamDemandContext(input),
-      rows = xinlanBeamUsageHistory.filter((row) =>
-        row.valid !== false &&
-        String(row.product || "").trim() === ctx.product &&
-        String(row.yarnSpec || "").trim() === ctx.yarnSpec &&
-        Number(row.dyeMeters) > 0 &&
-        Number(row.emptyBeamQty) > 0
-      ),
-      ratios = rows.map((row) => Number(row.dyeMeters) / Number(row.emptyBeamQty)).filter((value) => Number.isFinite(value) && value > 0),
-      avgMetersPerBeam = ratios.length ? ratios.reduce((sum, value) => sum + value, 0) / ratios.length : 0,
-      demandQty = avgMetersPerBeam > 0 && ctx.qty > 0 ? Math.max(1, Math.ceil(ctx.qty / avgMetersPerBeam)) : 0;
+      picked = xinlanBeamMetersPick(ctx),
+      metersPerBeam = picked ? picked.meters : 0,
+      demandQty = metersPerBeam > 0 && ctx.qty > 0 ? Math.max(1, Math.ceil(ctx.qty / metersPerBeam)) : 0;
     return {
       ...ctx,
       qty: demandQty,
-      avgMetersPerBeam,
-      historyCount: rows.length,
-      historyRows: rows,
-      source: rows.length ? "全部有效历史" : "缺少历史数据",
-      formula: avgMetersPerBeam > 0 ? `${Math.round(ctx.qty).toLocaleString()} ÷ ${Math.round(avgMetersPerBeam).toLocaleString()} = ${demandQty}轴（向上取整）` : "缺少同品种、同原纱规格有效历史数据，待导入/校验",
-      ready: rows.length > 0 && demandQty > 0,
+      metersPerBeam,
+      basisLevel: picked?.level || "",
+      basisP10: picked?.p10 ?? null,
+      basisP90: picked?.p90 ?? null,
+      historyCount: picked?.historyCount || 0,
+      source: picked ? `织轴台账·${picked.level}` : "织轴台账无样本",
+      formula: metersPerBeam > 0
+        ? `${Math.round(ctx.qty).toLocaleString()} ÷ ${Math.round(metersPerBeam).toLocaleString()} = ${demandQty}轴（${picked.level}中位数，向上取整）`
+        : "织轴台账没有该轴类/规格的逐轴米数样本，待维护后再按台账中位数倒算",
+      ready: metersPerBeam > 0 && demandQty > 0,
     };
   }
   function xinlanSyncChainBeamDemand(chain) {
@@ -1136,7 +1127,8 @@
   window.XinlanBeamDemandBridge = {
     calculate: xinlanBeamDemandFromHistory,
     syncChain: xinlanSyncChainBeamDemand,
-    history: () => xinlanBeamUsageHistory.map((row) => ({ ...row })),
+    baseline: () => xinlanBeamMetersBaseline,
+    pick: xinlanBeamMetersPick,
   };
 
   E.forEach((chain) => xinlanEnsureMergedWeaveBranches(chain));
@@ -1739,7 +1731,7 @@
       s = xinlanBeamDemandFromHistory({ order: e.order, product: e.product, yarnSpec: a.warpYarn, qty: e.qty });
     return {
       order: `<section class="review-section order-info-section"><div class="review-section-head"><div class="review-section-title">订单基本信息</div><div class="review-section-tip">数据来源：ERP生产订单</div></div><div class="review-info-grid"><div class="review-info-label">生产订单</div><div class="review-info-value">${e.order}</div><div class="review-info-label">销售订单</div><div class="review-info-value">${e.sales}</div><div class="review-info-label">客户</div><div class="review-info-value">${F(e.customer)}</div><div class="review-info-label">业务员</div><div class="review-info-value">${t.salesperson}</div><div class="review-info-label">产品名称</div><div class="review-info-value">${F(e.product)}</div><div class="review-info-label">产品规格</div><div class="review-info-value">${F(e.spec)}</div><div class="review-info-label">颜色/色号</div><div class="review-info-value">${F(e.color)} / ${String(1100 + Number(e.id.match(/\d+$/)?.[0] || 1))}</div><div class="review-info-label">剩余未排</div><div class="review-info-value"><b>${e.qty.toLocaleString()} ${t.unit}</b></div><div class="review-info-label">客户交期</div><div class="review-info-value"><b>${e.due.replaceAll("-", "/")}</b></div><div class="review-info-label">优先级</div><div class="review-info-value">P${e.priority}</div><div class="review-info-label workshop-label">建议车间</div><div class="review-info-value workshop-value">${F(e.workshopHint)}</div><div class="review-info-label">客户要求</div><div class="review-info-value full">${F(t.customerNote)}</div></div></section><div class="review-rule warn"><b>数据提示：</b>数量、颜色、规格、客户交期与工艺卡不一致时不得建链，应退回业务或技术部修正。</div>`,
-      tech: `<section class="review-section"><div class="review-section-head"><div class="review-section-title">工艺信息</div><div class="review-section-tip">数据来源：PLM/技术工艺卡</div></div><div class="tech-card-summary"><div class="tech-card-metric"><div class="tech-card-metric-label">工艺卡编号</div><div class="tech-card-metric-value">${a.cardNo}</div></div><div class="tech-card-metric"><div class="tech-card-metric-label">版本</div><div class="tech-card-metric-value">${a.version}</div></div><div class="tech-card-metric"><div class="tech-card-metric-label">状态</div><div class="tech-card-metric-value" style="color:#67c23a">${a.status}</div></div><div class="tech-card-metric"><div class="tech-card-metric-label">技术负责人</div><div class="tech-card-metric-value">${a.techOwner}</div></div><div class="tech-card-metric"><div class="tech-card-metric-label">绑定时间</div><div class="tech-card-metric-value">${a.bindAt}</div></div></div></section><section class="review-section"><div class="review-section-head"><div class="review-section-title">完整工艺路线</div><div class="review-section-tip">生成染色、织轴与织造任务的依据</div></div><div class="tech-route">${a.route.map((e, t) => `${t ? '<span class="tech-route-arrow">→</span>' : ""}<span class="tech-route-node">${e}</span>`).join("")}</div></section><section class="review-section"><div class="review-section-head"><div class="review-section-title">关键排产参数</div><div class="review-section-tip">资源匹配与时间测算依据</div></div><div class="review-info-grid"><div class="review-info-label">经纱</div><div class="review-info-value yarn-detail-value">${F(a.warpYarn)}</div><div class="review-info-label">纬纱</div><div class="review-info-value yarn-detail-value">${F(a.weftYarn)}</div><div class="review-info-label">染色方式</div><div class="review-info-value">${a.dyeMode}</div><div class="review-info-label">推荐染色线</div><div class="review-info-value">${a.dyeLine}</div><div class="review-info-label">织轴规格</div><div class="review-info-value">${a.beamSpecText || a.beamType}</div><div class="review-info-label">预计织轴</div><div class="review-info-value">${s.qty || "待测算"}轴 / 历史单轴均值${s.avgMetersPerBeam ? Math.round(s.avgMetersPerBeam).toLocaleString() + "米" : "待导入"} / ${s.historyCount}条历史</div><div class="review-info-label">钢筘</div><div class="review-info-value">${a.reedSpecText || a.reedSpec}</div><div class="review-info-label">织机</div><div class="review-info-value">${a.loomType}</div><div class="review-info-label">准备时间</div><div class="review-info-value full">${a.prepTime}</div></div></section>`,
+      tech: `<section class="review-section"><div class="review-section-head"><div class="review-section-title">工艺信息</div><div class="review-section-tip">数据来源：PLM/技术工艺卡</div></div><div class="tech-card-summary"><div class="tech-card-metric"><div class="tech-card-metric-label">工艺卡编号</div><div class="tech-card-metric-value">${a.cardNo}</div></div><div class="tech-card-metric"><div class="tech-card-metric-label">版本</div><div class="tech-card-metric-value">${a.version}</div></div><div class="tech-card-metric"><div class="tech-card-metric-label">状态</div><div class="tech-card-metric-value" style="color:#67c23a">${a.status}</div></div><div class="tech-card-metric"><div class="tech-card-metric-label">技术负责人</div><div class="tech-card-metric-value">${a.techOwner}</div></div><div class="tech-card-metric"><div class="tech-card-metric-label">绑定时间</div><div class="tech-card-metric-value">${a.bindAt}</div></div></div></section><section class="review-section"><div class="review-section-head"><div class="review-section-title">完整工艺路线</div><div class="review-section-tip">生成染色、织轴与织造任务的依据</div></div><div class="tech-route">${a.route.map((e, t) => `${t ? '<span class="tech-route-arrow">→</span>' : ""}<span class="tech-route-node">${e}</span>`).join("")}</div></section><section class="review-section"><div class="review-section-head"><div class="review-section-title">关键排产参数</div><div class="review-section-tip">资源匹配与时间测算依据</div></div><div class="review-info-grid"><div class="review-info-label">经纱</div><div class="review-info-value yarn-detail-value">${F(a.warpYarn)}</div><div class="review-info-label">纬纱</div><div class="review-info-value yarn-detail-value">${F(a.weftYarn)}</div><div class="review-info-label">染色方式</div><div class="review-info-value">${a.dyeMode}</div><div class="review-info-label">推荐染色线</div><div class="review-info-value">${a.dyeLine}</div><div class="review-info-label">织轴规格</div><div class="review-info-value">${a.beamSpecText || a.beamType}</div><div class="review-info-label">预计织轴</div><div class="review-info-value">${s.qty || "待测算"}轴 / 台账单轴中位${s.metersPerBeam ? Math.round(s.metersPerBeam).toLocaleString() + "米" : "待维护"} / ${s.historyCount}根样本</div><div class="review-info-label">钢筘</div><div class="review-info-value">${a.reedSpecText || a.reedSpec}</div><div class="review-info-label">织机</div><div class="review-info-value">${a.loomType}</div><div class="review-info-label">准备时间</div><div class="review-info-value full">${a.prepTime}</div></div></section>`,
     };
   }
   function ne(e) {
@@ -1949,9 +1941,14 @@
   function ue(e) {
     const backend = e.dyeResources?.beam_output;
     if (backend && e.process !== "织造") {
-      const qty = Math.max(0, Number(backend.required_qty || 0));
-      const code = backend.beam_code ? [backend.beam_code] : [];
-      const hasBeam = Boolean(backend.beam_code);
+      // 后端按台账口径一次锁定多根织轴，beam_codes 是实际锁定的全部编号；
+      // 只给单根 beam_code 的旧数据仍要能显示，所以保留回退。
+      const lockedCodes = (Array.isArray(backend.beam_codes) ? backend.beam_codes : [])
+        .map((code) => String(code || "").trim())
+        .filter(Boolean);
+      const code = lockedCodes.length ? lockedCodes : backend.beam_code ? [backend.beam_code] : [];
+      const qty = code.length || Math.max(0, Number(backend.required_qty || 0));
+      const hasBeam = code.length > 0;
       return {
         chain: ne(e),
         qty,
@@ -1987,13 +1984,13 @@
       need: n,
       codes: d,
       resultClass: !demand.ready ? "bad" : e.start && hasAllCodes ? "ok" : e.start ? "warn" : "bad",
-      resultText: !demand.ready ? "历史数据待导入/校验" : e.start && hasAllCodes ? "具体编号可预占" : e.start ? "兼容空轴待补足" : "尚未排产",
+      resultText: !demand.ready ? "织轴台账样本待维护" : e.start && hasAllCodes ? "具体编号可预占" : e.start ? "兼容空轴待补足" : "尚未排产",
       demand,
     };
   }
   function pe(e) {
     const t = ue(e);
-    return `<div class="resource-explain"><div class="resource-explain-head"><div><div class="resource-explain-title">织轴产出与交接说明</div><div class="resource-explain-sub">本页说明染色任务需要预占哪些具体空轴编号，并跟踪这些织轴从染色、满轴、上织机、使用中直至了机周转后的完整状态。</div></div><span class="resource-result-tag ${t.resultClass}">${t.resultText}</span></div><div class="resource-step-grid"><div class="resource-step"><div class="resource-step-head"><span class="resource-step-no">1</span>下游需求</div><div class="resource-kv"><span>织轴需求单</span><b>${t.chain?.beamDemandId || e.beamDemandId || "待生成"}</b><span>来源织造任务</span><b>${t.chain ? xinlanChainWeaveIds(t.chain).join("、") : (Array.isArray(e.downstreamIds) ? e.downstreamIds.join("、") : e.downstreamId) || "待关联"}</b><span>需求数量</span><b>${t.qty} 轴</b><span>历史样本</span><b>${t.demand?.historyCount || 0} 条 · ${F(t.demand?.source || "—")}</b><span>最晚到位</span><b>${t.need}</b></div></div><div class="resource-step"><div class="resource-step-head"><span class="resource-step-no">2</span>产出方案</div><div class="resource-kv"><span>轴型</span><b>${V(t.type)}</b><span>批次数量</span><b>${e.qty.toLocaleString()} 米</b><span>历史单轴均值</span><b>${t.demand?.avgMetersPerBeam ? Math.round(t.demand.avgMetersPerBeam).toLocaleString() + " 米/轴" : "待导入"}</b><span>预计完工</span><b>${t.finish}</b></div></div><div class="resource-step"><div class="resource-step-head"><span class="resource-step-no">3</span>交接结论</div><div class="resource-kv"><span>空轴准备</span><b class="${"待分配" === e.beam ? "warn" : "ok"}">${"待分配" === e.beam ? "待确认" : "已预匹配"}</b><span>质检缓冲</span><b>8 小时</b><span>转运缓冲</span><b>4 小时</b><span>当前结论</span><b class="${t.resultClass}">${t.resultText}</b></div></div></div><div class="resource-table-wrap"><div class="resource-table-title">织轴编号预占与交接清单 <span class="resource-table-note">每根织轴均绑定来源染色批次和目标织造任务</span></div><table class="resource-detail-table"><thead><tr><th>序号</th><th>织轴编号</th><th>轴型</th><th>计划米数</th><th>预计完成</th><th>目标织造任务</th><th>交接状态</th></tr></thead><tbody>${t.codes.map((a, s) => `<tr><td>${s + 1}</td><td><span class="resource-code">${F(a)}</span></td><td>${V(t.type)}</td><td>${Math.ceil(e.qty / Math.max(1, t.qty)).toLocaleString()} 米</td><td>${t.finish}</td><td>${t.chain ? xinlanChainWeaveIds(t.chain).join("、") : (Array.isArray(e.downstreamIds) ? e.downstreamIds.join("、") : e.downstreamId) || "待关联"}</td><td><span class="resource-candidate-status ${t.resultClass}">${"locked" === e.status ? "编号已锁定" : "计划预占"}</span></td></tr>`).join("")}</tbody></table></div><div class="resource-rule"><b>需求计算：</b>${F(t.demand?.formula || "缺少历史数据")}。匹配同品种 + 同原纱规格的全部有效历史，每条历史先计算“染色米数÷实际使用空轴数”，再取单轴米数均值。<br/><b>锁定规则：</b>正式排产前必须明确具体厂内空轴编号；外协染色、外协织造同样占用厂内织轴。外协织造按预计返厂时间持续占用，实际返厂后纠偏释放；外协染色后继续外协织造时沿用同一批织轴，不先释放重分配。</div></div>`;
+    return `<div class="resource-explain"><div class="resource-explain-head"><div><div class="resource-explain-title">织轴产出与交接说明</div><div class="resource-explain-sub">本页说明染色任务需要预占哪些具体空轴编号，并跟踪这些织轴从染色、满轴、上织机、使用中直至了机周转后的完整状态。</div></div><span class="resource-result-tag ${t.resultClass}">${t.resultText}</span></div><div class="resource-step-grid"><div class="resource-step"><div class="resource-step-head"><span class="resource-step-no">1</span>下游需求</div><div class="resource-kv"><span>织轴需求单</span><b>${t.chain?.beamDemandId || e.beamDemandId || "待生成"}</b><span>来源织造任务</span><b>${t.chain ? xinlanChainWeaveIds(t.chain).join("、") : (Array.isArray(e.downstreamIds) ? e.downstreamIds.join("、") : e.downstreamId) || "待关联"}</b><span>需求数量</span><b>${t.qty} 轴</b><span>台账样本</span><b>${t.demand?.historyCount || 0} 根 · ${F(t.demand?.source || "—")}</b><span>最晚到位</span><b>${t.need}</b></div></div><div class="resource-step"><div class="resource-step-head"><span class="resource-step-no">2</span>产出方案</div><div class="resource-kv"><span>轴型</span><b>${V(t.type)}</b><span>批次数量</span><b>${e.qty.toLocaleString()} 米</b><span>台账单轴中位</span><b>${t.demand?.metersPerBeam ? Math.round(t.demand.metersPerBeam).toLocaleString() + " 米/轴" : "待维护"}</b><span>预计完工</span><b>${t.finish}</b></div></div><div class="resource-step"><div class="resource-step-head"><span class="resource-step-no">3</span>交接结论</div><div class="resource-kv"><span>空轴准备</span><b class="${"待分配" === e.beam ? "warn" : "ok"}">${"待分配" === e.beam ? "待确认" : "已预匹配"}</b><span>质检缓冲</span><b>8 小时</b><span>转运缓冲</span><b>4 小时</b><span>当前结论</span><b class="${t.resultClass}">${t.resultText}</b></div></div></div><div class="resource-table-wrap"><div class="resource-table-title">织轴编号预占与交接清单 <span class="resource-table-note">每根织轴均绑定来源染色批次和目标织造任务</span></div><table class="resource-detail-table"><thead><tr><th>序号</th><th>织轴编号</th><th>轴型</th><th>计划米数</th><th>预计完成</th><th>目标织造任务</th><th>交接状态</th></tr></thead><tbody>${t.codes.map((a, s) => `<tr><td>${s + 1}</td><td><span class="resource-code">${F(a)}</span></td><td>${V(t.type)}</td><td>${Math.ceil(e.qty / Math.max(1, t.qty)).toLocaleString()} 米</td><td>${t.finish}</td><td>${t.chain ? xinlanChainWeaveIds(t.chain).join("、") : (Array.isArray(e.downstreamIds) ? e.downstreamIds.join("、") : e.downstreamId) || "待关联"}</td><td><span class="resource-candidate-status ${t.resultClass}">${"locked" === e.status ? "编号已锁定" : "计划预占"}</span></td></tr>`).join("")}</tbody></table></div><div class="resource-rule"><b>需求计算：</b>${F(t.demand?.formula || "织轴台账无对应样本")}。单轴米数取织轴台账逐轴米数的中位数，按「同轴类 + 同规格 → 同轴类 → 全厂」三级择优；本次轴数 = 本次需要米数 ÷ 单轴米数，向上取整，最少 1 轴。<br/><b>锁定规则：</b>正式排产前必须明确具体厂内空轴编号；外协染色、外协织造同样占用厂内织轴。外协织造按预计返厂时间持续占用，实际返厂后纠偏释放；外协染色后继续外协织造时沿用同一批织轴，不先释放重分配。</div></div>`;
   }
   // V3.2.89：织轴齐套只依据织轴本身的需求、轴型、数量、排产与交接时间判断。
   // 原纱库存/WMS待同步属于原纱供给口径，不得再传导成“织轴风险”。
@@ -2051,7 +2048,20 @@
       sourceMissing = !upstreamPlans.length && !executionAssigned,
       allocation = chain ? window.XinlanAPSClosedLoop?.resourceCandidates?.(chain) : null,
       branch = allocation?.branchRows?.find((row) => row.weave?.id === plan.id) || allocation?.branchRows?.[0] || null,
-      actualAvailable = branch ? Math.min(requiredQty, Number(branch.beamOptions?.length || 0)) : executionAssigned ? Math.min(requiredQty, concreteBeamCodes.length) : 0,
+      // 本方案已锁定的织轴是既定事实：确认排产后这些轴写在任务上，台账多已是「上织机中/使用中」，
+      // 不会再出现在空轴候选池里。齐套必须把它们算进可用量，否则确认完的链路每次刷新都恒报风险。
+      ownedBeamQty = xinlanIsExecutionFactPlan(plan)
+        ? new Set(
+            (plan.backendBeamIds?.length ? plan.backendBeamIds : plan.backendBeamId != null ? [plan.backendBeamId] : [])
+              .map(Number)
+              .filter(Number.isFinite),
+          ).size
+        : 0,
+      actualAvailable = branch
+        ? Math.min(requiredQty, Math.max(Number(branch.beamOptions?.length || 0), ownedBeamQty))
+        : executionAssigned
+          ? Math.min(requiredQty, concreteBeamCodes.length)
+          : Math.min(requiredQty, ownedBeamQty),
       outputMissing = executionAssigned ? false : branch ? actualAvailable < requiredQty : upstreamPlans.some((upstream) => !upstream.beam || "待分配" === upstream.beam),
       quantityShort = !executionAssigned && !sourceMissing && outputQty < requiredQty,
       compatibilityShort = Boolean(branch && actualAvailable < requiredQty),
@@ -5055,7 +5065,7 @@
         : `${a.loomType}；候选 ${a.candidateLoomCodes}<br/><span style="color:#909399;font-size:11px">系统先给出推荐，联动排产时确定具体织机与时间窗口</span>`;
     return {
       order: `<section class="review-section order-info-section"><div class="review-section-head"><div class="review-section-title">订单基本信息</div><div class="review-section-tip">数据来源：ERP生产订单</div></div><div class="review-info-grid"><div class="review-info-label">生产订单</div><div class="review-info-value">${e.order}</div><div class="review-info-label">销售订单</div><div class="review-info-value">${e.sales}</div><div class="review-info-label">客户</div><div class="review-info-value">${F(e.customer)}</div><div class="review-info-label">业务员</div><div class="review-info-value">${t.salesperson}</div><div class="review-info-label">产品名称</div><div class="review-info-value">${F(e.product)}</div><div class="review-info-label">产品规格</div><div class="review-info-value">${F(e.spec)}</div><div class="review-info-label">颜色/色号</div><div class="review-info-value">${F(e.color)} / ${String(1100 + Number(e.id.match(/\d+$/)?.[0] || 1))}</div><div class="review-info-label">无批次号未排</div><div class="review-info-value"><b>${s.toLocaleString()} ${t.unit}</b></div><div class="review-info-label">候选池尾量</div><div class="review-info-value"><b>${it(e).toLocaleString()} ${t.unit}</b></div><div class="review-info-label">客户交期</div><div class="review-info-value"><b>${e.due.replaceAll("-", "/")}</b></div><div class="review-info-label">优先级</div><div class="review-info-value">P${e.priority}</div><div class="review-info-label workshop-label">建议车间</div><div class="review-info-value workshop-value">${F(e.workshopHint)}</div><div class="review-info-label">客户要求</div><div class="review-info-value full">${F(t.customerNote)}</div></div></section><div class="review-rule warn"><b>数量口径：</b>下一轮排单只能使用无批次号未排数量；候选池尾量已有正式批次号，始终独立显示且不能再次参与普通排单。</div>`,
-      tech: `<section class="review-section compact-head-section"><div class="review-section-head"><div class="review-section-title">工艺信息</div><div class="review-section-tip">数据来源：技术部绑定工艺</div></div><div class="tech-card-summary"><div class="tech-card-metric"><div class="tech-card-metric-label">工艺卡</div><div class="tech-card-metric-value">${a.cardNo}</div></div><div class="tech-card-metric"><div class="tech-card-metric-label">指定工艺</div><div class="tech-card-metric-value">${a.processCode}<br/><span style="font-size:11px;color:#909399">${a.processName}</span></div></div><div class="tech-card-metric"><div class="tech-card-metric-label">工艺属性</div><div class="tech-card-metric-value"><span class="process-type-tag ${n ? "fixed" : "dynamic"}">${a.processType}</span></div></div><div class="tech-card-metric"><div class="tech-card-metric-label">工艺版本</div><div class="tech-card-metric-value">${a.version}</div></div><div class="tech-card-metric"><div class="tech-card-metric-label">技术负责人</div><div class="tech-card-metric-value">${a.techOwner}</div></div><div class="tech-card-metric"><div class="tech-card-metric-label">绑定时间</div><div class="tech-card-metric-value">${a.bindAt}</div></div></div></section>${vt(0, a)}<section class="review-section compact-head-section"><div class="review-section-head"><div class="review-section-title">完整工艺步骤</div><div class="review-section-tip">技术部指定工艺的执行顺序，固定与否不改变工序要求</div></div><div class="tech-route">${a.route.map((e, t) => `${t ? '<span class="tech-route-arrow">→</span>' : ""}<span class="tech-route-node">${e}</span>`).join("")}</div></section><section class="review-section compact-head-section"><div class="review-section-head"><div class="review-section-title">关键排产参数</div><div class="review-section-tip">资源匹配与时间测算依据</div></div><div class="review-info-grid"><div class="review-info-label">经纱</div><div class="review-info-value yarn-detail-value">${F(a.warpYarn)}</div><div class="review-info-label">纬纱</div><div class="review-info-value yarn-detail-value">${F(a.weftYarn)}</div><div class="review-info-label">染色方式</div><div class="review-info-value">${a.dyeMode}</div><div class="review-info-label">${d}</div><div class="review-info-value">${r}</div><div class="review-info-label">织轴规格</div><div class="review-info-value">${a.beamSpecText || a.beamType}</div><div class="review-info-label">订单预计织轴</div><div class="review-info-value">${i}轴 / 历史单轴均值${beamDemand.avgMetersPerBeam ? Math.round(beamDemand.avgMetersPerBeam).toLocaleString() + "米" : "待导入"} / ${beamDemand.historyCount}条历史</div><div class="review-info-label">钢筘规格</div><div class="review-info-value">${a.reedSpecText || a.reedSpec}</div><div class="review-info-label">${c}</div><div class="review-info-value">${o}</div><div class="review-info-label">准备时间</div><div class="review-info-value full">${a.prepTime}</div></div></section><div class="review-rule"><b>技术部说明：</b>${F(a.notes)}</div>`,
+      tech: `<section class="review-section compact-head-section"><div class="review-section-head"><div class="review-section-title">工艺信息</div><div class="review-section-tip">数据来源：技术部绑定工艺</div></div><div class="tech-card-summary"><div class="tech-card-metric"><div class="tech-card-metric-label">工艺卡</div><div class="tech-card-metric-value">${a.cardNo}</div></div><div class="tech-card-metric"><div class="tech-card-metric-label">指定工艺</div><div class="tech-card-metric-value">${a.processCode}<br/><span style="font-size:11px;color:#909399">${a.processName}</span></div></div><div class="tech-card-metric"><div class="tech-card-metric-label">工艺属性</div><div class="tech-card-metric-value"><span class="process-type-tag ${n ? "fixed" : "dynamic"}">${a.processType}</span></div></div><div class="tech-card-metric"><div class="tech-card-metric-label">工艺版本</div><div class="tech-card-metric-value">${a.version}</div></div><div class="tech-card-metric"><div class="tech-card-metric-label">技术负责人</div><div class="tech-card-metric-value">${a.techOwner}</div></div><div class="tech-card-metric"><div class="tech-card-metric-label">绑定时间</div><div class="tech-card-metric-value">${a.bindAt}</div></div></div></section>${vt(0, a)}<section class="review-section compact-head-section"><div class="review-section-head"><div class="review-section-title">完整工艺步骤</div><div class="review-section-tip">技术部指定工艺的执行顺序，固定与否不改变工序要求</div></div><div class="tech-route">${a.route.map((e, t) => `${t ? '<span class="tech-route-arrow">→</span>' : ""}<span class="tech-route-node">${e}</span>`).join("")}</div></section><section class="review-section compact-head-section"><div class="review-section-head"><div class="review-section-title">关键排产参数</div><div class="review-section-tip">资源匹配与时间测算依据</div></div><div class="review-info-grid"><div class="review-info-label">经纱</div><div class="review-info-value yarn-detail-value">${F(a.warpYarn)}</div><div class="review-info-label">纬纱</div><div class="review-info-value yarn-detail-value">${F(a.weftYarn)}</div><div class="review-info-label">染色方式</div><div class="review-info-value">${a.dyeMode}</div><div class="review-info-label">${d}</div><div class="review-info-value">${r}</div><div class="review-info-label">织轴规格</div><div class="review-info-value">${a.beamSpecText || a.beamType}</div><div class="review-info-label">订单预计织轴</div><div class="review-info-value">${i}轴 / 台账单轴中位${beamDemand.metersPerBeam ? Math.round(beamDemand.metersPerBeam).toLocaleString() + "米" : "待维护"} / ${beamDemand.historyCount}根样本</div><div class="review-info-label">钢筘规格</div><div class="review-info-value">${a.reedSpecText || a.reedSpec}</div><div class="review-info-label">${c}</div><div class="review-info-value">${o}</div><div class="review-info-label">准备时间</div><div class="review-info-value full">${a.prepTime}</div></div></section><div class="review-rule"><b>技术部说明：</b>${F(a.notes)}</div>`,
       batch: ot(e),
       tails: ht(e),
       history: mt(e),
@@ -11783,17 +11793,19 @@
       ledger = window.XinlanMasterData?.getBeams?.() || window.XinlanMasterData?.state?.beams || [],
       preferred = new Set((preferredCodes || []).filter(Boolean)),
       targetWorkshop = xinlanKnownWorkshop(workshop),
-      statusRank = { "空轴": 0, "满轴": 1, "染色中": 2, "上织机中": 3, "使用中": 4, "了机待周转": 5 };
+      statusRank = { "空轴": 0, "满轴": 1, "染色中": 2, "上织机中": 3, "使用中": 4, "了机待周转": 5 },
+      crossWorkshop = (row) => {
+        const ledgerWorkshop = xinlanKnownWorkshop(row.workshop);
+        return Boolean(targetWorkshop && !row.universal && ledgerWorkshop && ledgerWorkshop !== targetWorkshop);
+      };
+    // 跨分厂是软约束：本分厂没有空轴时，其他分厂的空轴仍要作为候选出现（硬过滤会让
+    // 备选列只剩本分厂的在机轴）。只在状态里标注、排在同分厂之后，是否跨厂由计划员决定。
     const rows = ledger
       .filter((row) => xinlanBeamTypeCompatible(row.type, type))
       .filter((row) => !machineId || !Array.isArray(row.compatibleMachines) || !row.compatibleMachines.length || row.compatibleMachines.includes(machineId))
-      .filter((row) => {
-        const ledgerWorkshop = xinlanKnownWorkshop(row.workshop);
-        return !targetWorkshop || row.universal || !ledgerWorkshop || ledgerWorkshop === targetWorkshop;
-      })
-      .sort((left, right) => Number(!preferred.has(left.code)) - Number(!preferred.has(right.code)) || (statusRank[left.status] ?? 8) - (statusRank[right.status] ?? 8) || String(left.code).localeCompare(String(right.code), "zh-CN"))
+      .sort((left, right) => Number(!preferred.has(left.code)) - Number(!preferred.has(right.code)) || (statusRank[left.status] ?? 8) - (statusRank[right.status] ?? 8) || Number(crossWorkshop(left)) - Number(crossWorkshop(right)) || String(left.code).localeCompare(String(right.code), "zh-CN"))
       .slice(0, Math.max(1, limit))
-      .map((row) => ({ code: row.code, spec: row.type || type, status: row.status, source: "织轴台账" }));
+      .map((row) => ({ code: row.code, spec: row.type || type, status: crossWorkshop(row) ? `${row.status || "候选"}·跨分厂` : row.status, source: "织轴台账" }));
     if (rows.length) return rows;
     return (preferredCodes || []).filter(Boolean).slice(0, Math.max(1, limit)).map((code) => ({ code, spec: type, status: "编号已预占", source: "排产计划" }));
   }
@@ -11856,9 +11868,6 @@
           rawBeamType = String(techCard.beamType || plan.beamType || chain?.beamType || (dyePlan ? ue(dyePlan).type : "") || "织轴规格待工艺卡").trim(),
           beamType = xinlanBeamLedgerType(rawBeamType),
           beamCodes = dyePlan ? ue(dyePlan).codes : [],
-          // 确认排产写的是织轴 id，面板要显示编号就得先在织轴台账里把 id 还原。
-          allocatedBeamRow = plan.backendBeamId != null ? beamLedgerById.get(Number(plan.backendBeamId)) || null : null,
-          allocatedBeamCode = allocatedBeamRow?.code || "",
           reed = xinlanReedHandoverInfo(plan, chain, scheme || (Array.isArray(source?.chains) ? source : null)),
           reedSpec = String(reed.requiredSpec || "钢筘规格待工艺卡").trim(),
           reedCode = String(reed.assignedCode && reed.assignedCode !== "—" ? reed.assignedCode : reed.recommendedCode || "").trim(),
@@ -11894,6 +11903,7 @@
             taskCount: 0,
             reedChecks: [],
             beamWindowAvailable: 0,
+            beamCrossWorkshop: 0,
             beamImmediateEmpty: 0,
             beamFutureRelease: 0,
             beamAvailabilityKnown: false,
@@ -11908,16 +11918,24 @@
         if (beamBranch) {
           current.beamAvailabilityKnown = true;
           current.beamWindowAvailable += Math.min(beamQty, beamOptions.length);
+          // 跨分厂调轴是软约束：可用量里要能看出有多少根来自别的分厂，
+          // 否则计划员只看到「可用N轴」却不知道该去哪调轴。
+          current.beamCrossWorkshop += Math.min(beamQty, beamOptions.filter((row) => row.availability?.crossWorkshop).length);
           current.beamImmediateEmpty += Math.min(beamQty, beamOptions.filter((row) => row.beam?.status === "空轴" && row.availability?.immediate).length);
           current.beamFutureRelease += Math.min(beamQty, beamOptions.filter((row) => !row.availability?.immediate).length);
         }
         current.batches.add(batchLabel);
         current.beamQty += beamQty;
-        if (plan.backendBeamId != null) current.allocatedQty += 1;
-        if (allocatedBeamCode) {
-          current.allocatedCodes.add(allocatedBeamCode);
-          if (allocatedBeamRow?.type) current.allocatedSpecs.add(String(allocatedBeamRow.type));
-        }
+        // 一次锁定可能占多根轴，逐根还原编号，已预占根数与编号列表才对得上。
+        const lockedBeamIds = plan.backendBeamIds?.length
+          ? plan.backendBeamIds
+          : plan.backendBeamId != null ? [plan.backendBeamId] : [];
+        lockedBeamIds.forEach((beamId) => {
+          const ledgerRow = beamLedgerById.get(Number(beamId)) || null;
+          current.allocatedQty += 1;
+          if (ledgerRow?.code) current.allocatedCodes.add(ledgerRow.code);
+          if (ledgerRow?.type) current.allocatedSpecs.add(String(ledgerRow.type));
+        });
         current.beamDemandReady = current.beamDemandReady && beamDemandReady;
         current.reedQty += Math.max(1, Number(reed.requiredQty || 1));
         beamCodes.filter(Boolean).forEach((code) => current.beamCodes.add(code));
@@ -12020,10 +12038,11 @@
           : rawBeamCodes.length
             ? rawBeamCodes.join("、")
             : "历史数据待导入/校验",
+      crossWorkshopText = Number(group.beamCrossWorkshop || 0) ? `（含跨分厂${Number(group.beamCrossWorkshop)}轴）` : "",
       windowText = allocatedQty
         ? `已预占${allocatedQty}轴 · 空轴${Number(group.beamImmediateEmpty || 0)} · 预计释放${Number(group.beamFutureRelease || 0)}`
         : group.beamDemandReady
-          ? `可用${Number(group.beamWindowAvailable || 0)}轴 · 空轴${Number(group.beamImmediateEmpty || 0)} · 预计释放${Number(group.beamFutureRelease || 0)}${Number(group.beamShortage || 0) ? ` · 缺${Number(group.beamShortage)}轴` : ""}`
+          ? `可用${Number(group.beamWindowAvailable || 0)}轴${crossWorkshopText} · 空轴${Number(group.beamImmediateEmpty || 0)} · 预计释放${Number(group.beamFutureRelease || 0)}${Number(group.beamShortage || 0) ? ` · 缺${Number(group.beamShortage)}轴` : ""}`
           : "需求待历史数据导入/校验",
       backupText = backups.length ? backups.map((row) => row.code).join("、") : "无其他可用候选";
     return `<div class="single-resource-section beam"><div class="single-resource-head"><b>${label}</b><i class="resource-source-tag ${sourceClass}">${F(sourceLabel)}</i></div><div class="single-resource-primary"><em>编号</em><span class="resource-code-text">${F(codeText)}</span><span class="resource-spec-text">${F(group.allocatedSpec || primary?.spec || group.beamType)}</span><strong>需求${qty}轴</strong></div><div class="single-resource-backup"><em>时窗</em><span>${F(windowText)}</span></div>${sourceText === "系统推荐" && !allocatedQty ? `<div class="single-resource-backup"><em>备选</em><span title="${F(backupText)}">${F(backupText)}</span></div>` : ""}</div>`;
@@ -14899,10 +14918,19 @@
           materialKnown,
           beam: isWeaving ? (task.parameter_beam_code || "数据库织轴信息未提供") : "数据库织轴信息不适用",
           reed: isWeaving ? (task.parameter_comb_specification || "数据库钢筘信息未提供") : "数据库钢筘信息不适用",
-          beamQty: isWeaving && task.parameter_beam_id ? 1 : 0,
+          // 正式排产现在按台账口径一次锁定多根织轴：有 beam_ids 就以锁定根数为准，
+          // 旧数据（无 beam_ids）退回单轴口径，避免需求根数被算成 0 而误判齐套。
+          beamQty: isWeaving
+            ? (Array.isArray(task.beam_ids) && task.beam_ids.length
+              ? task.beam_ids.length
+              : Number(task.beam_demand_qty) || (task.parameter_beam_id ? 1 : 0))
+            : 0,
           // 确认排产锁定的织轴 id（与 parameter_beam_id＝PRM 计划编号是两个来源）。
           // 编号要靠织轴台账把 id 还原，页面才能显示“实际占的是哪一根轴”。
           backendBeamId: isWeaving && task.beam_id != null ? Number(task.beam_id) : null,
+          backendBeamIds: isWeaving && Array.isArray(task.beam_ids)
+            ? task.beam_ids.map((id) => Number(id)).filter((id) => Number.isFinite(id))
+            : [],
           priority: 0,
           risk: Boolean(task.warning_text),
           conflict: false,

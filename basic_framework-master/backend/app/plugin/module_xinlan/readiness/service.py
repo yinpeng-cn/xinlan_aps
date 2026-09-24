@@ -525,11 +525,26 @@ class ReadinessService:
     # ------------------------------------------------------------------
     @classmethod
     async def _choose_resource(cls, context: dict, task: dict, resource_type: str, preferred_code: str | None) -> tuple[int | None, str | None]:
-        """照抄 _task_support_resources.choose_resource 的编号选择逻辑。
+        """单选入口：钢筘等按单编号占用的资源走这个。"""
+        picked = cls._choose_resources(context, task, resource_type, preferred_code, 1)
+        return picked[0] if picked else (None, None)
+
+    @classmethod
+    def _choose_resources(
+        cls,
+        context: dict,
+        task: dict,
+        resource_type: str,
+        preferred_code: str | None,
+        need: int = 1,
+    ) -> list[tuple[int, str]]:
+        """照抄 _task_support_resources.choose_resources 的编号选择逻辑（可多选）。
 
         候选必须处于 AVAILABLE/READY/空闲/可用，且在本任务时间窗内没有
         status='HELD' 的 xinlan_resource_reservation 冲突，同时不能与本次方案内
-        已选编号重复。首选编号优先，其余按 id 升序。
+        已选编号重复。首选编号优先，其余按 id 升序，最多取 need 个。
+        织轴一次要按台账口径锁多根，所以这里必须支持多选，否则就绪性会比
+        确认排产宽松（说 ok 却锁定失败）。
         """
         key = "beams" if resource_type == "BEAM" else "combs"
         code_key = "beam_code" if resource_type == "BEAM" else "comb_code"
@@ -538,11 +553,14 @@ class ReadinessService:
             key=lambda item: (0 if item[code_key] == preferred_code else 1, item["id"]),
         )
         blocked = {code for kind, code in context["selected"] if kind == resource_type}
+        picked: list[tuple[int, str]] = []
         for candidate in candidates:
+            if len(picked) >= max(1, need):
+                break
             code = candidate[code_key]
-            if code in blocked:
+            if not code or code in blocked:
                 continue
-            if not cls._has_reservation_conflict(
+            if cls._has_reservation_conflict(
                 resource_type,
                 code,
                 task.get("start_at"),
@@ -550,8 +568,10 @@ class ReadinessService:
                 context["held_reservations"],
                 task.get("task_id"),
             ):
-                return candidate["id"], code
-        return None, None
+                continue
+            picked.append((candidate["id"], code))
+            blocked.add(code)
+        return picked
 
     @staticmethod
     def _has_reservation_conflict(
@@ -579,6 +599,26 @@ class ReadinessService:
             for item in reservations
         )
 
+    @staticmethod
+    def _own_held_codes(context: dict, task: dict, resource_type: str) -> list[str]:
+        """本任务已持有（HELD 预占）的资源编号，去重排序。
+
+        确认排产会把选定的织轴写成 HELD 预占，这批轴在台账里随即变成
+        「上织机中/使用中」，不再出现在空闲候选池里；就绪性与锁定校验必须单独认它们。
+        """
+        task_id = task.get("task_id")
+        if task_id is None:
+            return []
+        return sorted(
+            {
+                str(item["resource_code"])
+                for item in context.get("held_reservations") or []
+                if item.get("resource_type") == resource_type
+                and item.get("task_id") == task_id
+                and item.get("resource_code")
+            }
+        )
+
     @classmethod
     async def _load_param_map(cls, session: AsyncSession, tenant_id: str, batch_ids: list[int]) -> dict[int, dict]:
         """按 批次 → 最新 ACTIVE 排产参数 读取织轴、钢筘与经纬纱物料。
@@ -594,9 +634,10 @@ class ReadinessService:
                 text(
                     """
                     SELECT pb.id AS batch_id,
-                           p.beam_id, p.comb_id,
+                           p.beam_id, p.comb_id, p.beam_type,
                            p.warp_material_id, p.weft_material_id,
                            beam.beam_code, beam.status AS beam_status,
+                           beam.specification AS preferred_beam_specification,
                            comb.comb_code, comb.status AS comb_status,
                            warp.material_code AS warp_code, warp.material_name AS warp_name,
                            weft.material_code AS weft_code, weft.material_name AS weft_name,
@@ -703,8 +744,8 @@ class ReadinessService:
         }
 
     @classmethod
-    async def _check_beam(cls, session: AsyncSession, row: dict, task: dict | None, context: dict) -> dict:
-        """织轴：工艺参数必须有 beam_id，且当前时窗能选出可用编号。"""
+    async def _check_beam(cls, session: AsyncSession, tenant_id: str, row: dict, task: dict | None, context: dict) -> dict:
+        """织轴：工艺参数必须有 beam_id，且当前时窗能按台账口径选出足够根数。"""
         if task is None:
             return cls._check(
                 "beam",
@@ -725,8 +766,37 @@ class ReadinessService:
                 f"任务 {task['task_no']} 对应批次的 ACTIVE 排产参数"
                 "（product_id + batch.route_id）缺少织轴或钢筘排产参数（beam_id 为空）。",
             )
-        beam_id, beam_code = await cls._choose_resource(context, task, "BEAM", param.get("beam_code"))
-        if not beam_code:
+        # 需求根数与 _task_support_resources 同一口径：本次米数 ÷ 台账单轴米数中位数向上取整，
+        # 最少 1 根；台账无样本时退回单根兜底。直接复用 schedule 的算法，不重写第三份真值。
+        from app.plugin.module_xinlan.schedule.service import ScheduleService
+
+        demand = await ScheduleService._beam_demand_from_history(
+            session,
+            tenant_id,
+            param.get("beam_type"),
+            param.get("preferred_beam_specification"),
+            Decimal(str(row.get("quantity") or 0)),
+        )
+        beam_need = max(1, int(demand["qty"])) if demand["status"] == "OK" else 1
+        demand_desc = (
+            f"按台账口径需要 {beam_need} 根（本次 {cls._fmt(row.get('quantity'))} 米 ÷ "
+            f"单轴米数 {demand['meters_per_beam']} 米）"
+            if demand["status"] == "OK"
+            else f"按台账口径需要 {beam_need} 根（台账无单轴米数样本，退回单根兜底）"
+        )
+        # 本任务已持有的织轴（确认排产写下 HELD 预占的那些）必须算进可用量：它们在台账里
+        # 已经是「上织机中/使用中」，不会再出现在空闲候选池里，不认它们会让已确认的方案
+        # 反复校验恒报「织轴在当前时窗不足」。只认本任务自己的预占，别的任务的不算。
+        owned_codes = cls._own_held_codes(context, task, "BEAM")
+        owned_qty = min(beam_need, len(owned_codes))
+        need_more = max(0, beam_need - owned_qty)
+        picks = (
+            cls._choose_resources(context, task, "BEAM", param.get("beam_code"), need_more)
+            if need_more
+            else []
+        )
+        pick_codes = [code for _, code in picks]
+        if len(picks) + owned_qty < beam_need:
             held_codes = sorted(
                 {
                     item["resource_code"]
@@ -740,28 +810,43 @@ class ReadinessService:
                 }
             )
             detail = (
-                f"任务 {task['task_no']}（{task.get('start_at')} ~ {task.get('end_at')}）在"
-                "AVAILABLE/READY/空闲/可用 的织轴台账中找不到未被 HELD 预占冲突的编号"
+                f"任务 {task['task_no']}（{task.get('start_at')} ~ {task.get('end_at')}）{demand_desc}，"
+                "AVAILABLE/READY/空闲/可用 的织轴台账中只找到 "
+                f"{len(picks)} 根未被 HELD 预占冲突的编号"
             )
+            if pick_codes:
+                detail += f"（已选 {'、'.join(pick_codes)}）"
+            if owned_codes:
+                detail += f"；本任务已持有 {'、'.join(owned_codes)}"
             if held_codes:
-                detail += f"；时间窗内已占用编号：{'、'.join(held_codes)}"
+                detail += f"；时间窗内被其他任务占用：{'、'.join(held_codes)}"
             detail += "。"
-            return cls._check("beam", "织轴需求", "hard", "bad", "织轴在当前时窗无可用编号", detail)
-        context["selected"].append(("BEAM", beam_code))
-        if param.get("beam_code") == beam_code:
+            return cls._check("beam", "织轴需求", "hard", "bad", "织轴在当前时窗不足", detail)
+        context["selected"].extend(("BEAM", code) for _, code in picks)
+        codes = owned_codes[:owned_qty] + pick_codes
+        if pick_codes and param.get("beam_code") == pick_codes[0]:
             preferred_note = f"（首选参数织轴 {param.get('beam_code')}）"
-        else:
+        elif pick_codes:
             preferred_note = (
                 f"（首选参数织轴 {param.get('beam_code')} 已被占用或与同方案其他任务重复，"
                 "已按 id 升序改选）"
             )
+        else:
+            preferred_note = "（全部由本任务已持有的织轴满足，不再新占空闲轴）"
+        owned_note = (
+            f"其中本任务已持有 {owned_qty} 根（{'、'.join(owned_codes[:owned_qty])}），"
+            if owned_qty
+            else ""
+        )
         return cls._check(
             "beam",
             "织轴需求",
             "hard",
             "ok",
-            beam_code,
-            f"任务 {task['task_no']} 选定织轴 {beam_code}（id={beam_id}）{preferred_note}；"
+            "、".join(codes),
+            f"任务 {task['task_no']}{demand_desc}，选定织轴 {'、'.join(codes)}"
+            f"（{owned_note}新选 id={'、'.join(str(picked_id) for picked_id, _ in picks) or '无'}）"
+            f"{preferred_note}；"
             f"排产参数织轴记录号 beam_id={param['beam_id']}，"
             f"织轴状态为 {param.get('beam_status') or '台账未登记'}，时间窗内无 HELD 预占冲突。",
         )
@@ -1334,7 +1419,7 @@ class ReadinessService:
                 await cls._check_task(row, batch_relations),
                 await cls._check_yarn(session, tenant_id, row, batch_relations),
                 await cls._check_machine(session, tenant_id, "dye", batch_relations, mapping_map),
-                await cls._check_beam(session, row, weave_task, context),
+                await cls._check_beam(session, tenant_id, row, weave_task, context),
                 await cls._check_reed(session, row, weave_task, context),
                 await cls._check_material_weave(row, weave_task),
                 await cls._check_machine(session, tenant_id, "weave", batch_relations, mapping_map),
