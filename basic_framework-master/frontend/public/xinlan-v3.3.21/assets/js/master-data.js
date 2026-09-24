@@ -166,11 +166,11 @@
     maps.capacityMatrix.clear();
     (rows||[]).forEach((row,index)=>{
       if(!row)return;const machineId=normalizeMachineId(row.machineId||row.machine),id=row.id||`CAP-${String(index+1).padStart(3,"0")}`;
-      const normalized={...row,id,machineId,machine:machineId,product:String(row.product||"").trim(),process:String(row.process||"").trim(),standardCapacity:Number(row.standardCapacity||row.capacity||0),actualCapacity:row.actualCapacity==null||row.actualCapacity===""?(row.capacity==null?null:Number(row.capacity)):Number(row.actualCapacity),efficiency:Number(row.efficiency||100),minRunQty:Number(row.minRunQty||0),unit:row.unit||"米/日",source:String(row.source||"").trim(),active:row.active!==false,effectiveFrom:row.effectiveFrom||"2026-07-01"};
+      const normalized={...row,id,machineId,machine:machineId,product:String(row.product||"").trim(),process:String(row.process||"").trim(),standardCapacity:Number(row.standardCapacity||row.capacity||0),actualCapacity:Number(row.actualCapacity||row.standardCapacity||row.capacity||0),efficiency:Number(row.efficiency||100),minRunQty:Number(row.minRunQty||0),unit:row.unit||"米/日",source:String(row.source||"").trim(),active:row.active!==false,effectiveFrom:row.effectiveFrom||"2026-07-01"};
       maps.capacityMatrix.set(id,normalized);
     });
     state.capacityMatrix=[...maps.capacityMatrix.values()];
-    state.machines.forEach(machine=>{machine.productCapacity=machine.productCapacity||{};state.capacityMatrix.filter(row=>row.active&&row.machineId===machine.id&&row.actualCapacity>0).forEach(row=>{machine.productCapacity[row.product]=Math.max(1,Math.round(row.actualCapacity*row.efficiency/100));});});
+    state.machines.forEach(machine=>{machine.productCapacity=machine.productCapacity||{};state.capacityMatrix.filter(row=>row.active&&row.machineId===machine.id).forEach(row=>{machine.productCapacity[row.product]=Math.max(1,Math.round(row.actualCapacity*row.efficiency/100));});});
     emit("master:capacity-matrix",{rows:state.capacityMatrix});return state.capacityMatrix;
   }
   function upsertCapacityRow(row){const rows=state.capacityMatrix.filter(item=>item.id!==row.id);rows.push(row);registerCapacityMatrix(rows);return maps.capacityMatrix.get(row.id)||state.capacityMatrix.at(-1)||null;}
@@ -179,7 +179,7 @@
     const machine=typeof machineOrId==="string"?getMachine(machineOrId):machineOrId;if(!machine)return 0;
     const product=String(plan?.product||"").trim(),process=String(plan?.process||"").trim();
     const row=state.capacityMatrix.filter(item=>item.active&&item.machineId===machine.id&&(!item.process||item.process===process)&&(!item.product||item.product===product||product.includes(item.product)||item.product.includes(product))).sort((a,b)=>String(b.effectiveFrom).localeCompare(String(a.effectiveFrom)))[0];
-    return row&&row.actualCapacity>0?Math.max(1,Math.round(row.actualCapacity*row.efficiency/100)):Number(machine.productCapacity?.[product]||machine.capacity||0);
+    return row?Math.max(1,Math.round(row.actualCapacity*row.efficiency/100)):Number(machine.productCapacity?.[product]||machine.capacity||0);
   }
   function registerShiftTemplates(rows){
     maps.shiftTemplates.clear();(rows||[]).forEach((row,index)=>{if(!row)return;const id=row.id||`SHIFT-${String(index+1).padStart(2,"0")}`;const shifts=(row.shifts||[]).map((item,seq)=>({...item,seq:seq+1,name:item.name||`第${seq+1}班`,start:item.start||"08:00",end:item.end||"16:00",breakMinutes:Number(item.breakMinutes||0)}));const normalized={...row,id,name:row.name||id,shifts,active:row.active!==false};maps.shiftTemplates.set(id,normalized)});state.shiftTemplates=[...maps.shiftTemplates.values()];emit("master:shift-templates",{rows:state.shiftTemplates});return state.shiftTemplates;
@@ -230,7 +230,7 @@
     state.calendarExceptions.forEach(item=>{if(item.machineId&&!getMachine(item.machineId))issues.push({level:"error",object:item.id,message:`停机设备 ${item.machineId} 未在设备台账中`});if(!item.start||!item.end)issues.push({level:"warn",object:item.id,message:"停机时段缺少开始或恢复时间"})});
     state.fixedMappings.forEach(item=>{if(item.dyeMachineId&&!getMachine(item.dyeMachineId))issues.push({level:"error",object:item.id,message:`固定染色设备 ${item.dyeMachineId} 未在设备台账中`});if(item.weaveMachineId&&!getMachine(item.weaveMachineId))issues.push({level:"error",object:item.id,message:`固定织造设备 ${item.weaveMachineId} 未在设备台账中`})});
     state.processRoutes.forEach(route=>{if(!route.product)issues.push({level:"error",object:route.id,message:"工艺路线未指定产品"});if(!route.version)issues.push({level:"error",object:route.id,message:"工艺路线缺少版本"});if(!route.effectiveFrom)issues.push({level:"error",object:route.id,message:"工艺路线缺少生效日期"});if(!route.steps?.length)issues.push({level:"error",object:route.id,message:"工艺路线没有工序"});route.steps?.forEach(step=>{if(!step.process)issues.push({level:"error",object:route.id,message:"工序名称为空"});if(Number(step.standardHours||0)<=0)issues.push({level:"error",object:route.id,message:`${step.process||"工序"}标准周期未维护`})})});
-    state.capacityMatrix.forEach(row=>{if(!getMachine(row.machineId))issues.push({level:"error",object:row.id,message:`产能矩阵设备 ${row.machineId} 未在设备台账中`});if(row.actualCapacity!=null&&row.actualCapacity<=0)issues.push({level:"error",object:row.id,message:"实际产能必须大于0"})});
+    state.capacityMatrix.forEach(row=>{if(!getMachine(row.machineId))issues.push({level:"error",object:row.id,message:`产能矩阵设备 ${row.machineId} 未在设备台账中`});if(row.actualCapacity<=0)issues.push({level:"error",object:row.id,message:"实际产能必须大于0"})});
     state.resourceCalendars.forEach(row=>{if(!maps.shiftTemplates.has(row.shiftTemplateId))issues.push({level:"error",object:row.id,message:`班次模板 ${row.shiftTemplateId} 不存在`});if(row.scope==="machine"&&!getMachine(row.resourceId))issues.push({level:"error",object:row.id,message:`日历设备 ${row.resourceId} 不存在`})});
     const activeOrders=new Set([...state.plans.map(x=>x.order),...state.chains.map(x=>x.order),...state.orders.map(x=>x.order)].filter(Boolean).map(normalizeOrderNo));
     activeOrders.forEach(order=>{const source=maps.orders.get(order)||state.chains.find(x=>normalizeOrderNo(x.order)===order)||state.plans.find(x=>normalizeOrderNo(x.order)===order);if(!getMaterialForOrder(order,source?.product,source?.spec,source?.color))issues.push({level:"warn",object:order,message:"未建立订单与主纱物料的供应挂接"})});

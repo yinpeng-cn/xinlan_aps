@@ -123,9 +123,9 @@ async def beam_forecast(db: Annotated[AsyncSession, Depends(db_getter)], auth: A
     return ResponseSchema(data=await ResourceService.beam_forecast(db, auth.tenant_id), msg="织轴需求预测查询成功")
 
 
-@ResourceRouter.get("/beams/meters-baseline", summary="查询织轴单轴米数基准")
-async def beam_meters_baseline(db: Annotated[AsyncSession, Depends(db_getter)], auth: Annotated[AuthSchema, Depends(AuthPermission(["module_xinlan:beam:query"]))]) -> ResponseSchema[dict]:
-    return ResponseSchema(data=await ResourceService.beam_meters_baseline(db, auth.tenant_id), msg="织轴单轴米数基准查询成功")
+@ResourceRouter.get("/beams/usage-history", summary="查询织轴使用历史")
+async def beam_usage_history(db: Annotated[AsyncSession, Depends(db_getter)], auth: Annotated[AuthSchema, Depends(AuthPermission(["module_xinlan:beam:query"]))]) -> ResponseSchema[list[dict]]:
+    return ResponseSchema(data=await ResourceService.beam_usage_history(db, auth.tenant_id), msg="织轴使用历史查询成功")
 
 
 @ResourceRouter.get("/beams/occupancy", summary="查询织轴占用计划")

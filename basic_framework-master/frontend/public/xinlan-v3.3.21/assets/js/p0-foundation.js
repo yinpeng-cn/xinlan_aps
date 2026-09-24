@@ -94,8 +94,8 @@
       process:String(row.operation_name||row.operation_code||row.operation_id||"").trim(),
       machineId,
       standardCapacity:Number(row.batch_capacity||0),
-      // 实际产能来自机台实绩（米/日）；无实绩来源的机台留空，不回落到标准产能
-      actualCapacity:row.actual_capacity==null||row.actual_capacity===""?null:Number(row.actual_capacity),
+      // 实际产能来自机台实绩（米/日）；max_batch_qty 是映射级的单批上限（米/批），两者不同源
+      actualCapacity:Number(row.actual_capacity||0),
       maxBatchQty:Number(row.max_batch_qty||0),
       efficiency:Math.max(0,Number(row.efficiency_factor??1)*100),
       minRunQty:Number(row.min_batch_qty||0),
@@ -155,10 +155,10 @@
     $("#capacityMatrixBadge").textContent=rows.length;$("#p0CapacityRows").textContent=rows.length;$("#p0CapacityMachines").textContent=new Set(rows.map(x=>x.machineId)).size;$("#p0CapacityProducts").textContent=new Set(rows.map(x=>x.product)).size;$("#p0CapacityEfficiency").textContent=`${avg}%`;
     $("#p0CapacityBody").innerHTML=capacityPagerFor().slice(rows).map(row=>{
       const machine=md.getMachine(row.machineId);
-      const standard=Number(row.standardCapacity||0),actual=row.actualCapacity==null?null:Number(row.actualCapacity),efficiency=Number(row.efficiency||0),minRun=Number(row.minRunQty||0);
-      const effective=actual==null?null:Math.round(actual*efficiency/100);
+      const standard=Number(row.standardCapacity||0),actual=Number(row.actualCapacity||0),efficiency=Number(row.efficiency||0),minRun=Number(row.minRunQty||0);
+      const effective=Math.round(actual*efficiency/100);
       const unit=escapeHtml(row.unit||"米/日");
-      return `<tr><td><b>${escapeHtml(row.category||row.product)}</b></td><td>${escapeHtml(row.process)}</td><td><span class="p0-code">${escapeHtml(row.machineId)}</span><div class="p0-sub">${escapeHtml(machine?.name||row.machineName||"设备缺失")}</div></td><td>${standard.toLocaleString()} ${unit}</td><td>${actual==null?"—":`${actual.toLocaleString()} ${unit}`}</td><td>${efficiency}%</td><td><b>${effective==null?"—":effective.toLocaleString()}</b>${effective==null?"":` ${unit}`}</td><td>${minRun.toLocaleString()}米</td><td>${escapeHtml(row.source||"—")}</td><td><span class="p0-action" data-capacity-edit="${row.id}">编辑</span><span class="p0-action danger" data-capacity-delete="${row.id}">删除</span></td></tr>`;
+      return `<tr><td><b>${escapeHtml(row.category||row.product)}</b></td><td>${escapeHtml(row.process)}</td><td><span class="p0-code">${escapeHtml(row.machineId)}</span><div class="p0-sub">${escapeHtml(machine?.name||row.machineName||"设备缺失")}</div></td><td>${standard.toLocaleString()} ${unit}</td><td>${actual.toLocaleString()} ${unit}</td><td>${efficiency}%</td><td><b>${effective.toLocaleString()}</b> ${unit}</td><td>${minRun.toLocaleString()}米</td><td>${escapeHtml(row.source||"—")}</td><td><span class="p0-action" data-capacity-edit="${row.id}">编辑</span><span class="p0-action danger" data-capacity-delete="${row.id}">删除</span></td></tr>`;
     }).join("")||'<tr><td colspan="10" class="empty-cell">暂无产能记录</td></tr>';
   }
   const scopeName={factory:"工厂",workshop:"车间",workCenter:"工作中心",machine:"设备"},weekName=["日","一","二","三","四","五","六"];
@@ -288,7 +288,7 @@
       ? `<input id="p0CapProcess" value="${escapeHtml(row.process)}" readonly>`
       : `<select id="p0CapProcess"><option ${row.process==='片染'?'selected':''}>片染</option><option ${row.process==='束染'?'selected':''}>束染</option><option ${row.process==='织造'?'selected':''}>织造</option></select>`;
     openModal("维护产品×设备产能",`<div class="p0-form-grid"><div class="p0-form-label">记录编号</div><div class="p0-form-control"><input id="p0CapId" value="${row.id}" readonly></div><div class="p0-form-label">生效日期</div><div class="p0-form-control"><input id="p0CapEffective" type="date" value="${row.effectiveFrom}"></div><div class="p0-form-label">产品</div><div class="p0-form-control"><input id="p0CapProduct" value="${escapeHtml(row.product)}" ${lockedRow?"readonly":""}></div><div class="p0-form-label">工序</div><div class="p0-form-control">${processControl}</div><div class="p0-form-label">设备</div><div class="p0-form-control full"><select id="p0CapMachine">${machines}</select></div><div class="p0-form-label">标准产能</div><div class="p0-form-control"><input id="p0CapStandard" type="number" min="1" value="${row.standardCapacity}" ${lockedRow?"readonly":""} placeholder="来自机台理论值"></div><div class="p0-form-label">单批上限</div><div class="p0-form-control"><input id="p0CapActual" type="number" min="1" value="${row.maxBatchQty}" placeholder="米/批，拆批判定用"></div><div class="p0-form-label">效率系数</div><div class="p0-form-control"><input id="p0CapEfficiency" type="number" min="1" max="120" value="${row.efficiency}"></div><div class="p0-form-label">最小连续量</div><div class="p0-form-control"><input id="p0CapMin" type="number" min="0" value="${row.minRunQty}"></div><div class="p0-form-label">数据来源</div><div class="p0-form-control full"><input id="p0CapSource" value="${escapeHtml(row.source||"")}" maxlength="255" placeholder="人工填写，如：近90天MES报工均值"></div></div>`,async()=>{
-      const next={id:$("#p0CapId").value,product:$("#p0CapProduct").value.trim(),process:$("#p0CapProcess").value,machineId:$("#p0CapMachine").value,standardCapacity:Number($("#p0CapStandard").value),actualCapacity:row.actualCapacity==null?null:Number(row.actualCapacity),maxBatchQty:Number($("#p0CapActual").value),efficiency:Number($("#p0CapEfficiency").value),minRunQty:Number($("#p0CapMin").value),unit:row.unit||"米/日",source:$("#p0CapSource").value.trim(),effectiveFrom:$("#p0CapEffective").value,active:true};
+      const next={id:$("#p0CapId").value,product:$("#p0CapProduct").value.trim(),process:$("#p0CapProcess").value,machineId:$("#p0CapMachine").value,standardCapacity:Number($("#p0CapStandard").value),maxBatchQty:Number($("#p0CapActual").value),efficiency:Number($("#p0CapEfficiency").value),minRunQty:Number($("#p0CapMin").value),unit:row.unit||"米/日",source:$("#p0CapSource").value.trim(),effectiveFrom:$("#p0CapEffective").value,active:true};
       if(!next.product)throw new Error("请填写产品");
       if(next.maxBatchQty<=0)throw new Error("单批上限必须大于0");
       if(next.efficiency<=0||next.efficiency>120)throw new Error("效率系数必须在 1% 到 120% 之间");

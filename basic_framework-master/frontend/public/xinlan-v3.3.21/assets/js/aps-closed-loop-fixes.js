@@ -270,10 +270,7 @@
       machineBeamType=beamTypeFromText(machine?.type),
       typeCompatible=!machine?.type||!beam?.type||!machineBeamType||machineBeamType===String(beam.type||''),
       targetWorkshopName=knownWorkshopName(workshop),ledgerWorkshopName=knownWorkshopName(beam?.workshop),
-      // 跨分厂是软约束：别的分厂的空轴同样算可用（一分厂此刻没有空轴时，硬过滤会让
-      // 三分厂的 10 根空轴全部被排除，齐套恒报缺口）。是否真的跨厂调轴由计划员决定，
-      // 因此只把 crossWorkshop 标出来供排序与文案使用，不再从 compatible 里剔除。
-      workshopCompatible=externalTarget||!targetWorkshopName||Boolean(beam?.universal)||!ledgerWorkshopName||ledgerWorkshopName===targetWorkshopName,crossWorkshop=!workshopCompatible,compatible=machineCompatible&&typeCompatible,
+      workshopCompatible=externalTarget||!targetWorkshopName||Boolean(beam?.universal)||!ledgerWorkshopName||ledgerWorkshopName===targetWorkshopName,compatible=machineCompatible&&typeCompatible&&workshopCompatible,
       startMs=parseDateTime(startAt),requestedEndMs=parseDateTime(endAt),turnaroundHours=Math.max(0,Number(beam?.turnaroundHours??2)),
       actualReturnMs=parseDateTime(beam?.actualReturnAt),actualOffMs=parseDateTime(beam?.actualOffMachineAt),plannedReleaseMs=parseDateTime(beam?.release),
       releaseMs=Number.isFinite(actualReturnMs)?actualReturnMs:Number.isFinite(actualOffMs)?actualOffMs:plannedReleaseMs,
@@ -287,7 +284,7 @@
       blockedStatus=!compatible||((status!=='空轴'&&!currentOwned&&!Number.isFinite(expectedMs)))||nextConflict,
       availableByNeed=compatible&&(immediate||releasedBeforeStart)&&!nextConflict,
       lateHours=!availableByNeed&&Number.isFinite(expectedMs)&&Number.isFinite(startMs)?Math.max(0,Math.ceil((expectedMs-startMs)/3600000)):null;
-    return {immediate,currentOwned,compatible,machineCompatible,typeCompatible,workshopCompatible,crossWorkshop,externalTarget,nextConflict,blockedStatus,releaseMs,turnaroundHours,expectedMs,needMs:startMs,startMs,requestedEndMs,availableByNeed,lateHours,expectedAt:formatDateTime(expectedMs),needAt:formatDateTime(startMs),startAt:formatDateTime(startMs),endAt:formatDateTime(requestedEndMs)};
+    return {immediate,currentOwned,compatible,machineCompatible,typeCompatible,workshopCompatible,externalTarget,nextConflict,blockedStatus,releaseMs,turnaroundHours,expectedMs,needMs:startMs,startMs,requestedEndMs,availableByNeed,lateHours,expectedAt:formatDateTime(expectedMs),needAt:formatDateTime(startMs),startAt:formatDateTime(startMs),endAt:formatDateTime(requestedEndMs)};
   }
 
   function reedAvailability(reed,start,end,taskId='',machineId=''){
@@ -452,7 +449,7 @@
         .sort((a,b)=>String(a.reed.code).localeCompare(String(b.reed.code)));
       const exact=master()?.getReed?.(weave.reed);
       let reed=exact&&exact.spec===spec?exact:(reedPool[0]?.reed||null);
-      const beamOptions=(state.beams||[]).filter(beam=>beamTypesCompatible(beam.type,type)).map(beam=>({beam,assigned:assignedCodes.has(beam.code),availability:beamAvailability(beam,reserveAt,chain.order,weave.machine,targetWorkshop,weave.batchNo||chain.batchNo,releaseAt)})).filter(row=>row.availability.availableByNeed).sort((a,b)=>Number(b.assigned)-Number(a.assigned)||Number(a.availability.crossWorkshop)-Number(b.availability.crossWorkshop)||Number(b.availability.currentOwned)-Number(a.availability.currentOwned)||Number(b.availability.immediate)-Number(a.availability.immediate)||(a.availability.expectedMs||0)-(b.availability.expectedMs||0)||String(a.beam.code).localeCompare(String(b.beam.code)));
+      const beamOptions=(state.beams||[]).filter(beam=>beamTypesCompatible(beam.type,type)).map(beam=>({beam,assigned:assignedCodes.has(beam.code),availability:beamAvailability(beam,reserveAt,chain.order,weave.machine,targetWorkshop,weave.batchNo||chain.batchNo,releaseAt)})).filter(row=>row.availability.availableByNeed).sort((a,b)=>Number(b.assigned)-Number(a.assigned)||Number(b.availability.currentOwned)-Number(a.availability.currentOwned)||Number(b.availability.immediate)-Number(a.availability.immediate)||(a.availability.expectedMs||0)-(b.availability.expectedMs||0)||String(a.beam.code).localeCompare(String(b.beam.code)));
       return {weave,type,beamCount,demand,reed,reedPool,spec,needAt,reserveAt,releaseAt,targetWorkshop,external,externalExpectedReturnAt,assignedCodes:[...assignedCodes],beamOptions};
     });
     const beams=[];
@@ -541,7 +538,7 @@
         if(rc.beams.length<rc.beamCount){
           const shortageRow=(rc.branchRows||[]).find(row=>(row.beamOptions||[]).length<row.beamCount)||(rc.branchRows||[])[0],needAt=shortageRow?.reserveAt||shortageRow?.needAt||chain.beamNeedAt||'—',sameType=(master()?.state?.beams||[]).filter(beam=>beamTypesCompatible(beam.type,shortageRow?.type)),nearest=sameType.map(beam=>({beam,availability:beamAvailability(beam,needAt,chain.order,shortageRow?.weave?.machine,shortageRow?.targetWorkshop,shortageRow?.weave?.batchNo||chain.batchNo,shortageRow?.releaseAt)})).filter(row=>!row.availability.availableByNeed&&!row.availability.blockedStatus&&Number.isFinite(row.availability.expectedMs)).sort((a,b)=>a.availability.expectedMs-b.availability.expectedMs)[0];
           const nearestText=nearest?`；最近可用${nearest.beam.code}，预计${nearest.availability.expectedAt}可用${nearest.availability.lateHours?`，晚于需求${nearest.availability.lateHours}小时`:''}`:'；当前没有可确认且与目标织机兼容的后续释放织轴';
-          issues.push({level:'bad',title:`${chain.order}/${id}织轴不足`,detail:`需要${rc.beamCount}轴${shortageRow?.type||rc.type}，染色预占时点${String(needAt).replaceAll('-','/')}，按目标织机${shortageRow?.weave?.machine||'待分配'}兼容与未来释放校验（跨分厂已放宽为软约束，其他分厂空轴计入可用量）后可分配${rc.beams.length}轴，缺口${Math.max(0,rc.beamCount-rc.beams.length)}轴${nearestText}。`});
+          issues.push({level:'bad',title:`${chain.order}/${id}织轴不足`,detail:`需要${rc.beamCount}轴${shortageRow?.type||rc.type}，染色预占时点${String(needAt).replaceAll('-','/')}，按目标织机${shortageRow?.weave?.machine||'待分配'}兼容、绑定车间与未来释放校验后可分配${rc.beams.length}轴，缺口${Math.max(0,rc.beamCount-rc.beams.length)}轴${nearestText}。`});
         }
         (rc.branchRows||[]).forEach(row=>{
           const weave=row.weave;
