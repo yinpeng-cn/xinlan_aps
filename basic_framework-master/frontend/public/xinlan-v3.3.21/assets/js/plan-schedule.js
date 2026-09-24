@@ -10622,25 +10622,16 @@
     const planned = xinlanChainPlanned(chain),
       yarn = St(chain),
       feedback = xinlanYarnPrepFeedback(chain),
-      lead = xinlanYarnSupplyLeadConfig(),
       dyes = (chain.dyeIds || []).map((id) => A.find((plan) => plan.id === id)).filter(Boolean),
       weaves = xinlanChainWeaves(chain),
-      dateOnly = (value) => String(value || "").replaceAll("/", "-").match(/\d{4}-\d{2}-\d{2}/)?.[0] || "",
-      formatWindow = (start, end) => {
-        const left = dateOnly(start), right = dateOnly(end);
-        if (!left && !right) return "正式排产时倒算";
-        if (!left) return `至 ${xinlanCompactResourceDate(right)}`;
-        if (!right || left === right) return xinlanCompactResourceDate(left);
-        return `${xinlanCompactResourceDate(left)}—${xinlanCompactResourceDate(right)}`;
-      },
-      warping = xinlanChainWarpingWindow(chain),
-      warpingStart = warping.start,
-      warpingEnd = warping.end,
-      weaveFirst = warping.weaveFirst,
-      // 备纱与整经同一口径：原纱必须在整经开工前到齐，已排产时用真实整经起点倒算，
-      // 拿不到真实时窗才退回交期倒算的估算值，避免“备纱晚于织造开工”的两套口径。
-      latestYarnAt = planned ? warpingStart || dateOnly(chain.yarnLatestAt || yarn.latestAt || yarn.estimatedUseAt || xinlanEstimatedYarnNeedAt(chain)) : "",
-      yarnStart = latestYarnAt && j(latestYarnAt) ? H(W(j(latestYarnAt), -lead.prepDays)) : "",
+      weaveFirst = xinlanChainWarpingWindow(chain).weaveFirst,
+      // 前置任务时窗口径：未排产显示"正式排产时倒算"；已排产取该链路排产结果里最早的
+      // 开工日，时窗为该开工日倒算一天起、至开工日本身（备纱与整经同一时窗），
+      // 不再按提前天数各自倒推起点。
+      scheduleStart = planned
+        ? [...dyes, ...weaves].map((plan) => xinlanGanttStartDate(plan)).filter(Boolean).sort((left, right) => left - right)[0] || null
+        : null,
+      prepWindow = scheduleStart ? `${R(W(scheduleStart, -1))}—${R(scheduleStart)}` : "正式排产时倒算",
       yarnStatus = yarn.displayStatus || yarn.status || "待同步",
       yarnState = feedback.status === "completed"
         ? { text: "已完成", className: "ok" }
@@ -10669,7 +10660,7 @@
         statusEnabled: planned && feedback.realtime,
         className: planned && feedback.realtime ? yarnState.className : "scheduled",
         quantity: `${Number(yarn.demandKg || 0).toLocaleString()}kg`,
-        window: planned ? formatWindow(yarnStart, latestYarnAt) : "正式排产时倒算",
+        window: prepWindow,
         prerequisite: planned && feedback.realtime ? `第三方回传：${yarnState.text}` : planned ? `逻辑倒算：${yarnStatus}` : "待正式排产后倒算",
       },
       warping: {
@@ -10679,7 +10670,7 @@
         statusEnabled: planned && warp.realtime,
         className: planned && warp.realtime ? warpState.className : "scheduled",
         quantity: `${Number(warp.requiredQty || chain.beamQty || 0)}轴`,
-        window: planned ? formatWindow(warpingStart, warpingEnd) : "正式排产时倒算",
+        window: prepWindow,
         prerequisite: planned && warp.realtime ? `第三方回传：${warpState.text}` : planned ? (warp.yarnGateBlocked ? `逻辑倒算：前置原纱${yarnStatus}` : weaveFirst ? (weaves.length ? `逻辑倒算：${weaves.map((plan) => plan.id).join("、")}开工前完成整经` : "逻辑倒算：织造任务待生成") : dyes.length ? `逻辑倒算：${dyes.map((plan) => plan.id).join("、")}完成后整经` : "逻辑倒算：染色任务待生成") : "待正式排产后倒算",
       },
     };
