@@ -2044,9 +2044,29 @@
       .map((code) => code.trim())
       .filter((code) => code && code !== "—" && code !== "待分配" && !/待预占|待分配|待生成/.test(code));
   }
+  // 台账 id → 台账行。正式排产锁定的织轴在任务上存的是台账 id（beam_id/beam_ids），
+  // 页面要显示"实际占的是哪一根轴"必须回台账还原编号；getBeams 每次返回同一数组实例，
+  // 按引用缓存，避免逐计划重建索引。
+  let xinlanBeamLedgerIndexCache = { source: null, map: new Map() };
+  function xinlanBeamLedgerById() {
+    const rows = window.XinlanMasterData?.getBeams?.() || window.XinlanMasterData?.state?.beams || [];
+    if (xinlanBeamLedgerIndexCache.source !== rows)
+      xinlanBeamLedgerIndexCache = { source: rows, map: new Map(rows.map((row) => [Number(row?.id), row])) };
+    return xinlanBeamLedgerIndexCache.map;
+  }
   function xinlanBeamReadinessCheck(plan, chain, upstreamPlans) {
     const requiredQty = Math.max(0, Number(chain?.beamQty || plan.beamQty || 0)),
-      concreteBeamCodes = xinlanConcreteResourceCodes(plan?.beam),
+      // 确认排产后任务上写的是台账织轴 id，不是 PRM 的计划织轴编号（parameter_beam_code）。
+      // 只读 plan.beam 的话，多轴需求永远凑不齐编号——实际锁了 2 根却只看到 1 根，
+      // executionAssigned 恒 false，确认完的链路齐套判断与逐根明细都对不上。
+      lockedBeamCodes = (plan?.backendBeamIds?.length
+        ? plan.backendBeamIds
+        : plan?.backendBeamId != null ? [plan.backendBeamId] : []
+      )
+        .map((beamId) => xinlanBeamLedgerById().get(Number(beamId))?.code)
+        .map((code) => String(code || "").trim())
+        .filter(Boolean),
+      concreteBeamCodes = lockedBeamCodes.length ? lockedBeamCodes : xinlanConcreteResourceCodes(plan?.beam),
       executionAssigned = xinlanIsExecutionFactPlan(plan) && concreteBeamCodes.length >= requiredQty,
       rawOutputQty = upstreamPlans.reduce((sum, upstream) => {
         const historical = xinlanBeamDemandFromHistory({ order: upstream.order || chain?.order, product: upstream.product || chain?.product, spec: upstream.spec || chain?.spec, qty: Number(upstream.qty || 0) });
@@ -2139,6 +2159,7 @@
         lockable: o,
         qty: beamCheck.requiredQty,
         outputQty: beamCheck.outputQty,
+        codes: beamCheck.concreteBeamCodes,
         need: t?.beamNeedAt || e.beamNeedAt || "待计算",
       }
     );
@@ -3443,13 +3464,15 @@
           ) {
             const t = ve(e),
               a =
-                e.beam && "待分配" !== e.beam
-                  ? e.beam.split("/")
-                  : Array.from(
-                      { length: t.qty },
-                      (t, a) => `编号待预占${a + 1}`,
-                    );
-            return `<div class="resource-explain"><div class="resource-explain-head"><div><div class="resource-explain-title">织轴齐套与上游来源说明</div><div class="resource-explain-sub">区分实物齐套、计划齐套、风险齐套和未齐套，并逐根说明来源染色任务、预计到位时间及是否能在织机开工前完成交接。</div></div><span class="resource-result-tag ${t.resultClass}">${t.resultText}</span></div><div class="resource-step-grid"><div class="resource-step"><div class="resource-step-head"><span class="resource-step-no">1</span>织造需求</div><div class="resource-kv"><span>织轴需求单</span><b>${t.c?.beamDemandId || e.beamDemandId || "待生成"}</b><span>需求数量</span><b>${t.qty} 轴</b><span>要求轴型</span><b>${V(G(e))}</b><span>最晚到位</span><b>${t.need}</b></div></div><div class="resource-step"><div class="resource-step-head"><span class="resource-step-no">2</span>上游生产状态</div><div class="resource-kv"><span>关联染色任务</span><b>${t.ups.length ? t.ups.map((e) => e.id).join("、") : "无关联任务"}</b><span>已排产任务</span><b>${t.ups.filter((e) => "locked" === e.status || "running" === e.status).length} 个</b><span>存在风险</span><b class="${t.risk ? "warn" : "ok"}">${t.risk ? "是" : "否"}</b><span>预计交轴</span><b>${t.c?.handover || "按上游报工更新"}</b></div></div><div class="resource-step"><div class="resource-step-head"><span class="resource-step-no">3</span>锁定判断</div><div class="resource-kv"><span>齐套类型</span><b class="${t.resultClass}">${t.resultText}</b><span>允许计划锁定</span><b class="${t.lockable ? "ok" : "bad"}">${t.lockable ? "允许" : "不允许"}</b><span>开工放行</span><b>${t.actual ? "允许开工" : "必须等待实物入库与质检"}</b><span>异常动作</span><b>${t.risk ? "提前染色、后移织造或更换织机时段" : "按计划跟踪上游交轴"}</b></div></div></div><div class="resource-table-wrap"><div class="resource-table-title">逐根织轴齐套明细 <span class="resource-table-note">计划齐套只允许锁定未来计划，正式上机前必须转为实物齐套</span></div><table class="resource-detail-table"><thead><tr><th>序号</th><th>织轴编号</th><th>来源染色任务</th><th>当前状态</th><th>预计到位</th><th>最晚到位</th><th>是否满足</th></tr></thead><tbody>${a
+                t.codes?.length
+                  ? t.codes
+                  : e.beam && "待分配" !== e.beam
+                    ? e.beam.split("/")
+                    : Array.from(
+                        { length: t.qty },
+                        (t, a) => `编号待预占${a + 1}`,
+                      );
+            return `<div class="resource-explain"><div class="resource-explain-head"><div><div class="resource-explain-title">织轴齐套与上游来源说明</div><div class="resource-explain-sub">区分实物齐套、计划齐套、风险齐套和未齐套，并逐根说明来源染色任务、预计到位时间及是否能在织机开工前完成交接。</div></div><span class="resource-result-tag ${t.resultClass}">${t.resultText}</span></div><div class="resource-step-grid"><div class="resource-step"><div class="resource-step-head"><span class="resource-step-no">1</span>织造需求</div><div class="resource-kv"><span>织轴需求单</span><b>${t.c?.beamDemandId || e.beamDemandId || "待生成"}</b><span>需求数量</span><b>${t.qty} 轴</b><span>要求轴型</span><b>${V(G(e))}</b><span>最晚到位</span><b>${t.need}</b></div></div><div class="resource-step"><div class="resource-step-head"><span class="resource-step-no">2</span>上游生产状态</div><div class="resource-kv"><span>关联染色任务</span><b>${t.ups.length ? t.ups.map((e) => e.id).join("、") : "无关联任务"}</b><span>已排产任务</span><b>${t.ups.filter((e) => "locked" === e.status || "running" === e.status).length} 个</b><span>存在风险</span><b class="${t.risk ? "warn" : "ok"}">${t.risk ? "是" : "否"}</b><span>预计交轴</span><b>${t.c?.handover || "按上游报工更新"}</b></div></div><div class="resource-step"><div class="resource-step-head"><span class="resource-step-no">3</span>锁定判断</div><div class="resource-kv"><span>齐套类型</span><b class="${t.resultClass}">${t.resultText}</b><span>允许计划锁定</span><b class="${t.lockable ? "ok" : "bad"}">${t.lockable ? "允许" : "不允许"}</b><span>开工放行</span><b>${t.actual ? "允许开工" : "必须等待实物入库与质检"}</b><span>异常动作</span><b>${t.risk ? "提前染色、后移织造或更换织机时段" : "按计划跟踪上游交轴"}</b></div></div></div>${t.risk ? `<div class="resource-rule danger"><b>风险原因：</b>${F(t.riskReasons?.length ? t.riskReasons.join("；") : "未匹配到具体原因，请核对织轴需求单、上游染色任务与织轴编号")}</div>` : ""}<div class="resource-table-wrap"><div class="resource-table-title">逐根织轴齐套明细 <span class="resource-table-note">计划齐套只允许锁定未来计划，正式上机前必须转为实物齐套</span></div><table class="resource-detail-table"><thead><tr><th>序号</th><th>织轴编号</th><th>来源染色任务</th><th>当前状态</th><th>预计到位</th><th>最晚到位</th><th>是否满足</th></tr></thead><tbody>${a
               .map((e, a) => {
                 const s = t.ups[a % t.ups.length],
                   i = t.actual

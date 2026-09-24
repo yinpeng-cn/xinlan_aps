@@ -22,6 +22,11 @@
   // 拿整任务数量做数量闭合或回写 plan.qty，会让共享任务在两个批次之间来回被改写。
   const mergedTaskShare=(chain,plan)=>Number(chain?.mergedTaskShares?.[plan?.id]);
   const chainPlanQty=(chain,plan)=>{const share=mergedTaskShare(chain,plan);return Number.isFinite(share)?Math.max(0,share):Math.max(0,Number(plan?.qty||0))};
+  // 片染、浆纱这类同批次前后道工序各自带同一个批次数量，按任务累加会把 6,000 米的批次算成
+  // 12,000（原纱需求量与染色量两处已改成按批次计一次，见 plan-schedule.js）。链路某一段的
+  // 数量闭合同样只能按批次计一次；合缸共享任务仍按链级份额（mergedTaskShares）计入。
+  const batchQtyKey=plan=>{const text=String(plan?.batchNo||plan?.split||'').trim();return !text||text.startsWith('数据库')?`#${plan?.id??''}`:text};
+  const legQty=(chain,rows)=>{const seen=new Set();let sum=0;(rows||[]).forEach(plan=>{const key=batchQtyKey(plan);if(seen.has(key))return;seen.add(key);sum+=chainPlanQty(chain,plan)});return sum};
   const chainWeave=c=>chainWeaves(c)[0]||null;
   // 工序先后必须以工艺路线的 seq 为准：覆盖层原先写死“染色先于织造”，但路线可能是
   // 织造→片染→预缩，此时织造本就在前。先按 routeCode 命中路线，再依次用 operation
@@ -120,18 +125,22 @@
       shares=chain?.mergedTaskShares||{},
       mergedQty=rows=>rows.reduce((sum,plan)=>sum+(Number(shares[plan.id])||0),0),
       writable=rows=>rows.filter(plan=>shares[plan.id]==null);
-    const dyeWritable=writable(dyes),dyeRest=Math.max(0,target-mergedQty(dyes));
-    distributeQty(dyeWritable,dyeRest);
-    const weaveWritable=writable(weaves),weaveRest=Math.max(0,target-mergedQty(weaves));
-    if(weaveWritable.length===1)weaveWritable[0].qty=weaveRest;
-    else if(weaveWritable.length){
-      const branchRows=Array.isArray(chain.weaveBranches)?chain.weaveBranches:[];
-      weaveWritable.forEach(plan=>{const row=branchRows.find(item=>item.weaveId===plan.id);if(row&&Number(row.qty)>=0)plan.qty=Number(row.qty)});
-      const weaveTotal=weaveWritable.reduce((sum,plan)=>sum+Math.max(0,Number(plan.qty||0)),0);
-      if(weaveTotal!==weaveRest)distributeQty(weaveWritable,weaveRest);
+    // 后端链路的计划量由数据库任务自己承载（每道工序都带完整批次量），页面不得按链级目标把它
+    // 重分摊：分摊后片染/浆纱各变成 3,000 米，库里的量、页面显示和数量闭合闸门会同时对不上。
+    if(chain?.source!=='backend'){
+      const dyeWritable=writable(dyes),dyeRest=Math.max(0,target-mergedQty(dyes));
+      distributeQty(dyeWritable,dyeRest);
+      const weaveWritable=writable(weaves),weaveRest=Math.max(0,target-mergedQty(weaves));
+      if(weaveWritable.length===1)weaveWritable[0].qty=weaveRest;
+      else if(weaveWritable.length){
+        const branchRows=Array.isArray(chain.weaveBranches)?chain.weaveBranches:[];
+        weaveWritable.forEach(plan=>{const row=branchRows.find(item=>item.weaveId===plan.id);if(row&&Number(row.qty)>=0)plan.qty=Number(row.qty)});
+        const weaveTotal=weaveWritable.reduce((sum,plan)=>sum+Math.max(0,Number(plan.qty||0)),0);
+        if(weaveTotal!==weaveRest)distributeQty(weaveWritable,weaveRest);
+      }
     }
     chain.executionQty=target;
-    chain.quantityClosure={target,dyeQty:dyes.reduce((s,p)=>s+chainPlanQty(chain,p),0),weaveQty:weaves.reduce((s,p)=>s+chainPlanQty(chain,p),0),weaveTaskCount:weaves.length,checkedAt:new Date().toLocaleString('zh-CN',{hour12:false})};
+    chain.quantityClosure={target,dyeQty:legQty(chain,dyes),weaveQty:legQty(chain,weaves),weaveTaskCount:weaves.length,checkedAt:new Date().toLocaleString('zh-CN',{hour12:false})};
     return chain.quantityClosure;
   }
   function mappedMachine(plan){return master()?.getMappedMachineId?.(plan)||''}
@@ -495,7 +504,7 @@
         ['product','due'].forEach(k=>{if(source[k]&&chain[k]!==source[k])issues.push({level:'bad',title:`${chain.order}跨模块主数据不一致`,detail:`${k==='product'?'产品':'交期'}应为${source[k]}，当前链路为${chain[k]||'空'}`})});
       }
       if(!dyes.length||!weaves.length)issues.push({level:'bad',title:`${chain.order}/${id}任务链不完整`,detail:'共享染色任务和各生产订单的独立织造任务必须同时存在。'});
-      const dyeQty=dyes.reduce((s,p)=>s+chainPlanQty(chain,p),0),weaveQty=weaves.reduce((s,p)=>s+chainPlanQty(chain,p),0);
+      const dyeQty=legQty(chain,dyes),weaveQty=legQty(chain,weaves);
       if(dyeQty!==target||weaveQty!==target)issues.push({level:'bad',title:`${chain.order}/${id}数量不闭合`,detail:`链路${target}米，染色${dyeQty}米，织造${weaveQty}米。`});
       rows.forEach(plan=>{
         const machine=master()?.getMachine?.(plan.machine);
@@ -515,14 +524,23 @@
       // 只有工艺路线把染色工序排在织造之前时，才要求织造晚于染色完成并预留交接。
       // 织造→片染→预缩这类路线织造本来就在前，套用该规则会把后端已按真实路线生成的
       // 合法时窗误报成“工序前后关系错误”；无法取得路线时不作本地推断。
+      // 比较必须按真实时刻：按“日”比会把「浆纱 09-27 09:23 完工、织造同日 09:23 开工」与
+      // 「织造同日 23:00 开工、中间还有 14 小时」判成同一结果，且报错文案里两个日期一模一样，
+      // 看不出实际差多少。允许的最小间隔取织造这一步的 waitAfterHours——它就是后端的
+      // min_transfer_minutes，且挂在后继工序上（schedule/service.py:1509
+      // `start >= previous_end + min_transfer_minutes`）。主数据填 0 时就只拦真正的倒挂。
       if(dyes.length&&weaves.length){
         const dyeStep=routeStepOf(dyes[0]);
         if(dyeStep&&Number.isFinite(Number(dyeStep.seq))){
-          const maxDyeEnd=dyes.filter(p=>p.start).map(endInclusive).sort().at(-1);
-          weaves.filter(weave=>weave.start).forEach(weave=>{
-            const weaveStep=routeStepOf(weave);
+          const dyeEnds=dyes.map(plan=>parseDateTime(plan?.ganttEndAt)).filter(Number.isFinite),
+            maxDyeEndMs=dyeEnds.length?Math.max(...dyeEnds):NaN;
+          weaves.forEach(weave=>{
+            const weaveStep=routeStepOf(weave),weaveStartMs=parseDateTime(weave?.ganttStartAt);
             if(!weaveStep||Number(dyeStep.seq)>=Number(weaveStep.seq))return;
-            if(maxDyeEnd&&dateOnly(weave.start)<=maxDyeEnd)issues.push({level:'bad',title:`${weave.order||chain.order}/${weave.id}工序前后关系错误`,detail:`共享染色最晚完成${maxDyeEnd}，织造不得在${weave.start}开始；必须预留交接时间。`});
+            if(!Number.isFinite(maxDyeEndMs)||!Number.isFinite(weaveStartMs))return;
+            const budgetMinutes=Math.max(0,Math.round((Number(weaveStep.waitAfterHours)||0)*60)),
+              gapMinutes=Math.round((weaveStartMs-maxDyeEndMs)/6e4);
+            if(gapMinutes<budgetMinutes)issues.push({level:'bad',title:`${weave.order||chain.order}/${weave.id}工序前后关系错误`,detail:`共享染色最晚完成${formatDateTime(maxDyeEndMs)}，织造${formatDateTime(weaveStartMs)}开工，间隔${gapMinutes}分钟，不足交接时间${budgetMinutes}分钟。`});
           });
         }
       }

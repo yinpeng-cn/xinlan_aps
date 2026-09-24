@@ -2237,6 +2237,7 @@ class ScheduleService:
                                st.start_at, st.end_at,
                                st.status, st.lock_state, machine.machine_code,
                                machine.machine_name, op.operation_name,
+                               process_operation.min_transfer_minutes,
                                st.beam_id, st.beam_demand_qty,
                                wbeam.beam_code AS locked_beam_code,
                                (
@@ -2456,10 +2457,18 @@ class ScheduleService:
             if requirements_known and total_required > 0
             else None
         )
-        weave_starts = [row["start_at"] for row in downstream if row["start_at"] is not None]
-        weave_start_at = min(weave_starts) if weave_starts else None
+        weave_rows = [row for row in downstream if row["start_at"] is not None]
+        earliest_weave = min(weave_rows, key=lambda row: row["start_at"], default=None)
+        weave_start_at = earliest_weave["start_at"] if earliest_weave else None
         preparation_minutes = int(context["preparation_minutes"] or 0)
-        handover_buffer_minutes = 60
+        # 交接缓冲与求解器、前端闸门同源：取织造这一步的 min_transfer_minutes。
+        # 求解器用它约束「染色完工 → 织造开工」的最小间隔（service.py:1509
+        # start >= previous_end + min_transfer_minutes），前端闸门读的也是同一字段
+        # （process-data.js 映射成 waitAfterHours）。原先这里硬编码 60 分钟，比求解器
+        # 多扣一小时，会把求解器自己排出的合法零缓冲时窗判成「风险齐套 / 不允许锁定」。
+        handover_buffer_minutes = (
+            int(earliest_weave["min_transfer_minutes"] or 0) if earliest_weave else 0
+        )
         beam_need_at = (
             weave_start_at - timedelta(minutes=preparation_minutes + handover_buffer_minutes)
             if weave_start_at is not None
