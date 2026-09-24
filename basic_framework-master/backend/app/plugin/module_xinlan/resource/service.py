@@ -1,5 +1,5 @@
 import re
-from datetime import datetime, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from math import ceil
 
 from sqlalchemy import and_, func, or_, select, text
@@ -34,6 +34,9 @@ from .schema import (
 # 只能按 reed_spec 的前导数字（筘号）回接；同一筘号可能对应多个穿入数，也可能一个订单都没有。
 _COMB_NO_DIGITS = re.compile(r"(\d+(?:\.\d+)?)")
 _COMB_DENT_SUFFIX = re.compile(r"/\s*(\d+(?:\.\d+)?)")
+
+# 占用计划按业务周（周一 00:00 起）切窗口，用车间日历同一套东八区口径，避免跨零点错一天。
+_CN_TZ = timezone(timedelta(hours=8))
 
 
 def _comb_no_key(value: object) -> str:
@@ -702,6 +705,106 @@ class ResourceService:
             "window_need": window_need,
             "window_release": window_release,
             "checks": checks,
+        }
+
+    @classmethod
+    async def beam_occupancy(cls, session: AsyncSession, tenant_id: str, week_start: date | None = None) -> dict:
+        """占用计划：按周列出正式排产锁定时按织轴编号形成的预占。
+
+        预占只认 xinlan_resource_reservation 里 BEAM + HELD 且任务仍 LOCKED 的记录——这是
+        排产真实占用织轴的唯一来源；轴型、绑定车间、当前状态与预计了机从织轴台账回接，
+        订单号与批次号从任务回接，不另建一套可能与排产结果不一致的占用表。
+        """
+
+        today = datetime.now(_CN_TZ).date()
+        start_date = week_start or today - timedelta(days=today.weekday())
+        start_at = datetime.combine(start_date, time.min, tzinfo=_CN_TZ)
+        end_at = start_at + timedelta(days=7)
+
+        rows = (
+            await session.execute(
+                text(
+                    """
+                    SELECT r.resource_code,
+                           r.reserved_from,
+                           r.reserved_to,
+                           b.beam_type,
+                           b.specification,
+                           b.status AS beam_status,
+                           b.expected_off_machine_at,
+                           w.workshop_name,
+                           pb.batch_no,
+                           po.production_order_no,
+                           o.operation_name,
+                           m.machine_code
+                    FROM public.xinlan_resource_reservation r
+                    JOIN public.xinlan_schedule_task t
+                      ON t.tenant_id = r.tenant_id AND t.id = r.task_id
+                    LEFT JOIN public.xinlan_beam b
+                      ON b.tenant_id = r.tenant_id AND b.beam_code = r.resource_code
+                    LEFT JOIN public.xinlan_workshop w
+                      ON w.tenant_id = b.tenant_id AND w.id = b.workshop_id
+                    LEFT JOIN public.xinlan_production_batch pb
+                      ON pb.tenant_id = t.tenant_id AND pb.id = t.batch_id
+                    LEFT JOIN public.xinlan_production_order po
+                      ON po.tenant_id = pb.tenant_id AND po.id = pb.production_order_id
+                    LEFT JOIN public.xinlan_process_operation pop
+                      ON pop.id = t.process_operation_id
+                    LEFT JOIN public.xinlan_operation o
+                      ON o.tenant_id = t.tenant_id AND o.id = pop.operation_id
+                    LEFT JOIN public.xinlan_machine m
+                      ON m.tenant_id = t.tenant_id AND m.id = t.machine_id
+                    WHERE r.tenant_id = :tenant_id
+                      AND r.resource_type = 'BEAM'
+                      AND r.status = 'HELD'
+                      AND t.lock_state = 'LOCKED'
+                      AND r.reserved_to >= :start_at
+                      AND r.reserved_from < :end_at
+                    ORDER BY r.reserved_from, r.resource_code
+                    """
+                ),
+                {"tenant_id": tenant_id, "start_at": start_at, "end_at": end_at},
+            )
+        ).mappings().all()
+        held_total = int(
+            await session.scalar(
+                text(
+                    """
+                    SELECT COUNT(*)
+                    FROM public.xinlan_resource_reservation r
+                    JOIN public.xinlan_schedule_task t
+                      ON t.tenant_id = r.tenant_id AND t.id = r.task_id
+                    WHERE r.tenant_id = :tenant_id
+                      AND r.resource_type = 'BEAM'
+                      AND r.status = 'HELD'
+                      AND t.lock_state = 'LOCKED'
+                    """
+                ),
+                {"tenant_id": tenant_id},
+            )
+            or 0
+        )
+        return {
+            "week_start": start_date.isoformat(),
+            "week_end": (start_at + timedelta(days=6)).date().isoformat(),
+            "held_total": held_total,
+            "rows": [
+                {
+                    "beam_code": row["resource_code"],
+                    "beam_type": row["beam_type"],
+                    "specification": row["specification"],
+                    "workshop_name": row["workshop_name"],
+                    "status": row["beam_status"],
+                    "expected_off_machine_at": row["expected_off_machine_at"],
+                    "reserved_from": row["reserved_from"],
+                    "reserved_to": row["reserved_to"],
+                    "batch_no": row["batch_no"],
+                    "order_no": row["production_order_no"],
+                    "operation_name": row["operation_name"],
+                    "machine_code": row["machine_code"],
+                }
+                for row in rows
+            ],
         }
 
     @classmethod

@@ -484,3 +484,14 @@ tbody td{height:56px;padding-top:8px;padding-bottom:8px}
 .beam-yes{display:inline-flex;align-items:center;height:22px;padding:0 8px;border-radius:11px;background:#ecf5ff;color:#337ecc;font-size:12px;font-weight:600}
 #beamTable td small{display:block;margin-top:3px;color:#909399;font-size:10px;line-height:1.2}
 #beamTable td{vertical-align:middle}
+
+/* 占用计划周视图：一行一根轴，七列是本周的七天，格子只按真实时窗上色 */
+.plan-shell{display:flex;flex-direction:column}
+/* 工具栏控件不许被挤扁：窄窗口换行，不要把「上一周」压成两行 */
+#panel-plan .plan-toolbar{flex-wrap:wrap}
+#panel-plan .plan-toolbar .btn,
+#panel-plan .plan-toolbar .date-range,
+#panel-plan .plan-toolbar .select{flex:0 0 auto;white-space:nowrap}
+.detail-link{cursor:pointer}
+.gantt-row:hover{background:#fafcff}
+#panel-plan .gantt{background:#fff}

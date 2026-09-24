@@ -805,7 +805,7 @@
   box-shadow:0 3px 10px rgba(212,136,6,.26);
 }
 .task-bar.draft:not(.conflict){
-  background:#6f7fbd;
+  background:rgba(111,127,189,.16);
 }
 .task-draft-badge{
   position:absolute;
@@ -820,6 +820,9 @@
   font-size:8px;
   font-weight:700;
   box-shadow:0 1px 3px rgba(80,60,0,.18);
+  /* 角标只作显示：抬到色块之上，但不吃鼠标事件，免得挡住块的点击区分。 */
+  z-index:6;
+  pointer-events:none;
 }
 .gantt-writeback-note{
   margin-top:3px;
@@ -5812,12 +5815,12 @@ body[data-plan-mode="weaving"] .pool-panel .panel-head .pool-status-pills{
 .gantt-adjust-mode .task-bar.locked.gantt-editable{cursor:grab}
 .gantt-adjust-mode .task-bar.locked.gantt-editable .task-resize{display:block}
 .task-bar.gantt-readonly{cursor:not-allowed!important;filter:saturate(.86)}
-.task-bar.completed{background:#8b95a5;cursor:not-allowed}
+.task-bar.completed{background:rgba(139,149,165,.16);cursor:not-allowed}
 .task-bar.gantt-dragging{z-index:20;opacity:.84;box-shadow:0 9px 22px rgba(52,62,112,.25)}
-.task-resize.left,.task-resize.right{position:absolute;top:0;width:7px;height:100%;z-index:4;background:rgba(255,255,255,.10);cursor:ew-resize}
+.task-resize.left,.task-resize.right{position:absolute;top:0;width:7px;height:100%;z-index:6;background:rgba(48,49,51,.10);cursor:ew-resize}
 .task-resize.left{left:0;right:auto;border-radius:7px 0 0 7px}
 .task-resize.right{right:0;left:auto;border-radius:0 7px 7px 0}
-.task-resize.left:hover,.task-resize.right:hover{background:rgba(255,255,255,.30)}
+.task-resize.left:hover,.task-resize.right:hover{background:rgba(48,49,51,.24)}
 .task-original-ghost{
   position:absolute;top:12px;height:38px;border:1px dashed #aeb5c4;border-radius:7px;
   background:repeating-linear-gradient(135deg,rgba(144,147,153,.09) 0,rgba(144,147,153,.09) 6px,rgba(255,255,255,.55) 6px,rgba(255,255,255,.55) 12px);
@@ -5826,7 +5829,8 @@ body[data-plan-mode="weaving"] .pool-panel .panel-head .pool-status-pills{
 .task-original-ghost span{display:block;padding:11px 7px 0;font-size:9px;font-weight:700;white-space:nowrap}
 .task-manual-badge{
   position:absolute;right:4px;bottom:3px;height:14px;line-height:14px;padding:0 4px;border-radius:4px;
-  background:rgba(255,255,255,.92);color:#5361a8;font-size:8px;font-weight:700;box-shadow:0 1px 3px rgba(45,55,105,.16)
+  background:rgba(255,255,255,.92);color:#5361a8;font-size:8px;font-weight:700;box-shadow:0 1px 3px rgba(45,55,105,.16);
+  z-index:6;pointer-events:none
 }
 .table-manual-tag{display:inline-flex;margin-left:5px;padding:1px 5px;border-radius:8px;background:#eef2ff;color:#5361a8;font-size:9px;font-weight:700}
 .gantt-confirm-message{padding:8px 2px}.gantt-confirm-message b{display:block;color:#303133;font-size:13px}.gantt-confirm-message p{margin:8px 0 0;color:#7b8190;font-size:11px;line-height:18px}

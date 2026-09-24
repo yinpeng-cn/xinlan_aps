@@ -1078,6 +1078,37 @@ body[data-plan-mode="dye"] .module-head {
   text-align: center;
   color: #606266;
   font-size: 11px;
+  position: relative;
+  overflow: hidden;
+}
+/* 小时刻度下的钟点尺：挂在日表头底部，告诉人这条任务落在哪个钟点。 */
+.gantt-hour-scale .timeline-header,
+.gantt-hour-scale .resource-head {
+  height: 70px;
+}
+.gantt-hour-scale .resource-head {
+  flex: 0 0 70px;
+}
+/* 一天占 576px 宽，日期居中了会落在半天中间，改成靠左才好认这是哪一天。 */
+.gantt-hour-scale .day-head {
+  text-align: left;
+  padding-left: 6px;
+}
+.hour-ruler {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 20px;
+  border-top: 1px solid #e4e7ed;
+}
+.hour-ruler span {
+  position: absolute;
+  top: 3px;
+  font-size: 9px;
+  line-height: 12px;
+  color: #9aa1ad;
+  transform: translateX(-50%);
 }
 .day-head.weekend {
   background: #f0f1f5;
@@ -1099,13 +1130,38 @@ body[data-plan-mode="dye"] .module-head {
   height: var(--row-h);
   position: relative;
   border-bottom: 1px solid #f0f2f5;
+  /* 上层画天分隔线，下层画小时分隔线；按天刻度时两线重合，外观与原来一致。 */
   background-image: repeating-linear-gradient(
-    to right,
-    transparent 0,
-    transparent calc(var(--day-w) - 1px),
-    #eef0f4 calc(var(--day-w) - 1px),
-    #eef0f4 var(--day-w)
-  );
+      to right,
+      transparent 0,
+      transparent calc(var(--day-w) - 1px),
+      #eef0f4 calc(var(--day-w) - 1px),
+      #eef0f4 var(--day-w)
+    ),
+    repeating-linear-gradient(
+      to right,
+      transparent 0,
+      transparent calc(var(--hour-w, var(--day-w)) - 1px),
+      #eef0f4 calc(var(--hour-w, var(--day-w)) - 1px),
+      #eef0f4 var(--hour-w, var(--day-w))
+    );
+}
+/* 染色车间按小时刻度（1 小时 = 24px）：小时线要看得见，天线压重一点好分区。 */
+.gantt-hour-scale .timeline-row {
+  background-image: repeating-linear-gradient(
+      to right,
+      transparent 0,
+      transparent calc(var(--day-w) - 1px),
+      #dfe3ec calc(var(--day-w) - 1px),
+      #dfe3ec var(--day-w)
+    ),
+    repeating-linear-gradient(
+      to right,
+      transparent 0,
+      transparent calc(var(--hour-w) - 1px),
+      #f1f3f8 calc(var(--hour-w) - 1px),
+      #f1f3f8 var(--hour-w)
+    );
 }
 .timeline-row:nth-child(2n) {
   background-color: #fcfcfd;
@@ -1139,34 +1195,39 @@ body[data-plan-mode="dye"] .module-head {
   color: #f56c6c;
   white-space: nowrap;
 }
+/* 任务条是「任务占用时窗」的容器：底色只作浅色底带，真正生产的时间由下面
+   绝对定位的 .task-seg 实心块绘制，块与块之间是 .task-gap 非生产空档。
+   拆块只改绘制与点击，拖拽、冲突校验仍按整条时窗计算。 */
 .task-bar {
   position: absolute;
   top: 12px;
   height: 38px;
   border-radius: 7px;
-  background: #7c8ac7;
-  color: #fff;
+  background: rgba(124, 138, 199, 0.12);
+  color: #303133;
   padding: 5px 25px 5px 9px;
-  box-shadow: 0 2px 5px rgba(83, 97, 168, 0.22);
   overflow: hidden;
   cursor: grab;
   z-index: 3;
   user-select: none;
-  border: 1px solid rgba(255, 255, 255, 0.32);
+  border: 1px dashed rgba(124, 138, 199, 0.5);
 }
 .task-bar:hover {
-  filter: brightness(1.03);
-  box-shadow: 0 3px 9px rgba(83, 97, 168, 0.28);
+  border-color: rgba(83, 97, 168, 0.6);
+  box-shadow: 0 0 0 2px rgba(83, 97, 168, 0.12);
 }
 .task-bar.locked {
-  background: #495481;
+  background: rgba(73, 84, 129, 0.12);
+  border-color: rgba(73, 84, 129, 0.5);
   cursor: not-allowed;
 }
 .task-bar.risk {
-  background: #f56c6c;
+  background: rgba(245, 108, 108, 0.1);
+  border-color: rgba(245, 108, 108, 0.55);
 }
 .task-bar.running {
-  background: #20a67a;
+  background: rgba(32, 166, 122, 0.1);
+  border-color: rgba(32, 166, 122, 0.5);
 }
 .task-bar.conflict {
   outline: 2px solid #ffcf66;
@@ -1179,25 +1240,56 @@ body[data-plan-mode="dye"] .module-head {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  /* 空档斜纹是绝对定位覆盖层，文字要压在它上面，否则空档占比大的条看不清任务号。 */
+  color: #303133;
+  /* 生产块与非生产空档是独立色块，文字要压在所有块之上；浅底与深色斜纹上
+     都靠白色描边保证可读。 */
+  text-shadow: 0 0 2px #fff, 0 0 4px #fff, 0 0 6px #fff;
   position: relative;
   z-index: 5;
+  /* 文字层铺满整条，若吃鼠标事件，点在空档上也只会命中文字并打开任务详情，
+     块级点击区分就失效了。故只负责显示，点击一律穿透到下面的块。 */
+  pointer-events: none;
 }
 .task-meta {
   font-size: 9px;
   line-height: 13px;
-  color: rgba(255, 255, 255, 0.82);
+  color: #5c6470;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  text-shadow: 0 0 2px #fff, 0 0 4px #fff, 0 0 6px #fff;
   position: relative;
   z-index: 5;
+  pointer-events: none;
+}
+/* 小时刻度下任务条按真实时长画，窄条里塞不下文字与角标，只留色块与空档，
+   细节交给悬停提示，免得几像素宽的条上叠一团糊字。 */
+.gantt-hour-scale .task-bar {
+  padding: 5px 10px 5px 4px;
+}
+.gantt-hour-scale .task-bar.tight .task-meta,
+.gantt-hour-scale .task-bar.tight .task-draft-badge,
+.gantt-hour-scale .task-bar.tight .task-manual-badge,
+.gantt-hour-scale .task-bar.tight .task-lock,
+.gantt-hour-scale .task-bar.narrow .task-title {
+  display: none;
+}
+.gantt-hour-scale .task-original-ghost span {
+  padding: 11px 3px 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.gantt-hour-scale .maintain-bar {
+  padding: 6px 2px;
+  text-overflow: ellipsis;
 }
 .task-lock {
   position: absolute;
   right: 7px;
   top: 10px;
   font-size: 12px;
+  z-index: 6;
+  pointer-events: none;
 }
 .task-resize {
   position: absolute;
@@ -1211,17 +1303,84 @@ body[data-plan-mode="dye"] .module-head {
 .task-bar.locked .task-resize {
   display: none;
 }
-/* 任务时窗内不生产的部分（班次外、节假日、停产日）：条上留斜纹空档，
-   一眼能看出计划跨了假期，而不是整段都在生产。 */
+/* 生产片段：每个真实开工的班次片段单独成块，与空档块在颜色和点击上都分开。 */
+.task-seg {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-radius: 4px;
+  background: #7c8ac7;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.4);
+  cursor: pointer;
+  z-index: 4;
+}
+.task-bar.completed .task-seg {
+  background: #8b95a5;
+}
+.task-bar.locked .task-seg {
+  background: #495481;
+}
+.task-bar.risk .task-seg {
+  background: #f56c6c;
+}
+.task-bar.running .task-seg {
+  background: #20a67a;
+}
+/* 任务时窗内不生产的部分（班次外、节假日、停产日）：单独成块，
+   点击查看该段起止时间与原因，一眼能看出计划跨了假期，而不是整段都在生产。 */
 .task-gap {
   position: absolute;
   top: 0;
   bottom: 0;
+  border-radius: 4px;
   background: repeating-linear-gradient(135deg, rgba(17, 24, 39, 0.5) 0 5px, rgba(17, 24, 39, 0.22) 5px 10px);
   border-left: 1px dashed rgba(255, 255, 255, 0.5);
   border-right: 1px dashed rgba(255, 255, 255, 0.5);
-  pointer-events: none;
+  cursor: help;
   z-index: 4;
+}
+.task-gap:hover {
+  background: repeating-linear-gradient(135deg, rgba(17, 24, 39, 0.62) 0 5px, rgba(17, 24, 39, 0.34) 5px 10px);
+}
+/* 空档说明浮层：甘特容器有 overflow 裁剪，浮层必须 fixed + 手工摆位，
+   只提 z-index 会被裁掉。 */
+.gantt-gap-popover {
+  position: fixed;
+  z-index: 60;
+  max-width: 300px;
+  padding: 9px 11px;
+  border-radius: 8px;
+  background: rgba(26, 30, 46, 0.95);
+  color: #fff;
+  font-size: 11px;
+  line-height: 17px;
+  box-shadow: 0 10px 26px rgba(20, 26, 46, 0.3);
+  pointer-events: none;
+}
+.gantt-gap-popover.hidden {
+  display: none;
+}
+.gantt-gap-popover b {
+  display: block;
+  margin-bottom: 4px;
+  font-size: 11px;
+  font-weight: 700;
+}
+.gantt-gap-popover .gap-range {
+  color: #ffd666;
+  font-weight: 700;
+}
+.gantt-gap-popover .gap-reason {
+  display: block;
+  margin-top: 4px;
+  color: #d7dcf0;
+}
+.gantt-gap-popover .gap-tip {
+  display: block;
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed rgba(255, 255, 255, 0.22);
+  color: #9aa4c8;
 }
 .maintain-bar {
   position: absolute;
