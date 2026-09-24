@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 
 from fastapi import Query
@@ -17,6 +17,16 @@ class ResourceQuery:  # noqa: B903 - FastAPI 通过 Depends 收集查询参数
         self.keyword = keyword
         self.status = status
         self.workshop_id = workshop_id
+
+
+class OccupancyQuery:  # noqa: B903 - FastAPI 通过 Depends 收集查询参数
+    """占用计划按业务周查询，缺省为当周（周一）。"""
+
+    def __init__(
+        self,
+        week_start: date | None = Query(default=None, description="周起始日（周一），缺省为当周"),
+    ) -> None:
+        self.week_start = week_start
 
 
 class CalendarQuery:  # noqa: B903 - FastAPI 通过 Depends 收集查询参数

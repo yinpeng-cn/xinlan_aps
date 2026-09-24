@@ -14,6 +14,7 @@ from .schema import (
     CalendarCreate,
     CalendarQuery,
     CalendarUpdate,
+    OccupancyQuery,
     ShiftTemplateCreate,
     ShiftTemplateUpdate,
     CombCreate,
@@ -125,6 +126,11 @@ async def beam_forecast(db: Annotated[AsyncSession, Depends(db_getter)], auth: A
 @ResourceRouter.get("/beams/usage-history", summary="查询织轴使用历史")
 async def beam_usage_history(db: Annotated[AsyncSession, Depends(db_getter)], auth: Annotated[AuthSchema, Depends(AuthPermission(["module_xinlan:beam:query"]))]) -> ResponseSchema[list[dict]]:
     return ResponseSchema(data=await ResourceService.beam_usage_history(db, auth.tenant_id), msg="织轴使用历史查询成功")
+
+
+@ResourceRouter.get("/beams/occupancy", summary="查询织轴占用计划")
+async def beam_occupancy(query: Annotated[OccupancyQuery, Depends()], db: Annotated[AsyncSession, Depends(db_getter)], auth: Annotated[AuthSchema, Depends(AuthPermission(["module_xinlan:beam:query"]))]) -> ResponseSchema[dict]:
+    return ResponseSchema(data=await ResourceService.beam_occupancy(db, auth.tenant_id, query.week_start), msg="织轴占用计划查询成功")
 
 
 @ResourceRouter.get("/beams/{row_id}", summary="查询织轴详情")

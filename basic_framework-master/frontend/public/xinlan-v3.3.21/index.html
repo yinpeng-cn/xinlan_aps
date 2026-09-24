@@ -554,21 +554,24 @@
 <!-- 占用计划 -->
 <section class="module-panel" id="panel-plan">
 <div class="plan-toolbar">
-<button class="btn small">上一周</button>
-<div class="date-range">—</div>
-<button class="btn small">下一周</button>
-<button class="btn small">本周</button>
-<select class="select"><option>全部轴型</option><option>2.2米轴型</option><option>2.3米轴型</option><option>2.5米轴型</option></select>
+<button class="btn small" id="planPrevWeek" type="button">上一周</button>
+<div class="date-range" id="planRange">—</div>
+<button class="btn small" id="planNextWeek" type="button">下一周</button>
+<button class="btn small" id="planThisWeek" type="button">本周</button>
+<select class="select" id="planTypeFilter"><option value="">全部轴型</option></select>
+<div class="current-count" id="planCount">—</div>
 <div class="legend">
-<span class="legend-item"><span class="legend-dot" style="background:#8fd2b8"></span>空轴</span>
-<span class="legend-item"><span class="legend-dot" style="background:#f6cf78"></span>染色中 / 满轴</span>
-<span class="legend-item"><span class="legend-dot" style="background:#d9c6ff"></span>上织机中</span>
-<span class="legend-item"><span class="legend-dot" style="background:#b9d6ff"></span>使用中</span>
-<span class="legend-item"><span class="legend-dot" style="background:#f8c2c2"></span>了机待周转</span>
+<span class="legend-item"><span class="legend-dot" style="background:#8fd2b8"></span>空轴（无预占）</span>
+<span class="legend-item"><span class="legend-dot" style="background:#d9c6ff"></span>正式预占</span>
+<span class="legend-item"><span class="legend-dot" style="background:#b9d6ff"></span>使用中 / 了机</span>
+<span class="legend-item"><span class="legend-dot" style="background:#f8c2c2"></span>周转缓冲</span>
 </div>
 </div>
-<div class="gantt-shell">
-<div style="border:1px dashed #dcdfe6;border-radius:6px;background:#fff;padding:36px 20px;text-align:center;color:#909399">占用计划按正式排产形成的织轴编号级预占结果生成；当前暂无占用计划数据，请先完成正式排产并同步织轴台账。</div>
+<div class="gantt-shell plan-shell">
+<div class="gantt">
+<div class="gantt-head" id="planGanttHead"><div>织轴</div></div>
+<div id="planGanttBody"></div>
+</div>
 </div>
 </section>
 <!-- 需求预测 -->
@@ -1120,7 +1123,6 @@
 <div class="ops-toolbar"><span class="section-tip" id="permissionSummary">权限数据加载中…</span><span class="spacer"></span><label class="check-item" style="font-size:12px"><input checked="" id="permissionOnlyXinlan" type="checkbox"/>只看鑫兰业务权限码</label><button class="btn small" id="permissionRefreshBtn" type="button">重新加载</button></div>
 <div id="permissionMatrix"><div class="empty">加载中…</div></div>
 <div class="pagination-bar" id="permissionPager"></div>
-<div class="section-card"><div class="section-head"><span class="section-title">口径说明</span></div><div class="section-body" id="permissionNotes"></div></div>
 </div>
 <!-- 安全与通知（结构照高保真设计图；控件值接 sys_param，见 assets/js/xinlan-settings-real.js） -->
 <div class="setting-panel" data-search="安全 登录 锁定 高风险 二次确认 通知 渠道 站内消息 企业微信 邮件" id="panel-security">

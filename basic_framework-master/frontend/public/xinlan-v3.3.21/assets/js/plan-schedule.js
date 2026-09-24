@@ -1620,6 +1620,28 @@
       d = j(a);
     return i <= W(d, s - 1) && d <= n;
   }
+  // 甘特条与「锁定前资源校验」必须共用这一套设备时窗重叠判定：按真实起止时刻比较，
+  // 前一条的完工时刻＝后一条的开工时刻（首尾相接）不算冲突。两处口径一旦分家，
+  // 就会出现「甘特图没冲突、校验卡片报冲突」的同页矛盾。
+  function xinlanPlansOverlapInTime(plan, other) {
+    if (!plan?.machine || !other || other.id === plan.id) return false;
+    if (other.machine !== plan.machine || !other.start || !xinlanWorkshopVisiblePlan(other)) return false;
+    const start = xinlanGanttStartDate(plan),
+      end = xinlanGanttEndDate(plan),
+      otherStart = xinlanGanttStartDate(other),
+      otherEnd = xinlanGanttEndDate(other);
+    return Boolean(start && end && otherStart && otherEnd && start < otherEnd && end > otherStart);
+  }
+  // 校验卡片里的时窗文案：有精确时分的计划带上时分，跟甘特条对齐；
+  // 只有日期（老数据、时窗待定）时退回按天，不编造时分。
+  function xinlanPlanWindowText(plan) {
+    if (!plan?.start) return "";
+    if (!plan.ganttStartAt) return `${plan.start.replaceAll("-", "/")}至${K(plan).replaceAll("-", "/")}`;
+    const start = xinlanGanttStartDate(plan),
+      end = xinlanGanttEndDate(plan);
+    if (!start || !end) return `${plan.start.replaceAll("-", "/")}至${K(plan).replaceAll("-", "/")}`;
+    return `${xinlanFormatGanttDateTime(start)} 至 ${xinlanFormatGanttDateTime(end)}`;
+  }
   function te(e) {
     const t = "fixed" === e.deviceMode,
       a = me(e.machine),
@@ -1627,13 +1649,7 @@
       i = !!e.start,
       n =
         s && i
-          ? A.filter(
-              (t) =>
-                t.id !== e.id &&
-                t.machine === e.machine &&
-                t.start &&
-                ee(e.start, e.duration, t.start, t.duration),
-            )
+          ? A.filter((t) => xinlanPlansOverlapInTime(e, t))
           : [],
       d =
         s && i
@@ -1687,10 +1703,7 @@
     const t = te(e),
       a =
         [
-          ...t.planConflicts.map(
-            (e) =>
-              `${e.id}（${e.start.replaceAll("-", "/")}至${K(e).replaceAll("-", "/")}）`,
-          ),
+          ...t.planConflicts.map((e) => `${e.id}（${xinlanPlanWindowText(e)}）`),
           ...t.maintConflicts.map(
             (e) =>
               `${e.label}（${e.start.replaceAll("-", "/")}起${e.duration}天）`,
@@ -1708,7 +1721,7 @@
           ? "维护工艺卡固定设备"
           : "维护候选设备范围",
       i = (t.current ? [t.current] : []).concat(t.alternatives);
-    return `<div class="resource-explain"><div class="resource-explain-head"><div><div class="resource-explain-title">${"fixed" === t.mode ? "固定工艺设备与时间窗校验" : "非固定工艺候选设备与时间窗校验"}</div><div class="resource-explain-sub">${"fixed" === t.mode ? "工艺卡指定设备作为硬约束，联动排产仅安排该设备上的时间窗口。" : "工艺卡给出设备能力和候选范围，链路展示系统推荐；联动排产根据产能、日历、连续生产及交期约束确定最终设备与时间。"}</div></div><span class="resource-result-tag ${t.resultClass}">${t.resultText}</span></div><div class="resource-step-grid"><div class="resource-step"><div class="resource-step-head"><span class="resource-step-no">1</span>工艺要求</div><div class="resource-kv"><span>要求工艺</span><b>${F(e.process)}</b><span>目标车间</span><b>${F(e.workshop || "工艺允许范围")}</b><span>批次数量</span><b>${e.qty.toLocaleString()} 米</b><span>标准周期</span><b>${e.duration} 天</b></div></div><div class="resource-step"><div class="resource-step-head"><span class="resource-step-no">2</span>${"fixed" === t.mode ? "固定设备" : "候选与推荐"}</div><div class="resource-kv"><span>${"fixed" === t.mode ? "工艺指定" : "系统推荐"}</span><b class="${t.assigned ? "ok" : "warn"}">${t.current ? F(t.current.name) : e.suggestedMachine && me(e.suggestedMachine) ? F(me(e.suggestedMachine).name) : "待推荐"}</b><span>候选数量</span><b>${t.candidates.length} 台</b><span>设备能力</span><b>${t.current ? F(t.current.type) : "按工艺卡筛选"}</b><span>数据来源</span><b>${F(e.deviceSource || "技术工艺卡")}</b></div></div><div class="resource-step"><div class="resource-step-head"><span class="resource-step-no">3</span>联动排产</div><div class="resource-kv"><span>计划时窗</span><b>${e.start ? `${e.start.replaceAll("-", "/")} 至 ${K(e).replaceAll("-", "/")}` : "联动排产时确定"}</b><span>冲突对象</span><b class="${"bad" === t.resultClass ? "bad" : "ok"}">${F(a)}</b><span>校验结果</span><b class="${t.resultClass}">${t.resultText}</b><span>处理动作</span><b>${s}</b></div></div></div><div class="resource-table-wrap"><div class="resource-table-title">${"fixed" === t.mode ? "固定设备及变更参考" : "工艺允许的候选设备"} <span class="resource-table-note">${"fixed" === t.mode ? "固定设备不由联动排产自动更换" : "联动排产可在候选池中择优选择"}</span></div><table class="resource-detail-table"><thead><tr><th style="width:14%">角色</th><th style="width:18%">设备</th><th style="width:18%">车间</th><th style="width:16%">能力类型</th><th style="width:14%">设备状态</th><th>本批次判断</th></tr></thead><tbody>${
+    return `<div class="resource-explain"><div class="resource-explain-head"><div><div class="resource-explain-title">${"fixed" === t.mode ? "固定工艺设备与时间窗校验" : "非固定工艺候选设备与时间窗校验"}</div><div class="resource-explain-sub">${"fixed" === t.mode ? "工艺卡指定设备作为硬约束，联动排产仅安排该设备上的时间窗口。" : "工艺卡给出设备能力和候选范围，链路展示系统推荐；联动排产根据产能、日历、连续生产及交期约束确定最终设备与时间。"}</div></div><span class="resource-result-tag ${t.resultClass}">${t.resultText}</span></div><div class="resource-step-grid"><div class="resource-step"><div class="resource-step-head"><span class="resource-step-no">1</span>工艺要求</div><div class="resource-kv"><span>要求工艺</span><b>${F(e.process)}</b><span>目标车间</span><b>${F(e.workshop || "工艺允许范围")}</b><span>批次数量</span><b>${e.qty.toLocaleString()} 米</b><span>标准周期</span><b>${e.duration} 天</b></div></div><div class="resource-step"><div class="resource-step-head"><span class="resource-step-no">2</span>${"fixed" === t.mode ? "固定设备" : "候选与推荐"}</div><div class="resource-kv"><span>${"fixed" === t.mode ? "工艺指定" : "系统推荐"}</span><b class="${t.assigned ? "ok" : "warn"}">${t.current ? F(t.current.name) : e.suggestedMachine && me(e.suggestedMachine) ? F(me(e.suggestedMachine).name) : "待推荐"}</b><span>候选数量</span><b>${t.candidates.length} 台</b><span>设备能力</span><b>${t.current ? F(t.current.type) : "按工艺卡筛选"}</b><span>数据来源</span><b>${F(e.deviceSource || "技术工艺卡")}</b></div></div><div class="resource-step"><div class="resource-step-head"><span class="resource-step-no">3</span>联动排产</div><div class="resource-kv"><span>计划时窗</span><b>${e.start ? xinlanPlanWindowText(e) : "联动排产时确定"}</b><span>冲突对象</span><b class="${"bad" === t.resultClass ? "bad" : "ok"}">${F(a)}</b><span>校验结果</span><b class="${t.resultClass}">${t.resultText}</b><span>处理动作</span><b>${s}</b></div></div></div><div class="resource-table-wrap"><div class="resource-table-title">${"fixed" === t.mode ? "固定设备及变更参考" : "工艺允许的候选设备"} <span class="resource-table-note">${"fixed" === t.mode ? "固定设备不由联动排产自动更换" : "联动排产可在候选池中择优选择"}</span></div><table class="resource-detail-table"><thead><tr><th style="width:14%">角色</th><th style="width:18%">设备</th><th style="width:18%">车间</th><th style="width:16%">能力类型</th><th style="width:14%">设备状态</th><th>本批次判断</th></tr></thead><tbody>${
       i.length
         ? i
             .map((e, a) => {
@@ -2403,12 +2416,31 @@
     return start ? xinlanAddGanttEffectiveHours(start, xinlanGanttDurationHours(plan), plan?.machine) : null;
   }
   // 甘特条仍按任务整段时窗绘制（拖拽与冲突校验的口径不变），但片段之外的时间
-  // （班次外、节假日、停产日）并不生产，单独返回这些空档用于覆盖标记。
-  function xinlanGanttGapSpans(plan, barLeft, barWidth) {
-    const windows = (Array.isArray(plan?.ganttSegments) ? plan.ganttSegments : [])
+  // （班次外、节假日、停产日）并不生产。生产片段与非生产空档各自独立成块，
+  // 便于分开识别、分开点击。
+  function xinlanGanttNormalizedSegments(plan) {
+    return (Array.isArray(plan?.ganttSegments) ? plan.ganttSegments : [])
       .map((item) => ({ start: xinlanParseGanttDateTime(item.start, 0), end: xinlanParseGanttDateTime(item.end, 0) }))
       .filter((item) => item.start && item.end && item.end > item.start)
       .sort((left, right) => left.start - right.start);
+  }
+  function xinlanGanttClipSpans(plan, windows, barLeft, barWidth) {
+    if (!windows.length) return [];
+    const barStart = xinlanGanttStartDate(plan), barEnd = xinlanGanttEndDate(plan);
+    if (!barStart || !barEnd || barEnd <= barStart) return [];
+    const dayW = xinlanGanttScale().dayW;
+    return windows
+      .map((window) => {
+        const start = window.start < barStart ? barStart : window.start,
+          end = window.end > barEnd ? barEnd : window.end,
+          left = dayW * xinlanGanttOffsetDays(start) - barLeft,
+          right = dayW * xinlanGanttOffsetDays(end) - barLeft;
+        return { start: start, end: end, left: Math.max(0, left), right: Math.min(barWidth, right) };
+      })
+      .filter((span) => span.right - span.left >= 3);
+  }
+  function xinlanGanttGapSpans(plan, barLeft, barWidth) {
+    const windows = xinlanGanttNormalizedSegments(plan);
     if (!windows.length) return [];
     const barStart = xinlanGanttStartDate(plan), barEnd = xinlanGanttEndDate(plan);
     if (!barStart || !barEnd || barEnd <= barStart) return [];
@@ -2419,17 +2451,131 @@
       if (window.end > cursor) cursor = window.end;
     });
     if (cursor < barEnd) spans.push({ start: cursor, end: barEnd });
-    return spans.map((span) => {
-      const left = 92 * xinlanGanttOffsetDays(span.start) - barLeft;
-      const right = 92 * xinlanGanttOffsetDays(span.end) - barLeft;
-      return { left: Math.max(0, left), right: Math.min(barWidth, right) };
-    }).filter((span) => span.right - span.left >= 3);
+    return xinlanGanttClipSpans(plan, spans, barLeft, barWidth);
+  }
+  // 空档原因只按能查证的两件事判定：班次模板规定了哪些钟点该生产，
+  // 班次时段内却没排产的交给后端日历口径，前端不臆断是节假日还是停产。
+  function xinlanGanttClockMinutes(text) {
+    const match = /^(\d{1,2}):(\d{2})/.exec(String(text || ""));
+    if (!match) return null;
+    const hours = Number(match[1]), minutes = Number(match[2]);
+    return Number.isFinite(hours) && Number.isFinite(minutes) ? hours * 60 + minutes : null;
+  }
+  function xinlanGanttShiftWindows() {
+    const md = window.XinlanMasterData?.state || {},
+      rows = Array.isArray(md.shiftTemplates) ? md.shiftTemplates.filter((row) => row.active !== false) : [],
+      windows = [],
+      labels = [];
+    rows.forEach((row) =>
+      (row.shifts || []).forEach((shift) => {
+        const from = xinlanGanttClockMinutes(shift.start), to = xinlanGanttClockMinutes(shift.end);
+        if (from === null || to === null) return;
+        if (to > from) windows.push({ from: from, to: to });
+        else {
+          windows.push({ from: from, to: 1440 });
+          if (to > 0) windows.push({ from: 0, to: to });
+        }
+        labels.push(`${row.name || "班次"} ${shift.start}-${shift.end}`);
+      }),
+    );
+    return { windows: windows, labels: labels };
+  }
+  function xinlanGanttShiftHours(start, end, windows) {
+    if (!windows.length) return null;
+    let milliseconds = 0;
+    const day = new Date(start.getTime());
+    day.setHours(0, 0, 0, 0);
+    while (day.getTime() < end.getTime()) {
+      const next = day.getTime() + 864e5,
+        from = Math.max(start.getTime(), day.getTime()),
+        to = Math.min(end.getTime(), next);
+      if (to > from) {
+        windows.forEach((window) => {
+          const hit = Math.min(to, day.getTime() + window.to * 6e4) - Math.max(from, day.getTime() + window.from * 6e4);
+          if (hit > 0) milliseconds += hit;
+        });
+      }
+      day.setTime(next);
+    }
+    return milliseconds / 36e5;
+  }
+  function xinlanGanttGapReasonText(stops, start, end) {
+    const shift = xinlanGanttShiftWindows(),
+      total = (end - start) / 36e5,
+      inShift = xinlanGanttShiftHours(start, end, shift.windows),
+      parts = [],
+      hoursText = (value) => `${Math.round(value * 10) / 10} 小时`;
+    if (inShift === null) {
+      parts.push(`非生产时段 ${hoursText(total)}`);
+    } else {
+      const offShift = Math.max(0, total - inShift);
+      if (offShift >= 0.1) parts.push(`班次外 ${hoursText(offShift)}${shift.labels.length ? `（${shift.labels.join("、")}）` : ""}`);
+      if (inShift >= 0.1) parts.push(`排班时段内未排产 ${hoursText(inShift)}（节假日 / 车间停产 / 设备未安排）`);
+    }
+    const stoppage = (stops || []).find((stop) => {
+      const from = xinlanParseGanttDateTime(stop.start, 0);
+      if (!from) return false;
+      return from < end && new Date(from.getTime() + Number(stop.duration || 0) * 864e5) > start;
+    });
+    if (stoppage) parts.push(`车间日历：${stoppage.label || "停机"}｜${stoppage.source || "设备日历"}`);
+    return parts.join("；");
+  }
+  let ganttGapPopoverNode = null,
+    ganttGapPopoverBound = false;
+  function xinlanHideGanttGapPopover() {
+    ganttGapPopoverNode?.classList.add("hidden");
+  }
+  function xinlanShowGanttGapPopover(rect, range, reason) {
+    if (!ganttGapPopoverNode || !ganttGapPopoverNode.isConnected) {
+      ganttGapPopoverNode = document.createElement("div");
+      ganttGapPopoverNode.className = "gantt-gap-popover hidden";
+      document.body.appendChild(ganttGapPopoverNode);
+    }
+    if (!ganttGapPopoverBound) {
+      ganttGapPopoverBound = true;
+      const hide = () => xinlanHideGanttGapPopover();
+      document.addEventListener(
+        "click",
+        (event) => {
+          if (event.target instanceof Element && event.target.closest(".task-gap")) return;
+          hide();
+        },
+        true,
+      );
+      document.addEventListener("keydown", (event) => {
+        if (event.key === "Escape") hide();
+      });
+      window.addEventListener("resize", hide);
+    }
+    // 甘特容器有 overflow 裁剪，浮层必须 fixed 后手工摆位。
+    ganttGapPopoverNode.innerHTML = `<b>非生产时段</b><span class="gap-range">${F(range)}</span><span class="gap-reason">原因：${F(reason)}</span><span class="gap-tip">实心色块为生产片段，点击可打开任务详情</span>`;
+    ganttGapPopoverNode.classList.remove("hidden");
+    const width = ganttGapPopoverNode.offsetWidth, height = ganttGapPopoverNode.offsetHeight;
+    let left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8)),
+      top = rect.bottom + 8;
+    if (top + height > window.innerHeight - 8) top = Math.max(8, rect.top - height - 8);
+    ganttGapPopoverNode.style.left = `${left}px`;
+    ganttGapPopoverNode.style.top = `${top}px`;
   }
   function xinlanGanttOffsetDays(date, rangeStart = s) {
     if (!(date instanceof Date)) return 0;
     const base = new Date(rangeStart);
     base.setHours(0, 0, 0, 0);
     return (date - base) / 864e5;
+  }
+  // 染色任务普遍只有 1~4 小时，按天（92px/天）画时会被任务条最小宽度撑开，
+  // 相邻任务看起来像重叠。染色车间甘特改按小时刻度（24px/小时）画真实时长，
+  // 织造任务以天计，仍保持 92px/天。
+  function xinlanGanttScale() {
+    const hourly = d === "dye";
+    return {
+      hourly,
+      dayW: hourly ? 576 : 92,
+      hourW: hourly ? 24 : 92,
+      pad: hourly ? 1 : 4,
+      minW: hourly ? 6 : 42,
+      minEdit: hourly ? 12 : 18,
+    };
   }
   function xinlanSnapHalfHour(hours) {
     return Math.round(Number(hours || 0) * 2) / 2;
@@ -2631,14 +2777,7 @@
   }
   function xinlanGanttMachineConflict(plan) {
     if (!plan?.machine) return false;
-    const start = xinlanGanttStartDate(plan), end = xinlanGanttEndDate(plan);
-    if (!start || !end) return false;
-    const taskConflict = A.some((other) => {
-      if (other.id === plan.id || other.machine !== plan.machine || !other.start || !xinlanWorkshopVisiblePlan(other)) return false;
-      const os = xinlanGanttStartDate(other), oe = xinlanGanttEndDate(other);
-      return os && oe && start < oe && end > os;
-    });
-    return taskConflict;
+    return A.some((other) => xinlanPlansOverlapInTime(plan, other));
   }
   function xinlanGanttMachineCompatible(plan) {
     if (!plan?.machine) return false;
@@ -2673,10 +2812,12 @@
     ganttPointerSession = { plan, bar, mode, before, initialStart, initialHours, initialMachine, startX: event.clientX, startY: event.clientY, targetMachine: initialMachine, deltaHours: 0, moved: false, scrollLeft: scroll?.scrollLeft || 0, barLeft: parseFloat(bar.style.left || 0), barWidth: parseFloat(bar.style.width || initialRect.width) };
     bar.classList.add("gantt-dragging");
     bar.setPointerCapture?.(event.pointerId);
+    // 拖拽期间不切车间，刻度在会话开始时取一次即可。
+    const scale = xinlanGanttScale();
     const onMove = (moveEvent) => {
       const session = ganttPointerSession;
       if (!session || session.plan.id !== plan.id) return;
-      const deltaPx = moveEvent.clientX - session.startX, deltaHours = xinlanSnapHalfHour((deltaPx / 92) * 24);
+      const deltaPx = moveEvent.clientX - session.startX, deltaHours = xinlanSnapHalfHour((deltaPx / scale.dayW) * 24);
       session.deltaHours = deltaHours;
       session.moved = session.moved || Math.abs(deltaPx) > 2 || Math.abs(moveEvent.clientY - session.startY) > 3;
       const row = document.elementFromPoint(moveEvent.clientX, moveEvent.clientY)?.closest?.(".timeline-row");
@@ -2684,12 +2825,12 @@
         session.targetMachine = row.dataset.machine;
         document.querySelectorAll(".timeline-row").forEach((node) => node.classList.toggle("drop-hover", node === row));
       }
-      if (mode === "move") bar.style.transform = `translateX(${(deltaHours / 24) * 92}px)`;
-      else if (mode === "resize-right") bar.style.width = `${Math.max(18, session.barWidth + (deltaHours / 24) * 92)}px`;
+      if (mode === "move") bar.style.transform = `translateX(${(deltaHours / 24) * scale.dayW}px)`;
+      else if (mode === "resize-right") bar.style.width = `${Math.max(scale.minEdit, session.barWidth + (deltaHours / 24) * scale.dayW)}px`;
       else if (mode === "resize-left") {
-        const shift = Math.min(session.barWidth - 18, (deltaHours / 24) * 92);
+        const shift = Math.min(session.barWidth - scale.minEdit, (deltaHours / 24) * scale.dayW);
         bar.style.transform = `translateX(${shift}px)`;
-        bar.style.width = `${Math.max(18, session.barWidth - shift)}px`;
+        bar.style.width = `${Math.max(scale.minEdit, session.barWidth - shift)}px`;
       }
     };
     const onUp = (upEvent) => {
@@ -3063,15 +3204,26 @@
     return true;
   }
   function xe() {
+    const scale = xinlanGanttScale(),
+      dayW = scale.dayW;
     const machines = (() => {
       const workshop = e("ganttWorkshop").value;
       return D.filter((machine) => fe(machine) && (!workshop || machine.workshop === workshop));
     })();
-    e("timelineInner").style.width = "1288px";
+    // 刻度变量挂在甘特外壳上：机台列与时间轴共用一套列宽，表头高度也要一起变。
+    const ganttShell = e("ganttView");
+    ganttShell.classList.toggle("gantt-hour-scale", scale.hourly);
+    ganttShell.style.setProperty("--day-w", `${dayW}px`);
+    ganttShell.style.setProperty("--hour-w", `${scale.hourW}px`);
+    e("timelineInner").style.width = `${i * dayW}px`;
     e("dateRange").textContent = `${R(s, true)} - ${R(W(s, 13), true)}`;
+    // 小时刻度下日表头再挂一条钟点尺，"这条任务几点开工"不用悬停也能读出来。
+    const hourRuler = scale.hourly
+      ? `<div class="hour-ruler">${Array.from({ length: 24 }, (_, hour) => `<span style="left:${hour * scale.hourW + scale.hourW / 2}px">${String(hour).padStart(2, "0")}</span>`).join("")}</div>`
+      : "";
     e("timelineHeader").innerHTML = Array.from({ length: i }, (_, index) => {
       const day = W(s, index), week = ["日", "一", "二", "三", "四", "五", "六"][day.getDay()];
-      return `<div class="day-head ${day.getDay() === 0 || day.getDay() === 6 ? "weekend" : ""} ${H(day) === H(a) ? "today" : ""}"><div>周${week}</div><div class="day-date">${R(day)}</div></div>`;
+      return `<div class="day-head ${day.getDay() === 0 || day.getDay() === 6 ? "weekend" : ""} ${H(day) === H(a) ? "today" : ""}"><div>周${week}</div><div class="day-date">${R(day)}</div>${hourRuler}</div>`;
     }).join("");
     e("resourceList").innerHTML = machines.map((machine) => {
       const plans = A.filter((plan) => plan.machine === machine.id && xinlanGanttVisiblePlan(plan));
@@ -3089,16 +3241,18 @@
 
     const rows = [];
     machines.forEach((machine) => {
-      const bars = [];
-      I.filter((stop) => stop.machine === machine.id).forEach((stop) => {
+      const bars = [],
+        machineStops = I.filter((stop) => stop.machine === machine.id);
+      machineStops.forEach((stop) => {
         const stopStart = xinlanParseGanttDateTime(stop.start, 0), stopEnd = stopStart ? new Date(stopStart.getTime() + Number(stop.duration || 0) * 864e5) : null;
         if (!stopStart || !stopEnd) return;
         const startOffset = xinlanGanttOffsetDays(stopStart), endOffset = xinlanGanttOffsetDays(stopEnd);
         if (endOffset <= 0 || startOffset >= i) return;
-        const left = 92 * Math.max(0, startOffset), width = 92 * (Math.min(i, endOffset) - Math.max(0, startOffset));
+        const stopPad = scale.hourly ? 1 : 3,
+          left = dayW * Math.max(0, startOffset), width = dayW * (Math.min(i, endOffset) - Math.max(0, startOffset));
         const exceptionClass = stop.kind === "dynamic" ? " dynamic-stop" : " planned-stop";
         const exceptionTitle = `${stop.label}｜${stop.source || "设备日历"}｜${stop.planningRule || (stop.kind === "dynamic" ? "动态异常影响待处理" : "排产计算自动避让")}`;
-        bars.push(`<div class="maintain-bar${exceptionClass}" title="${F(exceptionTitle)}" style="left:${left + 3}px;width:${Math.max(22, width - 6)}px">${F(stop.label)}</div>`);
+        bars.push(`<div class="maintain-bar${exceptionClass}" title="${F(exceptionTitle)}" style="left:${left + stopPad}px;width:${Math.max(scale.hourly ? 6 : 22, width - stopPad * 2)}px">${F(stop.label)}</div>`);
       });
 
       A.filter((plan) => plan.machine === machine.id && xinlanGanttVisiblePlan(plan) && ge(plan)).forEach((plan) => {
@@ -3106,27 +3260,41 @@
         if (!start || !end) return;
         const startOffset = xinlanGanttOffsetDays(start), endOffset = xinlanGanttOffsetDays(end);
         if (endOffset <= 0 || startOffset >= i) return;
-        const left = 92 * Math.max(0, startOffset) + 4, width = 92 * (Math.min(i, endOffset) - Math.max(0, startOffset)) - 8;
+        const left = dayW * Math.max(0, startOffset) + scale.pad, width = dayW * (Math.min(i, endOffset) - Math.max(0, startOffset)) - scale.pad * 2;
         const lockText = xinlanGanttTaskLockText(plan), editable = xinlanGanttEditable(plan), original = ganttDraftSnapshots.get(plan.id);
         if (ganttEditMode && ganttFocusedTaskId === plan.id && original && ganttAdjustedTaskIds.has(plan.id)) {
           const oldPlan = { ...plan, ...original }, oldStart = xinlanGanttStartDate(oldPlan), oldEnd = xinlanGanttEndDate(oldPlan);
           if (oldStart && oldEnd) {
             const oldStartOffset = xinlanGanttOffsetDays(oldStart), oldEndOffset = xinlanGanttOffsetDays(oldEnd);
             if (oldEndOffset > 0 && oldStartOffset < i) {
-              const oldLeft = 92 * Math.max(0, oldStartOffset) + 4, oldWidth = 92 * (Math.min(i, oldEndOffset) - Math.max(0, oldStartOffset)) - 8;
-              bars.push(`<div class="task-original-ghost" style="left:${oldLeft}px;width:${Math.max(42, oldWidth)}px" title="原正式计划：${xinlanFormatGanttDateTime(oldStart)} → ${xinlanFormatGanttDateTime(oldEnd)}"><span>原计划</span></div>`);
+              const oldLeft = dayW * Math.max(0, oldStartOffset) + scale.pad, oldWidth = dayW * (Math.min(i, oldEndOffset) - Math.max(0, oldStartOffset)) - scale.pad * 2;
+              bars.push(`<div class="task-original-ghost" style="left:${oldLeft}px;width:${Math.max(scale.minW, oldWidth)}px" title="原正式计划：${xinlanFormatGanttDateTime(oldStart)} → ${xinlanFormatGanttDateTime(oldEnd)}"><span>原计划</span></div>`);
             }
           }
         }
-        const classes = ["task-bar", plan.status === "locked" ? "locked" : "", plan.status === "running" ? "running" : "", plan.status === "completed" ? "completed" : "", plan.ganttDraft ? "draft" : "", ganttFocusedTaskId === plan.id ? "gantt-focused" : "", be(plan) ? "risk" : "", plan.conflict ? "conflict" : "", lockText ? "gantt-readonly" : "", editable ? "gantt-editable" : ""].filter(Boolean).join(" ");
+        const barWidth = Math.max(scale.minW, width);
+        // 小时刻度下条子按真实时长画，很窄的条里塞不下订单号与角标，只留色块，
+        // 细节走悬停提示。
+        const narrow = scale.hourly && barWidth < 40,
+          tight = scale.hourly && barWidth < 76;
+        const classes = ["task-bar", plan.status === "locked" ? "locked" : "", plan.status === "running" ? "running" : "", plan.status === "completed" ? "completed" : "", plan.ganttDraft ? "draft" : "", ganttFocusedTaskId === plan.id ? "gantt-focused" : "", be(plan) ? "risk" : "", plan.conflict ? "conflict" : "", lockText ? "gantt-readonly" : "", editable ? "gantt-editable" : "", narrow ? "narrow" : "", tight ? "tight" : ""].filter(Boolean).join(" ");
         const sourceBadge = plan.ganttDraft ? '<span class="task-draft-badge">待确认</span>' : plan.manualAdjusted ? `<span class="task-manual-badge">${F(plan.manualAdjustmentLabel || "人工调整")}</span>` : "";
         const lockBadge = lockText ? `<span class="task-lock" title="${F(lockText)}">🔒</span>` : "";
         const handles = ganttEditMode && xinlanGanttBaseAdjustable(plan) && !xinlanGanttPlanNeedsUnlock(plan) ? '<span class="task-resize left" data-resize="left"></span><span class="task-resize right" data-resize="right"></span>' : "";
-        const barWidth = Math.max(42, width);
         const gapSpans = xinlanGanttGapSpans(plan, left, barWidth);
-        const gapHtml = gapSpans.map((span) => `<span class="task-gap" style="left:${span.left}px;width:${span.right - span.left}px"></span>`).join("");
+        // 生产片段与非生产空档各自成块，块之间留 2px 缝，鼠标点击也能区分。
+        const spanStyle = (span) => `left:${Math.round(span.left) + 1}px;width:${Math.max(2, Math.round(span.right - span.left) - 2)}px`;
+        const segmentHtml = xinlanGanttClipSpans(plan, xinlanGanttNormalizedSegments(plan), left, barWidth)
+          .map((span) => `<span class="task-seg" style="${spanStyle(span)}" title="生产时段 ${F(xinlanFormatGanttDateTime(span.start))} → ${F(xinlanFormatGanttDateTime(span.end))}｜点击查看任务详情"></span>`)
+          .join("");
+        const gapHtml = gapSpans
+          .map((span) => {
+            const range = `${xinlanFormatGanttDateTime(span.start)} → ${xinlanFormatGanttDateTime(span.end)}`;
+            return `<span class="task-gap" style="${spanStyle(span)}" title="非生产时段 ${F(range)}｜点击查看原因" data-gap-range="${F(range)}" data-gap-reason="${F(xinlanGanttGapReasonText(machineStops, span.start, span.end))}"></span>`;
+          })
+          .join("");
         const gapTitle = gapSpans.length ? `｜非生产空档 ${gapSpans.length} 段（按车间日历与班次）` : "";
-        bars.push(`<div class="${classes}" data-task="${plan.id}" draggable="false" title="${F(plan.order)}｜${F(me(plan.machine)?.name || plan.machine)}｜${xinlanFormatGanttDateTime(start)} → ${xinlanFormatGanttDateTime(end)}${lockText ? `｜${lockText}` : ""}${gapTitle}" style="left:${left}px;width:${barWidth}px">${gapHtml}<div class="task-title">${F(plan.order)} · ${F(plan.color)}</div><div class="task-meta">${plan.qty.toLocaleString()}米 · ${F(plan.process)} · ${String(start.getHours()).padStart(2,"0")}:${String(start.getMinutes()).padStart(2,"0")}</div>${sourceBadge}${lockBadge}${handles}</div>`);
+        bars.push(`<div class="${classes}" data-task="${plan.id}" draggable="false" title="${F(plan.order)}｜${F(me(plan.machine)?.name || plan.machine)}｜${xinlanFormatGanttDateTime(start)} → ${xinlanFormatGanttDateTime(end)}${lockText ? `｜${lockText}` : ""}${gapTitle}" style="left:${left}px;width:${barWidth}px">${segmentHtml}${gapHtml}<div class="task-title">${F(plan.order)} · ${F(plan.color)}</div><div class="task-meta">${plan.qty.toLocaleString()}米 · ${F(plan.process)} · ${String(start.getHours()).padStart(2,"0")}:${String(start.getMinutes()).padStart(2,"0")}</div>${sourceBadge}${lockBadge}${handles}</div>`);
       });
       rows.push(`<div class="timeline-row" data-machine="${machine.id}">${bars.join("")}</div>`);
     });
@@ -3134,11 +3302,11 @@
     const weekendColumns = [];
     for (let index = 0; index < i; index++) {
       const day = W(s, index);
-      if (day.getDay() === 0 || day.getDay() === 6) weekendColumns.push(`<div class="weekend-column" style="left:${92 * index}px;width:92px"></div>`);
+      if (day.getDay() === 0 || day.getDay() === 6) weekendColumns.push(`<div class="weekend-column" style="left:${dayW * index}px;width:${dayW}px"></div>`);
     }
     let todayLine = "";
     const todayOffset = Z(H(a), H(s));
-    if (todayOffset >= 0 && todayOffset < i) todayLine = `<div class="today-line" style="left:${92 * todayOffset + 1}px"></div>`;
+    if (todayOffset >= 0 && todayOffset < i) todayLine = `<div class="today-line" style="left:${dayW * todayOffset + 1}px"></div>`;
     e("timelineBody").innerHTML = weekendColumns.join("") + todayLine + rows.join("");
     e("timelineBody").style.height = 62 * machines.length + "px";
 
@@ -3161,13 +3329,27 @@
         if (!ganttEditMode) return;
         xinlanGanttPointerEditStart(event, bar, mode);
       });
+      // 空档块只弹说明，不打开任务详情；点击生产块仍走上面的任务详情/聚焦。
+      // 调整模式下空档与生产块一致只做聚焦，否则条身大半区域点了没反应。
+      bar.querySelectorAll(".task-gap").forEach((gap) => {
+        gap.addEventListener("click", (event) => {
+          event.stopPropagation();
+          if (bar.dataset.justDragged === "1") return;
+          if (ganttEditMode) {
+            ganttFocusedTaskId = bar.dataset.task;
+            xe();
+            return;
+          }
+          xinlanShowGanttGapPopover(gap.getBoundingClientRect(), gap.dataset.gapRange || "", gap.dataset.gapReason || "非生产时段");
+        });
+      });
       if (plan && xinlanGanttPlanNeedsUnlock(plan)) bar.addEventListener("contextmenu", (event) => { event.preventDefault(); xinlanRequestMesUnlockForGantt(plan); });
     });
     e("timelineBody").addEventListener("pointerup", () => {
       document.querySelectorAll(".task-bar").forEach((bar) => { if (bar.classList.contains("gantt-dragging")) { bar.dataset.justDragged = "1"; setTimeout(() => delete bar.dataset.justDragged, 180); } });
     }, { once: true });
     const scroll = e("timelineScroll"), resourceList = e("resourceList");
-    scroll.onscroll = () => { resourceList.style.transform = `translateY(${-scroll.scrollTop}px)`; };
+    scroll.onscroll = () => { resourceList.style.transform = `translateY(${-scroll.scrollTop}px)`; xinlanHideGanttGapPopover(); };
   }
 
   function Le(plan) {

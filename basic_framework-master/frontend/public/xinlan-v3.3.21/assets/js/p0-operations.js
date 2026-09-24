@@ -214,17 +214,6 @@
         +`<td><span class="tag ${Permissions.has(menu.permission)?"success":"denied"}">${Permissions.has(menu.permission)?"可用":"禁止"}</span></td></tr>`;
     });
     box.innerHTML=`<div class="table-wrap"><table class="matrix"><thead><tr><th>权限项（sys_menu）</th>${Rbac.roles.map(role=>`<th>${esc(roleName(role))}<div style="font-size:11px;color:#909399">${esc(role.code||role.id)}</div></th>`).join("")}<th>本账号</th></tr></thead><tbody>${rows}</tbody></table></div>`;
-    const notes=root.getElementById("permissionNotes");
-    if(notes&&!notes.childElementCount){
-      notes.innerHTML=[
-        `共 ${Rbac.buttons.length} 个按钮级权限码（来自 sys_menu type=3），${Rbac.roles.length} 个角色（来自 sys_role）。`,
-        "勾选结果调用后端「角色授权」接口写入 sys_role_menus，并即时清除该角色下所有用户的权限缓存——不需要等 10 分钟。",
-        "真正的拦截在后端接口上：本页面把按钮变灰只是提示，绕过页面直接调接口同样会被拒绝（403）。",
-        Rbac.isSuper?"当前登录账号是超级管理员，后端对其全部放行，因此最后一列恒为「可用」；要验证权限是否真的生效，请用普通角色账号登录。":"当前账号不是超级管理员，最后一列即后端授予你的真实权限。",
-        "「下发MES」「导出计划」「配置的保存/导入/恢复」等控件当前不调用任何后端接口，其权限码只控制页面可用性；角色与账号的增删仍在后台「角色管理 / 用户管理」。",
-        "数据范围（仅本人/本部门）目前只对框架通用查询生效，排产业务查询未接入，因此本页不提供该设置。"
-      ].map(text=>`<p>${esc(text)}</p>`).join("");
-    }
     setSummary(root,steadySummary());
   }
 
