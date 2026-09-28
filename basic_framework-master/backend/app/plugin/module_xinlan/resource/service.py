@@ -1003,6 +1003,19 @@ async def beam_meters_statistics(session: AsyncSession, tenant_id: str) -> dict:
     数据源 public.xinlan_beam.capacity，即 ERP X_ZHIZAOZHIZHOUGUANLI.LENGTH 的逐轴米数。
     取中位数而不是均值：样本里混有异常大轴时中位数不受影响（全厂均值 2,397 米 vs 中位 2,450 米）。
     """
+    # 同一排产事务内织轴需求会被 readiness、确认和资源校验重复计算。
+    # capacity/beam_type/specification 在该事务内不会被这些流程修改，复用结果
+    # 不改变业务口径，只避免重复扫描整张织轴台账。
+    session_info = getattr(session, "info", None)
+    statistics_cache = (
+        session_info.setdefault("xinlan_beam_meters_statistics", {})
+        if isinstance(session_info, dict)
+        else {}
+    )
+    cached = statistics_cache.get(str(tenant_id))
+    if cached is not None:
+        return cached
+
     rows = (
         await session.execute(
             text(
@@ -1044,7 +1057,7 @@ async def beam_meters_statistics(session: AsyncSession, tenant_id: str) -> dict:
         if beam_type and spec:
             by_spec.setdefault((beam_type, spec), []).append(meters)
 
-    return {
+    result = {
         "sample_rule": (
             f"public.xinlan_beam.capacity ∈ [{BEAM_METERS_SAMPLE_MIN}, {BEAM_METERS_SAMPLE_MAX}) 米，"
             "取中位数（已剔除 ≥6,000 米的异常大轴/历史种子行）"
@@ -1060,6 +1073,8 @@ async def beam_meters_statistics(session: AsyncSession, tenant_id: str) -> dict:
             for key, values in sorted(by_spec.items())
         ],
     }
+    statistics_cache[str(tenant_id)] = result
+    return result
 
 
 def pick_beam_meters(baseline: dict, beam_type: str | None, beam_spec: str | None) -> dict:

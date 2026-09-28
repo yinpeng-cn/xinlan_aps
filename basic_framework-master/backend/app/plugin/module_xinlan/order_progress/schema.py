@@ -36,10 +36,15 @@ class OrderProgressOutSchema(BaseModel):
     weave: Decimal = Field(ge=0, le=100)
     ship: Decimal = Field(ge=0)
     progress: Decimal = Field(ge=0, le=100)
+    progress_text: str
+    progress_state: str
+    actual_report_count: int = Field(ge=0)
     status: str
     risk: str
     risk_text: str
     stage: str
+    material_state: str
+    material_text: str
     source_note: str
     stages: list[OrderProgressStageSchema] = Field(default_factory=list)
     updated_at: datetime | None = None

@@ -226,7 +226,15 @@ class ReadinessService:
     # 检查 3：原纱供给（逐条 yarn 判断，与锁定校验收敛一致）
     # ------------------------------------------------------------------
     @classmethod
-    async def _check_yarn(cls, session: AsyncSession, tenant_id: str, row: dict, relations: list[dict]) -> dict:
+    async def _check_yarn(
+        cls,
+        session: AsyncSession,
+        tenant_id: str,
+        row: dict,
+        relations: list[dict],
+        dye_resources_by_task: dict[int, dict] | None = None,
+        dye_resource_errors: dict[int, str] | None = None,
+    ) -> dict:
         """染色任务逐条校验 BOM 定额与缺口，判定条件与锁定校验完全一致。"""
         dye_tasks = [t for t in relations if t["kind"] == "dye"]
         if not dye_tasks:
@@ -242,7 +250,15 @@ class ReadinessService:
         parts: list[str] = []
         for task in dye_tasks:
             try:
-                context = await cls._dye_resources(session, tenant_id, int(task["task_id"]))
+                task_id = int(task["task_id"])
+                if dye_resources_by_task is None:
+                    context = await cls._dye_resources(session, tenant_id, task_id)
+                else:
+                    if dye_resource_errors and task_id in dye_resource_errors:
+                        raise RuntimeError(dye_resource_errors[task_id])
+                    context = dye_resources_by_task.get(task_id)
+                    if context is None:
+                        raise RuntimeError("未找到染色排产任务")
             except Exception as error:  # noqa: BLE001 - 单任务异常不能拖垮整个方案判定
                 return cls._check(
                     "yarn",
@@ -323,6 +339,17 @@ class ReadinessService:
         from app.plugin.module_xinlan.schedule.service import ScheduleService
 
         return await ScheduleService.get_dye_resources(session, tenant_id, task_id)
+
+    @staticmethod
+    async def _dye_resources_batch(
+        session: AsyncSession,
+        tenant_id: str,
+        task_ids: list[int],
+    ) -> tuple[dict[int, dict], dict[int, str]]:
+        """批量读取同一方案的染色资源，保持与单任务接口相同的业务口径。"""
+        from app.plugin.module_xinlan.schedule.service import ScheduleService
+
+        return await ScheduleService.get_dye_resources_batch(session, tenant_id, task_ids)
 
     # ------------------------------------------------------------------
     # 检查 4 / 8：染色、织造设备可用性
@@ -1404,6 +1431,17 @@ class ReadinessService:
             if task.get("product_id") is not None and task.get("operation_id") is not None
         ]
         mapping_map = await cls._load_operation_mappings(session, tenant_id, mapping_pairs)
+        dye_task_ids = [
+            int(task["task_id"])
+            for tasks in relations.values()
+            for task in tasks
+            if task.get("kind") == "dye" and task.get("task_id") is not None
+        ]
+        dye_resources_by_task, dye_resource_errors = await cls._dye_resources_batch(
+            session,
+            tenant_id,
+            dye_task_ids,
+        )
 
         chains: list[dict] = []
         for row in batches:
@@ -1417,7 +1455,14 @@ class ReadinessService:
             checks = [
                 await cls._check_tech(session, tenant_id, row),
                 await cls._check_task(row, batch_relations),
-                await cls._check_yarn(session, tenant_id, row, batch_relations),
+                await cls._check_yarn(
+                    session,
+                    tenant_id,
+                    row,
+                    batch_relations,
+                    dye_resources_by_task,
+                    dye_resource_errors,
+                ),
                 await cls._check_machine(session, tenant_id, "dye", batch_relations, mapping_map),
                 await cls._check_beam(session, tenant_id, row, weave_task, context),
                 await cls._check_reed(session, row, weave_task, context),
