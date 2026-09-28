@@ -5813,15 +5813,22 @@
           const selectedOrderNo = n.order;
           try {
             if (n.batchDecision?.databaseBacked) {
-              const batchBefore = await xinlanOrderBatchSnapshot(n.order);
-              await window.XinlanBackend?.productionBatches?.confirmAndGenerateScheduleChain(
-                n.order,
-                `生产订单 ${n.order} 排产链路`,
-                "生产批次确认页确认方案并生成排产链路",
-                n.batchDecision?.selectedOption || null,
-                Number(n.batchDecision?.capacity || 0) || undefined,
-                Number(n.batchDecision?.scheduleQty || 0) || undefined,
-              );
+              // 当前订单对象已经来自后端上下文；直接使用已加载的批次快照，
+              // 避免确认前为了提示信息再发起一次完整上下文查询。
+              const batchBefore = Array.isArray(n.dbBatches)
+                ? n.dbBatches
+                    .filter((row) => String(row?.status || "").toUpperCase() !== "CANCELLED")
+                    .map((row) => ({ ...row }))
+                : null;
+              const confirmationResult =
+                await window.XinlanBackend?.productionBatches?.confirmAndGenerateScheduleChain(
+                  n.order,
+                  `生产订单 ${n.order} 排产链路`,
+                  "生产批次确认页确认方案并生成排产链路",
+                  n.batchDecision?.selectedOption || null,
+                  Number(n.batchDecision?.capacity || 0) || undefined,
+                  Number(n.batchDecision?.scheduleQty || 0) || undefined,
+                );
               // 数据库批次不在浏览器内伪造确认结果，确认与建链成功后重新读取后端最新状态。
               await xinlanReloadProductionOrdersKeepSelection(selectedOrderNo);
               // 总览刷新不应阻塞当前订单恢复；后台完成后会更新总览计数和任务。
@@ -5829,7 +5836,16 @@
                 console.warn("联动排产总览刷新失败", error);
               });
               he("方案已确认并生成排产链路，请在联动排产总览中执行排产", "success");
-              const batchAfter = await xinlanOrderBatchSnapshot(n.order);
+              const refreshedOrder = O.find((order) => order.order === selectedOrderNo);
+              const returnedBatches = confirmationResult?.context?.batches;
+              const batchAfter = Array.isArray(refreshedOrder?.dbBatches)
+                ? refreshedOrder.dbBatches
+                    .filter((row) => String(row?.status || "").toUpperCase() !== "CANCELLED")
+                : Array.isArray(returnedBatches)
+                  ? returnedBatches.filter(
+                      (row) => String(row?.status || "").toUpperCase() !== "CANCELLED",
+                    )
+                  : null;
               const splitNotice = xinlanSplitMergeNotice(batchBefore, batchAfter);
               if (splitNotice) he(splitNotice, "warn");
               return;
@@ -5852,15 +5868,6 @@
   }
   // 后端确认拆合缸会按固定单批容量重排批次并作废多余批次，页面必须如实提示，
   // 否则用户看到的是"勾选两条链路后排产只剩一条"且没有任何说明。
-  async function xinlanOrderBatchSnapshot(orderNo) {
-    try {
-      const context = await window.XinlanBackend?.productionBatches?.context?.(orderNo);
-      const rows = Array.isArray(context?.batches) ? context.batches : [];
-      return rows.filter((row) => String(row?.status || "").toUpperCase() !== "CANCELLED");
-    } catch (error) {
-      return null;
-    }
-  }
   function xinlanSplitMergeNotice(before, after) {
     if (!Array.isArray(before) || !Array.isArray(after) || !before.length || !after.length) return "";
     if (before.length === after.length) return "";

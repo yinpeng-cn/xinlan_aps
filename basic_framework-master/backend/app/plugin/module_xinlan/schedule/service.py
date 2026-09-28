@@ -1998,6 +1998,31 @@ class ScheduleService:
         if not unique_ids:
             return {}, {}
 
+        # readiness 与正式确认在同一事务内会先后读取同一批染色资源。
+        # 资源结果由当前事务的数据快照决定，期间不会被本流程修改，因此可以
+        # 按租户和任务复用，保持原有业务口径并消除重复的多表查询。
+        session_info = getattr(session, "info", None)
+        resource_cache = (
+            session_info.setdefault("xinlan_dye_resources", {})
+            if isinstance(session_info, dict)
+            else {}
+        )
+        cached_resources: dict[int, dict] = {}
+        cached_errors: dict[int, str] = {}
+        pending_ids: list[int] = []
+        for task_id in unique_ids:
+            cache_key = (str(tenant_id), task_id)
+            cached = resource_cache.get(cache_key)
+            if cached is None:
+                pending_ids.append(task_id)
+            elif cached[0] == "resource":
+                cached_resources[task_id] = cached[1]
+            else:
+                cached_errors[task_id] = cached[1]
+        if not pending_ids:
+            return cached_resources, cached_errors
+        unique_ids = pending_ids
+
         context_rows = (
             await session.execute(
                 text(
@@ -2048,7 +2073,10 @@ class ScheduleService:
         ).mappings().all()
         context_by_task = {int(row["task_id"]): dict(row) for row in context_rows}
         if not context_by_task:
-            return {}, {}
+            for task_id in unique_ids:
+                resource_cache[(str(tenant_id), task_id)] = ("error", "未找到染色排产任务")
+                cached_errors[task_id] = "未找到染色排产任务"
+            return cached_resources, cached_errors
 
         product_ids = sorted(
             {
@@ -2303,7 +2331,15 @@ class ScheduleService:
                 )
             except Exception as exc:  # noqa: BLE001 - 单任务数据异常不应影响同批其他任务
                 errors[task_id] = str(exc) or "染色资源组装失败"
-        return resources, errors
+        for task_id in unique_ids:
+            cache_key = (str(tenant_id), task_id)
+            if task_id in resources:
+                resource_cache[cache_key] = ("resource", resources[task_id])
+            else:
+                error = errors.get(task_id, "未找到染色排产任务")
+                resource_cache[cache_key] = ("error", error)
+                errors[task_id] = error
+        return {**cached_resources, **resources}, {**cached_errors, **errors}
 
     @staticmethod
     def _yarn_required_by_material(context: dict, bom_items: list[dict]) -> dict[int, Decimal]:
@@ -3902,9 +3938,13 @@ class ScheduleService:
                     JOIN public.xinlan_sales_order_line AS sol
                       ON sol.tenant_id = po.tenant_id AND sol.id = po.sales_order_line_id
                     WHERE b.tenant_id = :tenant_id
+                      AND b.id = ANY(CAST(:batch_ids AS BIGINT[]))
                     """
                 ),
-                {"tenant_id": tenant_id},
+                {
+                    "tenant_id": tenant_id,
+                    "batch_ids": [task.batch_id for task in tasks if task.batch_id is not None],
+                },
             )
         ).mappings().all()
         product_by_batch = {row["batch_id"]: row["product_id"] for row in batch_products}
@@ -3916,6 +3956,14 @@ class ScheduleService:
                 )
             )
         ).all()
+        mappings_by_product_operation: dict[tuple[int, int], list[ProductResourceMappingModel]] = {}
+        for mapping in mappings:
+            if mapping.product_id is None or mapping.operation_id is None:
+                continue
+            mappings_by_product_operation.setdefault(
+                (int(mapping.product_id), int(mapping.operation_id)),
+                [],
+            ).append(mapping)
         calendars = (
             await session.scalars(
                 select(ResourceCalendarModel).where(
@@ -3951,12 +3999,10 @@ class ScheduleService:
                 raise CustomException(msg=f"任务 {task.task_no} 的设备不可用，不能确认", status_code=400)
             if operation is None or product_id is None:
                 raise CustomException(msg=f"任务 {task.task_no} 缺少工艺或产品关联，不能确认", status_code=400)
-            operation_mappings = [
-                mapping
-                for mapping in mappings
-                if mapping.product_id == product_id
-                and mapping.operation_id == operation.operation_id
-            ]
+            operation_mappings = mappings_by_product_operation.get(
+                (int(product_id), int(operation.operation_id)),
+                [],
+            )
             if not cls._machine_matches_operation(machine, operation, operation_mappings):
                 raise CustomException(
                     msg=f"任务 {task.task_no} 的设备不符合产品工序资源映射，不能确认",
