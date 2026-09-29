@@ -648,5 +648,9 @@
 
   renderBeams();
   switchTab('ledger');
-  loadBeams();
+  // 台账全量（线上 1.4 万根轴 × 41 列约 17.7MB）不在脚本求值时拉取：登录落地页是产线监控，
+  // 在启动并发波里拉这份数据会明显拖慢首屏。改为织轴管理首次激活时再请求，页面内搜索/导出/编辑仍用全量。
+  let beamLedgerRequested=false;
+  function requestBeamLedger(){if(beamLedgerRequested)return;beamLedgerRequested=true;loadBeams();}
+  window.addEventListener('xinlan:module-changed',event=>{if(event.detail?.name==='warp-beam')requestBeamLedger();});
 })();

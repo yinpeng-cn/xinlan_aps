@@ -1014,10 +1014,15 @@
         .filter((row) => row?.code);
     if (mapped.length) window.XinlanMasterData?.registerBeams(mapped);
   }
-  (function xinlanLoadBeamLedger() {
+  let xinlanBeamLedgerRequested = false;
+  function xinlanLoadBeamLedger() {
+    if (xinlanBeamLedgerRequested) return;
     if ((window.XinlanMasterData?.getBeams?.() || []).length) return;
+    xinlanBeamLedgerRequested = true;
     const token = xinlanReadAccessToken();
-    fetch("/api/v1/xinlan/beams", {
+    // 注册表只消费 19 列，且登录落地页是产线监控：全量 41 列（线上 1.4 万行约 17.7MB）
+    // 不放首屏，改为计划排产首次激活再拉，并且只要 slim 列。
+    fetch("/api/v1/xinlan/beams?view=slim", {
       credentials: "include",
       headers: token ? { Authorization: `Bearer ${token}` } : {},
     })
@@ -1032,8 +1037,14 @@
           console.warn("织轴台账加载后重绘失败", error);
         }
       })
-      .catch((error) => console.warn("织轴台账加载失败", error));
-  })();
+      .catch((error) => {
+        xinlanBeamLedgerRequested = false;
+        console.warn("织轴台账加载失败", error);
+      });
+  }
+  window.addEventListener("xinlan:module-changed", (event) => {
+    if (event.detail?.name === "plan") xinlanLoadBeamLedger();
+  });
   function xinlanBeamDemandContext(input = {}) {
     const orderNo = String(input.order || input.orderNo || "").trim(),
       sourceOrder = O.find((row) => row.order === orderNo) || null,

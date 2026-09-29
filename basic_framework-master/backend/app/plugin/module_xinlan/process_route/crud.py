@@ -275,6 +275,46 @@ class ProcessRouteCRUD:
         return process_route
 
     @staticmethod
+    async def get_all_operation_list(
+        session: AsyncSession,
+        tenant_id: str,
+        route_status: str | None = None,
+    ) -> Sequence[tuple[ProcessOperationModel, OperationModel]]:
+        """一次取回当前租户全部路线的步骤。
+
+        迁移后路线有 1800+ 条，前端按路线逐条请求会打出 1800+ 次接口，
+        把 10 个连接的池占满，工艺数据页要等两三分钟才显示完整。
+        route_status 过滤的是工艺路线的状态，与逐条接口的口径保持一致。
+        """
+
+        statement = (
+            select(ProcessOperationModel, OperationModel)
+            .join(
+                OperationModel,
+                OperationModel.id == ProcessOperationModel.operation_id,
+            )
+            .where(
+                ProcessOperationModel.tenant_id == tenant_id,
+                OperationModel.tenant_id == tenant_id,
+            )
+        )
+        if route_status:
+            statement = statement.join(
+                ProcessRouteModel,
+                and_(
+                    ProcessRouteModel.tenant_id == tenant_id,
+                    ProcessRouteModel.id == ProcessOperationModel.route_id,
+                ),
+            ).where(ProcessRouteModel.status == route_status.strip())
+        statement = statement.order_by(
+            ProcessOperationModel.route_id,
+            ProcessOperationModel.seq_no,
+            ProcessOperationModel.id,
+        )
+        result = await session.execute(statement)
+        return result.all()
+
+    @staticmethod
     async def get_operation_list(
         session: AsyncSession,
         tenant_id: str,

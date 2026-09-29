@@ -240,51 +240,52 @@ async function startSync() {
   const routeResult = await routeResponse.json();
   const routeRows = routeResult.data || [];
 
-  // 每条工艺路线再查询自己的工艺步骤
-  const frontendRows = await Promise.all(
-    routeRows.map(async (route) => {
-      const operationResponse = await authFetch(
-        `/api/v1/xinlan/process-routes/${route.id}/operations`,
-        {
-        },
-      );
-
-      if (!operationResponse.ok) {
-        throw new Error(
-          `工艺步骤查询失败：路线 ${route.route_code}`,
-        );
-      }
-
-      const operationResult = await operationResponse.json();
-      const operationRows = operationResult.data || [];
-
-      // 把后端字段转换成当前前端页面使用的字段
-      return {
-        id: route.route_code,
-        routeDbId: route.id,
-        version: route.route_version,
-        product: `产品 ID：${route.product_id}`,
-        spec: "",
-        effectiveFrom: localDate(route.effective_from),
-        active: route.status !== "INACTIVE",
-        source: route.source_system || "后端数据库",
-        sourceSystem: route.source_system || "后端数据库",
-        syncBatch: route.source_version || "",
-        syncedAt: localStamp(route.updated_time),
-
-        steps: operationRows.map((operation) => ({
-          seq: operation.seq_no,
-          process: operation.operation_name,
-          standardHours: Number(operation.standard_minutes || 0) / 60,
-          maxBatchQty: 0,
-          lossRate: 0,
-          waitAfterHours:
-            Number(operation.min_transfer_minutes || 0) / 60,
-          machineGroup: operation.resource_type,
-        })),
-      };
-    }),
+  // 步骤改为一次批量取回后在前端按 route_id 分组。
+  // 迁移后路线有 1800+ 条，原先每条路线各发一次 /process-routes/{id}/operations，
+  // 1800+ 个请求挤在 10 个数据库连接上排队，工艺数据页要等两三分钟才显示完整。
+  const operationResponse = await authFetch(
+    "/api/v1/xinlan/process-routes/operations?status=ACTIVE",
+    {
+    },
   );
+
+  if (!operationResponse.ok) {
+    throw new Error(`工艺步骤批量查询失败：HTTP ${operationResponse.status}`);
+  }
+
+  const operationResult = await operationResponse.json();
+  const stepsByRoute = new Map();
+  (operationResult.data || []).forEach((operation) => {
+    const grouped = stepsByRoute.get(operation.route_id) || [];
+    grouped.push(operation);
+    stepsByRoute.set(operation.route_id, grouped);
+  });
+
+  // 把后端字段转换成当前页面使用的字段
+  const frontendRows = routeRows.map((route) => ({
+    id: route.route_code,
+    routeDbId: route.id,
+    version: route.route_version,
+    product: `产品 ID：${route.product_id}`,
+    spec: "",
+    effectiveFrom: localDate(route.effective_from),
+    active: route.status !== "INACTIVE",
+    source: route.source_system || "后端数据库",
+    sourceSystem: route.source_system || "后端数据库",
+    syncBatch: route.source_version || "",
+    syncedAt: localStamp(route.updated_time),
+
+    steps: (stepsByRoute.get(route.id) || []).map((operation) => ({
+      seq: operation.seq_no,
+      process: operation.operation_name,
+      standardHours: Number(operation.standard_minutes || 0) / 60,
+      maxBatchQty: 0,
+      lossRate: 0,
+      waitAfterHours:
+        Number(operation.min_transfer_minutes || 0) / 60,
+      machineGroup: operation.resource_type,
+    })),
+  }));
 
   // 用后端数据替换当前页面的模拟数据
   md.registerProcessRoutes(frontendRows);

@@ -138,7 +138,7 @@ async def get_beam(row_id: int, db: Annotated[AsyncSession, Depends(db_getter)],
     rows = await ResourceService.beams(
         db,
         auth.tenant_id,
-        ResourceQuery(keyword=None, status=None, workshop_id=None),
+        ResourceQuery(keyword=None, status=None, workshop_id=None, view=None),
     )
     result = next((row for row in rows if row["id"] == row_id), None)
     if result is None:

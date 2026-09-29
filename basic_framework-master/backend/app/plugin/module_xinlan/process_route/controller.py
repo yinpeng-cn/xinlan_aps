@@ -1,7 +1,7 @@
 import json
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from pydantic import TypeAdapter, ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -77,6 +77,32 @@ async def import_process_route_controller(
         data=result,
         msg=f"工艺路线导入成功：{result['imported_count']} 条路线，{result['operation_count']} 个工序",
     )
+
+
+@ProcessRouteRouter.get(
+    "/operations",
+    summary="批量查询全部工艺路线步骤",
+)
+async def get_all_process_operation_list_controller(
+    db: Annotated[AsyncSession, Depends(db_getter)],
+    auth: Annotated[
+        AuthSchema,
+        Depends(AuthPermission(["module_xinlan:process_operation:query"])),
+    ],
+    # 与逐条接口口径一致：只取指定状态的工艺路线下的步骤
+    status: Annotated[str | None, Query(description="按工艺路线状态过滤，如 ACTIVE")] = None,
+) -> ResponseSchema[list[ProcessOperationOutSchema]]:
+    """一次返回当前租户全部路线的步骤，每行带 route_id。
+
+    必须声明在 /{route_id} 之前，否则路径里的 operations 会被当成 route_id 解析。
+    """
+
+    operations = await ProcessOperationService.get_all_service(
+        session=db,
+        tenant_id=auth.tenant_id,
+        route_status=status,
+    )
+    return ResponseSchema(data=operations, msg="工艺路线步骤批量查询成功")
 
 
 @ProcessRouteRouter.get(

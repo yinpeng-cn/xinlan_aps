@@ -38,6 +38,31 @@ _COMB_DENT_SUFFIX = re.compile(r"/\s*(\d+(?:\.\d+)?)")
 # 占用计划按业务周（周一 00:00 起）切窗口，用车间日历同一套东八区口径，避免跨零点错一天。
 _CN_TZ = timezone(timedelta(hours=8))
 
+# ?view=slim 只回排产注册表与台账表格消费的列：线上 1.4 万根轴按全量 41 列返回约 17.7MB，
+# 而计划排产注册表只用到这些字段；全量视图保持不变，供台账搜索/导出/编辑使用。
+BEAM_SLIM_FIELDS = (
+    "id",
+    "beam_code",
+    "beam_type",
+    "specification",
+    "capacity",
+    "capacity_unit",
+    "width",
+    "workshop_id",
+    "workshop_name",
+    "location_code",
+    "status",
+    "is_universal",
+    "compatible_machine_types",
+    "turnover_buffer_minutes",
+    "current_machine_code",
+    "current_batch_no",
+    "current_order_no",
+    "expected_off_machine_at",
+    "actual_off_machine_at",
+    "actual_return_at",
+)
+
 
 def _comb_no_key(value: object) -> str:
     match = _COMB_NO_DIGITS.match(str(value or "").strip())
@@ -442,39 +467,50 @@ class ResourceService:
         beam_ids = [row.id for row in rows if row.id]
         if not beam_ids:
             return {}
+        # 迁移后任务表里绝大多数行是历次重排留下的非 LOCKED 任务。原先两个分支都从整表开始：
+        # 第二分支先对每条任务展开 beam_ids 再过滤，等于把全表 jsonb 展开一遍（实测 72 秒）。
+        # 现在两个分支各自走自己的索引：单轴列走 (tenant_id, lock_state, beam_id)，
+        # 多轴列走 (tenant_id, lock_state) 前缀，展开只发生在 LOCKED 任务这一小部分行上。
+        # 故意不加 MATERIALIZED：物化会把两路都压成一次全量 LOCKED 扫描，
+        # 让单轴那条本可以用 beam_id 索引探针的路径也跟着读满整段。
         windows = (
             await session.execute(
                 text(
                     """
-                    SELECT t.beam_id, t.batch_id, b.batch_no, po.production_order_no,
-                           MIN(t.start_at) AS start_at, MAX(t.end_at) AS end_at
-                    FROM public.xinlan_schedule_task t
+                    WITH locked AS (
+                        SELECT t.beam_id, t.beam_ids, t.batch_id, t.start_at, t.end_at
+                        FROM public.xinlan_schedule_task t
+                        WHERE t.tenant_id = :tenant_id
+                          AND t.lock_state = 'LOCKED'
+                    ),
+                    spans AS (
+                        SELECT locked.beam_id, locked.batch_id, locked.start_at, locked.end_at
+                        FROM locked
+                        WHERE locked.beam_id = ANY(:ids)
+                        UNION
+                        -- 一次锁定多根轴时，第二根及以后只写在 beam_ids 里，台账也要认。
+                        -- 主轴同时出现在 beam_id 和 beam_ids 里，UNION 去重后一根轴只剩一条记录，
+                        -- 否则当前占用的那根轴会把自己的另一份记录当成「下一计划」。
+                        SELECT expanded.beam_id, array_rows.batch_id, array_rows.start_at, array_rows.end_at
+                        FROM (
+                            SELECT locked.batch_id, locked.start_at, locked.end_at, locked.beam_ids
+                            FROM locked
+                            WHERE jsonb_typeof(locked.beam_ids) = 'array'
+                              AND locked.beam_ids <> '[]'::jsonb
+                        ) array_rows
+                        CROSS JOIN LATERAL jsonb_array_elements_text(array_rows.beam_ids) AS elem(value)
+                        CROSS JOIN LATERAL (SELECT elem.value::bigint AS beam_id) expanded
+                        WHERE expanded.beam_id = ANY(:ids)
+                    )
+                    SELECT s.beam_id, s.batch_id, b.batch_no, po.production_order_no,
+                           MIN(s.start_at) AS start_at, MAX(s.end_at) AS end_at
+                    FROM spans s
                     LEFT JOIN public.xinlan_production_batch b
-                      ON b.tenant_id = t.tenant_id AND b.id = t.batch_id
+                      ON b.tenant_id = :tenant_id AND b.id = s.batch_id
                     LEFT JOIN public.xinlan_production_order po
-                      ON po.tenant_id = b.tenant_id AND po.id = b.production_order_id
-                    WHERE t.tenant_id = :tenant_id
-                      AND t.lock_state = 'LOCKED'
-                      AND t.beam_id = ANY(:ids)
-                    GROUP BY t.beam_id, t.batch_id, b.batch_no, po.production_order_no
-                    UNION ALL
-                    -- 一次锁定多根轴时，第二根及以后只写在 beam_ids 里，台账也要认。
-                    SELECT extra.beam_id, t.batch_id, b.batch_no, po.production_order_no,
-                           MIN(t.start_at) AS start_at, MAX(t.end_at) AS end_at
-                    FROM public.xinlan_schedule_task t
-                    CROSS JOIN LATERAL (
-                        SELECT DISTINCT elem.value::bigint AS beam_id
-                        FROM jsonb_array_elements_text(COALESCE(t.beam_ids, '[]'::jsonb)) AS elem(value)
-                    ) extra
-                    LEFT JOIN public.xinlan_production_batch b
-                      ON b.tenant_id = t.tenant_id AND b.id = t.batch_id
-                    LEFT JOIN public.xinlan_production_order po
-                      ON po.tenant_id = b.tenant_id AND po.id = b.production_order_id
-                    WHERE t.tenant_id = :tenant_id
-                      AND t.lock_state = 'LOCKED'
-                      AND extra.beam_id = ANY(:ids)
-                    GROUP BY extra.beam_id, t.batch_id, b.batch_no, po.production_order_no
-                    ORDER BY beam_id, start_at
+                      ON po.tenant_id = :tenant_id AND po.id = b.production_order_id
+                    GROUP BY s.beam_id, s.batch_id, b.batch_no, po.production_order_no
+                    ORDER BY s.beam_id, start_at
                     """
                 ),
                 {"tenant_id": tenant_id, "ids": list(set(beam_ids))},
@@ -534,7 +570,7 @@ class ResourceService:
         beams = [row for row, _ in rows]
         machines, batches, orders = await cls._beam_usage_labels(session, tenant_id, beams)
         usage = await cls._beam_schedule_usage(session, tenant_id, beams)
-        return [
+        result = [
             cls._beam_out(
                 row,
                 workshop,
@@ -545,6 +581,12 @@ class ResourceService:
             )
             for row, workshop in rows
         ]
+        # 手工构造 ResourceQuery 时 view 可能是 FastAPI 的 Query 标记对象（不是字符串），
+        # 只有真正的 "slim" 字符串才走投影，其余一律全量。
+        view = query.view if isinstance(query.view, str) else ""
+        if view.strip().lower() == "slim":
+            return [{key: item[key] for key in BEAM_SLIM_FIELDS} for item in result]
+        return result
 
     @classmethod
     async def beam_forecast(cls, session: AsyncSession, tenant_id: str) -> dict:
@@ -587,26 +629,29 @@ class ResourceService:
                 await session.scalar(
                     text(
                         """
+                        WITH upcoming AS MATERIALIZED (
+                            SELECT t.beam_id, t.beam_ids
+                            FROM public.xinlan_schedule_task AS t
+                            WHERE t.tenant_id = :tenant_id
+                              AND t.lock_state = 'LOCKED'
+                              AND t.start_at > now()
+                              AND t.start_at <= now() + make_interval(days => :days)
+                        ),
+                        multi_beam AS (
+                            SELECT upcoming.beam_ids
+                            FROM upcoming
+                            WHERE jsonb_typeof(upcoming.beam_ids) = 'array'
+                              AND upcoming.beam_ids <> '[]'::jsonb
+                        )
                         SELECT COUNT(DISTINCT beam_id)
                         FROM (
-                            SELECT t.beam_id
-                            FROM public.xinlan_schedule_task AS t
-                            WHERE t.tenant_id = :tenant_id
-                              AND t.lock_state = 'LOCKED'
-                              AND t.beam_id IS NOT NULL
-                              AND t.start_at > now()
-                              AND t.start_at <= now() + make_interval(days => :days)
+                            SELECT upcoming.beam_id
+                            FROM upcoming
+                            WHERE upcoming.beam_id IS NOT NULL
                             UNION ALL
-                            SELECT extra.beam_id
-                            FROM public.xinlan_schedule_task AS t
-                            CROSS JOIN LATERAL (
-                                SELECT DISTINCT elem.value::bigint AS beam_id
-                                FROM jsonb_array_elements_text(COALESCE(t.beam_ids, '[]'::jsonb)) AS elem(value)
-                            ) extra
-                            WHERE t.tenant_id = :tenant_id
-                              AND t.lock_state = 'LOCKED'
-                              AND t.start_at > now()
-                              AND t.start_at <= now() + make_interval(days => :days)
+                            SELECT elem.value::bigint AS beam_id
+                            FROM multi_beam
+                            CROSS JOIN LATERAL jsonb_array_elements_text(multi_beam.beam_ids) AS elem(value)
                         ) window_beams
                         """
                     ),
