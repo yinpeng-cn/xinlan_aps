@@ -754,11 +754,12 @@ class ResourceService:
 
     @classmethod
     async def beam_occupancy(cls, session: AsyncSession, tenant_id: str, week_start: date | None = None) -> dict:
-        """占用计划：按周列出正式排产锁定时按织轴编号形成的预占。
+        """占用计划：按周列出排产已预占（含试排生成即预占）的织轴编号。
 
-        预占只认 xinlan_resource_reservation 里 BEAM + HELD 且任务仍 LOCKED 的记录——这是
-        排产真实占用织轴的唯一来源；轴型、绑定车间、当前状态与预计了机从织轴台账回接，
-        订单号与批次号从任务回接，不另建一套可能与排产结果不一致的占用表。
+        预占只认 xinlan_resource_reservation 里 BEAM + HELD 且任务未作废的记录——试排
+        生成按台账口径预占、正式锁定同样写入此表，所以不再额外要求任务处于 LOCKED；
+        轴型、绑定车间、当前状态与预计了机从织轴台账回接，订单号与批次号从任务回接，
+        不另建一套可能与排产结果不一致的占用表。
         """
 
         today = datetime.now(_CN_TZ).date()
@@ -802,7 +803,7 @@ class ResourceService:
                     WHERE r.tenant_id = :tenant_id
                       AND r.resource_type = 'BEAM'
                       AND r.status = 'HELD'
-                      AND t.lock_state = 'LOCKED'
+                      AND t.status <> 'CANCELLED'
                       AND r.reserved_to >= :start_at
                       AND r.reserved_from < :end_at
                     ORDER BY r.reserved_from, r.resource_code
@@ -822,7 +823,7 @@ class ResourceService:
                     WHERE r.tenant_id = :tenant_id
                       AND r.resource_type = 'BEAM'
                       AND r.status = 'HELD'
-                      AND t.lock_state = 'LOCKED'
+                      AND t.status <> 'CANCELLED'
                     """
                 ),
                 {"tenant_id": tenant_id},

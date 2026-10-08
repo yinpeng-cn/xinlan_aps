@@ -363,7 +363,9 @@
 .select{height:34px;min-width:130px}
 .current-count{color:#909399;font-size:12px}
 #panel-ledger .table-wrap{flex:1 1 auto;min-height:0;overflow:auto!important}
-#panel-ledger table{width:100%;min-width:1180px;table-layout:fixed}
+#panel-ledger table{width:100%;min-width:1240px;table-layout:fixed}
+/* 「操作」列有 4 个按钮（调整计划/详情/编辑/删除 ≈184px），td 默认 overflow:hidden 会把后面的按钮裁掉 */
+#panel-ledger #beamTable td:last-child{overflow:visible;text-overflow:clip}
 thead th{position:sticky;top:0;z-index:3;height:42px;background:#f5f7fa;box-shadow:0 1px 0 #ebeef5}
 tbody td{height:56px;padding-top:8px;padding-bottom:8px}
 .row-actions{gap:10px}

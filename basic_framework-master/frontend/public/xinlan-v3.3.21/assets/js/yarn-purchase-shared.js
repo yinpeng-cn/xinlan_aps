@@ -24,7 +24,7 @@ const transits=[];
 window.XinlanMasterData?.registerMaterials(materials);
 window.XinlanMasterData?.registerTransits(transits);
 // 供应商候选仅来自后端数据（当前纱线/在途/采购计划），不再内置演示供应商池。
-function knownSuppliers(){return [...new Set([...materials.map(m=>m.supplier),...purchasePlans.map(p=>p.supplier)].filter(Boolean))].sort((a,b)=>String(a).localeCompare(String(b),'zh-CN'))}
+function knownSuppliers(){if(!knownSuppliersCache)knownSuppliersCache=[...new Set([...materials.map(m=>m.supplier),...purchasePlans.map(p=>p.supplier)].filter(Boolean))].sort((a,b)=>String(a).localeCompare(String(b),'zh-CN'));return knownSuppliersCache}
 function supplierOptionsHtml(m){const current=m.supplier||'';return [current,...knownSuppliers().filter(s=>s!==current)].filter(Boolean).map(s=>`<option value="${escapeHtml(s)}">${escapeHtml(s)}</option>`).join('')}
 function bindSupplierSelectTitle(root=document){
 root.querySelectorAll('.purchase-supplier-select,#modalSupplier').forEach(select=>{
@@ -48,6 +48,20 @@ const dateText=(offset,long=false)=>{const d=addDays(todayStart(),offset);return
 const isoDate=d=>`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
 const parseDateOnly=value=>{const [y,m,d]=String(value||'').split('-').map(Number);return new Date(y,m-1,d)};
 const daySerial=d=>Date.UTC(d.getFullYear(),d.getMonth(),d.getDate())/DAY_MS;
+// 采购待到/采购计划按物料建索引，并把「距今天数」在数据装载时算一次。
+// 原实现是「每个物料 × 每行采购/待到」逐行 parseDateOnly，物料与采购行一多，
+// 一次渲染要解析上百万次日期，主线程被卡住几十秒（2026-09-29 首屏白屏排查）。
+let transitsByCode=new Map(),plansByCode=new Map(),knownSuppliersCache=null;
+function dayOffsetOf(value){const d=parseDateOnly(value);return Math.floor(daySerial(d)-daySerial(todayStart()))}
+function reindexYarnRefs(){
+knownSuppliersCache=null;
+transitsByCode=new Map();
+transits.forEach(t=>{t.dayOffset=dayOffsetOf(t.latestDate||t.deadlineDate||t.eta);const list=transitsByCode.get(t.code);if(list)list.push(t);else transitsByCode.set(t.code,[t])});
+plansByCode=new Map();
+purchasePlans.forEach(p=>{p.etaOffset=dayOffsetOf(p.latestDate||p.expectedDate||p.etaDate);p.latestOffset=dayOffsetOf(p.latestDate);const list=plansByCode.get(p.code);if(list)list.push(p);else plansByCode.set(p.code,[p])});
+}
+const transitsOfCode=code=>transitsByCode.get(code)||[];
+const plansOfCode=code=>plansByCode.get(code)||[];
 function readYarnToken(storage){
 const raw=storage.getItem('access_token');
 if(!raw)return '';
@@ -90,7 +104,6 @@ return normalized;
 });
 materials.splice(0,materials.length,...normalizedMaterials);
 window.XinlanMasterData?.registerMaterials(materials);
-syncSupplierFilterOptions();
 }
 if(Array.isArray(data?.transits)){
 const normalizedTransits=data.transits.map(transit=>({
@@ -120,6 +133,8 @@ purchasePlans=data.purchasePlans.map(plan=>({
 }));
 purchasePlansLoadedFromBackend=true;
 }
+reindexYarnRefs();
+syncSupplierFilterOptions();
 }
 function clearYarnViewData(){
 materials.splice(0,materials.length);
@@ -129,6 +144,7 @@ purchasePlans=[];
 purchasePlansLoadedFromBackend=true;
 window.XinlanMasterData?.registerMaterials?.(materials);
 window.XinlanMasterData?.registerTransits?.(transits);
+reindexYarnRefs();
 syncSupplierFilterOptions();
 }
 async function loadYarnFromBackend(showSuccess=false){
@@ -263,18 +279,19 @@ normalizeScheduleTasks();
 function daysUntilEta(t){const eta=parseDateOnly(t.eta);const today=todayStart();return Math.floor(daySerial(eta)-daySerial(today))}
 function transitDateText(t,long=true){const d=parseDateOnly(t.eta);return long?`${d.getFullYear()}/${String(d.getMonth()+1).padStart(2,'0')}/${String(d.getDate()).padStart(2,'0')}`:`${d.getMonth()+1}/${d.getDate()}`}
 function transitDeadlineDaysTo(t){const d=parseDateOnly(t.latestDate||t.deadlineDate||t.eta);return Math.floor(daySerial(d)-daySerial(todayStart()))}
-function effectiveTransitsOf(m,h){return transits.filter(t=>{const days=transitDeadlineDaysTo(t);return t.code===m.code&&t.status==='shipping'&&days>=0&&days<h&&Math.max(0,Number(t.qty||0)-Number(t.received||0))>0})}
-function nearestTransitDaysOf(m,h){const list=effectiveTransitsOf(m,h);return list.length?Math.min(...list.map(transitDeadlineDaysTo)):null}
+function effectiveTransitsOf(m,h){return transitsOfCode(m.code).filter(t=>t.status==='shipping'&&t.dayOffset>=0&&t.dayOffset<h&&Math.max(0,Number(t.qty||0)-Number(t.received||0))>0)}
+function nearestTransitDaysOf(m,h){const list=effectiveTransitsOf(m,h);return list.length?Math.min(...list.map(t=>t.dayOffset)):null}
 function toast(msg,type=''){const el=$('toast');el.textContent=msg;el.className=`toast ${type} show`;clearTimeout(el._t);el._t=setTimeout(()=>el.classList.remove('show'),2200)}
 function qualifiedOf(m){return Math.max(0,Number(m.stock||0)-Number(m.frozen||0)-Number(m.bad||0)-Number(m.customer||0))}
-function taskOffsetOf(task){const d=parseDateOnly(task.plannedUseDate);return Math.floor(daySerial(d)-daySerial(todayStart()))}
-function horizonOrdersOf(m,h){
+function taskOffsetOf(task){if(task.dayOffset===undefined)task.dayOffset=dayOffsetOf(task.plannedUseDate);return task.dayOffset}
+function horizonOrderItems(m,h){
 const trialRows=(m.apsTrialDemands||[]).filter(row=>row&&row.phase!=='cancelled');
 const trialOrders=new Set(trialRows.map(row=>row.orderNo).filter(Boolean));
 const baseRows=(m.orders||[]).filter(task=>!trialOrders.has(task.orderNo));
-return [...baseRows,...trialRows].map(task=>({task,offset:taskOffsetOf(task)})).filter(item=>item.offset>=0&&item.offset<h).sort((a,b)=>a.offset-b.offset||String(a.task.orderNo||'').localeCompare(String(b.task.orderNo||'')));
+return [...baseRows,...trialRows].map(task=>({task,offset:taskOffsetOf(task)})).filter(item=>item.offset>=0&&item.offset<h);
 }
-function reservedOf(m,h=currentHorizon()){return horizonOrdersOf(m,Number(h)||7).reduce((sum,item)=>sum+Number(item.task.qty||0),0)}
+function horizonOrdersOf(m,h){return horizonOrderItems(m,h).sort((a,b)=>a.offset-b.offset||String(a.task.orderNo||'').localeCompare(String(b.task.orderNo||'')))}
+function reservedOf(m,h=currentHorizon()){return horizonOrderItems(m,Number(h)||7).reduce((sum,item)=>sum+Number(item.task.qty||0),0)}
 function availableOf(m,h=currentHorizon()){return Math.max(0,qualifiedOf(m)+Number(m.leftover||0))}
 function availableDaysOf(m,h=currentHorizon()){
 h=Number(h)||7;
@@ -326,21 +343,21 @@ function demandOf(m,h){return reservedOf(m,Number(h)||currentHorizon())}
 function effectiveTransitOf(m,h){return effectiveTransitsOf(m,h).reduce((s,t)=>s+Math.max(0,Number(t.qty||0)-Number(t.received||0)),0)}
 function purchasePlanDaysTo(plan){const d=parseDateOnly(plan.latestDate);return Math.floor(daySerial(d)-daySerial(todayStart()))}
 function purchasePlanEtaDaysTo(plan){const d=parseDateOnly(plan.latestDate||plan.expectedDate||plan.etaDate);return Math.floor(daySerial(d)-daySerial(todayStart()))}
-function activePurchasePlansOf(m,h,excludePlanNo=''){return (purchasePlans||[]).filter(p=>{const days=purchasePlanEtaDaysTo(p);const remain=Math.max(0,Number(p.qty||0)-Number(p.received||0));return p.code===m.code&&p.planNo!==excludePlanNo&&p.status!=='received'&&p.status!=='cancelled'&&remain>0&&days>=0&&days<h})}
+function activePurchasePlansOf(m,h,excludePlanNo=''){return plansOfCode(m.code).filter(p=>p.planNo!==excludePlanNo&&p.status!=='received'&&p.status!=='cancelled'&&Math.max(0,Number(p.qty||0)-Number(p.received||0))>0&&p.etaOffset>=0&&p.etaOffset<h)}
 function pendingPurchaseOf(m,h,excludePlanNo=''){return activePurchasePlansOf(m,h,excludePlanNo).reduce((s,p)=>s+Math.max(0,Number(p.qty||0)-Number(p.received||0)),0)}
 function inboundOf(m,h,excludePlanNo=''){return effectiveTransitOf(m,h)+pendingPurchaseOf(m,h,excludePlanNo)}
 function gapOf(m,h,excludePlanNo=''){return Math.max(0,demandOf(m,h)+Number(m.safety||0)-availableOf(m,h)-inboundOf(m,h,excludePlanNo))}
 function currentHorizon(){return Number($('horizonFilter').value)}
 let apsPlanFocusContext=null;
 function dailySeries(m,h){const src=Array.isArray(m.history)&&m.history.length?m.history.map(v=>Number(v||0)):[Number(m.daily||0)],arr=Array.from({length:h},(_,i)=>src[i%src.length]);const factor=demandOf(m,h)/arr.reduce((a,b)=>a+b,0);let out=arr.map(v=>Math.max(0,Math.round(v*factor)));const diff=demandOf(m,h)-out.reduce((a,b)=>a+b,0);out[out.length-1]+=diff;return out}
-function arrivals(m,h){const a=Array(h).fill(0);effectiveTransitsOf(m,h).forEach(t=>{const days=transitDeadlineDaysTo(t);if(days>=0&&days<h)a[days]+=Math.max(0,Number(t.qty||0)-Number(t.received||0))});activePurchasePlansOf(m,h).forEach(p=>{const days=purchasePlanEtaDaysTo(p);if(days>=0&&days<h)a[days]+=Math.max(0,Number(p.qty||0)-Number(p.received||0))});return a}
+function arrivals(m,h){const a=Array(h).fill(0);effectiveTransitsOf(m,h).forEach(t=>{a[t.dayOffset]+=Math.max(0,Number(t.qty||0)-Number(t.received||0))});activePurchasePlansOf(m,h).forEach(p=>{a[p.etaOffset]+=Math.max(0,Number(p.qty||0)-Number(p.received||0))});return a}
 function riskOf(m,h){const ds=dailySeries(m,h),as=arrivals(m,h),safety=Number(m.safety||0);let stock=availableOf(m,h),firstSafety=null,firstShort=null;const points=ds.map((d,i)=>{stock+=as[i];stock-=d;if(firstSafety===null&&stock<safety)firstSafety=i;if(firstShort===null&&stock<0)firstShort=i;return {d,arrival:as[i],raw:stock,stock:Math.max(0,stock)}});return {points,firstSafety,firstShort}}
 function purchaseDeadlineOffsetOf(m,h){h=Number(h)||currentHorizon();const r=riskOf(m,h);const buffer=Number(window.purchaseReceiptBufferDays||0);if(r.firstSafety!==null)return Math.max(0,r.firstSafety-buffer);if(r.firstShort!==null)return Math.max(0,r.firstShort-buffer);return Math.max(0,h-1)}function purchaseDeadlineDateOf(m,h){return isoDate(addDays(todayStart(),purchaseDeadlineOffsetOf(m,h)))}
 function purchaseSuggestionDeadlineDateOf(m,h){return purchaseDeadlineDateOf(m,h)}
 function renderSummary(){const h=currentHorizon(),totalDemandValue=materials.reduce((s,m)=>s+demandOf(m,h),0),totalInboundValue=materials.reduce((s,m)=>s+inboundOf(m,h),0),totalGapValue=materials.reduce((s,m)=>s+gapOf(m,h),0);$('totalStock').innerHTML=`${fmt(materials.reduce((s,m)=>s+m.stock,0))}<span class="summary-unit">kg</span>`;$('riskCount').innerHTML=`${materials.filter(m=>statusOf(m,h)==='shortage').length}<span class="summary-unit">项</span>`;$('totalDemand').innerHTML=`${fmt(totalDemandValue)}<span class="summary-unit">kg</span>`;$('totalDemandLabel').textContent=`${h}天毛需求量`;$('totalTransit').innerHTML=`${fmt(totalInboundValue)}<span class="summary-unit">kg</span>`;$('totalGap').innerHTML=`${fmt(totalGapValue)}<span class="summary-unit">kg</span>`;const risks=materials.filter(m=>statusOf(m,h)==='shortage');$('alertTitle').textContent=`当前存在 ${risks.length} 项紧缺纱线，预测周期为未来 ${h} 天。`;const suggestion=risks.length?`建议优先处理 ${risks.slice(0,2).map(m=>escapeHtml(m.spec)).join('、')} 的到货确认或采购补充。`:'当前库存状态正常，暂无紧缺纱线。';$('alertDesc').textContent=suggestion}
 function filtered(){const h=currentHorizon(),kw=$('searchInput').value.trim().toLowerCase(),type=$('typeFilter').value,sup=$('supplierFilter').value,status=$('statusFilter').value;return materials.filter(m=>(!kw||[m.code,m.name,m.spec,m.supplier].join(' ').toLowerCase().includes(kw))&&(!type||m.type===type)&&(!sup||m.supplier===sup)&&(!status||statusOf(m,h)===status)&&(!onlyRisk||statusOf(m,h)==='shortage'))}
 
-function purchasePlansForStatusOf(m,h){return (purchasePlans||[]).filter(p=>{const days=purchasePlanEtaDaysTo(p);return p.code===m.code&&p.status!=='cancelled'&&days>=0&&days<h})}
+function purchasePlansForStatusOf(m,h){return plansOfCode(m.code).filter(p=>p.status!=='cancelled'&&p.etaOffset>=0&&p.etaOffset<h)}
 const purchaseInventoryStatusText={draft:'已下计划',submitted:'已下计划',ordered:'采购待到',partial:'部分到货',received:'已入库',overdue:'采购延期'};
 function procurementStatusOf(m,h){const plans=purchasePlansForStatusOf(m,h),priority=['overdue','draft','submitted','ordered','partial','received'];if(plans.length){const status=priority.find(s=>plans.some(p=>p.status===s))||plans[0].status;const label=purchaseInventoryStatusText[status]||purchaseStatusText[status]||status;return plans.length>1?`${label}等${plans.length}笔`:label}const trs=effectiveTransitsOf(m,h);if(trs.length)return trs.some(t=>t.status==='delayed')?'采购延期':'采购待到';return '无采购'}
 
@@ -473,6 +490,8 @@ return `${pcPlanDate(0)} ${String(hour).padStart(2,'0')}:${String(minute).padSta
 }
 function pcDateText(value){return String(value||'').replaceAll('-','/')}
 function pcDaysTo(value){const d=parseDateOnly(value);return Math.floor(daySerial(d)-daySerial(todayStart()))}
+// 采购计划行优先读装载时预算好的偏移量，避免排序/逐行渲染里反复解析日期。
+function pcPlanDaysTo(plan){return Number.isFinite(plan?.latestOffset)?plan.latestOffset:pcDaysTo(plan?.latestDate)}
 function pcStatusClass(status){return status||'draft'}
 function pcUnitPriceOf(m){const map={warp:22.8,weft:18.6,both:20.5};return Number((map[m.type]||19.8)+(m.code.charCodeAt(m.code.length-1)%7)*0.6).toFixed(2)}
 function pcPlanNo(index){const d=todayStart();return `CGJH${String(d.getFullYear()).slice(2)}${String(d.getMonth()+1).padStart(2,'0')}${String(d.getDate()).padStart(2,'0')}${String(index+1).padStart(3,'0')}`}
@@ -493,7 +512,7 @@ if(plan.purchaseOrderNo)return plan.purchaseOrderNo;
 if(['ordered','partial','received','overdue'].includes(plan.status))return `PO${String(plan.planNo||'').replace(/\D/g,'').slice(-10)}`;
 return '—';
 }
-function renderPurchaseSummary(){const total=purchasePlans.length,urgent=purchasePlans.filter(p=>p.urgency==='urgent'&&p.status!=='received'&&p.status!=='cancelled').length,overdue=purchasePlans.filter(p=>p.status==='overdue'||(p.status!=='received'&&p.status!=='cancelled'&&pcDaysTo(p.latestDate)<0)).length,waiting=purchasePlans.filter(p=>p.status!=='received'&&p.status!=='cancelled').reduce((s,p)=>s+Math.max(0,p.qty-p.received),0);$('pcAlertTitle').textContent=`当前共有 ${total} 条采购计划，${urgent} 条加急，${overdue} 条逾期风险。`;$('pcAlertDesc').textContent=overdue?`待到货 ${fmt(waiting)} kg，请优先处理已逾期或最迟到货日临近的采购计划。`:`待到货 ${fmt(waiting)} kg，采购计划与库存缺口已联动，可继续提交采购或确认到货。`}
+function renderPurchaseSummary(){const total=purchasePlans.length,urgent=purchasePlans.filter(p=>p.urgency==='urgent'&&p.status!=='received'&&p.status!=='cancelled').length,overdue=purchasePlans.filter(p=>p.status==='overdue'||(p.status!=='received'&&p.status!=='cancelled'&&pcPlanDaysTo(p)<0)).length,waiting=purchasePlans.filter(p=>p.status!=='received'&&p.status!=='cancelled').reduce((s,p)=>s+Math.max(0,p.qty-p.received),0);$('pcAlertTitle').textContent=`当前共有 ${total} 条采购计划，${urgent} 条加急，${overdue} 条逾期风险。`;$('pcAlertDesc').textContent=overdue?`待到货 ${fmt(waiting)} kg，请优先处理已逾期或最迟到货日临近的采购计划。`:`待到货 ${fmt(waiting)} kg，采购计划与库存缺口已联动，可继续提交采购或确认到货。`}
 function renderPurchaseSupplierFilter(){
 const select=$('pcSupplierFilter');
 if(!select)return;
@@ -509,12 +528,12 @@ const supplier=$('pcSupplierFilter')?.value||'';
 const urgency=$('pcUrgencyFilter')?.value||'';
 return purchasePlans.filter(p=>{
 const text=[p.planNo,pcPurchaseOrderNoOf(p),p.documentDate,p.code,p.name,p.spec,p.source,p.supplier,p.status,p.urgency].join(' ').toLowerCase();
-const isUrgent=p.urgency==='urgent'||p.status==='overdue'||(p.status!=='received'&&p.status!=='cancelled'&&pcDaysTo(p.latestDate)<=2);
+const isUrgent=p.urgency==='urgent'||p.status==='overdue'||(p.status!=='received'&&p.status!=='cancelled'&&pcPlanDaysTo(p)<=2);
 return (!kw||text.includes(kw))&&(!status||p.status===status)&&(!supplier||p.supplier===supplier)&&(!urgency||p.urgency===urgency)&&(!pcOnlyUrgent||isUrgent);
 }).sort((a,b)=>{
 const urgentA=(a.urgency==='urgent'||a.status==='overdue')?1:0;
 const urgentB=(b.urgency==='urgent'||b.status==='overdue')?1:0;
-return urgentB-urgentA||pcDaysTo(a.latestDate)-pcDaysTo(b.latestDate)||String(a.planNo).localeCompare(String(b.planNo));
+return urgentB-urgentA||pcPlanDaysTo(a)-pcPlanDaysTo(b)||String(a.planNo).localeCompare(String(b.planNo));
 });
 }
 function renderPurchasePlans(){
@@ -526,7 +545,7 @@ if(!data.length){
   return;
 }
 $('pcPlanBody').innerHTML=data.map((p)=>{
-  const days=pcDaysTo(p.latestDate),remain=Math.max(0,p.qty-p.received),rate=p.qty?Math.min(100,Math.round(p.received/p.qty*100)):0,barClass=p.status==='overdue'||days<0?'danger':days<=2?'warn':'';
+  const days=pcPlanDaysTo(p),remain=Math.max(0,p.qty-p.received),rate=p.qty?Math.min(100,Math.round(p.received/p.qty*100)):0,barClass=p.status==='overdue'||days<0?'danger':days<=2?'warn':'';
   const canCancel=p.status!=='received'&&p.status!=='cancelled';
   const canEdit=p.status!=='cancelled';
   return `<tr>
@@ -545,10 +564,10 @@ $('pcPlanBody').innerHTML=data.map((p)=>{
   </tr>`;
 }).join('');
 }
-function renderPurchaseArrival(){if(!$('pcArrivalBody'))return;const data=pcFilteredPlans().filter(p=>p.status!=='cancelled');$('pcArrivalBody').innerHTML=data.map(p=>{const remain=Math.max(0,p.qty-p.received),days=pcDaysTo(p.latestDate),rate=p.qty?Math.min(100,Math.round(p.received/p.qty*100)):0,status=p.status==='received'?'received':days<0?'overdue':p.status;return `<tr><td>${p.planNo}</td><td>${p.code}</td><td>${escapeHtml(p.supplier)}</td><td class="number">${fmt(p.qty)} kg</td><td class="number">${fmt(p.received)} kg</td><td class="number ${remain?'negative':'positive'}">${fmt(remain)} kg</td><td>${pcDateText(p.latestDate)}</td><td class="${days<0?'negative':''}">${days<0?`逾期 ${Math.abs(days)} 天`:`${days} 天`}</td><td><div class="pc-progress"><div class="pc-progress-track"><div class="pc-progress-bar ${days<0?'danger':days<=2?'warn':''}" style="width:${rate}%"></div></div><span>${rate}%</span></div></td><td><span class="pc-status ${status}">${purchaseStatusText[status]}</span></td></tr>`}).join('')||'<tr><td colspan="10"><div class="empty">暂无到货跟踪记录</div></td></tr>'}
-function renderPurchaseSuppliers(){if(!$('pcSupplierBody'))return;const map={};purchasePlans.forEach(p=>{if(p.status==='cancelled')return;map[p.supplier]??={supplier:p.supplier,count:0,qty:0,overdue:0,received:0};map[p.supplier].count++;map[p.supplier].qty+=p.qty;map[p.supplier].overdue+=(p.status==='overdue'||(p.status!=='received'&&pcDaysTo(p.latestDate)<0))?1:0;map[p.supplier].received+=p.received});const rows=Object.values(map).sort((a,b)=>b.qty-a.qty);$('pcSupplierBody').innerHTML=rows.map((r,i)=>{const rate=Math.max(82,98-i*3-r.overdue*8);return `<tr><td>${escapeHtml(r.supplier)}</td><td>${r.count}</td><td>${fmt(r.qty)}</td><td>${rate}%</td><td>${r.overdue?'<span class="pc-tag red">有逾期</span>':'<span class="pc-tag green">正常</span>'}</td></tr>`}).join('')||'<tr><td colspan="5"><div class="empty">暂无供应商记录</div></td></tr>';const urgent=purchasePlans.filter(p=>p.urgency==='urgent'&&p.status!=='received').slice(0,4),overdue=purchasePlans.filter(p=>p.status==='overdue'||(p.status!=='received'&&pcDaysTo(p.latestDate)<0)).slice(0,4),draft=purchasePlans.filter(p=>p.status==='draft').slice(0,3);const list=[...overdue.map(p=>({title:`${p.planNo} 已逾期`,meta:`${p.code} · ${p.supplier} · 最迟 ${pcDateText(p.latestDate)}`,tag:'red'})),...urgent.map(p=>({title:`${p.planNo} 加急采购`,meta:`${p.code} · 未到 ${fmt(Math.max(0,p.qty-p.received))}kg`,tag:'orange'})),...draft.map(p=>({title:`${p.planNo} 待提交`,meta:`请确认供应商、采购数量和最迟到货日期`,tag:'blue'}))].slice(0,6);$('pcReminderList').innerHTML=list.map(x=>`<div class="pc-mini-item"><div><div class="pc-mini-title">${escapeHtml(x.title)}</div><div class="pc-mini-meta">${escapeHtml(x.meta)}</div></div><span class="pc-tag ${x.tag}">${x.tag==='red'?'高风险':x.tag==='orange'?'加急':'待处理'}</span></div>`).join('')||'<div class="empty">暂无需要提醒的采购事项</div>'}
+function renderPurchaseArrival(){if(!$('pcArrivalBody'))return;const data=pcFilteredPlans().filter(p=>p.status!=='cancelled');$('pcArrivalBody').innerHTML=data.map(p=>{const remain=Math.max(0,p.qty-p.received),days=pcPlanDaysTo(p),rate=p.qty?Math.min(100,Math.round(p.received/p.qty*100)):0,status=p.status==='received'?'received':days<0?'overdue':p.status;return `<tr><td>${p.planNo}</td><td>${p.code}</td><td>${escapeHtml(p.supplier)}</td><td class="number">${fmt(p.qty)} kg</td><td class="number">${fmt(p.received)} kg</td><td class="number ${remain?'negative':'positive'}">${fmt(remain)} kg</td><td>${pcDateText(p.latestDate)}</td><td class="${days<0?'negative':''}">${days<0?`逾期 ${Math.abs(days)} 天`:`${days} 天`}</td><td><div class="pc-progress"><div class="pc-progress-track"><div class="pc-progress-bar ${days<0?'danger':days<=2?'warn':''}" style="width:${rate}%"></div></div><span>${rate}%</span></div></td><td><span class="pc-status ${status}">${purchaseStatusText[status]}</span></td></tr>`}).join('')||'<tr><td colspan="10"><div class="empty">暂无到货跟踪记录</div></td></tr>'}
+function renderPurchaseSuppliers(){if(!$('pcSupplierBody'))return;const map={};purchasePlans.forEach(p=>{if(p.status==='cancelled')return;map[p.supplier]??={supplier:p.supplier,count:0,qty:0,overdue:0,received:0};map[p.supplier].count++;map[p.supplier].qty+=p.qty;map[p.supplier].overdue+=(p.status==='overdue'||(p.status!=='received'&&pcPlanDaysTo(p)<0))?1:0;map[p.supplier].received+=p.received});const rows=Object.values(map).sort((a,b)=>b.qty-a.qty);$('pcSupplierBody').innerHTML=rows.map((r,i)=>{const rate=Math.max(82,98-i*3-r.overdue*8);return `<tr><td>${escapeHtml(r.supplier)}</td><td>${r.count}</td><td>${fmt(r.qty)}</td><td>${rate}%</td><td>${r.overdue?'<span class="pc-tag red">有逾期</span>':'<span class="pc-tag green">正常</span>'}</td></tr>`}).join('')||'<tr><td colspan="5"><div class="empty">暂无供应商记录</div></td></tr>';const urgent=purchasePlans.filter(p=>p.urgency==='urgent'&&p.status!=='received').slice(0,4),overdue=purchasePlans.filter(p=>p.status==='overdue'||(p.status!=='received'&&pcPlanDaysTo(p)<0)).slice(0,4),draft=purchasePlans.filter(p=>p.status==='draft').slice(0,3);const list=[...overdue.map(p=>({title:`${p.planNo} 已逾期`,meta:`${p.code} · ${p.supplier} · 最迟 ${pcDateText(p.latestDate)}`,tag:'red'})),...urgent.map(p=>({title:`${p.planNo} 加急采购`,meta:`${p.code} · 未到 ${fmt(Math.max(0,p.qty-p.received))}kg`,tag:'orange'})),...draft.map(p=>({title:`${p.planNo} 待提交`,meta:`请确认供应商、采购数量和最迟到货日期`,tag:'blue'}))].slice(0,6);$('pcReminderList').innerHTML=list.map(x=>`<div class="pc-mini-item"><div><div class="pc-mini-title">${escapeHtml(x.title)}</div><div class="pc-mini-meta">${escapeHtml(x.meta)}</div></div><span class="pc-tag ${x.tag}">${x.tag==='red'?'高风险':x.tag==='orange'?'加急':'待处理'}</span></div>`).join('')||'<div class="empty">暂无需要提醒的采购事项</div>'}
 function renderPurchasePage(){if(!$('purchasePage'))return;renderPurchaseSummary();renderPurchasePlans()}
-function pcPushPlanFromMaterial(m,qty,supplier,h=currentHorizon(),source='库存缺口'){let plan=purchasePlans.find(p=>p.code===m.code&&p.status==='draft');if(plan){plan.qty=Number(qty||plan.qty);plan.supplier=supplier||plan.supplier;plan.amount=Math.round(plan.qty*plan.unitPrice);plan.horizon=h;plan.source=source;plan.gap=gapOf(m,h,plan.planNo);plan.latestDate=purchaseSuggestionDeadlineDateOf(m,h);plan.expectedDate=plan.latestDate;savePurchasePlanToBackend(plan);return plan}plan=pcBuildPlan(m,purchasePlans.length,{qty,supplier,horizon:h,source,status:'draft'});purchasePlans.unshift(plan);savePurchasePlanToBackend(plan);return plan}
+function pcPushPlanFromMaterial(m,qty,supplier,h=currentHorizon(),source='库存缺口'){let plan=purchasePlans.find(p=>p.code===m.code&&p.status==='draft');if(plan){plan.qty=Number(qty||plan.qty);plan.supplier=supplier||plan.supplier;plan.amount=Math.round(plan.qty*plan.unitPrice);plan.horizon=h;plan.source=source;plan.gap=gapOf(m,h,plan.planNo);plan.latestDate=purchaseSuggestionDeadlineDateOf(m,h);plan.expectedDate=plan.latestDate;reindexYarnRefs();savePurchasePlanToBackend(plan);return plan}plan=pcBuildPlan(m,purchasePlans.length,{qty,supplier,horizon:h,source,status:'draft'});purchasePlans.unshift(plan);reindexYarnRefs();savePurchasePlanToBackend(plan);return plan}
 
 function pcNowText(){
 const d=new Date(),pad=n=>String(n).padStart(2,'0');
@@ -1149,7 +1168,7 @@ $('inventoryPagination').addEventListener('keydown',e=>{if(e.target.id==='invent
 $('inventoryBody').addEventListener('click',e=>{const a=e.target.closest('[data-action]');if(!a)return;const m=materials.find(x=>x.code===a.dataset.code);if(!m)return;if(a.dataset.action==='detail')openDrawer(m);if(a.dataset.action==='adjust')openAdjust(m);if(a.dataset.action==='purchase')openPurchase(m)});
 $('inventoryHelpBtn').addEventListener('click',()=>{$('inventoryHelpMask').classList.add('open')});['inventoryHelpClose','inventoryHelpConfirm'].forEach(id=>$(id).addEventListener('click',()=>$('inventoryHelpMask').classList.remove('open')));$('inventoryHelpMask').addEventListener('click',e=>{if(e.target===$('inventoryHelpMask'))$('inventoryHelpMask').classList.remove('open')});
 ['drawerClose','drawerCancel'].forEach(id=>$(id).addEventListener('click',closeDrawer));$('drawerMask').addEventListener('click',e=>{if(e.target===$('drawerMask'))closeDrawer()});['modalClose','modalCancel'].forEach(id=>$(id).addEventListener('click',closeModal));$('modalMask').addEventListener('click',e=>{if(e.target===$('modalMask'))closeModal()});
-$('modalConfirm').addEventListener('click',()=>{if(modalAction==='adjust'&&currentMaterial){const s=Number($('modalSafety').value),l=Number($('modalLead').value);if(s<0||l<1)return toast('请输入有效参数','error');currentMaterial.safety=s;currentMaterial.lead=l;toast('安全库存参数已更新')}else if(modalAction==='purchase'){if(currentMaterial&&$('modalSupplier')){currentMaterial.supplier=$('modalSupplier').value;pcPushPlanFromMaterial(currentMaterial,Number($('modalQty')?.value||0),$('modalSupplier').value,currentHorizon(),'单项采购建议')}toast('采购建议已生成并推送至采购计划管理')}else if(modalAction==='purchaseBatch'){const selected=[...document.querySelectorAll('.purchase-row-check:checked')];if(!selected.length)return toast('请至少选择一项采购建议','error');const total=selected.reduce((sum,check)=>{const code=check.dataset.code,input=document.querySelector(`.purchase-qty-input[data-code="${code}"]`),supplierSelect=document.querySelector(`.purchase-supplier-select[data-code="${code}"]`),material=materials.find(x=>x.code===code);if(material&&supplierSelect){material.supplier=supplierSelect.value;pcPushPlanFromMaterial(material,Number(input?.value||0),supplierSelect.value,currentHorizon(),'批量采购建议')}return sum+Math.max(0,Number(input?.value||0))},0);toast(`已将 ${selected.length} 项采购建议推送至采购计划管理，合计 ${fmt(total)} kg，供应商采用当前下拉选择值`)}else if(modalAction==='pcEdit'&&currentMaterial){const plan=currentMaterial;pcEnsurePlanAudit(plan);const old={supplier:plan.supplier,qty:plan.qty,latestDate:plan.latestDate,urgency:plan.urgency,remark:plan.remark};plan.supplier=$('pcEditSupplier').value;plan.qty=Math.max(0,Number($('pcEditQty').value||0));plan.latestDate=$('pcEditLatest').value||plan.latestDate||pcPlanDate(Math.max(1,Math.min((materials.find(m=>m.code===plan.code)?.lead)||plan.horizon,plan.horizon)));plan.expectedDate=plan.expectedDate||plan.latestDate;plan.urgency=$('pcEditUrgency').value;plan.remark=$('pcEditRemark').value;plan.amount=Math.round(plan.qty*plan.unitPrice);if(old.supplier!==plan.supplier)pcAppendChange(plan,'供应商',old.supplier,plan.supplier,'编辑采购计划');if(Number(old.qty)!==Number(plan.qty))pcAppendChange(plan,'采购数量',`${fmt(old.qty)} kg`,`${fmt(plan.qty)} kg`,'编辑采购计划');if(old.latestDate!==plan.latestDate)pcAppendChange(plan,'最迟到货日期',pcDateText(old.latestDate),pcDateText(plan.latestDate),'编辑采购计划');if(old.urgency!==plan.urgency)pcAppendChange(plan,'紧急程度',old.urgency==='urgent'?'加急':'常规',plan.urgency==='urgent'?'加急':'常规','编辑采购计划');if(old.remark!==plan.remark)pcAppendChange(plan,'备注',old.remark||'—',plan.remark||'—','编辑采购计划');updatePurchasePlanToBackend(plan);toast('采购计划已更新');refreshOpenProcurementDrawer(plan)}closeModal();renderInventory();renderForecast();renderPurchasePage()});
+$('modalConfirm').addEventListener('click',()=>{if(modalAction==='adjust'&&currentMaterial){const s=Number($('modalSafety').value),l=Number($('modalLead').value);if(s<0||l<1)return toast('请输入有效参数','error');currentMaterial.safety=s;currentMaterial.lead=l;toast('安全库存参数已更新')}else if(modalAction==='purchase'){if(currentMaterial&&$('modalSupplier')){currentMaterial.supplier=$('modalSupplier').value;pcPushPlanFromMaterial(currentMaterial,Number($('modalQty')?.value||0),$('modalSupplier').value,currentHorizon(),'单项采购建议')}toast('采购建议已生成并推送至采购计划管理')}else if(modalAction==='purchaseBatch'){const selected=[...document.querySelectorAll('.purchase-row-check:checked')];if(!selected.length)return toast('请至少选择一项采购建议','error');const total=selected.reduce((sum,check)=>{const code=check.dataset.code,input=document.querySelector(`.purchase-qty-input[data-code="${code}"]`),supplierSelect=document.querySelector(`.purchase-supplier-select[data-code="${code}"]`),material=materials.find(x=>x.code===code);if(material&&supplierSelect){material.supplier=supplierSelect.value;pcPushPlanFromMaterial(material,Number(input?.value||0),supplierSelect.value,currentHorizon(),'批量采购建议')}return sum+Math.max(0,Number(input?.value||0))},0);toast(`已将 ${selected.length} 项采购建议推送至采购计划管理，合计 ${fmt(total)} kg，供应商采用当前下拉选择值`)}else if(modalAction==='pcEdit'&&currentMaterial){const plan=currentMaterial;pcEnsurePlanAudit(plan);const old={supplier:plan.supplier,qty:plan.qty,latestDate:plan.latestDate,urgency:plan.urgency,remark:plan.remark};plan.supplier=$('pcEditSupplier').value;plan.qty=Math.max(0,Number($('pcEditQty').value||0));plan.latestDate=$('pcEditLatest').value||plan.latestDate||pcPlanDate(Math.max(1,Math.min((materials.find(m=>m.code===plan.code)?.lead)||plan.horizon,plan.horizon)));plan.expectedDate=plan.expectedDate||plan.latestDate;plan.urgency=$('pcEditUrgency').value;plan.remark=$('pcEditRemark').value;plan.amount=Math.round(plan.qty*plan.unitPrice);if(old.supplier!==plan.supplier)pcAppendChange(plan,'供应商',old.supplier,plan.supplier,'编辑采购计划');if(Number(old.qty)!==Number(plan.qty))pcAppendChange(plan,'采购数量',`${fmt(old.qty)} kg`,`${fmt(plan.qty)} kg`,'编辑采购计划');if(old.latestDate!==plan.latestDate)pcAppendChange(plan,'最迟到货日期',pcDateText(old.latestDate),pcDateText(plan.latestDate),'编辑采购计划');if(old.urgency!==plan.urgency)pcAppendChange(plan,'紧急程度',old.urgency==='urgent'?'加急':'常规',plan.urgency==='urgent'?'加急':'常规','编辑采购计划');if(old.remark!==plan.remark)pcAppendChange(plan,'备注',old.remark||'—',plan.remark||'—','编辑采购计划');updatePurchasePlanToBackend(plan);reindexYarnRefs();toast('采购计划已更新');refreshOpenProcurementDrawer(plan)}closeModal();renderInventory();renderForecast();renderPurchasePage()});
 $('syncBtn').addEventListener('click',()=>syncYarnScope('inventory','\u5df2\u540c\u6b65 ERP / WMS \u6700\u65b0\u5e93\u5b58\u6570\u636e'));$('calcBtn').addEventListener('click',()=>{renderInventory();renderForecast();toast('????????????')});$('saveRulesBtn').addEventListener('click',()=>{renderInventory();renderForecast();toast('???????')});document.querySelectorAll('[data-switch]').forEach(x=>x.addEventListener('click',()=>x.classList.toggle('on')));
 $('riskPurchaseBtn').addEventListener('click',openPurchaseSummary);
 $('exportBtn').addEventListener('click',()=>{const h=currentHorizon();downloadCsv([['纱线编码','品名','规格','用途','厂家','账面库存kg','排产预占kg','可用库存kg','采购保障kg','采购状态',`${h}天毛需求kg`,'安全库存kg','净需求缺口kg','可用天数','状态'],...materials.map(m=>[m.code,m.name,m.spec,typeText[m.type],m.supplier,m.stock,reservedOf(m,h),availableOf(m,h),inboundOf(m,h),procurementStatusOf(m,h),demandOf(m,h),m.safety,gapOf(m,h),availableDaysOf(m,h).toFixed(1),statusText[statusOf(m,h)]])],'纱线安全库存预警.csv');toast('已导出纱线安全库存预警')});
