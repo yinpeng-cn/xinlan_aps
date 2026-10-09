@@ -29,6 +29,7 @@ class OrderProgressOutSchema(BaseModel):
     product: str | None = None
     qty: Decimal = Field(ge=0)
     due: date
+    order_date: date | None = None
     material: str
     material_shortage_qty: Decimal = Field(ge=0)
     material_received_qty: Decimal = Field(ge=0)

@@ -244,6 +244,15 @@ class ProcessOperationService:
         return [cls._to_dict(row) for row in rows]
 
     @classmethod
+    async def get_all_service(
+        cls, session, tenant_id: str, route_status: str | None = None
+    ) -> list[dict]:
+        """整租户的步骤一次取回，每行都带 route_id 供前端分组。"""
+
+        rows = await ProcessRouteCRUD.get_all_operation_list(session, tenant_id, route_status)
+        return [cls._to_dict(row) for row in rows]
+
+    @classmethod
     async def get_detail_service(cls, session, tenant_id: str, route_id: int, process_operation_id: int) -> dict | None:
         row = await ProcessRouteCRUD.get_operation_by_id(
             session, tenant_id, route_id, process_operation_id

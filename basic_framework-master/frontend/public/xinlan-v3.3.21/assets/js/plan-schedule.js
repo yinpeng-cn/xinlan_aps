@@ -1014,10 +1014,15 @@
         .filter((row) => row?.code);
     if (mapped.length) window.XinlanMasterData?.registerBeams(mapped);
   }
-  (function xinlanLoadBeamLedger() {
+  let xinlanBeamLedgerRequested = false;
+  function xinlanLoadBeamLedger() {
+    if (xinlanBeamLedgerRequested) return;
     if ((window.XinlanMasterData?.getBeams?.() || []).length) return;
+    xinlanBeamLedgerRequested = true;
     const token = xinlanReadAccessToken();
-    fetch("/api/v1/xinlan/beams", {
+    // 注册表只消费 19 列，且登录落地页是产线监控：全量 41 列（线上 1.4 万行约 17.7MB）
+    // 不放首屏，改为计划排产首次激活再拉，并且只要 slim 列。
+    fetch("/api/v1/xinlan/beams?view=slim", {
       credentials: "include",
       headers: token ? { Authorization: `Bearer ${token}` } : {},
     })
@@ -1032,8 +1037,14 @@
           console.warn("织轴台账加载后重绘失败", error);
         }
       })
-      .catch((error) => console.warn("织轴台账加载失败", error));
-  })();
+      .catch((error) => {
+        xinlanBeamLedgerRequested = false;
+        console.warn("织轴台账加载失败", error);
+      });
+  }
+  window.addEventListener("xinlan:module-changed", (event) => {
+    if (event.detail?.name === "plan") xinlanLoadBeamLedger();
+  });
   function xinlanBeamDemandContext(input = {}) {
     const orderNo = String(input.order || input.orderNo || "").trim(),
       sourceOrder = O.find((row) => row.order === orderNo) || null,
@@ -1257,6 +1268,8 @@
         const reserved = Number(item.reserved_qty || 0);
         const net = Number(item.net_available_qty || 0);
         const shortage = known ? Number(item.shortage_qty ?? Math.max(0, required - net)) : 0;
+        // 折单耗 = 需求定额 ÷ 批次数量，后端全精度回传，页面固定两位小数展示
+        const quantityPer = Number(item.quantity_per);
         // 判定用后端 has_shortage：折单耗取整产生的极小残差（如 0.004KG）不算缺口
         const shortFlag = known && item.has_shortage === true;
         const coverage = known && required > 0
@@ -1269,6 +1282,8 @@
           source: "数据库纱线物料 / 库存 / 预占",
           required: known ? required : 0,
           requirementKnown: known,
+          quantityPer: Number.isFinite(quantityPer) ? quantityPer : null,
+          unit: item.quantity_unit || "kg",
           stock,
           leftover,
           inbound,
@@ -1336,7 +1351,7 @@
     if (!t.items.length)
       return `<div class="resource-explain material-allocation">\n    ${head}\n    <div class="resource-rule"><b>数据说明：</b>后端尚未提供该批次的逐项物料需求定额与可用量明细，暂时无法给出齐套率与缺口结论；补齐需求定额、现货、筒脚料、采购保障与其他批次预占数据后，本面板将逐项核算并给出最早补齐时间。</div>\n  </div>`;
     return `<div class="resource-explain material-allocation">\n    ${head}\n    <div class="resource-step-grid">
-\n      <div class="resource-step"><div class="resource-step-head"><span class="resource-step-no">1</span>批次需求测算</div><div class="resource-kv"><span>批次数量</span><b>${e.qty.toLocaleString()} 米</b><span>BOM基础需求</span><b>${t.baseDemand.toLocaleString()} kg</b><span>工艺损耗率</span><b>${t.lossRate}%</b><span>锁定需求量</span><b>${t.totalDemand.toLocaleString()} kg</b></div></div>\n      <div class="resource-step"><div class="resource-step-head"><span class="resource-step-no">2</span>可供量构成</div><div class="resource-kv"><span>合格现货</span><b>${t.totals.stock.toLocaleString()} kg</b><span>合格筒脚料</span><b>${t.totals.leftover.toLocaleString()} kg</b><span>周期内采购保障</span><b>${t.totals.inbound.toLocaleString()} kg</b><span>其他批次已预占</span><b>${t.totals.reserved.toLocaleString()} kg</b></div></div>\n      <div class="resource-step"><div class="resource-step-head"><span class="resource-step-no">3</span>齐套与锁定结论</div><div class="resource-kv"><span>本批次净可用</span><b>${t.totals.net.toLocaleString()} kg</b><span>需求缺口</span><b class="${t.totals.shortage ? "bad" : "ok"}">${t.totals.shortage.toLocaleString()} kg</b><span>综合齐套率</span><b class="${t.resultClass}">${t.calculatedRate}%</b><span>锁定结论</span><b class="${t.totals.shortage ? "bad" : "ok"}">${t.lockText}</b></div></div>\n    </div>\n    <div class="resource-summary-row"><div class="resource-summary-item"><span>锁定需求</span><b>${t.totals.required.toLocaleString()} kg</b></div><div class="resource-summary-item"><span>现货＋筒脚料</span><b>${(t.totals.stock + t.totals.leftover).toLocaleString()} kg</b></div><div class="resource-summary-item"><span>采购保障</span><b>${t.totals.inbound.toLocaleString()} kg</b></div><div class="resource-summary-item"><span>其他批次预占</span><b>${t.totals.reserved.toLocaleString()} kg</b></div><div class="resource-summary-item"><span>最终缺口</span><b class="${t.totals.shortage ? "bad" : "ok"}">${t.totals.shortage.toLocaleString()} kg</b></div></div>\n    <div class="material-formula"><b>计算口径：</b>单项净可用量 ＝ 合格现货 ＋ 合格筒脚料 ＋ 计划开工前可到货数量 − 其他已锁定批次预占；单项齐套量 ＝ min（单项需求量，单项净可用量）；综合齐套率 ＝ Σ单项齐套量 ÷ Σ单项需求量。</div>\n    <div class="resource-table-wrap"><div class="resource-table-title">${"织造" === e.process ? "逐项物料齐套明细" : "逐项纱线齐套明细"} <span class="resource-table-note">排产按最迟到仓约束核算现货、采购计划到货与供应承诺；生产开工前校验实际齐套</span></div><table class="resource-detail-table"><thead><tr><th style="width:10%">物料编码</th><th style="width:15%">物料 / 规格</th><th style="width:9%">需求量</th><th style="width:9%">合格现货</th><th style="width:8%">筒脚料</th><th style="width:9%">采购保障</th><th style="width:9%">其他预占</th><th style="width:9%">净可用</th><th style="width:8%">缺口</th><th style="width:8%">覆盖率</th><th>结论 / 最早补齐</th></tr></thead><tbody>${t.items.map((e) => `<tr class="${e.shortage ? (e.coverage >= 80 ? "warn-row" : "short-row") : ""}"><td><span class="resource-code">${F(e.code)}</span><div class="material-source">${F(e.source)}</div></td><td><b>${F(e.name)}</b><div class="material-source">${F(e.spec)}</div></td><td class="resource-number">${e.requirementKnown === false ? "—" : e.required.toLocaleString() + " kg"}</td><td class="resource-number">${e.stock.toLocaleString()} kg</td><td class="resource-number">${e.leftover.toLocaleString()} kg</td><td class="resource-number">${e.inbound.toLocaleString()} kg</td><td class="resource-number">${e.reserved.toLocaleString()} kg</td><td class="resource-number">${e.net.toLocaleString()} kg</td><td class="resource-number" style="color:${e.shortage ? "#f56c6c" : "#67c23a"};font-weight:650">${e.shortage ? e.shortage.toLocaleString() : "0"} kg</td><td><div class="resource-cover"><div class="resource-cover-track"><div class="resource-cover-bar ${"bad" === e.statusClass ? "bad" : "warn" === e.statusClass ? "warn" : ""}" style="width:${e.coverage}%"></div></div><span>${e.coverage}%</span></div></td><td><span class="resource-candidate-status ${e.statusClass}">${e.status}</span><div class="material-source">${e.shortage ? `预计 ${e.arrival} 补齐；排产计算后跟踪采购入库` : "当前排产供给可满足"}</div></td></tr>`).join("")}</tbody></table></div>\n    <div class="resource-rule ${t.totals.shortage ? "danger" : ""}"><b>排产规则：</b>${t.totals.shortage ? `当前供应仍缺 ${t.totals.shortage.toLocaleString()} kg，系统允许正式排产并将缺口、建议采购量和最迟到仓时间推送采购与库存预警；生产开工前必须完成实际齐套。` : "当前供应可保障；正式排产时锁定可用现货，并固化未到货部分的最迟到仓约束，生产开工前再校验实际齐套。"}</div>\n  </div>`;
+\n      <div class="resource-step"><div class="resource-step-head"><span class="resource-step-no">1</span>批次需求测算</div><div class="resource-kv"><span>批次数量</span><b>${e.qty.toLocaleString()} 米</b><span>BOM基础需求</span><b>${t.baseDemand.toLocaleString()} kg</b><span>工艺损耗率</span><b>${t.lossRate}%</b><span>锁定需求量</span><b>${t.totalDemand.toLocaleString()} kg</b></div></div>\n      <div class="resource-step"><div class="resource-step-head"><span class="resource-step-no">2</span>可供量构成</div><div class="resource-kv"><span>合格现货</span><b>${t.totals.stock.toLocaleString()} kg</b><span>合格筒脚料</span><b>${t.totals.leftover.toLocaleString()} kg</b><span>周期内采购保障</span><b>${t.totals.inbound.toLocaleString()} kg</b><span>其他批次已预占</span><b>${t.totals.reserved.toLocaleString()} kg</b></div></div>\n      <div class="resource-step"><div class="resource-step-head"><span class="resource-step-no">3</span>齐套与锁定结论</div><div class="resource-kv"><span>本批次净可用</span><b>${t.totals.net.toLocaleString()} kg</b><span>需求缺口</span><b class="${t.totals.shortage ? "bad" : "ok"}">${t.totals.shortage.toLocaleString()} kg</b><span>综合齐套率</span><b class="${t.resultClass}">${t.calculatedRate}%</b><span>锁定结论</span><b class="${t.totals.shortage ? "bad" : "ok"}">${t.lockText}</b></div></div>\n    </div>\n    <div class="resource-summary-row"><div class="resource-summary-item"><span>锁定需求</span><b>${t.totals.required.toLocaleString()} kg</b></div><div class="resource-summary-item"><span>现货＋筒脚料</span><b>${(t.totals.stock + t.totals.leftover).toLocaleString()} kg</b></div><div class="resource-summary-item"><span>采购保障</span><b>${t.totals.inbound.toLocaleString()} kg</b></div><div class="resource-summary-item"><span>其他批次预占</span><b>${t.totals.reserved.toLocaleString()} kg</b></div><div class="resource-summary-item"><span>最终缺口</span><b class="${t.totals.shortage ? "bad" : "ok"}">${t.totals.shortage.toLocaleString()} kg</b></div></div>\n    <div class="material-formula"><b>计算口径：</b>单项净可用量 ＝ 合格现货 ＋ 合格筒脚料 ＋ 计划开工前可到货数量 − 其他已锁定批次预占；单项齐套量 ＝ min（单项需求量，单项净可用量）；综合齐套率 ＝ Σ单项齐套量 ÷ Σ单项需求量。</div>\n    <div class="resource-table-wrap"><div class="resource-table-title">${"织造" === e.process ? "逐项物料齐套明细" : "逐项纱线齐套明细"} <span class="resource-table-note">排产按最迟到仓约束核算现货、采购计划到货与供应承诺；生产开工前校验实际齐套</span></div><table class="resource-detail-table"><thead><tr><th style="width:10%">物料编码</th><th style="width:15%">物料 / 规格</th><th style="width:9%">需求量</th><th style="width:9%">合格现货</th><th style="width:8%">筒脚料</th><th style="width:9%">采购保障</th><th style="width:9%">其他预占</th><th style="width:9%">净可用</th><th style="width:8%">缺口</th><th style="width:8%">覆盖率</th><th>结论 / 最早补齐</th></tr></thead><tbody>${t.items.map((e) => `<tr class="${e.shortage ? (e.coverage >= 80 ? "warn-row" : "short-row") : ""}"><td><span class="resource-code">${F(e.code)}</span><div class="material-source">${F(e.source)}</div></td><td><b>${F(e.name)}</b><div class="material-source">${F(e.spec)}</div></td><td class="resource-number">${e.requirementKnown === false ? "—" : e.required.toLocaleString() + " kg"}${e.quantityPer != null ? `<div class="material-source">折单耗 ${e.quantityPer.toFixed(2)} ${e.unit}/米</div>` : ""}</td><td class="resource-number">${e.stock.toLocaleString()} kg</td><td class="resource-number">${e.leftover.toLocaleString()} kg</td><td class="resource-number">${e.inbound.toLocaleString()} kg</td><td class="resource-number">${e.reserved.toLocaleString()} kg</td><td class="resource-number">${e.net.toLocaleString()} kg</td><td class="resource-number" style="color:${e.shortage ? "#f56c6c" : "#67c23a"};font-weight:650">${e.shortage ? e.shortage.toLocaleString() : "0"} kg</td><td><div class="resource-cover"><div class="resource-cover-track"><div class="resource-cover-bar ${"bad" === e.statusClass ? "bad" : "warn" === e.statusClass ? "warn" : ""}" style="width:${e.coverage}%"></div></div><span>${e.coverage}%</span></div></td><td><span class="resource-candidate-status ${e.statusClass}">${e.status}</span><div class="material-source">${e.shortage ? `预计 ${e.arrival} 补齐；排产计算后跟踪采购入库` : "当前排产供给可满足"}</div></td></tr>`).join("")}</tbody></table></div>\n    <div class="resource-rule ${t.totals.shortage ? "danger" : ""}"><b>排产规则：</b>${t.totals.shortage ? `当前供应仍缺 ${t.totals.shortage.toLocaleString()} kg，系统允许正式排产并将缺口、建议采购量和最迟到仓时间推送采购与库存预警；生产开工前必须完成实际齐套。` : "当前供应可保障；正式排产时锁定可用现货，并固化未到货部分的最迟到仓约束，生产开工前再校验实际齐套。"}</div>\n  </div>`;
   }
   function xinlanReedRequirement(plan, chain = null, scheme = null) {
     const order = plan?.order || chain?.order || scheme?.order || "",

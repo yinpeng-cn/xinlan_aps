@@ -75,6 +75,7 @@ _PROGRESS_SQL = text(
     SELECT
         so.id AS sales_order_id,
         so.sales_order_no AS order_no,
+        so.order_date,
         so.promised_date AS due_date,
         sol.id AS sales_order_line_id,
         sol.quantity AS line_qty,
@@ -148,7 +149,8 @@ _PROGRESS_SQL = text(
           CAST(:sales_order_no AS VARCHAR) IS NULL
           OR so.sales_order_no ILIKE CAST(:sales_order_no AS VARCHAR)
       )
-    ORDER BY so.promised_date, so.sales_order_no, po.production_order_no
+    -- 接单日期倒序：最新的订单排在最前；无接单日期的订单排在最后。
+    ORDER BY so.order_date DESC NULLS LAST, so.sales_order_no, po.production_order_no
     """
 )
 
@@ -353,6 +355,7 @@ def _to_output(row: dict, metrics: dict | None = None) -> dict:
         "product": row["product_name"] or "未关联产品",
         "qty": planned,
         "due": row["due_date"],
+        "order_date": row.get("order_date"),
         "material": material,
         "material_state": material,
         "material_text": material_text,

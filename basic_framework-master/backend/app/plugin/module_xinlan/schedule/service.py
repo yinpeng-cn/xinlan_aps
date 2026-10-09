@@ -676,6 +676,28 @@ class ScheduleService:
         ]
 
     @classmethod
+    async def _reusable_own_combs(
+        cls, session: AsyncSession, tenant_id: str, task: ScheduleTaskModel
+    ) -> list[str]:
+        """本任务仍持有的钢筘编号（HELD 预占口径），确认/调整时原号复用。
+
+        试排生成即预占后本任务的筘已翻「上织机中」、不再出现在空闲候选池里，
+        只认本任务自己的 HELD 预占，不重挑空闲筘，避免编号无痕跳变。
+        """
+        return list(
+            (
+                await session.scalars(
+                    select(ScheduleResourceReservationModel.resource_code).where(
+                        ScheduleResourceReservationModel.tenant_id == tenant_id,
+                        ScheduleResourceReservationModel.task_id == task.id,
+                        ScheduleResourceReservationModel.resource_type == "COMB",
+                        ScheduleResourceReservationModel.status == "HELD",
+                    )
+                )
+            ).all()
+        )
+
+    @classmethod
     async def _task_support_resources(
         cls,
         session: AsyncSession,
@@ -683,17 +705,25 @@ class ScheduleService:
         task: ScheduleTaskModel,
         machine: MachineModel,
         blocked_resource_codes: set[str] | None = None,
+        soft: bool = False,
     ) -> list[tuple[str, str]]:
         """读取任务对应的织轴、钢筘和纱线资源，并校验主数据和库存。
 
-        试排阶段只读取这些资源；确认或锁定阶段才把返回的资源写入预占表。
-        当前本地模型以织造设备作为织轴、钢筘和纱线的使用边界，染色等
-        非织造设备不强行关联织造专用资源。
+        确认/锁定/调整阶段以硬校验读取（soft=False）：缺参数、缺编号或纱线
+        缺口直接抛错阻断。试排生成即预占时以 soft=True 柔性读取：只挑当时可用、
+        无 HELD 冲突的织轴与钢筘编号，选不满也不阻断，缺口留给就绪面板提示；
+        纱线按数量供给，不在此阶段预占。当前本地模型以织造设备作为织轴、钢筘
+        和纱线的使用边界，染色等非织造设备不强行关联织造专用资源。
         """
         machine_text = " ".join(
             str(value or "") for value in (machine.machine_code, machine.machine_type, machine.machine_name)
         ).upper()
-        if not any(marker in machine_text for marker in ("WEAVE", "织", "LOOM", "WARP", "DRAW")):
+        # 只由织造设备承担织轴/钢筘需求：分经机台的 machine_type 是 WARPING，但它上的织轴
+        # 就是织造要用的同一套（分完直接上机），把它算进来会让一条链各占一套、翻倍吃掉空闲池。
+        if not any(marker in machine_text for marker in ("WEAVE", "织", "LOOM")):
+            if soft:
+                # 试排预占只覆盖设备、织轴与钢筘；纱线按数量供给，确认时才建预占。
+                return []
             if any(marker in machine_text for marker in ("DYE", "染", "DYEING")):
                 # 染色任务不消耗织造专用钢筘，但锁定时仍必须校验本批次 BOM
                 # 计算出的实际纱线需求，不能只因存在少量库存就允许锁定。
@@ -780,6 +810,8 @@ class ScheduleService:
             )
         ).mappings().first()
         if row is None or row["beam_id"] is None or row["comb_id"] is None:
+            if soft:
+                return []
             raise CustomException(msg=f"任务 {task.task_no} 缺少织轴或钢筘排产参数，不能锁定", status_code=400)
 
         # 原型数据通常只有一条“推荐织轴/钢筘”参数，但一个方案可能包含多个
@@ -845,9 +877,10 @@ class ScheduleService:
                     picked.append((candidate.id, code))
             return picked
 
-        # 已锁定过的织轴必须复用：重复确认时这些轴已被本任务 HELD 预占、台账也已是
-        # 上织机中/使用中，不会再出现在空闲候选池里。如果每次确认都从空闲池重挑，就会在
-        # 不解锁的情况下把方案原有织轴换成别的编号（页面编号、预占记录都会无痕跳变）。
+        # 已锁定/已预占过的织轴必须复用：重复确认或试排生成即预占后，这些轴已被本任务
+        # HELD 预占、台账也已是上织机中/使用中，不会再出现在空闲候选池里。如果每次确认
+        # 都从空闲池重挑，就会在不解锁的情况下把方案原有织轴换成别的编号（页面编号、
+        # 预占记录都会无痕跳变）。
         own_beam_picks = await cls._reusable_own_beams(session, tenant_id, task)
         beam_need_more = max(0, beam_need - len(own_beam_picks))
         new_beam_picks = (
@@ -856,25 +889,38 @@ class ScheduleService:
             else []
         )
         beam_picks = own_beam_picks + new_beam_picks
-        comb_picks = await choose_resources("COMB", row["comb_code"])
-        if not beam_picks:
-            raise CustomException(msg=f"任务 {task.task_no} 的织轴在当前时窗无可用编号", status_code=400)
-        if len(beam_picks) < beam_need:
-            owned_note = f"，其中复用本任务已持有 {len(own_beam_picks)} 根" if own_beam_picks else ""
-            raise CustomException(
-                msg=(
-                    f"任务 {task.task_no} 的织轴在当前时窗不足：按台账口径需要 {beam_need} 根"
-                    f"（本次 {row['batch_quantity']} 米 ÷ 单轴米数 {demand['meters_per_beam']} 米"
-                    f"），时窗内只剩 {len(new_beam_picks)} 根可用{owned_note}"
-                ),
-                status_code=400,
-            )
-        if not comb_picks:
-            raise CustomException(msg=f"任务 {task.task_no} 的钢筘在当前时窗无可用编号", status_code=400)
-        task.beam_id = beam_picks[0][0]
+        # 钢筘同理：本任务已持有的筘不在空闲池里，确认/重复调整必须原号复用，
+        # 否则会在不解锁的情况下把筘换成别的编号。
+        own_comb_codes = await cls._reusable_own_combs(session, tenant_id, task)
+        if own_comb_codes:
+            comb_code: str | None = own_comb_codes[0]
+        else:
+            comb_picks = await choose_resources("COMB", row["comb_code"])
+            comb_code = comb_picks[0][1] if comb_picks else None
+        if not soft:
+            if not beam_picks:
+                raise CustomException(msg=f"任务 {task.task_no} 的织轴在当前时窗无可用编号", status_code=400)
+            if len(beam_picks) < beam_need:
+                owned_note = f"，其中复用本任务已持有 {len(own_beam_picks)} 根" if own_beam_picks else ""
+                raise CustomException(
+                    msg=(
+                        f"任务 {task.task_no} 的织轴在当前时窗不足：按台账口径需要 {beam_need} 根"
+                        f"（本次 {row['batch_quantity']} 米 ÷ 单轴米数 {demand['meters_per_beam']} 米"
+                        f"），时窗内只剩 {len(new_beam_picks)} 根可用{owned_note}"
+                    ),
+                    status_code=400,
+                )
+            if not comb_code:
+                raise CustomException(msg=f"任务 {task.task_no} 的钢筘在当前时窗无可用编号", status_code=400)
+        task.beam_id = beam_picks[0][0] if beam_picks else None
         task.beam_ids = [picked_id for picked_id, _ in beam_picks]
         task.beam_demand_qty = beam_need
-        resources = [("BEAM", code) for _, code in beam_picks] + [("COMB", comb_picks[0][1])]
+        resources = [("BEAM", code) for _, code in beam_picks]
+        if comb_code:
+            resources.append(("COMB", comb_code))
+        if soft:
+            # 试排预占只到设备/织轴/钢筘；纱线按数量供给，MATERIAL 预占留到确认阶段。
+            return resources
         for code, available_qty in (
             (row["warp_code"], row["warp_available_qty"]),
             (row["weft_code"], row["weft_available_qty"]),
@@ -885,6 +931,84 @@ class ScheduleService:
                 raise CustomException(msg=f"任务 {task.task_no} 的纱线 {code} 没有合格库存，不能锁定", status_code=400)
             resources.append(("MATERIAL", code))
         return resources
+
+    @classmethod
+    async def _hold_trial_resources(
+        cls,
+        session: AsyncSession,
+        tenant_id: str,
+        tasks: list[ScheduleTaskModel],
+        machines: list[MachineModel],
+        now: datetime,
+    ) -> dict:
+        """试排生成即预占：设备全量、织造类任务再按台账口径柔性选配织轴与钢筘。
+
+        柔性口径：选不满只记警告，不阻断生成（缺口由就绪面板提示）。预占写 HELD
+        记录后同步把织轴/钢筘台账翻成「上织机中」，使联动排产总览从生成那一刻起
+        就反映真实占用，其他订单的试排与正式排产自动避让；确认排产沿用同一批
+        编号（_reusable_own_beams / _reusable_own_combs），不再重选。
+        """
+        machine_by_id = {machine.id: machine for machine in machines}
+        planned_support_codes: set[str] = set()
+        task_specs: dict[int, list[tuple[str, str]]] = {}
+        warnings: list[str] = []
+        for task in sorted(tasks, key=lambda item: (item.start_at or now, item.id or 0)):
+            if task.start_at is None or task.end_at is None:
+                continue
+            machine = machine_by_id.get(task.machine_id)
+            if machine is None:
+                continue
+            support = await cls._task_support_resources(
+                session,
+                tenant_id,
+                task,
+                machine,
+                blocked_resource_codes=planned_support_codes,
+                soft=True,
+            )
+            if task.beam_demand_qty and len(task.beam_ids or []) < int(task.beam_demand_qty):
+                warnings.append(
+                    f"试排预占：任务 {task.task_no} 按台账口径需要 {int(task.beam_demand_qty)} 根织轴，"
+                    f"当前仅预占到 {len(task.beam_ids or [])} 根"
+                )
+            if support and not any(resource_type == "COMB" for resource_type, _ in support):
+                warnings.append(f"试排预占：任务 {task.task_no} 当前时窗无可用钢筘编号")
+            task_specs[int(task.id)] = cls._reservation_specs(machine, support)
+            planned_support_codes.update(
+                code for resource_type, code in support if resource_type in {"BEAM", "COMB"}
+            )
+        if not task_specs:
+            return {
+                "reserved_task_count": 0,
+                "reserved_beam_count": 0,
+                "reserved_comb_count": 0,
+                "warnings": warnings,
+            }
+        all_specs = [spec for specs in task_specs.values() for spec in specs]
+        await cls._lock_reservation_resources(session, tenant_id, all_specs)
+        reservations = (
+            await session.scalars(
+                select(ScheduleResourceReservationModel).where(
+                    ScheduleResourceReservationModel.tenant_id == tenant_id,
+                    ScheduleResourceReservationModel.status == "HELD",
+                )
+            )
+        ).all()
+        for task in tasks:
+            specs = task_specs.get(int(task.id))
+            if specs is None:
+                continue
+            cls._sync_task_reservations(session, tenant_id, task, specs, reservations)
+        await session.flush()
+        reserved_task_ids = list(task_specs)
+        await cls._mark_beams_in_use(session, tenant_id, reserved_task_ids, now)
+        await cls._mark_combs_in_use(session, tenant_id, reserved_task_ids, now)
+        return {
+            "reserved_task_count": len(task_specs),
+            "reserved_beam_count": sum(1 for resource_type, _ in all_specs if resource_type == "BEAM"),
+            "reserved_comb_count": sum(1 for resource_type, _ in all_specs if resource_type == "COMB"),
+            "warnings": warnings,
+        }
 
     @staticmethod
     def _dependency_earliest(
@@ -2274,7 +2398,14 @@ class ScheduleService:
                                         WITH ORDINALITY AS elem(value, ord)
                                    JOIN public.xinlan_beam b2
                                      ON b2.tenant_id = st.tenant_id AND b2.id = elem.value::bigint
-                               ) AS locked_beam_codes
+                               ) AS locked_beam_codes,
+                               EXISTS (
+                                   SELECT 1 FROM public.xinlan_resource_reservation r
+                                   WHERE r.tenant_id = st.tenant_id
+                                     AND r.task_id = st.id
+                                     AND r.resource_type = 'BEAM'
+                                     AND r.status = 'HELD'
+                               ) AS holds_beam_reservation
                         FROM public.xinlan_schedule_task st
                         LEFT JOIN public.xinlan_process_operation process_operation
                           ON process_operation.tenant_id = st.tenant_id
@@ -2402,6 +2533,7 @@ class ScheduleService:
         if context["weft_material_id"] is not None:
             material_roles.setdefault(int(context["weft_material_id"]), []).append("纬纱")
 
+        batch_quantity = Decimal(str(context["batch_quantity"] or 0))
         yarns: list[dict] = []
         for material_id in material_ids:
             material = material_by_id.get(material_id)
@@ -2438,6 +2570,13 @@ class ScheduleService:
                 if required_qty is not None and required_qty > 0
                 else None
             )
+            # 折单耗 = 需求定额 ÷ 批次数量（BOM 展开后的综合单耗）。仅供页面按两位小数展示，
+            # 需求计算与缺料判定仍用全精度，不受展示精度影响。
+            quantity_per = (
+                (required_qty / batch_quantity).quantize(Decimal("0.000001"))
+                if required_qty is not None and batch_quantity > 0
+                else None
+            )
             yarns.append(
                 {
                     "material_id": material_id,
@@ -2445,6 +2584,7 @@ class ScheduleService:
                     "material_name": material["material_name"],
                     "specification": material["specification"],
                     "quantity_unit": material["quantity_unit"] or "kg",
+                    "quantity_per": quantity_per,
                     "roles": material_roles.get(material_id, []),
                     "required_qty": required_qty,
                     "requirement_known": required_qty is not None,
@@ -2464,12 +2604,12 @@ class ScheduleService:
         downstream = [
             {key: value for key, value in row.items() if key != "batch_id"} for row in downstream_rows
         ]
-        # 下游织造任务实际锁定的织轴编号（task.beam_id + task.beam_ids），按开工顺序去重；
-        # 只有已锁定任务算占用，未锁定的试排任务不占轴；没有锁定记录（旧排产）时
-        # 退回单轴口径，避免染色侧凭空多出织轴。
+        # 下游织造任务实际占用的织轴编号（task.beam_id + task.beam_ids），按开工顺序去重；
+        # 已锁定任务与试排生成即预占（持 HELD 织轴预占）的任务都算实际占用；
+        # 没有任何占用记录（旧排产）时退回单轴口径，避免染色侧凭空多出织轴。
         locked_beam_codes: list[str] = []
         for row in downstream_rows:
-            if str(row.get("lock_state") or "") != "LOCKED":
+            if str(row.get("lock_state") or "") != "LOCKED" and not row.get("holds_beam_reservation"):
                 continue
             candidates = [row.get("locked_beam_code")]
             candidates.extend(row.get("locked_beam_codes") or [])
@@ -2950,7 +3090,7 @@ class ScheduleService:
         data: ScheduleGenerateSchema,
         operator_id: int | None,
     ) -> dict:
-        """按批次顺序生成最小可用试排；试排不占用资源，锁定时才会占用。"""
+        """按批次顺序生成最小可用试排；生成即按台账口径预占设备、织轴与钢筘。"""
         # 多订单联合排产：一次请求覆盖全部选中订单，合缸成员扩展只做一次，
         # 避免按订单循环生成时共享批次（如合缸尾量）被排进多个方案。
         scope_order_nos = [no for no in (data.production_order_nos or []) if no]
@@ -3746,6 +3886,10 @@ class ScheduleService:
                 created_time=now,
             ))
         await session.flush()
+        # 试排即预占（联动排产总览生成那一刻生效）：设备全量预占，织造类任务按台账
+        # 口径柔性选配织轴与钢筘，台账同步翻「上织机中」；选不满只记警告不阻断生成。
+        trial_hold = await cls._hold_trial_resources(session, tenant_id, generated_tasks, machines, now)
+        warnings.extend(trial_hold["warnings"])
         total_minutes = sum((task.end_at - task.start_at).total_seconds() / 60 for task in generated_tasks)
         plan.summary = {
             "generated_task_count": len(generated_tasks),
@@ -3753,7 +3897,16 @@ class ScheduleService:
             "warnings": warnings,
             "algorithm": "CP-SAT" if cp_solution else "SEQUENTIAL_HEURISTIC",
             "algorithm_fallback": bool(not cp_solution),
-            "resource_reservation": "TRIAL does not reserve resources",
+            "resource_reservation": (
+                "TRIAL plan holds machine and support resources"
+                if trial_hold["reserved_task_count"]
+                else "TRIAL does not reserve resources"
+            ),
+            "trial_reservations": {
+                "reserved_task_count": trial_hold["reserved_task_count"],
+                "reserved_beam_count": trial_hold["reserved_beam_count"],
+                "reserved_comb_count": trial_hold["reserved_comb_count"],
+            },
             "merge_group_count": len(merge_meta),
             "merge_groups": merge_meta,
         }
