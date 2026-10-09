@@ -18,8 +18,9 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-# 织造大类的设备标识（与 _task_support_resources 的 machine_text 判定一致）
-WEAVING_MACHINE_MARKERS = ("WEAVE", "织", "LOOM", "WARP", "DRAW")
+# 织造大类的设备标识（与 _task_support_resources 的 machine_text 判定一致）：
+# 不含 WARP —— 分经机台（machine_type=WARPING）与织造用的是同一套织轴，不该各占一套。
+WEAVING_MACHINE_MARKERS = ("WEAVE", "织", "LOOM")
 # 织轴/钢筘的可选用状态（与 _task_support_resources.choose_resource 一致）
 RESOURCE_FREE_STATUS = ("AVAILABLE", "READY", "空闲", "可用")
 # 库存“合格在库”口径（与 _task_support_resources 的库存子查询一致）

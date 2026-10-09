@@ -718,7 +718,9 @@ class ScheduleService:
         machine_text = " ".join(
             str(value or "") for value in (machine.machine_code, machine.machine_type, machine.machine_name)
         ).upper()
-        if not any(marker in machine_text for marker in ("WEAVE", "织", "LOOM", "WARP", "DRAW")):
+        # 只由织造设备承担织轴/钢筘需求：分经机台的 machine_type 是 WARPING，但它上的织轴
+        # 就是织造要用的同一套（分完直接上机），把它算进来会让一条链各占一套、翻倍吃掉空闲池。
+        if not any(marker in machine_text for marker in ("WEAVE", "织", "LOOM")):
             if soft:
                 # 试排预占只覆盖设备、织轴与钢筘；纱线按数量供给，确认时才建预占。
                 return []
