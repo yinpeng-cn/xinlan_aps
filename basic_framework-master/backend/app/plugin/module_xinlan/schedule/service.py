@@ -5,7 +5,7 @@ from math import ceil
 from types import SimpleNamespace
 from uuid import uuid4
 
-from sqlalchemy import select, text, delete, update
+from sqlalchemy import and_, select, text, delete, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 try:
@@ -71,6 +71,41 @@ def is_effective_shortage(shortage_qty: Decimal | None, required_qty: Decimal | 
 
 class ScheduleService:
     """计划排产服务：读取已持久化方案，并管理确认、锁定和调整状态。"""
+
+    @staticmethod
+    def _active_held_reservations(tenant_id: str):
+        """只返回仍属于未取消任务/方案的 HELD 资源预占。
+
+        历史上撤销方案时可能留下 HELD 预占或 MOUNTING 台账状态。
+        这些残留记录不能继续阻断新的正式排产；试排方案本身仍属于有效
+        方案，因此保留 TRIAL、CONFIRMED 等未取消方案的预占。
+        """
+        reservation = ScheduleResourceReservationModel
+        task = ScheduleTaskModel
+        plan = SchedulePlanModel
+        return (
+            select(reservation)
+            .join(
+                task,
+                and_(
+                    task.tenant_id == reservation.tenant_id,
+                    task.id == reservation.task_id,
+                ),
+            )
+            .join(
+                plan,
+                and_(
+                    plan.tenant_id == task.tenant_id,
+                    plan.id == task.plan_id,
+                ),
+            )
+            .where(
+                reservation.tenant_id == tenant_id,
+                reservation.status == "HELD",
+                task.status.not_in(("CANCELLED", "CANCELED")),
+                plan.status.not_in(("CANCELLED", "CANCELED")),
+            )
+        )
 
     @staticmethod
     def _task_out(task: ScheduleTaskModel, machine_code: str | None = None, plan_status: str | None = None) -> dict:
@@ -770,6 +805,7 @@ class ScheduleService:
                                  AND i.material_id = p.warp_material_id
                                  AND COALESCE(i.quality_status, 'QUALIFIED') IN ('QUALIFIED', '合格')
                                  AND COALESCE(i.status, 'AVAILABLE') IN ('AVAILABLE', 'ACTIVE', '可用', '在库')
+                                 AND COALESCE(i.source_system, 'WMS') <> 'WMS-PICKED'
                            ), 0) AS warp_available_qty,
                            COALESCE((
                                SELECT SUM(i.on_hand_qty)
@@ -778,6 +814,7 @@ class ScheduleService:
                                  AND i.material_id = p.weft_material_id
                                  AND COALESCE(i.quality_status, 'QUALIFIED') IN ('QUALIFIED', '合格')
                                  AND COALESCE(i.status, 'AVAILABLE') IN ('AVAILABLE', 'ACTIVE', '可用', '在库')
+                                 AND COALESCE(i.source_system, 'WMS') <> 'WMS-PICKED'
                            ), 0) AS weft_available_qty
                     FROM public.xinlan_schedule_task task
                     JOIN public.xinlan_production_batch batch
@@ -849,10 +886,8 @@ class ScheduleService:
             held = list(
                 (
                     await session.scalars(
-                        select(ScheduleResourceReservationModel).where(
-                            ScheduleResourceReservationModel.tenant_id == tenant_id,
+                        cls._active_held_reservations(tenant_id).where(
                             ScheduleResourceReservationModel.resource_type == resource_type,
-                            ScheduleResourceReservationModel.status == "HELD",
                         )
                     )
                 ).all()
@@ -987,12 +1022,7 @@ class ScheduleService:
         all_specs = [spec for specs in task_specs.values() for spec in specs]
         await cls._lock_reservation_resources(session, tenant_id, all_specs)
         reservations = (
-            await session.scalars(
-                select(ScheduleResourceReservationModel).where(
-                    ScheduleResourceReservationModel.tenant_id == tenant_id,
-                    ScheduleResourceReservationModel.status == "HELD",
-                )
-            )
+            await session.scalars(cls._active_held_reservations(tenant_id))
         ).all()
         for task in tasks:
             specs = task_specs.get(int(task.id))
@@ -2155,9 +2185,14 @@ class ScheduleService:
                            st.id AS task_id, st.task_no, st.batch_id, st.plan_id,
                            st.start_at, st.end_at,
                            pb.batch_no, pb.quantity AS batch_quantity,
+                           pb.selected_yarns, pb.yarn_selection_fixed_at,
                            pb.production_order_id, pb.route_id,
                            po.production_order_no,
-                           sol.product_id,
+                           sol.product_id, sol.line_no,
+                           sol.quantity AS sales_order_line_quantity,
+                           so.sales_order_no,
+                           card.production_quantity AS order_card_quantity,
+                           card.warp_yarns, card.weft_yarns,
                            p.product_name, p.specification,
                            route.route_code, route.route_version,
                            op.operation_code, op.operation_name,
@@ -2173,8 +2208,20 @@ class ScheduleService:
                       ON po.tenant_id = pb.tenant_id AND po.id = pb.production_order_id
                     LEFT JOIN public.xinlan_sales_order_line sol
                       ON sol.tenant_id = po.tenant_id AND sol.id = po.sales_order_line_id
+                    LEFT JOIN public.xinlan_sales_order so
+                      ON so.tenant_id = sol.tenant_id AND so.id = sol.sales_order_id
                     LEFT JOIN public.xinlan_product p
                       ON p.tenant_id = sol.tenant_id AND p.id = sol.product_id
+                    LEFT JOIN LATERAL (
+                        SELECT oo.production_quantity, oo.warp_yarns, oo.weft_yarns
+                        FROM public.xinlan_original_order oo
+                        WHERE oo.tenant_id = po.tenant_id
+                          AND oo.order_no = so.sales_order_no
+                          AND (oo.seq_no = sol.line_no OR oo.seq_no IS NULL)
+                        ORDER BY (oo.seq_no = sol.line_no) DESC NULLS LAST,
+                                 oo.seq_no NULLS LAST, oo.id
+                        LIMIT 1
+                    ) card ON TRUE
                     LEFT JOIN public.xinlan_process_route route
                       ON route.tenant_id = pb.tenant_id AND route.id = pb.route_id
                     LEFT JOIN public.xinlan_process_operation process_operation
@@ -2233,19 +2280,78 @@ class ScheduleService:
             for row in bom_item_rows:
                 bom_items_by_product.setdefault(int(row["product_id"]), []).append(dict(row))
 
+        # 订单工艺卡是原纱的业务来源。它已经由 Oracle 订单明细迁入
+        # xinlan_original_order；产品 BOM 只作为历史订单没有工艺卡用纱时的兼容回退。
+        order_yarns_by_task: dict[int, list[dict]] = {
+            task_id: cls._order_yarn_rows(context)
+            for task_id, context in context_by_task.items()
+        }
+        yarn_codes = sorted(
+            {
+                code
+                for rows in order_yarns_by_task.values()
+                for row in rows
+                for code in (cls._yarn_material_code(row),)
+                if code
+            }
+        )
+        material_by_code: dict[str, int] = {}
+        if yarn_codes:
+            material_by_code = {
+                str(row["material_code"]).strip().casefold(): int(row["id"])
+                for row in (
+                    await session.execute(
+                        text(
+                            """
+                            SELECT id, material_code
+                            FROM public.xinlan_material
+                            WHERE tenant_id = :tenant_id
+                              AND lower(trim(material_code)) = ANY(CAST(:material_codes AS text[]))
+                            """
+                        ),
+                        {"tenant_id": tenant_id, "material_codes": [code.casefold() for code in yarn_codes]},
+                    )
+                ).mappings().all()
+            }
+
         # 没有有效纱线 BOM 时保留原有排产参数物料，以便页面明确提示缺少定额。
         required_by_task: dict[int, dict[int, Decimal]] = {}
         material_ids_by_task: dict[int, list[int]] = {}
         needed_material_ids: set[int] = set()
         for task_id, context in context_by_task.items():
-            required_by_material = cls._yarn_required_by_material(
-                context, bom_items_by_product.get(int(context["product_id"] or 0), [])
+            order_yarns = order_yarns_by_task[task_id]
+            for yarn in order_yarns:
+                if yarn.get("material_id") is None:
+                    material_id = material_by_code.get(cls._yarn_material_code(yarn).casefold())
+                    if material_id is not None:
+                        yarn["material_id"] = material_id
+            selected_ids = {
+                int(row["material_id"])
+                for row in order_yarns
+                if row.get("material_id") is not None
+            }
+            required_by_material = cls._order_card_required_by_material(
+                context, order_yarns, material_by_code
             )
-            material_ids = list(required_by_material) or list(
-                dict.fromkeys(
-                    int(material_id)
-                    for material_id in (context["warp_material_id"], context["weft_material_id"])
-                    if material_id is not None
+            if not required_by_material:
+                required_by_material = cls._yarn_required_by_material(
+                    context,
+                    bom_items_by_product.get(int(context["product_id"] or 0), []),
+                    allowed_material_ids=selected_ids or None,
+                )
+            # 订单工艺卡中的编码即使暂时没有定额，也必须显示在方案原纱明细中，
+            # 不能因为 BOM 没有该编码就被页面静默丢掉。
+            material_ids = sorted(
+                set(required_by_material)
+                | selected_ids
+                | (
+                    {
+                        int(material_id)
+                        for material_id in (context["warp_material_id"], context["weft_material_id"])
+                        if material_id is not None
+                    }
+                    if not order_yarns
+                    else set()
                 )
             )
             required_by_task[task_id] = required_by_material
@@ -2288,6 +2394,7 @@ class ScheduleService:
                             WHERE tenant_id = :tenant_id AND material_id = ANY(:material_ids)
                               AND COALESCE(quality_status, 'QUALIFIED') IN ('QUALIFIED', '合格')
                               AND COALESCE(status, 'AVAILABLE') IN ('AVAILABLE', 'ACTIVE', '可用', '在库')
+                              AND COALESCE(source_system, 'WMS') <> 'WMS-PICKED'
                             GROUP BY material_id
                             """
                         ),
@@ -2329,20 +2436,10 @@ class ScheduleService:
                 )
             ).mappings().all():
                 inbound_rows_by_material.setdefault(int(row["material_id"]), []).append(dict(row))
-            for row in (
-                await session.execute(
-                    text(
-                        """
-                        SELECT material_id, planned_use_at, reserved_qty, production_order_no
-                        FROM public.xinlan_yarn_reservation
-                        WHERE tenant_id = :tenant_id AND material_id = ANY(:material_ids)
-                          AND COALESCE(status, 'ACTIVE') IN ('ACTIVE', 'HELD', 'RESERVED', 'LOCKED', '已预占', '已锁定')
-                        """
-                    ),
-                    material_params,
-                )
-            ).mappings().all():
-                reserved_rows_by_material.setdefault(int(row["material_id"]), []).append(dict(row))
+            # xinlan_yarn_reservation 是历史预占/采购侧台账，不能再次从物理库存中扣减。
+            # 当前页面的可用量只按 WMS 入库−出库后的 inventory_lot 和订单工艺卡需求计算。
+            # 这里保留空明细结构，兼容资源组装和前端字段。
+            reserved_rows_by_material = {}
 
         beam_by_id: dict[int, dict] = {}
         needed_beam_ids = sorted(
@@ -2473,7 +2570,77 @@ class ScheduleService:
         return {**cached_resources, **resources}, {**cached_errors, **errors}
 
     @staticmethod
-    def _yarn_required_by_material(context: dict, bom_items: list[dict]) -> dict[int, Decimal]:
+    def _json_array(value: object) -> list[dict]:
+        if isinstance(value, str):
+            try:
+                value = json.loads(value)
+            except (TypeError, ValueError):
+                return []
+        return [row for row in value if isinstance(row, dict)] if isinstance(value, list) else []
+
+    @classmethod
+    def _order_yarn_rows(cls, context: dict) -> list[dict]:
+        """读取 ERP 订单工艺卡中的全部经纬纱位，不从产品 BOM 猜测原纱。"""
+        fixed = cls._json_array(context.get("selected_yarns"))
+        if fixed:
+            return fixed
+        rows: list[dict] = []
+        for role, value in (("WARP", context.get("warp_yarns")), ("WEFT", context.get("weft_yarns"))):
+            for index, item in enumerate(cls._json_array(value), start=1):
+                rows.append({"role": role, "position": index, **item})
+        return rows
+
+    @staticmethod
+    def _yarn_material_code(row: dict) -> str:
+        # yarn_material_code = Oracle JINSHAMEMO/WEISHAMEMO，
+        # yarn_code = Oracle JGUIGE/WGUIGE，兼容早期只迁入代号的记录。
+        for key in ("material_code", "yarn_material_code", "yarn_code"):
+            value = str(row.get(key) or "").strip()
+            if value:
+                return value
+        return ""
+
+    @classmethod
+    def _order_card_required_by_material(
+        cls,
+        context: dict,
+        order_yarns: list[dict],
+        material_by_code: dict[str, int],
+    ) -> dict[int, Decimal]:
+        """按订单工艺卡用量折算当前生产批次需求。"""
+        source_quantity = Decimal(str(next(
+            (row.get("source_quantity") for row in order_yarns if row.get("source_quantity") not in (None, "")),
+            context.get("order_card_quantity")
+            or context.get("sales_order_line_quantity")
+            or context.get("batch_quantity")
+            or 0,
+        )))
+        batch_quantity = Decimal(str(context.get("batch_quantity") or 0))
+        if source_quantity <= 0 or batch_quantity <= 0:
+            return {}
+        result: dict[int, Decimal] = {}
+        for row in order_yarns:
+            material_id = row.get("material_id")
+            if material_id is None:
+                material_id = material_by_code.get(cls._yarn_material_code(row).casefold())
+            usage = row.get("usage_kg")
+            try:
+                usage_qty = Decimal(str(usage)) if usage not in (None, "") else Decimal(0)
+            except (TypeError, ValueError):
+                usage_qty = Decimal(0)
+            if material_id is None or usage_qty <= 0:
+                continue
+            result[int(material_id)] = result.get(int(material_id), Decimal(0)) + (
+                batch_quantity / source_quantity * usage_qty
+            )
+        return result
+
+    @staticmethod
+    def _yarn_required_by_material(
+        context: dict,
+        bom_items: list[dict],
+        allowed_material_ids: set[int] | None = None,
+    ) -> dict[int, Decimal]:
         """按任务批次数量汇总纱线 BOM 定额。
 
         与原逐任务 SQL 的 SUM(batch_quantity / base_quantity * quantity_per *
@@ -2496,6 +2663,8 @@ class ScheduleService:
                 * (Decimal(1) + Decimal(str(item["loss_rate"] or 0)))
             )
             material_id = int(item["material_id"])
+            if allowed_material_ids is not None and material_id not in allowed_material_ids:
+                continue
             required_by_material[material_id] = (
                 required_by_material.get(material_id, Decimal(0)) + contribution
             )
@@ -2528,6 +2697,19 @@ class ScheduleService:
         own_reservation_keys = {own_order_no, own_root_no}
         # 同一物料可能同时承担经纱和纬纱角色，详情中只展示一次并合并角色。
         material_roles: dict[int, list[str]] = {}
+        material_code_to_id = {
+            str(row.get("material_code") or "").strip().casefold(): int(row_id)
+            for row_id, row in material_by_id.items()
+        }
+        for yarn in ScheduleService._order_yarn_rows(context):
+            material_id = yarn.get("material_id")
+            if material_id is None:
+                material_id = material_code_to_id.get(
+                    ScheduleService._yarn_material_code(yarn).casefold()
+                )
+            if material_id is not None:
+                role = "经纱" if str(yarn.get("role") or "").upper() == "WARP" else "纬纱"
+                material_roles.setdefault(int(material_id), []).append(role)
         if context["warp_material_id"] is not None:
             material_roles.setdefault(int(context["warp_material_id"]), []).append("经纱")
         if context["weft_material_id"] is not None:
@@ -2596,7 +2778,12 @@ class ScheduleService:
                     "shortage_qty": shortage_qty,
                     "has_shortage": has_shortage,
                     "coverage_rate": coverage_rate,
-                    "data_status": "BOM 已计算" if required_qty is not None else "需求定额未提供",
+                    "data_status": (
+                        "订单工艺卡已计算"
+                        if required_qty is not None
+                        and (context.get("selected_yarns") or context.get("warp_yarns") is not None or context.get("weft_yarns") is not None)
+                        else "BOM 已计算" if required_qty is not None else "需求定额未提供"
+                    ),
                 }
             )
 
@@ -3083,6 +3270,113 @@ class ScheduleService:
         return expanded_rows, groups, group_by_batch
 
     @classmethod
+    async def _fix_batch_yarns(
+        cls,
+        session: AsyncSession,
+        tenant_id: str,
+        batch_ids: set[int],
+        now: datetime,
+        operator_id: int | None,
+    ) -> None:
+        """首次生成链路时保存订单工艺卡原纱快照，已有快照永不被当前 BOM 覆盖。"""
+        if not batch_ids:
+            return
+        rows = (
+            await session.execute(
+                text(
+                    """
+                    SELECT b.id, b.selected_yarns,
+                           sol.line_no, sol.quantity AS sales_order_line_quantity,
+                           so.sales_order_no,
+                           card.production_quantity, card.warp_yarns, card.weft_yarns
+                    FROM public.xinlan_production_batch b
+                    JOIN public.xinlan_production_order po
+                      ON po.tenant_id = b.tenant_id AND po.id = b.production_order_id
+                    JOIN public.xinlan_sales_order_line sol
+                      ON sol.tenant_id = po.tenant_id AND sol.id = po.sales_order_line_id
+                    JOIN public.xinlan_sales_order so
+                      ON so.tenant_id = sol.tenant_id AND so.id = sol.sales_order_id
+                    LEFT JOIN LATERAL (
+                        SELECT oo.production_quantity, oo.warp_yarns, oo.weft_yarns
+                        FROM public.xinlan_original_order oo
+                        WHERE oo.tenant_id = po.tenant_id
+                          AND oo.order_no = so.sales_order_no
+                          AND (oo.seq_no = sol.line_no OR oo.seq_no IS NULL)
+                        ORDER BY (oo.seq_no = sol.line_no) DESC NULLS LAST,
+                                 oo.seq_no NULLS LAST, oo.id
+                        LIMIT 1
+                    ) card ON TRUE
+                    WHERE b.tenant_id = :tenant_id AND b.id = ANY(:batch_ids)
+                    """
+                ),
+                {"tenant_id": tenant_id, "batch_ids": sorted(batch_ids)},
+            )
+        ).mappings().all()
+        codes = sorted(
+            {
+                cls._yarn_material_code(item)
+                for row in rows
+                for value in (row.get("warp_yarns"), row.get("weft_yarns"))
+                for item in cls._json_array(value)
+                if cls._yarn_material_code(item)
+            }
+        )
+        material_by_code: dict[str, int] = {}
+        if codes:
+            material_by_code = {
+                str(row["material_code"]).strip().casefold(): int(row["id"])
+                for row in (
+                    await session.execute(
+                        text(
+                            """
+                            SELECT id, material_code
+                            FROM public.xinlan_material
+                            WHERE tenant_id = :tenant_id
+                              AND lower(trim(material_code)) = ANY(CAST(:codes AS text[]))
+                            """
+                        ),
+                        {"tenant_id": tenant_id, "codes": [code.casefold() for code in codes]},
+                    )
+                ).mappings().all()
+            }
+        for row in rows:
+            if row.get("selected_yarns"):
+                continue
+            source_quantity = row.get("production_quantity") or row.get("sales_order_line_quantity")
+            selected: list[dict] = []
+            for role, value in (("WARP", row.get("warp_yarns")), ("WEFT", row.get("weft_yarns"))):
+                for position, item in enumerate(cls._json_array(value), start=1):
+                    snapshot = {"role": role, "position": position, **item}
+                    code = cls._yarn_material_code(snapshot)
+                    if code:
+                        snapshot["material_id"] = material_by_code.get(code.casefold())
+                    snapshot["source_quantity"] = source_quantity
+                    selected.append(snapshot)
+            if not selected:
+                continue
+            await session.execute(
+                text(
+                    """
+                    UPDATE public.xinlan_production_batch
+                    SET selected_yarns = CAST(:selected_yarns AS jsonb),
+                        yarn_selection_fixed_at = COALESCE(yarn_selection_fixed_at, :now),
+                        updated_time = :now,
+                        updated_id = :operator_id,
+                        version = COALESCE(version, 0) + 1
+                    WHERE tenant_id = :tenant_id AND id = :batch_id
+                      AND selected_yarns IS NULL
+                    """
+                ),
+                {
+                    "tenant_id": tenant_id,
+                    "batch_id": int(row["id"]),
+                    "selected_yarns": json.dumps(selected, ensure_ascii=False, default=_json_default),
+                    "now": now,
+                    "operator_id": operator_id,
+                },
+            )
+
+    @classmethod
     async def generate_plan(
         cls,
         session: AsyncSession,
@@ -3148,6 +3442,7 @@ class ScheduleService:
             if row.get("production_order_no")
         })
         resolved_batch_ids = {int(row["id"]) for row in batch_rows}
+        await cls._fix_batch_yarns(session, tenant_id, resolved_batch_ids, datetime.now(timezone.utc), operator_id)
         # 重排会作废旧方案；这些旧方案身上的"已确认建链"审计必须转到新方案，
         # 否则总览（只认该审计）会突然丢掉这条链路，页面表现为"链路又没了"。
         superseded_plan_ids: list[int] = []
@@ -3406,12 +3701,7 @@ class ScheduleService:
             )
         ).all()
         reservations = (
-            await session.scalars(
-                select(ScheduleResourceReservationModel).where(
-                    ScheduleResourceReservationModel.tenant_id == tenant_id,
-                    ScheduleResourceReservationModel.status == "HELD",
-                )
-            )
+            await session.scalars(cls._active_held_reservations(tenant_id))
         ).all()
         calendars = (
             await session.scalars(
@@ -4179,12 +4469,7 @@ class ScheduleService:
             [spec for specs in task_specs.values() for spec in specs],
         )
         reservations = (
-            await session.scalars(
-                select(ScheduleResourceReservationModel).where(
-                    ScheduleResourceReservationModel.tenant_id == tenant_id,
-                    ScheduleResourceReservationModel.status == "HELD",
-                )
-            )
+            await session.scalars(cls._active_held_reservations(tenant_id))
         ).all()
         pending_reservations: list[SimpleNamespace] = []
         for task in tasks:
@@ -4309,12 +4594,7 @@ class ScheduleService:
         if action == "UNLOCK" and task.lock_state != "LOCKED":
             raise CustomException(msg="排产任务当前未锁定", status_code=400)
         reservations = (
-            await session.scalars(
-                select(ScheduleResourceReservationModel).where(
-                    ScheduleResourceReservationModel.tenant_id == tenant_id,
-                    ScheduleResourceReservationModel.status == "HELD",
-                )
-            )
+            await session.scalars(cls._active_held_reservations(tenant_id))
         ).all()
         machines = []
         calendars = []
@@ -4330,12 +4610,7 @@ class ScheduleService:
             reservation_specs = cls._reservation_specs(machine, support_resources)
             await cls._lock_reservation_resources(session, tenant_id, reservation_specs)
             reservations = (
-                await session.scalars(
-                    select(ScheduleResourceReservationModel).where(
-                        ScheduleResourceReservationModel.tenant_id == tenant_id,
-                        ScheduleResourceReservationModel.status == "HELD",
-                    )
-                )
+                await session.scalars(cls._active_held_reservations(tenant_id))
             ).all()
             for resource_type, resource_code in support_resources:
                 if cls._has_reservation_conflict(
@@ -4371,12 +4646,7 @@ class ScheduleService:
                 raise CustomException(msg="设备时间窗存在锁定占用或停机冲突，不能锁定", status_code=400)
         else:
             reservations = (
-                await session.scalars(
-                    select(ScheduleResourceReservationModel).where(
-                        ScheduleResourceReservationModel.tenant_id == tenant_id,
-                        ScheduleResourceReservationModel.status == "HELD",
-                    )
-                )
+                await session.scalars(cls._active_held_reservations(tenant_id))
             ).all()
         now = datetime.now(timezone.utc)
         event = ScheduleLockEventModel(
@@ -4485,12 +4755,7 @@ class ScheduleService:
             )
         ).all()
         reservations = (
-            await session.scalars(
-                select(ScheduleResourceReservationModel).where(
-                    ScheduleResourceReservationModel.tenant_id == tenant_id,
-                    ScheduleResourceReservationModel.status == "HELD",
-                )
-            )
+            await session.scalars(cls._active_held_reservations(tenant_id))
         ).all()
         for resource_type, resource_code in support_resources:
             if cls._has_reservation_conflict(
@@ -5033,12 +5298,7 @@ class ScheduleService:
         movable_ids = {task.id for task in movable_tasks}
 
         all_reservations = (
-            await session.scalars(
-                select(ScheduleResourceReservationModel).where(
-                    ScheduleResourceReservationModel.tenant_id == tenant_id,
-                    ScheduleResourceReservationModel.status == "HELD",
-                )
-            )
+            await session.scalars(cls._active_held_reservations(tenant_id))
         ).all()
         # 可挤动任务的设备预占会随任务一起顺延，不能再当作固定阻塞项。
         frozen_reservations = [item for item in all_reservations if item.task_id not in movable_ids]
@@ -5316,10 +5576,8 @@ class ScheduleService:
         tasks = (await session.scalars(task_statement)).all()
         reservations = (
             await session.scalars(
-                select(ScheduleResourceReservationModel).where(
-                    ScheduleResourceReservationModel.tenant_id == tenant_id,
+                cls._active_held_reservations(tenant_id).where(
                     ScheduleResourceReservationModel.resource_type == "MACHINE",
-                    ScheduleResourceReservationModel.status == "HELD",
                     ScheduleResourceReservationModel.reserved_from < window_to,
                     ScheduleResourceReservationModel.reserved_to > window_from,
                 )
