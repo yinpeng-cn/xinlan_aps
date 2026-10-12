@@ -1347,11 +1347,11 @@
   }
   function z(e) {
     const t = X(e);
-    const head = `<div class="resource-explain-head"><div><div class="resource-explain-title">${"织造" === e.process ? "物料齐套校验说明" : "纱线齐套校验说明"}</div><div class="resource-explain-sub">${"织造" === e.process ? "按订单工艺卡指定原纱逐项计算可用量" : "按订单工艺卡原纱清单逐项核算经纱和纬纱"}，并结合合格现货、可复用筒脚料、采购保障和历史预占（不扣减）滚动计算。</div></div><span class="resource-result-tag ${t.resultClass}">${t.resultText}${t.totals.required ? " · " + t.calculatedRate + "%" : ""}</span></div>`;
+    const head = `<div class="resource-explain-head"><div><div class="resource-explain-title">${"织造" === e.process ? "物料齐套校验说明" : "纱线齐套校验说明"}</div><div class="resource-explain-sub">${"织造" === e.process ? "按订单工艺卡指定原纱逐项计算可用量" : "按订单工艺卡原纱清单逐项核算经纱和纬纱"}，并结合合格现货、可复用筒脚料、采购保障和正式排产预占滚动计算。</div></div><span class="resource-result-tag ${t.resultClass}">${t.resultText}${t.totals.required ? " · " + t.calculatedRate + "%" : ""}</span></div>`;
     if (!t.items.length)
-      return `<div class="resource-explain material-allocation">\n    ${head}\n    <div class="resource-rule"><b>数据说明：</b>后端尚未提供该批次的逐项物料需求定额与可用量明细，暂时无法给出齐套率与缺口结论；补齐需求定额、现货、筒脚料、采购保障与历史预占（不扣减）数据后，本面板将逐项核算并给出最早补齐时间。</div>\n  </div>`;
+      return `<div class="resource-explain material-allocation">\n    ${head}\n    <div class="resource-rule"><b>数据说明：</b>后端尚未提供该批次的逐项物料需求定额与可用量明细，暂时无法给出齐套率与缺口结论；补齐需求定额、现货、筒脚料、采购保障与正式排产预占数据后，本面板将逐项核算并给出最早补齐时间。</div>\n  </div>`;
     return `<div class="resource-explain material-allocation">\n    ${head}\n    <div class="resource-step-grid">
-\n      <div class="resource-step"><div class="resource-step-head"><span class="resource-step-no">1</span>批次需求测算</div><div class="resource-kv"><span>批次数量</span><b>${e.qty.toLocaleString()} 米</b><span>订单工艺卡需求</span><b>${t.baseDemand.toLocaleString()} kg</b><span>工艺损耗率</span><b>${t.lossRate}%</b><span>锁定需求量</span><b>${t.totalDemand.toLocaleString()} kg</b></div></div>\n      <div class="resource-step"><div class="resource-step-head"><span class="resource-step-no">2</span>可供量构成</div><div class="resource-kv"><span>合格现货</span><b>${t.totals.stock.toLocaleString()} kg</b><span>合格筒脚料</span><b>${t.totals.leftover.toLocaleString()} kg</b><span>周期内采购保障</span><b>${t.totals.inbound.toLocaleString()} kg</b><span>历史预占（不扣减）</span><b>${t.totals.reserved.toLocaleString()} kg</b></div></div>\n      <div class="resource-step"><div class="resource-step-head"><span class="resource-step-no">3</span>齐套与锁定结论</div><div class="resource-kv"><span>本批次净可用</span><b>${t.totals.net.toLocaleString()} kg</b><span>需求缺口</span><b class="${t.totals.shortage ? "bad" : "ok"}">${t.totals.shortage.toLocaleString()} kg</b><span>综合齐套率</span><b class="${t.resultClass}">${t.calculatedRate}%</b><span>锁定结论</span><b class="${t.totals.shortage ? "bad" : "ok"}">${t.lockText}</b></div></div>\n    </div>\n    <div class="resource-summary-row"><div class="resource-summary-item"><span>锁定需求</span><b>${t.totals.required.toLocaleString()} kg</b></div><div class="resource-summary-item"><span>现货＋筒脚料</span><b>${(t.totals.stock + t.totals.leftover).toLocaleString()} kg</b></div><div class="resource-summary-item"><span>采购保障</span><b>${t.totals.inbound.toLocaleString()} kg</b></div><div class="resource-summary-item"><span>历史预占（不扣减）</span><b>${t.totals.reserved.toLocaleString()} kg</b></div><div class="resource-summary-item"><span>最终缺口</span><b class="${t.totals.shortage ? "bad" : "ok"}">${t.totals.shortage.toLocaleString()} kg</b></div></div>\n    <div class="material-formula"><b>计算口径：</b>单项净可用量 ＝ 合格现货 ＋ 合格筒脚料 ＋ 计划开工前可到货数量；单项齐套量 ＝ min（单项需求量，单项净可用量）；综合齐套率 ＝ Σ单项齐套量 ÷ Σ单项需求量。</div>\n    <div class="resource-table-wrap"><div class="resource-table-title">${"织造" === e.process ? "逐项物料齐套明细" : "逐项纱线齐套明细"} <span class="resource-table-note">排产按最迟到仓约束核算现货、采购计划到货与供应承诺；生产开工前校验实际齐套</span></div><table class="resource-detail-table"><thead><tr><th style="width:10%">物料编码</th><th style="width:15%">物料 / 规格</th><th style="width:9%">需求量</th><th style="width:9%">合格现货</th><th style="width:8%">筒脚料</th><th style="width:9%">采购保障</th><th style="width:9%">历史预占（不扣减）</th><th style="width:9%">净可用</th><th style="width:8%">缺口</th><th style="width:8%">覆盖率</th><th>结论 / 最早补齐</th></tr></thead><tbody>${t.items.map((e) => `<tr class="${e.shortage ? (e.coverage >= 80 ? "warn-row" : "short-row") : ""}"><td><span class="resource-code">${F(e.code)}</span><div class="material-source">${F(e.source)}</div></td><td><b>${F(e.name)}</b><div class="material-source">${F(e.spec)}</div></td><td class="resource-number">${e.requirementKnown === false ? "—" : e.required.toLocaleString() + " kg"}${e.quantityPer != null ? `<div class="material-source">折单耗 ${e.quantityPer.toFixed(2)} ${e.unit}/米</div>` : ""}</td><td class="resource-number">${e.stock.toLocaleString()} kg</td><td class="resource-number">${e.leftover.toLocaleString()} kg</td><td class="resource-number">${e.inbound.toLocaleString()} kg</td><td class="resource-number">${e.reserved.toLocaleString()} kg</td><td class="resource-number">${e.net.toLocaleString()} kg</td><td class="resource-number" style="color:${e.shortage ? "#f56c6c" : "#67c23a"};font-weight:650">${e.shortage ? e.shortage.toLocaleString() : "0"} kg</td><td><div class="resource-cover"><div class="resource-cover-track"><div class="resource-cover-bar ${"bad" === e.statusClass ? "bad" : "warn" === e.statusClass ? "warn" : ""}" style="width:${e.coverage}%"></div></div><span>${e.coverage}%</span></div></td><td><span class="resource-candidate-status ${e.statusClass}">${e.status}</span><div class="material-source">${e.shortage ? `预计 ${e.arrival} 补齐；排产计算后跟踪采购入库` : "当前排产供给可满足"}</div></td></tr>`).join("")}</tbody></table></div>\n    <div class="resource-rule ${t.totals.shortage ? "danger" : ""}"><b>排产规则：</b>${t.totals.shortage ? `当前供应仍缺 ${t.totals.shortage.toLocaleString()} kg，系统允许正式排产并将缺口、建议采购量和最迟到仓时间推送采购与库存预警；生产开工前必须完成实际齐套。` : "当前供应可保障；正式排产时锁定可用现货，并固化未到货部分的最迟到仓约束，生产开工前再校验实际齐套。"}</div>\n  </div>`;
+\n      <div class="resource-step"><div class="resource-step-head"><span class="resource-step-no">1</span>批次需求测算</div><div class="resource-kv"><span>批次数量</span><b>${e.qty.toLocaleString()} 米</b><span>订单工艺卡需求</span><b>${t.baseDemand.toLocaleString()} kg</b><span>工艺损耗率</span><b>${t.lossRate}%</b><span>锁定需求量</span><b>${t.totalDemand.toLocaleString()} kg</b></div></div>\n      <div class="resource-step"><div class="resource-step-head"><span class="resource-step-no">2</span>可供量构成</div><div class="resource-kv"><span>合格现货</span><b>${t.totals.stock.toLocaleString()} kg</b><span>合格筒脚料</span><b>${t.totals.leftover.toLocaleString()} kg</b><span>周期内采购保障</span><b>${t.totals.inbound.toLocaleString()} kg</b><span>正式排产预占</span><b>${t.totals.reserved.toLocaleString()} kg</b></div></div>\n      <div class="resource-step"><div class="resource-step-head"><span class="resource-step-no">3</span>齐套与锁定结论</div><div class="resource-kv"><span>本批次净可用</span><b>${t.totals.net.toLocaleString()} kg</b><span>需求缺口</span><b class="${t.totals.shortage ? "bad" : "ok"}">${t.totals.shortage.toLocaleString()} kg</b><span>综合齐套率</span><b class="${t.resultClass}">${t.calculatedRate}%</b><span>锁定结论</span><b class="${t.totals.shortage ? "bad" : "ok"}">${t.lockText}</b></div></div>\n    </div>\n    <div class="resource-summary-row"><div class="resource-summary-item"><span>锁定需求</span><b>${t.totals.required.toLocaleString()} kg</b></div><div class="resource-summary-item"><span>现货＋筒脚料</span><b>${(t.totals.stock + t.totals.leftover).toLocaleString()} kg</b></div><div class="resource-summary-item"><span>采购保障</span><b>${t.totals.inbound.toLocaleString()} kg</b></div><div class="resource-summary-item"><span>正式排产预占</span><b>${t.totals.reserved.toLocaleString()} kg</b></div><div class="resource-summary-item"><span>最终缺口</span><b class="${t.totals.shortage ? "bad" : "ok"}">${t.totals.shortage.toLocaleString()} kg</b></div></div>\n    <div class="material-formula"><b>计算口径：</b>单项净可用量 ＝ 合格现货 ＋ 合格筒脚料 − 正式排产预占 ＋ 计划开工前可到货数量；单项齐套量 ＝ min（单项需求量，单项净可用量）；综合齐套率 ＝ Σ单项齐套量 ÷ Σ单项需求量。</div>\n    <div class="resource-table-wrap"><div class="resource-table-title">${"织造" === e.process ? "逐项物料齐套明细" : "逐项纱线齐套明细"} <span class="resource-table-note">排产按最迟到仓约束核算现货、采购计划到货与供应承诺；生产开工前校验实际齐套</span></div><table class="resource-detail-table"><thead><tr><th style="width:10%">物料编码</th><th style="width:15%">物料 / 规格</th><th style="width:9%">需求量</th><th style="width:9%">合格现货</th><th style="width:8%">筒脚料</th><th style="width:9%">采购保障</th><th style="width:9%">正式排产预占</th><th style="width:9%">净可用</th><th style="width:8%">缺口</th><th style="width:8%">覆盖率</th><th>结论 / 最早补齐</th></tr></thead><tbody>${t.items.map((e) => `<tr class="${e.shortage ? (e.coverage >= 80 ? "warn-row" : "short-row") : ""}"><td><span class="resource-code">${F(e.code)}</span><div class="material-source">${F(e.source)}</div></td><td><b>${F(e.name)}</b><div class="material-source">${F(e.spec)}</div></td><td class="resource-number">${e.requirementKnown === false ? "—" : e.required.toLocaleString() + " kg"}${e.quantityPer != null ? `<div class="material-source">折单耗 ${e.quantityPer.toFixed(2)} ${e.unit}/米</div>` : ""}</td><td class="resource-number">${e.stock.toLocaleString()} kg</td><td class="resource-number">${e.leftover.toLocaleString()} kg</td><td class="resource-number">${e.inbound.toLocaleString()} kg</td><td class="resource-number">${e.reserved.toLocaleString()} kg</td><td class="resource-number">${e.net.toLocaleString()} kg</td><td class="resource-number" style="color:${e.shortage ? "#f56c6c" : "#67c23a"};font-weight:650">${e.shortage ? e.shortage.toLocaleString() : "0"} kg</td><td><div class="resource-cover"><div class="resource-cover-track"><div class="resource-cover-bar ${"bad" === e.statusClass ? "bad" : "warn" === e.statusClass ? "warn" : ""}" style="width:${e.coverage}%"></div></div><span>${e.coverage}%</span></div></td><td><span class="resource-candidate-status ${e.statusClass}">${e.status}</span><div class="material-source">${e.shortage ? `预计 ${e.arrival} 补齐；排产计算后跟踪采购入库` : "当前排产供给可满足"}</div></td></tr>`).join("")}</tbody></table></div>\n    <div class="resource-rule ${t.totals.shortage ? "danger" : ""}"><b>排产规则：</b>${t.totals.shortage ? `当前供应仍缺 ${t.totals.shortage.toLocaleString()} kg，系统允许正式排产并将缺口、建议采购量和最迟到仓时间推送采购与库存预警；生产开工前必须完成实际齐套。` : "当前供应可保障；正式排产时锁定可用现货，并固化未到货部分的最迟到仓约束，生产开工前再校验实际齐套。"}</div>\n  </div>`;
   }
   function xinlanReedRequirement(plan, chain = null, scheme = null) {
     const order = plan?.order || chain?.order || scheme?.order || "",
@@ -7195,7 +7195,14 @@
     const rows = [...merged.values()];
     if (!rows.length) return null;
     rows.sort((left, right) => right.required - left.required);
-    return rows[0];
+    // 一条订单工艺卡可能同时有经纱和纬纱。保留全部物料行，
+    // 旧逻辑只返回 rows[0] 会导致链路、采购和到货页面永远只显示一种原纱。
+    return {
+      ...rows[0],
+      materialRows: rows,
+      specCount: rows.length,
+      materialCodes: rows.map((row) => row.code).filter(Boolean),
+    };
   }
   function xinlanYarnBase(e) {
     const plans = e.dyeIds.map((id) => A.find((row) => row.id === id)).filter(Boolean),
@@ -7236,6 +7243,8 @@
       dedicatedOrder: material?.dedicatedOrder || "",
       key: backendYarn?.code || material?.code || `UNKNOWN@@${e.order}`,
       priority,
+      specCount: backendYarn?.specCount || (backendYarn ? 1 : 0),
+      materialRows: backendYarn?.materialRows || (backendYarn ? [backendYarn] : []),
     };
   }
   function xinlanParseDateTime(value) {
@@ -7761,6 +7770,8 @@
         status: "待同步",
         className: "warn",
         spec: base.spec,
+        specCount: base.specCount || 1,
+        materialRows: base.materialRows || [],
         supplier: base.supplier,
         allocationType: "待同步",
       };
@@ -7793,6 +7804,8 @@
       status: allocation.status,
       className: allocation.className,
       spec: base.spec,
+      specCount: base.specCount || 1,
+      materialRows: base.materialRows || [],
       supplier: base.supplier,
       poolStockKg: allocation.poolStockKg,
       poolTransitKg: allocation.poolTransitKg,
@@ -10455,26 +10468,71 @@
       ready = known && results.every((row) => row.finalReady),
       supplyReady = known && results.every((row) => Number(row.supplyShortage || 0) === 0),
       formal = e.chains.length > 0 && e.chains.every((chain) => gt(chain) === "locked" || Boolean(chain.resourceReservations)),
-      demandKg = results.reduce((sum, row) => sum + (row.demandKg || 0), 0),
+      // 总览卡片必须与“原纱采购与到货”抽屉使用同一份订单工艺卡明细。
+      // 旧逻辑只累加 St() 的主纱分配，导致一单同时有经纱和纬纱时显示成 1 种。
+      schemeMaterialRows = e.chains.flatMap((chain) => {
+        const base = xinlanYarnBase(chain);
+        return (base.materialRows || []).map((row) => ({ ...row, chainId: chain.id }));
+      }),
+      schemeMaterialCodes = new Set(schemeMaterialRows.map((row) => String(row.code || "").trim()).filter(Boolean)),
+      schemeSupply = (() => {
+        const materials = new Map();
+        e.chains.forEach((chain) => {
+          const payload = xinlanYarnSupplyPayload(chain);
+          (payload.materials || []).forEach((material) => {
+            const code = String(material.code || "").trim();
+            if (!code || materials.has(code)) {
+              if (code && materials.has(code)) materials.get(code).demand += Number(material.demandKg || 0);
+              return;
+            }
+            const detail = window.XinlanYarnInventoryBridge?.getSupplyDetail?.({
+              ...payload,
+              code,
+              demandKg: Number(material.demandKg || 0),
+            }) || {};
+            const deadline = String(payload.latestAt || detail.latestAt || "").replaceAll("/", "-").slice(0, 10);
+            const rows = [...(detail.transits || []), ...(detail.purchases || [])];
+            const transit = rows.reduce((sum, row) => {
+              const eta = String(row.latest || row.eta || "").replaceAll("/", "-").slice(0, 10);
+              return sum + (!deadline || !eta || eta <= deadline ? Number(row.remaining || 0) : 0);
+            }, 0);
+            materials.set(code, {
+              demand: Number(material.demandKg || 0),
+              stock: Number(detail.available ?? detail.stock ?? material.stockKg ?? 0),
+              transit,
+            });
+          });
+        });
+        const rows = [...materials.values()];
+        return {
+          stock: rows.reduce((sum, row) => sum + row.stock, 0),
+          transit: rows.reduce((sum, row) => sum + row.transit, 0),
+          shortage: rows.reduce((sum, row) => sum + Math.max(0, row.demand - row.stock), 0),
+          supplyShortage: rows.reduce((sum, row) => sum + Math.max(0, row.demand - row.stock - row.transit), 0),
+        };
+      })(),
+      demandKg = schemeMaterialRows.length
+        ? schemeMaterialRows.reduce((sum, row) => sum + (Number(row.required) || 0), 0)
+        : results.reduce((sum, row) => sum + (row.demandKg || 0), 0),
       stockAllocatedKg = known
-        ? results.reduce((sum, row) => sum + (row.stockAllocatedKg || 0), 0)
+        ? (schemeMaterialCodes.size ? schemeSupply.stock : results.reduce((sum, row) => sum + (row.stockAllocatedKg || 0), 0))
         : null,
       inTransitKg = known
-        ? results.reduce((sum, row) => sum + (row.inTransitKg || 0), 0)
+        ? (schemeMaterialCodes.size ? schemeSupply.transit : results.reduce((sum, row) => sum + (row.inTransitKg || 0), 0))
         : null,
       availableKg = known ? stockAllocatedKg + inTransitKg : null,
       shortage = known
-        ? results.reduce((sum, row) => sum + (row.shortage || 0), 0)
+        ? (schemeMaterialCodes.size ? schemeSupply.shortage : Math.max(0, demandKg - (stockAllocatedKg || 0)))
         : null,
       supplyShortage = known
-        ? results.reduce((sum, row) => sum + (row.supplyShortage || 0), 0)
+        ? (schemeMaterialCodes.size ? schemeSupply.supplyShortage : Math.max(0, demandKg - (stockAllocatedKg || 0) - (inTransitKg || 0)))
         : null,
       rate = known && demandKg ? Math.min(100, Math.round((100 * stockAllocatedKg) / demandKg)) : null,
       transitRisk = known && results.some((row) => row.transitRisk),
       purchaseDelayRisk = known && results.some((row) => row.purchaseDelayRisk),
       purchaseBufferRisk = known && results.some((row) => row.purchaseBufferRisk),
       usesTransit = known && results.some((row) => (row.inTransitKg || 0) > 0),
-      specCount = known ? new Set(results.map((row) => row.spec).filter(Boolean)).size : 0,
+      specCount = known ? schemeMaterialCodes.size || new Set(results.map((row) => row.spec).filter(Boolean)).size : 0,
       readySpecCount = known ? results.filter((row) => row.finalReady).length : 0,
       latestAt = results
         .map((row) => row.latestAt && row.latestAt !== "—" ? row.latestAt : row.estimatedUseAt)
@@ -10768,6 +10826,14 @@
     const base = xinlanYarnBase(chain), yarn = St(chain);
     return {
       code: base.materialCode,
+      displayCode: (base.materialRows || [{ code: base.materialCode }]).map((row) => row.code).filter(Boolean).join("、"),
+      materials: (base.materialRows || []).map((row) => ({
+        code: row.code,
+        name: row.name,
+        spec: row.spec,
+        demandKg: Number(row.required || 0),
+        stockKg: Math.max(0, Number(row.stock || 0) + Number(row.leftover || 0) - Number(row.reserved || 0)),
+      })),
       chainId: chain.id,
       orderNo: chain.order,
       batchNo: xinlanChainBatchNo(chain),
@@ -10812,18 +10878,37 @@
   }
   function xinlanRenderYarnSupplyDrawer(chain) {
     if (!chain) return;
-    const payload = xinlanYarnSupplyPayload(chain), detail = window.XinlanYarnInventoryBridge?.getSupplyDetail?.(payload) || {}, mask = xinlanEnsureYarnSupplyDrawer();
-    const rows = [...(detail.transits || []), ...(detail.purchases || [])]
-      .sort((left, right) => String(left.latest || left.eta || "").localeCompare(String(right.latest || right.eta || ""), "zh-CN"));
-    const deadlineKey = String(payload.latestAt || "").replaceAll("/", "-").slice(0, 10);
+    const payload = xinlanYarnSupplyPayload(chain), materials = Array.isArray(payload.materials) && payload.materials.length
+      ? payload.materials
+      : [{ code: payload.code, name: "", spec: "", demandKg: Number(payload.demandKg || 0), stockKg: Number(payload.stockKg || 0) }],
+      details = materials.map((material) => ({
+        material,
+        detail: window.XinlanYarnInventoryBridge?.getSupplyDetail?.({
+          ...payload,
+          code: material.code,
+          demandKg: Number(material.demandKg || 0),
+          stockKg: Number(material.stockKg || 0),
+        }) || {},
+      })),
+      mask = xinlanEnsureYarnSupplyDrawer();
     const dateKey = (value) => String(value || "").replaceAll("/", "-").slice(0, 10);
-    const onTimeRows = rows.filter((row) => !deadlineKey || !dateKey(row.latest || row.eta) || dateKey(row.latest || row.eta) <= deadlineKey);
-    const supplyTotal = onTimeRows.reduce((sum, row) => sum + Number(row.remaining || 0), 0);
-    const availableStock = Number(detail.available || detail.stock || payload.stockKg || 0);
-    const remainingSupplyGap = Math.max(0, Number(payload.demandKg || 0) - availableStock - supplyTotal);
+    const materialBlocks = details.map(({ material, detail }) => {
+      const deadlineKey = String(payload.latestAt || detail.latestAt || "").replaceAll("/", "-").slice(0, 10);
+      const rows = [...(detail.transits || []), ...(detail.purchases || [])]
+        .sort((left, right) => String(left.latest || left.eta || "").localeCompare(String(right.latest || right.eta || ""), "zh-CN"));
+      const onTimeRows = rows.filter((row) => !deadlineKey || !dateKey(row.latest || row.eta) || dateKey(row.latest || row.eta) <= deadlineKey);
+      const supplyTotal = onTimeRows.reduce((sum, row) => sum + Number(row.remaining || 0), 0);
+      const availableStock = Number(detail.available ?? detail.stock ?? material.stockKg ?? 0);
+      const remainingSupplyGap = Math.max(0, Number(material.demandKg || 0) - availableStock - supplyTotal);
+      return { material, detail, rows, deadlineKey, supplyTotal, availableStock, remainingSupplyGap };
+    });
+    const totalDemand = materialBlocks.reduce((sum, item) => sum + Number(item.material.demandKg || 0), 0);
+    const totalStock = materialBlocks.reduce((sum, item) => sum + item.availableStock, 0);
+    const totalSupply = materialBlocks.reduce((sum, item) => sum + item.supplyTotal, 0);
+    const totalGap = materialBlocks.reduce((sum, item) => sum + item.remainingSupplyGap, 0);
     const body = mask.querySelector("#planYarnSupplyBody"), sub = mask.querySelector("#planYarnSupplySub"), enter = mask.querySelector("#planYarnSupplyEnter");
-    sub.textContent = `${payload.orderNo} · ${payload.batchNo} · ${detail.spec || payload.code}`;
-    body.innerHTML = `<section class="plan-yarn-deadline-card"><div><span>排产要求最迟实际到仓节点</span><b>${F(payload.latestAt)}</b><small>采购计划需覆盖此节点；未实际入库前不计入现货。现货不足不阻断正式排产，但形成物料风险。</small></div><em class="${payload.shortageKg > 0 ? "warn" : "ok"}">${F(payload.status)}</em></section><section class="plan-yarn-supply-metrics"><div><span>原纱编码</span><b>${F(payload.code)}</b></div><div><span>需求数量</span><b>${payload.demandKg.toLocaleString()} kg</b></div><div><span>现货保障</span><b>${availableStock.toLocaleString()} kg</b></div><div><span>采购保障量</span><b>${supplyTotal.toLocaleString()} kg</b></div><div><span>供应待落实</span><b class="${remainingSupplyGap > 0 ? "warn" : "ok"}">${remainingSupplyGap.toLocaleString()} kg</b></div><div><span>供应商</span><b>${F(detail.supplier || "待确认")}</b></div></section><section class="plan-yarn-track"><div class="plan-yarn-section-title"><b>采购与到货明细</b><span>明细至少展示到 ${F(payload.latestAt)}，不受14天窗口截断</span></div>${rows.length ? `<div class="plan-yarn-table-wrap"><table><thead><tr><th>类型</th><th>单号</th><th>供应商</th><th>数量</th><th>待到货</th><th>计划到货</th><th>最迟到货</th><th>状态</th></tr></thead><tbody>${rows.map((row) => { const late = !!deadlineKey && !!dateKey(row.latest || row.eta) && dateKey(row.latest || row.eta) > deadlineKey; return `<tr class="${late ? "late" : ""}"><td>${F(row.type)}</td><td>${F(row.po || row.no || "—")}</td><td>${F(row.supplier)}</td><td>${Number(row.qty || 0).toLocaleString()} kg</td><td>${Number(row.remaining || 0).toLocaleString()} kg</td><td>${F(row.eta || "—")}</td><td class="deadline">${F(row.latest || "—")}</td><td>${F(row.status)}${late ? " · 晚于最迟到仓" : ""}</td></tr>`; }).join("")}</tbody></table></div>` : `<div class="plan-yarn-empty">当前尚无采购计划到货记录，需在最迟实际到仓节点前落实供应。</div>`}</section>`;
+    sub.textContent = `${payload.orderNo} · ${payload.batchNo} · ${materials.map((item) => item.code).filter(Boolean).join("、")}`;
+    body.innerHTML = `<section class="plan-yarn-deadline-card"><div><span>排产要求最迟实际到仓节点</span><b>${F(payload.latestAt)}</b><small>账面库存为已入库减出库；现货可用库存只计合格、可用于排产的实际库存和合格筒脚料。采购待到不计入现货。</small></div><em class="${totalGap > 0 ? "warn" : "ok"}">${F(payload.status)}</em></section><section class="plan-yarn-supply-metrics"><div><span>原纱种数</span><b>${materials.length} 种</b></div><div><span>合计需求</span><b>${totalDemand.toLocaleString()} kg</b></div><div><span>现货可用</span><b>${totalStock.toLocaleString()} kg</b></div><div><span>采购保障量</span><b>${totalSupply.toLocaleString()} kg</b></div><div><span>供应待落实</span><b class="${totalGap > 0 ? "warn" : "ok"}">${totalGap.toLocaleString()} kg</b></div><div><span>最迟到仓</span><b>${F(payload.latestAt)}</b></div></section>${materialBlocks.map(({ material, detail, rows, deadlineKey, supplyTotal, availableStock, remainingSupplyGap }) => `<section class="plan-yarn-track"><div class="plan-yarn-section-title"><b>${F(material.code)}${material.name ? ` · ${F(material.name)}` : ""}</b><span>需求 ${Number(material.demandKg || 0).toLocaleString()} kg · 现货 ${availableStock.toLocaleString()} kg · 采购保障 ${supplyTotal.toLocaleString()} kg · 待落实 ${remainingSupplyGap.toLocaleString()} kg</span></div>${rows.length ? `<div class="plan-yarn-table-wrap"><table><thead><tr><th>类型</th><th>单号</th><th>供应商</th><th>数量</th><th>待到货</th><th>计划到货</th><th>最迟到货</th><th>状态</th></tr></thead><tbody>${rows.map((row) => { const late = !!deadlineKey && !!dateKey(row.latest || row.eta) && dateKey(row.latest || row.eta) > deadlineKey; return `<tr class="${late ? "late" : ""}"><td>${F(row.type)}</td><td>${F(row.po || row.no || "—")}</td><td>${F(row.supplier)}</td><td>${Number(row.qty || 0).toLocaleString()} kg</td><td>${Number(row.remaining || 0).toLocaleString()} kg</td><td>${F(row.eta || "—")}</td><td class="deadline">${F(row.latest || "—")}</td><td>${F(row.status)}${late ? " · 晚于最迟到仓" : ""}</td></tr>`; }).join("")}</tbody></table></div>` : `<div class="plan-yarn-empty">该原纱暂无采购申请或采购待到记录；它仍会按独立原纱编码参与齐套计算。</div>`}</section>`).join("")}`;
     enter.onclick = () => {
       const returnContext = xinlanCaptureYarnReturnContext(chain);
       mask.classList.remove("open");
@@ -13481,7 +13566,7 @@
                 : `本订单 ${contribution.toLocaleString()}米`,
               dueBufferText = planned ? dueMeasurement.dueText : "交期可行性待正式排产校验",
               dueResultClass = planned ? dueMeasurement.dueClass : "pending";
-            return `<section class="batch-result-pane ${index === 0 ? "active" : ""}" data-result-batch-pane="${index}"><div class="batch-result-head"><div><b>${F(chain.id)}·${F(xinlanChainBatchNo(chain))}</b><span>${F(chain.batchType || "生产批次")} · ${qtyText}</span></div><span class="linkage-status ${stateClass}">${F(state)}</span></div><div class="batch-result-flow"><article class="batch-result-stage yarn"><div class="batch-result-stage-head"><span>01</span><b>原纱齐套</b><em class="${yarn.className}">${F(yarn.status)}</em></div><div class="batch-result-stage-body batch-yarn-stage-body"><strong>${F(yarn.spec || "原纱规格待维护")}</strong><div class="batch-yarn-metrics"><span><i>需求原纱</i><b>1种 · ${Number(yarn.demandKg || 0).toLocaleString()}kg</b></span><span><i>现货可用</i><b>${yarn.known ? Number(yarn.stockAllocatedKg || 0).toLocaleString() + "kg" : "待同步"}</b></span><span><i>采购保障</i><b>${yarn.known ? Number((yarn.purchaseGuardKg ?? yarn.inTransitKg) || 0).toLocaleString() + "kg" : "待同步"}</b></span><span class="${Number(yarn.shortage || 0) ? "bad" : "ok"}"><i>现货缺口</i><b>${yarn.known ? Number(yarn.shortage || 0).toLocaleString() + "kg" : "—"}</b></span></div><p class="batch-yarn-deadline">最迟到仓：${F(yarnLatestAt)}</p><p class="batch-yarn-conclusion ${yarn.className}" title="${F(yarnInfo.conclusion)}">结论：${F(yarnInfo.conclusion)}</p><button class="batch-yarn-bridge" type="button" data-chain-yarn-warning="${chain.id}" title="进入纱线库存预警并定位当前批次原纱需求"><span>${F(yarnInfo.footer)}</span><b>${F(yarnInfo.action)} →</b></button></div></article>${xinlanConclusionPrerequisiteStageHtml(chain)}<article class="batch-result-stage dye"><div class="batch-result-stage-head"><span>03</span><b>${planned ? "染色任务与时窗" : "染色任务（正式排产后计算时窗）"}</b></div><div class="batch-result-stage-body task-list">${dyeBlocks}</div></article><article class="batch-result-stage beam"><div class="batch-result-stage-head"><span>04</span><b>织造资源需求与交接</b><em class="${resourceGroups.some((group) => group.className === "bad") ? "bad" : resourceGroups.length && resourceGroups.every((group) => group.className === "ok") ? "ok" : "warn"}">${resourceGroups.some((group) => group.className === "bad") ? "存在资源阻断" : resourceGroups.length && resourceGroups.every((group) => group.className === "ok") ? "可按时交接" : "待正式排产"}</em></div><div class="batch-result-stage-body resource-pair resource-group-pair">${resourceGroupsHtml}</div></article><article class="batch-result-stage weave"><div class="batch-result-stage-head"><span>05</span><b>${planned ? "织造任务与时窗" : "织造任务（正式排产后计算时窗）"}</b></div><div class="batch-result-stage-body task-list">${weaveBlock}</div></article></div><div class="batch-result-outcome"><div><span>预计完工</span><b>${finish}</b></div><div><span>客户交期</span><b>${F(chain.due).replaceAll("-", "/")}</b></div><div><span>交期判断</span><b class="${dueResultClass}">${F(dueBufferText)}</b></div><div class="batch-result-final"><span>批次结论</span><b class="${stateClass}">${F(state)}</b></div></div></section>`;
+            return `<section class="batch-result-pane ${index === 0 ? "active" : ""}" data-result-batch-pane="${index}"><div class="batch-result-head"><div><b>${F(chain.id)}·${F(xinlanChainBatchNo(chain))}</b><span>${F(chain.batchType || "生产批次")} · ${qtyText}</span></div><span class="linkage-status ${stateClass}">${F(state)}</span></div><div class="batch-result-flow"><article class="batch-result-stage yarn"><div class="batch-result-stage-head"><span>01</span><b>原纱齐套</b><em class="${yarn.className}">${F(yarn.status)}</em></div><div class="batch-result-stage-body batch-yarn-stage-body"><strong>${F(yarn.spec || "原纱规格待维护")}</strong><div class="batch-yarn-metrics"><span><i>需求原纱</i><b>${yarn.specCount || 1}种 · ${Number(yarn.demandKg || 0).toLocaleString()}kg</b></span><span><i>现货可用</i><b>${yarn.known ? Number(yarn.stockAllocatedKg || 0).toLocaleString() + "kg" : "待同步"}</b></span><span><i>采购保障</i><b>${yarn.known ? Number((yarn.purchaseGuardKg ?? yarn.inTransitKg) || 0).toLocaleString() + "kg" : "待同步"}</b></span><span class="${Number(yarn.shortage || 0) ? "bad" : "ok"}"><i>现货缺口</i><b>${yarn.known ? Number(yarn.shortage || 0).toLocaleString() + "kg" : "—"}</b></span></div><p class="batch-yarn-deadline">最迟到仓：${F(yarnLatestAt)}</p><p class="batch-yarn-conclusion ${yarn.className}" title="${F(yarnInfo.conclusion)}">结论：${F(yarnInfo.conclusion)}</p><button class="batch-yarn-bridge" type="button" data-chain-yarn-warning="${chain.id}" title="进入纱线库存预警并定位当前批次原纱需求"><span>${F(yarnInfo.footer)}</span><b>${F(yarnInfo.action)} →</b></button></div></article>${xinlanConclusionPrerequisiteStageHtml(chain)}<article class="batch-result-stage dye"><div class="batch-result-stage-head"><span>03</span><b>${planned ? "染色任务与时窗" : "染色任务（正式排产后计算时窗）"}</b></div><div class="batch-result-stage-body task-list">${dyeBlocks}</div></article><article class="batch-result-stage beam"><div class="batch-result-stage-head"><span>04</span><b>织造资源需求与交接</b><em class="${resourceGroups.some((group) => group.className === "bad") ? "bad" : resourceGroups.length && resourceGroups.every((group) => group.className === "ok") ? "ok" : "warn"}">${resourceGroups.some((group) => group.className === "bad") ? "存在资源阻断" : resourceGroups.length && resourceGroups.every((group) => group.className === "ok") ? "可按时交接" : "待正式排产"}</em></div><div class="batch-result-stage-body resource-pair resource-group-pair">${resourceGroupsHtml}</div></article><article class="batch-result-stage weave"><div class="batch-result-stage-head"><span>05</span><b>${planned ? "织造任务与时窗" : "织造任务（正式排产后计算时窗）"}</b></div><div class="batch-result-stage-body task-list">${weaveBlock}</div></article></div><div class="batch-result-outcome"><div><span>预计完工</span><b>${finish}</b></div><div><span>客户交期</span><b>${F(chain.due).replaceAll("-", "/")}</b></div><div><span>交期判断</span><b class="${dueResultClass}">${F(dueBufferText)}</b></div><div class="batch-result-final"><span>批次结论</span><b class="${stateClass}">${F(state)}</b></div></div></section>`;
           })
           .join("");
       const xinlanFormalEvidenceTableHtml = (columns, rows, emptyText = "暂无可追溯占用记录") => {

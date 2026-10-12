@@ -36,13 +36,15 @@ class YarnService:
     @staticmethod
     def _reservation_out(reservation) -> dict:
         """把数据库预占记录转换成原前端直接可渲染的订单对象。"""
+        value = reservation.get if isinstance(reservation, dict) else lambda key, default=None: getattr(reservation, key, default)
+        planned = value("planned_use_at")
         return {
-            "orderNo": reservation.production_order_no,
-            "product": reservation.product_name,
-            "use": reservation.yarn_usage,
-            "qty": reservation.reserved_qty,
-            "status": reservation.status,
-            "plannedUseDate": reservation.planned_use_at.date().isoformat(),
+            "orderNo": value("production_order_no", ""),
+            "product": value("product_name", "原纱"),
+            "use": value("yarn_usage", "经纬纱"),
+            "qty": value("reserved_qty", 0),
+            "status": value("status", "正式排产"),
+            "plannedUseDate": planned.date().isoformat() if planned else None,
         }
 
     @staticmethod
@@ -73,7 +75,8 @@ class YarnService:
     async def inventory_list(cls, session: AsyncSession, tenant_id: str, keyword: str | None = None) -> list[dict]:
         materials = await YarnCRUD.get_yarn_materials(session, tenant_id, keyword)
         profiles = await YarnCRUD.material_profiles(session, tenant_id)
-        reservations = await YarnCRUD.reservations_by_material(session, tenant_id)
+        # 只显示 CONFIRMED 正式排产形成的预占。历史演示台账和采购需求不扣减现货。
+        reservations = await YarnCRUD.formal_reservations_by_material(session, tenant_id)
         stock_sums = await YarnCRUD.stock_sums(session, tenant_id)
         leftover_sums = await YarnCRUD.leftover_sums(session, tenant_id)
         demand_sums = await YarnCRUD.purchase_demand_sums(session, tenant_id)
