@@ -2,7 +2,7 @@ from collections.abc import Sequence
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
-from sqlalchemy import case, func, or_, select
+from sqlalchemy import case, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.module_system.tenant.model import TenantModel
@@ -81,6 +81,13 @@ class YarnCRUD:
                 InventoryLotModel.tenant_id == tenant_id,
                 InventoryLotModel.status == "AVAILABLE",
                 InventoryLotModel.quality_status == "QUALIFIED",
+                # “账面库存”严格反映 WMS 入库减出库结存。
+                # WMS-PICKED 是已从仓库发出的车间领料量，不属于仓库账面结存，
+                # 不能混加到库存预警页的账面库存列。
+                or_(
+                    InventoryLotModel.source_system.is_(None),
+                    InventoryLotModel.source_system != "WMS-PICKED",
+                ),
             )
             .group_by(InventoryLotModel.material_id)
         )
@@ -158,6 +165,115 @@ class YarnCRUD:
         result: dict[int, list[YarnReservationModel]] = {}
         for row in rows.all():
             result.setdefault(row.material_id, []).append(row)
+        return result
+
+    @staticmethod
+    async def formal_reservations_by_material(
+        session: AsyncSession, tenant_id: str
+    ) -> dict[int, list[dict]]:
+        """只计算已确认正式排产批次的原纱需求。
+
+        ``xinlan_yarn_reservation`` 里既有历史演示数据，也有采购侧台账，不能直接
+        当成正式排产预占。正式预占从 CONFIRMED 计划的批次和订单工艺卡动态计算，
+        既不会修改 WMS 库存，也不会把试排/采购需求扣进现货。
+        """
+        rows = (
+            await session.execute(
+                text(
+                    """
+                    WITH formal_batches AS (
+                        SELECT b.id AS batch_id,
+                               b.quantity AS batch_quantity,
+                               po.production_order_no,
+                               COALESCE(card.production_quantity,
+                                        sol.quantity, b.quantity) AS source_quantity,
+                               COALESCE(card.warp_yarns::jsonb, '[]'::jsonb) AS warp_yarns,
+                               COALESCE(card.weft_yarns::jsonb, '[]'::jsonb) AS weft_yarns,
+                               b.selected_yarns::jsonb AS selected_yarns,
+                               MIN(t.start_at) AS planned_use_at
+                        FROM public.xinlan_schedule_plan p
+                        JOIN public.xinlan_schedule_task t
+                          ON t.tenant_id = p.tenant_id AND t.plan_id = p.id
+                         AND t.status <> 'CANCELLED'
+                        JOIN public.xinlan_production_batch b
+                          ON b.tenant_id = t.tenant_id AND b.id = t.batch_id
+                        JOIN public.xinlan_production_order po
+                          ON po.tenant_id = b.tenant_id AND po.id = b.production_order_id
+                        LEFT JOIN public.xinlan_sales_order_line sol
+                          ON sol.tenant_id = po.tenant_id AND sol.id = po.sales_order_line_id
+                        LEFT JOIN public.xinlan_sales_order so
+                          ON so.tenant_id = sol.tenant_id AND so.id = sol.sales_order_id
+                        LEFT JOIN LATERAL (
+                            SELECT oo.production_quantity, oo.warp_yarns, oo.weft_yarns
+                            FROM public.xinlan_original_order oo
+                            WHERE oo.tenant_id = po.tenant_id
+                              AND oo.order_no = so.sales_order_no
+                              AND (oo.seq_no = sol.line_no OR oo.seq_no IS NULL)
+                            ORDER BY (oo.seq_no = sol.line_no) DESC NULLS LAST,
+                                     oo.seq_no NULLS LAST, oo.id
+                            LIMIT 1
+                        ) card ON TRUE
+                        WHERE p.tenant_id = :tenant_id
+                          AND p.status = 'CONFIRMED'
+                        GROUP BY b.id, b.quantity, po.production_order_no,
+                                 card.production_quantity, sol.quantity,
+                                 card.warp_yarns, card.weft_yarns, b.selected_yarns
+                    ), yarn_rows AS (
+                        SELECT fb.*, item AS yarn
+                        FROM formal_batches fb
+                        CROSS JOIN LATERAL jsonb_array_elements(fb.selected_yarns) item
+                        WHERE fb.selected_yarns IS NOT NULL
+                        UNION ALL
+                        SELECT fb.*, item AS yarn
+                        FROM formal_batches fb
+                        CROSS JOIN LATERAL jsonb_array_elements(fb.warp_yarns || fb.weft_yarns) item
+                        WHERE fb.selected_yarns IS NULL
+                    ), resolved AS (
+                        SELECT COALESCE(NULLIF(yarn->>'material_id', '')::bigint, m.id) AS material_id,
+                               yr.production_order_no,
+                               yr.planned_use_at,
+                               yarn,
+                               yr.batch_quantity,
+                               yr.source_quantity,
+                               m.material_name
+                        FROM yarn_rows yr
+                        LEFT JOIN public.xinlan_material m
+                          ON m.tenant_id = :tenant_id
+                         AND lower(trim(m.material_code)) = lower(trim(COALESCE(
+                               yarn->>'material_code', yarn->>'yarn_material_code', yarn->>'yarn_code')))
+                    )
+                    SELECT material_id,
+                           production_order_no,
+                           COALESCE(material_name, '原纱') AS product_name,
+                           COALESCE(yarn->>'role', '经纬纱') AS yarn_usage,
+                           SUM(
+                               CASE
+                                 WHEN NULLIF(yarn->>'usage_kg', '') IS NULL THEN 0
+                                 WHEN source_quantity <= 0 THEN 0
+                                 ELSE batch_quantity / source_quantity * (yarn->>'usage_kg')::numeric
+                               END
+                           ) AS reserved_qty,
+                           planned_use_at
+                    FROM resolved
+                    WHERE material_id IS NOT NULL
+                    GROUP BY material_id, production_order_no, material_name,
+                             yarn->>'role', planned_use_at
+                    HAVING SUM(
+                               CASE
+                                 WHEN NULLIF(yarn->>'usage_kg', '') IS NULL THEN 0
+                                 WHEN source_quantity <= 0 THEN 0
+                                 ELSE batch_quantity / source_quantity * (yarn->>'usage_kg')::numeric
+                               END
+                           ) > 0
+                    ORDER BY planned_use_at NULLS LAST, production_order_no, material_id
+                    """
+                ),
+                {"tenant_id": tenant_id},
+            )
+        ).mappings().all()
+        result: dict[int, list[dict]] = {}
+        for row in rows:
+            result.setdefault(int(row["material_id"]), []).append(dict(row))
         return result
 
     @staticmethod

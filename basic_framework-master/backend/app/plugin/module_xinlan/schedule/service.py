@@ -25,6 +25,7 @@ from app.plugin.module_xinlan.equipment.model import (
 )
 from app.plugin.module_xinlan.resource.model import BeamModel, CombModel
 from app.plugin.module_xinlan.resource.service import beam_meters_statistics, pick_beam_meters
+from app.plugin.module_xinlan.yarn.crud import YarnCRUD
 from app.plugin.module_xinlan.process_route.model import (
     OperationModel,
     ProcessOperationModel,
@@ -2436,10 +2437,11 @@ class ScheduleService:
                 )
             ).mappings().all():
                 inbound_rows_by_material.setdefault(int(row["material_id"]), []).append(dict(row))
-            # xinlan_yarn_reservation 是历史预占/采购侧台账，不能再次从物理库存中扣减。
-            # 当前页面的可用量只按 WMS 入库−出库后的 inventory_lot 和订单工艺卡需求计算。
-            # 这里保留空明细结构，兼容资源组装和前端字段。
-            reserved_rows_by_material = {}
+            # 只扣减已确认正式排产形成的动态预占。历史演示台账、采购需求和试排
+            # 不属于正式预占，也不能从现货中扣减。
+            reserved_rows_by_material = await YarnCRUD.formal_reservations_by_material(
+                session, tenant_id
+            )
 
         beam_by_id: dict[int, dict] = {}
         needed_beam_ids = sorted(

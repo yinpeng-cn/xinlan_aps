@@ -100,6 +100,9 @@ normalized.orders=Array.isArray(normalized.orders)?normalized.orders.map(order=>
 if(Array.isArray(order))return [order[0],order[1],order[2],Number(order[3]??0),order[4]];
 return {...order,qty:Number(order?.qty??0)};
 }):[];
+// orders 来自后端时只代表已确认正式排产预占；保留独立快照，避免后面的
+// 7/14/30 天预测任务生成器把正式预占覆盖掉。
+normalized.formalOrders=[...normalized.orders];
 return normalized;
 });
 materials.splice(0,materials.length,...normalizedMaterials);
@@ -262,7 +265,7 @@ return {orderNo:originalNo&&index<raw.length?originalNo:generatedNo,product:base
 });
 }
 materials.forEach((m,materialIndex)=>{
-const raw=Array.isArray(m.orders)?m.orders:[];
+const raw=Array.isArray(m.formalOrders)?m.formalOrders:[];
 const d7=Number(m.demand7||Math.round(m.daily*7));
 const d14=Number(m.demand14||Math.round(m.daily*14));
 const d30=Number(m.demand30||Math.round(m.daily*30));
@@ -285,14 +288,14 @@ function toast(msg,type=''){const el=$('toast');el.textContent=msg;el.className=
 function qualifiedOf(m){return Math.max(0,Number(m.stock||0)-Number(m.frozen||0)-Number(m.bad||0)-Number(m.customer||0))}
 function taskOffsetOf(task){if(task.dayOffset===undefined)task.dayOffset=dayOffsetOf(task.plannedUseDate);return task.dayOffset}
 function horizonOrderItems(m,h){
-const trialRows=(m.apsTrialDemands||[]).filter(row=>row&&row.phase!=='cancelled');
-const trialOrders=new Set(trialRows.map(row=>row.orderNo).filter(Boolean));
-const baseRows=(m.orders||[]).filter(task=>!trialOrders.has(task.orderNo));
-return [...baseRows,...trialRows].map(task=>({task,offset:taskOffsetOf(task)})).filter(item=>item.offset>=0&&item.offset<h);
+// 只有已确认正式排产形成的 formalOrders 才能占用现货；试排和采购需求单独展示，
+// 不进入“排产预占”也不从现货可用量扣除。
+return (m.formalOrders||[]).filter(task=>task&&task.phase!=='cancelled').map(task=>({task,offset:taskOffsetOf(task)})).filter(item=>item.offset>=0&&item.offset<h);
 }
 function horizonOrdersOf(m,h){return horizonOrderItems(m,h).sort((a,b)=>a.offset-b.offset||String(a.task.orderNo||'').localeCompare(String(b.task.orderNo||'')))}
 function reservedOf(m,h=currentHorizon()){return horizonOrderItems(m,Number(h)||7).reduce((sum,item)=>sum+Number(item.task.qty||0),0)}
-function availableOf(m,h=currentHorizon()){return Math.max(0,qualifiedOf(m)+Number(m.leftover||0))}
+function availableOf(m,h=currentHorizon()){return Math.max(0,qualifiedOf(m)+Number(m.leftover||0)-reservedOf(m,h))}
+function forecastOrderItems(m,h){return (m.orders||[]).filter(task=>task&&task.phase!=='cancelled').map(task=>({task,offset:taskOffsetOf(task)})).filter(item=>item.offset>=0&&item.offset<h)}
 function availableDaysOf(m,h=currentHorizon()){
 h=Number(h)||7;
 const ds=dailySeries(m,h),as=arrivals(m,h);
@@ -339,7 +342,7 @@ if(days<=YARN_SAFETY_DAYS.shortage)return 'shortage';
 if(days>=YARN_SAFETY_DAYS.sufficient)return 'sufficient';
 return 'tight';
 }
-function demandOf(m,h){return reservedOf(m,Number(h)||currentHorizon())}
+function demandOf(m,h){return forecastOrderItems(m,Number(h)||currentHorizon()).reduce((sum,item)=>sum+Number(item.task.qty||0),0)}
 function effectiveTransitOf(m,h){return effectiveTransitsOf(m,h).reduce((s,t)=>s+Math.max(0,Number(t.qty||0)-Number(t.received||0)),0)}
 function purchasePlanDaysTo(plan){const d=parseDateOnly(plan.latestDate);return Math.floor(daySerial(d)-daySerial(todayStart()))}
 function purchasePlanEtaDaysTo(plan){const d=parseDateOnly(plan.latestDate||plan.expectedDate||plan.etaDate);return Math.floor(daySerial(d)-daySerial(todayStart()))}
