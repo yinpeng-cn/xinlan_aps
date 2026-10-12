@@ -70,6 +70,14 @@ def is_effective_shortage(shortage_qty: Decimal | None, required_qty: Decimal | 
     return Decimal(str(shortage_qty)) > shortage_tolerance(required_qty)
 
 
+def _json_default(value):
+    if isinstance(value, Decimal):
+        return float(value)
+    if isinstance(value, datetime):
+        return value.isoformat()
+    raise TypeError(f"{type(value).__name__} is not JSON serializable")
+
+
 class ScheduleService:
     """计划排产服务：读取已持久化方案，并管理确认、锁定和调整状态。"""
 
@@ -4313,7 +4321,8 @@ class ScheduleService:
         if blocked_chains:
             reasons = "；".join(
                 f"{chain.get('production_order_no')}/{chain.get('batch_no')} "
-                f"未通过 {ReadinessService.blocked_check_names(chain)}"
+                f"未通过 {ReadinessService.blocked_check_names(chain)}："
+                f"{ReadinessService.blocked_check_details(chain) or '后端未给出判定依据'}"
                 for chain in blocked_chains[:5]
             )
             raise CustomException(

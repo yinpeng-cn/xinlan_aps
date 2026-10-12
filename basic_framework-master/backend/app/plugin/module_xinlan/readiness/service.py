@@ -1515,5 +1515,21 @@ class ReadinessService:
         ]
         return "、".join(name for name in names if name) or "、".join(sorted(blocked)) or "未知检查项"
 
+    @classmethod
+    def blocked_check_details(cls, chain: dict) -> str:
+        """被阻断检查项的判定依据原文，用于把「为什么没过」直接带回前端。
+
+        只报检查项名称时，界面无法区分「无织造任务」「缺排产参数」「时窗内数量不足」
+        三种完全不同的修法，只能另开面板重查。多条详情用「；」相连（前端按它逐条拆行），
+        所以单条详情内部的分号先换成逗号，否则一条判断会被劈成两条。
+        """
+        blocked = set(chain.get("blocked_by") or [])
+        details = [
+            str(item.get("detail") or "").strip().replace("；", "，")
+            for item in chain.get("checks") or []
+            if item.get("key") in blocked and item.get("detail")
+        ]
+        return "；".join(details)
+
 
 __all__ = ["ReadinessService"]

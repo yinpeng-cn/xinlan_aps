@@ -13613,7 +13613,10 @@
             batchNo = String(weave?.batchNo || xinlanChainBatchNo(chain) || chain?.batchNo || "").trim(),
             reserveAt = branch.reserveAt || chain.suggestedDyeStart || chain.beamNeedAt || "—",
             releaseAt = branch.releaseAt || (weave ? xinlanFormalPlanEndText(weave) : "—"),
-            sameType = (state.beams || []).filter((beam) => String(beam.type || "") === String(type)),
+            // 需求轴型可能只是 resolveBeamType 的兜底写法「2.3米轴型」，台账轴型是
+            // 「必佳乐/宽必佳乐」机型名；两套口径换算不到一起时按轴型硬过滤会让同轴型
+            // 台账恒为 0 轴，把「兼容台账 0 · 缺口 3 轴」的假缺口显示在失败面板里。
+            sameType = (state.beams || []).filter((beam) => xinlanBeamTypeCompatible(beam.type, type)),
             evaluated = sameType.map((beam) => {
               const availability = availabilityApi
                 ? availabilityApi(beam, reserveAt, chain.order, machineId, targetWorkshop, batchNo, releaseAt)
