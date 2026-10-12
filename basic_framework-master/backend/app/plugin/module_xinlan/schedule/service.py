@@ -805,7 +805,6 @@ class ScheduleService:
                                  AND i.material_id = p.warp_material_id
                                  AND COALESCE(i.quality_status, 'QUALIFIED') IN ('QUALIFIED', '合格')
                                  AND COALESCE(i.status, 'AVAILABLE') IN ('AVAILABLE', 'ACTIVE', '可用', '在库')
-                                 AND COALESCE(i.source_system, 'WMS') <> 'WMS-PICKED'
                            ), 0) AS warp_available_qty,
                            COALESCE((
                                SELECT SUM(i.on_hand_qty)
@@ -814,7 +813,6 @@ class ScheduleService:
                                  AND i.material_id = p.weft_material_id
                                  AND COALESCE(i.quality_status, 'QUALIFIED') IN ('QUALIFIED', '合格')
                                  AND COALESCE(i.status, 'AVAILABLE') IN ('AVAILABLE', 'ACTIVE', '可用', '在库')
-                                 AND COALESCE(i.source_system, 'WMS') <> 'WMS-PICKED'
                            ), 0) AS weft_available_qty
                     FROM public.xinlan_schedule_task task
                     JOIN public.xinlan_production_batch batch
@@ -2394,7 +2392,6 @@ class ScheduleService:
                             WHERE tenant_id = :tenant_id AND material_id = ANY(:material_ids)
                               AND COALESCE(quality_status, 'QUALIFIED') IN ('QUALIFIED', '合格')
                               AND COALESCE(status, 'AVAILABLE') IN ('AVAILABLE', 'ACTIVE', '可用', '在库')
-                              AND COALESCE(source_system, 'WMS') <> 'WMS-PICKED'
                             GROUP BY material_id
                             """
                         ),

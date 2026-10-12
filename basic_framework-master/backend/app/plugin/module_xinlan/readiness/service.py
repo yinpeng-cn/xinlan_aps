@@ -675,7 +675,6 @@ class ReadinessService:
                                WHERE i.tenant_id = p.tenant_id
                                  AND i.material_id = p.warp_material_id
                                  AND %s
-                                 AND COALESCE(i.source_system, 'WMS') <> 'WMS-PICKED'
                            ), 0) AS warp_available_qty,
                            COALESCE((
                                SELECT SUM(i.on_hand_qty)
@@ -683,7 +682,6 @@ class ReadinessService:
                                WHERE i.tenant_id = p.tenant_id
                                  AND i.material_id = p.weft_material_id
                                  AND %s
-                                 AND COALESCE(i.source_system, 'WMS') <> 'WMS-PICKED'
                            ), 0) AS weft_available_qty
                     FROM public.xinlan_production_batch pb
                     JOIN public.xinlan_production_order production_order
