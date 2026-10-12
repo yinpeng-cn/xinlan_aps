@@ -1059,11 +1059,6 @@
 <div class="setting-row"><div><div class="setting-name">织轴最低可用阈值</div><div class="setting-help">预测窗口内可用数量低于阈值时触发调拨、错峰或拆批提醒。</div></div><div class="control"><input class="input number config-input" type="number" value="40"/><span class="unit">个</span></div></div>
 <div class="setting-row"><div><div class="setting-name">轴型与机型强校验</div><div class="setting-help">不同机型对应不同轴型，排程不允许分配不兼容资源。</div></div><div class="control"><div class="switch on config-switch"></div><span class="switch-label">启用</span></div></div>
 </div></div>
-<div class="section-card"><div class="section-head"><span class="section-title">纱线安全库存</span><span class="section-tip">按可支撑生产天数显示预警颜色</span></div><div class="table-wrap"><table><thead><tr><th>状态</th><th>颜色</th><th>天数范围</th><th>处理动作</th></tr></thead><tbody>
-<tr><td>充足</td><td><span class="pill green">绿色</span></td><td>≥ <input class="input number config-input" id="yarnSafeGreenDays" min="0" step="1" type="number" value="7"/> 天</td><td>正常排产</td></tr>
-<tr><td>紧张</td><td><span class="pill yellow">黄色</span></td><td><input class="input number config-input" id="yarnSafeTightFromDays" value="4"/>–<input class="input number config-input" id="yarnSafeTightToDays" value="6"/> 天</td><td>提醒采购关注</td></tr>
-<tr><td>紧缺</td><td><span class="pill red">红色</span></td><td>≤ <input class="input number config-input" id="yarnSafeShortageDays" value="3"/> 天</td><td>高亮任务并预警缺料风险</td></tr>
-</tbody></table></div></div>
 <div class="section-card"><div class="section-head"><span class="section-title">联动规则</span></div><div class="section-body">
 <div class="setting-row"><div><div class="setting-name">排程时自动获取实时库存</div><div class="setting-help">从 ERP/WMS 获取公斤级纱线库存和领用记录。</div></div><div class="control"><div class="switch on config-switch"></div><span class="switch-label">启用</span></div></div>
 <div class="setting-row"><div><div class="setting-name">采购计划到货参与供应保障</div><div class="setting-help">仅作为未来供应保障与风险判断，不计入现货；正式排产后在APS内部形成提前预支。</div></div><div class="control"><div class="switch on config-switch"></div><span class="switch-label">启用</span></div></div>

@@ -24,7 +24,16 @@ from app.plugin.module_xinlan.equipment.model import (
     WorkshopModel,
 )
 from app.plugin.module_xinlan.resource.model import BeamModel, CombModel
-from app.plugin.module_xinlan.resource.service import beam_meters_statistics, pick_beam_meters
+from app.plugin.module_xinlan.resource.service import (
+    BEAM_FREE_STATUS,
+    beam_available_in_window,
+    beam_meters_statistics,
+    beam_machine_compatible,
+    beam_turnover_buffer_minutes,
+    beam_type_compatible,
+    pick_beam_meters,
+    rule_flag,
+)
 from app.plugin.module_xinlan.yarn.crud import YarnCRUD
 from app.plugin.module_xinlan.process_route.model import (
     OperationModel,
@@ -864,6 +873,14 @@ class ScheduleService:
         # 同时段织造任务。确认模拟方案时，从可用台账中选择未被本次方案占用的
         # 具体编号，形成真正可落库的编号级资源闭环；首选参数仍保持最高优先级。
         blocked = blocked_resource_codes or set()
+        # 协议 §10.5 的「了机后还要经过周转缓冲」取系统设置全局值（资源与预警 → 织轴了机
+        # 周转缓冲，单位小时）；台账行的 turnover_buffer_minutes 没有写入者，只在全局缺失时兜底。
+        # 同一份 JSON 里的 resource.beam_type_strict_check 就是页面「轴型与机型强校验」开关。
+        resource_rules = (
+            await get_json_param("xinlan_operational_rules", session, tenant_id=tenant_id)
+        ).get("resource", {})
+        beam_buffer_hours = resource_rules.get("beam_turnaround_hours")
+        beam_strict_type = rule_flag(resource_rules.get("beam_type_strict_check"))
 
         # 织轴需求按台账口径倒算：本次米数 ÷ 台账单轴米数中位数向上取整，
         # 锁定同样根数的织轴，方案本身才与需求一致（否则页面会报“织轴待齐套”）。
@@ -882,15 +899,38 @@ class ScheduleService:
         ) -> list[tuple[int, str]]:
             model = BeamModel if resource_type == "BEAM" else CombModel
             code_column = model.beam_code if resource_type == "BEAM" else model.comb_code
-            candidates = await session.scalars(
-                select(model)
-                .where(
-                    model.tenant_id == tenant_id,
-                    model.status.in_(("AVAILABLE", "READY", "空闲", "可用")),
+            query = select(model).where(model.tenant_id == tenant_id)
+            if resource_type != "BEAM":
+                query = query.where(model.status.in_(BEAM_FREE_STATUS))
+            candidates = await session.scalars(query.order_by(model.id))
+
+            def beam_usable(item: BeamModel) -> bool:
+                # 织轴按协议 §10.5 判定可用性：状态空闲，或「预计了机时间 + 周转缓冲」
+                # 不晚于本任务开始。台账状态只有 ERP 的已入库/已出库加排产写的上织机中，
+                # 只按状态枚举过滤会让「已出库但早已过了预计了机时间」的轴永远进不了候选池。
+                if not beam_available_in_window(
+                    item.status,
+                    item.expected_off_machine_at,
+                    beam_turnover_buffer_minutes(beam_buffer_hours, item.turnover_buffer_minutes),
+                    task.start_at,
+                ):
+                    return False
+                # 协议 §5.2 把「轴型、目标织机兼容」列为织轴硬约束，由系统设置
+                # 「轴型与机型强校验」开关控制；任一侧未维护时不判定。
+                return not beam_strict_type or (
+                    beam_type_compatible(item.beam_type, row["beam_type"])
+                    and beam_machine_compatible(
+                        item.compatible_machine_types,
+                        machine.machine_code,
+                        getattr(machine, "machine_model", None),
+                    )
                 )
-                .order_by(model.id)
-            )
-            rows = list(candidates.all())
+
+            rows = [
+                item
+                for item in candidates.all()
+                if resource_type != "BEAM" or beam_usable(item)
+            ]
             rows.sort(key=lambda item: (0 if getattr(item, code_column.key) == preferred_code else 1, item.id))
             held = list(
                 (
@@ -927,6 +967,9 @@ class ScheduleService:
         # 预占记录都会无痕跳变）。
         own_beam_picks = await cls._reusable_own_beams(session, tenant_id, task)
         beam_need_more = max(0, beam_need - len(own_beam_picks))
+        # §10.5 放宽后，本任务已持有的轴（台账已是上织机中/使用中）也可能通过「预计了机
+        # + 周转缓冲」的空闲判定，必须显式占住，否则会在 own_beam_picks 之外重复选到同一根。
+        blocked = blocked | {code for _, code in own_beam_picks}
         new_beam_picks = (
             await choose_resources("BEAM", row["beam_code"], beam_need_more)
             if beam_need_more
@@ -1259,12 +1302,13 @@ class ScheduleService:
     # 两边都以北京时间为准，展开可生产区间时按它锚定日边界。
     CALENDAR_TIMEZONE = timezone(timedelta(hours=8))
 
-    # 页面「排产策略」两张权重卡的默认口径，与前端 aps-policy.js 的 defaults 对齐。
-    # 第一张卡四项（交期/同色/客户等级/跨工序等待）合计 100%，
-    # 第二张卡四项（最早完成/产能/换色换型/负荷）合计 100%；能耗无字段，页面上已删除。
+    # 页面「排产策略」两张权重卡的默认口径，与前端 aps-policy.js 的 defaults 对齐，
+    # 数值取技术协议 §5.4（交期50/同色20/客户15/衔接15）与 §5.5（最早完成35/产能30/
+    # 换型20/负荷10）；§5.5 的能耗 5% 没有数据源、页面上已删除，所以第二张卡只到 95。
+    # 注意：一旦页面「发布规则」写过 policy，库里那份就覆盖这里的默认值。
     PLANNING_POLICY_DEFAULTS: dict = {
-        "weights": {"due": 40, "color": 20, "customer": 20, "continuity": 20},
-        "deviceWeights": {"completion": 40, "capacity": 30, "setup": 20, "load": 10},
+        "weights": {"due": 50, "color": 20, "customer": 15, "continuity": 15},
+        "deviceWeights": {"completion": 35, "capacity": 30, "setup": 20, "load": 10},
         "customerFactors": {"S": 1.5, "A": 1.25, "B": 1.1, "C": 1.0},
         "dueSegments": [
             {"maxDays": 10, "factor": 1.8},
@@ -1357,15 +1401,17 @@ class ScheduleService:
             except (TypeError, ValueError):
                 value = fallback
             grade_factors[grade] = max(0, int(round(value * 100)))
+        default_weights = defaults["weights"]
+        default_device_weights = defaults["deviceWeights"]
         return {
-            "due_weight": percent(weights, "due", 40),
-            "completion_weight": percent(device_weights, "completion", 40),
-            "color_weight": percent(weights, "color", 20) if same_color else 0,
-            "setup_weight": percent(device_weights, "setup", 20) if same_color else 0,
-            "continuity_weight": percent(weights, "continuity", 20) if general.get("continuity", True) is not False else 0,
-            "load_weight": percent(device_weights, "load", 10),
-            "customer_weight": percent(weights, "customer", 20),
-            "capacity_weight": percent(device_weights, "capacity", 30) if high_capacity else 0,
+            "due_weight": percent(weights, "due", default_weights["due"]),
+            "completion_weight": percent(device_weights, "completion", default_device_weights["completion"]),
+            "color_weight": percent(weights, "color", default_weights["color"]) if same_color else 0,
+            "setup_weight": percent(device_weights, "setup", default_device_weights["setup"]) if same_color else 0,
+            "continuity_weight": percent(weights, "continuity", default_weights["continuity"]) if general.get("continuity", True) is not False else 0,
+            "load_weight": percent(device_weights, "load", default_device_weights["load"]),
+            "customer_weight": percent(weights, "customer", default_weights["customer"]),
+            "capacity_weight": percent(device_weights, "capacity", default_device_weights["capacity"]) if high_capacity else 0,
             "capacity_basis": str(device_config.get("capacityBasis") or "产品 × 设备实际产能"),
             "grade_factors": grade_factors,
             "due_segments": segments,
@@ -4325,9 +4371,43 @@ class ScheduleService:
                 f"{ReadinessService.blocked_check_details(chain) or '后端未给出判定依据'}"
                 for chain in blocked_chains[:5]
             )
-            raise CustomException(
-                msg=f"存在硬约束未通过，不能正式排产：{reasons}",
-                status_code=400,
+            lock_rules = (
+                await get_json_param("xinlan_operational_rules", session, tenant_id=tenant_id)
+            ).get("lock", {})
+            if rule_flag(lock_rules.get("strict_readiness")):
+                raise CustomException(
+                    msg=f"存在硬约束未通过，不能正式排产：{reasons}",
+                    status_code=400,
+                )
+            # 页面「锁定前齐套校验」拨到停用才走到这里：放行，但必须留下谁跳过了哪些
+            # 硬约束的审计，否则总览显示阻断、计划却已正式生效，事后无从追溯。
+            await session.execute(
+                text(
+                    """
+                    INSERT INTO public.xinlan_schedule_change_audit (
+                        tenant_id, tenant_name, plan_id, task_id, change_type,
+                        before_json, after_json, reason_text, operated_by, operated_at, created_time
+                    ) VALUES (
+                        :tenant_id, :tenant_name, :plan_id, NULL, 'PLAN_CONFIRMED_WITH_RISK',
+                        CAST(:before_json AS JSONB), CAST(:after_json AS JSONB),
+                        :reason_text, :operated_by, :now, :now
+                    )
+                    """
+                ),
+                {
+                    "tenant_id": tenant_id,
+                    "tenant_name": plan.tenant_name,
+                    "plan_id": plan.id,
+                    "before_json": json.dumps({"strict_readiness": False}, default=str),
+                    "after_json": json.dumps(
+                        {"blocked_chain_count": len(blocked_chains), "reasons": reasons},
+                        default=str,
+                    ),
+                    "reason_text": f"「锁定前齐套校验」已停用，跳过 {len(blocked_chains)} 条链路的硬约束："
+                    f"{reasons}",
+                    "operated_by": operator_id,
+                    "now": datetime.now(timezone.utc),
+                },
             )
 
         # 已确认方案重新确认时，先释放旧的资源预占，避免重复预占导致冲突。
@@ -4734,6 +4814,7 @@ class ScheduleService:
         task_id: int,
         data: ScheduleAdjustSchema,
         operator_id: int | None,
+        operator_roles: list[str] | None = None,
     ) -> dict:
         task = await cls._get_task(session, tenant_id, task_id)
         if task.lock_state == "LOCKED":
@@ -4768,6 +4849,13 @@ class ScheduleService:
         reservations = (
             await session.scalars(cls._active_held_reservations(tenant_id))
         ).all()
+        lock_rules = (
+            await get_json_param("xinlan_operational_rules", session, tenant_id=tenant_id)
+        ).get("lock", {})
+        # 系统设置「计划锁定 → 锁定冲突保存策略」：禁止保存 / 主管确认后保存 / 仅预警。
+        # 取值缺失或无法识别时按最严的「禁止保存」处理，与改动前行为一致。
+        conflict_policy = str(lock_rules.get("conflict_policy") or "禁止保存").strip()
+        conflict_codes: list[str] = []
         for resource_type, resource_code in support_resources:
             if cls._has_reservation_conflict(
                 resource_type,
@@ -4777,8 +4865,21 @@ class ScheduleService:
                 reservations,
                 task.id,
             ):
+                conflict_codes.append(resource_code)
+        if conflict_codes:
+            supervisor_role = str(lock_rules.get("unlock_role") or "计划主管").strip()
+            role_names = {str(item).strip() for item in (operator_roles or [])}
+            supervisor_ok = supervisor_role in role_names or "系统管理员" in role_names
+            if conflict_policy == "主管确认后保存":
+                if not supervisor_ok:
+                    raise CustomException(
+                        msg=f"调整后存在资源冲突（{'、'.join(conflict_codes)}）；"
+                        f"「主管确认后保存」需要角色 {supervisor_role} 才能放行",
+                        status_code=403,
+                    )
+            elif conflict_policy != "仅预警":
                 raise CustomException(
-                    msg=f"调整后的资源 {resource_code} 与其他任务冲突",
+                    msg=f"调整后的资源 {'、'.join(conflict_codes)} 与其他任务冲突",
                     status_code=400,
                 )
         calendars = (
@@ -4816,7 +4917,11 @@ class ScheduleService:
                 change_type="TASK_ADJUST",
                 before_json=before,
                 after_json=after,
-                reason_text=data.reason,
+                reason_text=(
+                    f"{data.reason}（按「{conflict_policy}」放行，冲突资源：{'、'.join(conflict_codes)}）"
+                    if conflict_codes
+                    else data.reason
+                ),
                 operated_by=operator_id,
                 operated_at=now,
                 created_time=now,
@@ -5075,13 +5180,22 @@ class ScheduleService:
             beams = (
                 await session.scalars(
                     select(BeamModel)
-                    .where(
-                        BeamModel.tenant_id == tenant_id,
-                        BeamModel.status.in_(("AVAILABLE", "READY", "空闲", "可用")),
-                    )
+                    .where(BeamModel.tenant_id == tenant_id)
                     .order_by(BeamModel.id)
                 )
             ).all()
+            # 与正式排产同口径（协议 §10.5）：空闲轴，或在目标时窗开始前已完成
+            # 「预计了机 + 周转缓冲」的轴都算可用；只按状态枚举会把延期未回写的轴排除在外。
+            beams = [
+                beam
+                for beam in beams
+                if beam_available_in_window(
+                    beam.status,
+                    beam.expected_off_machine_at,
+                    buffer_minutes,
+                    beam_span[0],
+                )
+            ]
             held_beams = [item for item in reservations if item.resource_type == "BEAM"]
             free_beams = [
                 beam

@@ -11275,6 +11275,25 @@
       runnableRows,
     };
   }
+  // 后端判定原文（含占用编号全列 + 口径说明）整段贴三遍会把一屏塞满却看不出该干什么，
+  // 这里压成一句可行动结论；原文由调用方折进「查看判定原文」，取证时再展开。
+  function xinlanFormalBlockDigest(text) {
+    const clean = String(text || "").replace(/【[^】]*】/g, "").replace(/（后端按[^）]*）/g, "").replace(/\s+/g, " ").trim();
+    if (!clean) return "存在正式排产阻断";
+    const listCount = (segment) => (segment ? segment.split(/[、，,]/).map((item) => item.trim()).filter(Boolean).length : 0);
+    if (/缺少织轴或钢筘排产参数|beam_id\s*为空/.test(clean)) return "工艺卡未维护推荐织轴（排产参数 beam_id 为空），补齐后重排";
+    if (/无织造任务可校验/.test(clean)) return "本方案没有覆盖该批次的织造任务，无法校验织轴";
+    const need = clean.match(/需要\s*([\d,.]+)\s*根/);
+    if (need) {
+      const owned = listCount((clean.match(/本任务已持有\s*([^，。；]+)/) || [])[1]);
+      const held = listCount((clean.match(/被其他任务占用[：:]([^。]+)/) || [])[1]);
+      const spec = (clean.match(/单轴米数\s*([\d.]+)\s*米/) || [])[1];
+      return `织轴不足：需 ${need[1]} 根，空闲池只剩 ${(clean.match(/只找到\s*([\d,.]+)\s*根/) || [])[1] || "0"} 根${owned ? ` · 本任务已持有 ${owned} 根` : ""}${held ? ` · 时窗内被其他任务占 ${held} 根` : ""}${spec ? `（单轴 ${spec} 米）` : ""}`;
+    }
+    const gap = clean.match(/缺口\s*([\d,.]+)\s*([A-Za-z㎏kgKG克]*)/);
+    if (gap) return `原纱缺口 ${gap[1]}${gap[2] || ""}`;
+    return clean.length > 64 ? `${clean.slice(0, 64)}…` : clean;
+  }
   function xinlanChainFormalReadinessCheck(chain) {
     const base = xinlanChainPreScheduleCheck(chain);
     // 后端已经给出权威判定时（base.source === "backend"）直接采用，绝不再用本地
@@ -11580,7 +11599,7 @@
       return {
         stateCode: "BLOCKED",
         text: "不可排产",
-        sub: `${xinlanChainBatchNo(formalExceptions[0])}：${formalExceptions[0].formalScheduleException.reason}`,
+        sub: `${xinlanChainBatchNo(formalExceptions[0])} · ${xinlanFormalBlockDigest(formalExceptions[0].formalScheduleException.reason)}`,
         className: "bad",
         linkedQty,
         pendingQty,
@@ -12074,9 +12093,10 @@
   }
   function xinlanBeamLedgerType(value) {
     const text = String(value || "").replaceAll(" ", "");
+    // Φ800×2200 要先判，否则会被下面「2200」的裸数字规则抢去归成 2.2 米（与后端 normalize_beam_type 同序）。
+    if (/Φ800×2200|Φ800x2200|JZ-230|2\.3米|2300/i.test(text)) return "2.3米轴型";
     if (/JZ-220|2\.2米|2200/.test(text)) return "2.2米轴型";
     if (/JZ-250|2\.5米|2500/.test(text)) return "2.5米轴型";
-    if (/JZ-230|2\.3米|2300|Φ800×2200|Φ800x2200/i.test(text)) return "2.3米轴型";
     return String(value || "轴型待维护").trim();
   }
   function xinlanBeamTypeCompatible(ledgerType, requiredType) {
@@ -13852,8 +13872,8 @@
         .filter((chain) => chain.formalScheduleException)
         .map((chain) => {
           const issue = chain.formalScheduleException,
-            issueRows = (issue.issues || []).map((item, issueIndex) => `<li class="formal-exception-item"><div class="formal-exception-item-head"><span>${String(issueIndex + 1).padStart(2, "0")}</span><div><strong>${F(item.title || "阻断项")}</strong><em>${F(item.detail || "待处理")}</em></div></div><div class="formal-exception-evidence">${xinlanFormalIssueEvidenceHtml(chain, item)}</div></li>`).join("");
-          return `<article class="schedule-exception-detail readable formal-only" id="formal-exception-${F(chain.id)}" data-formal-exception-card="${F(chain.id)}"><div class="schedule-exception-head"><div><b>${F(xinlanChainBatchNo(chain))} · ${F(issue.category || "正式排产阻断")}</b><span>${F(issue.reason || "正式排产前置条件未满足")}</span></div><em>${F(issue.runId || "当前检查")}</em></div><div class="schedule-exception-summary"><div><span>触发阶段</span><b>正式排产前置条件检查</b></div><div><span>异常分类</span><b>${F(issue.category || "正式排产阻断")}</b></div><div><span>处理状态</span><b>待处理</b></div></div>${issueRows ? `<section class="exception-readable-section formal-detail-section"><div class="exception-section-head"><div><b>阻断明细</b><span>逐项展示阻断证据、资源占用对象和预计释放时间</span></div></div><ul class="formal-exception-items">${issueRows}</ul></section>` : ""}<div class="exception-root-cause"><span>处理建议</span><b>${F(issue.suggestion || "补齐阻断条件后重新正式排产")}</b></div></article>`;
+            issueRows = (issue.issues || []).map((item, issueIndex) => `<li class="formal-exception-item"><div class="formal-exception-item-head"><span>${String(issueIndex + 1).padStart(2, "0")}</span><div><strong>${F(item.title || "阻断项")}</strong><em>${F(xinlanFormalBlockDigest(item.detail))}</em>${item.detail ? `<details style="margin-top:4px"><summary style="cursor:pointer;font-size:12px;color:#6b7280">查看判定原文</summary><p style="margin:4px 0 0;font-size:12px;line-height:1.6;color:#6b7280;white-space:normal">${F(item.detail)}</p></details>` : ""}</div></div><div class="formal-exception-evidence">${xinlanFormalIssueEvidenceHtml(chain, item)}</div></li>`).join("");
+          return `<article class="schedule-exception-detail readable formal-only" id="formal-exception-${F(chain.id)}" data-formal-exception-card="${F(chain.id)}"><div class="schedule-exception-head"><div><b>${F(xinlanChainBatchNo(chain))} · ${F(issue.category || "正式排产阻断")}</b><span>${F(issue.reason ? xinlanFormalBlockDigest(issue.reason) : "正式排产前置条件未满足")}</span></div><em>${F(issue.runId || "当前检查")}</em></div><div class="schedule-exception-summary"><div><span>触发阶段</span><b>正式排产前置条件检查</b></div><div><span>异常分类</span><b>${F(issue.category || "正式排产阻断")}</b></div><div><span>处理状态</span><b>待处理</b></div></div>${issueRows ? `<section class="exception-readable-section formal-detail-section"><div class="exception-section-head"><div><b>阻断明细</b><span>逐项展示阻断证据、资源占用对象和预计释放时间</span></div></div><ul class="formal-exception-items">${issueRows}</ul></section>` : ""}<div class="exception-root-cause"><span>处理建议</span><b>${F(issue.suggestion || "补齐阻断条件后重新正式排产")}</b></div></article>`;
         })
         .join("");
       const mergeCards = s.chains

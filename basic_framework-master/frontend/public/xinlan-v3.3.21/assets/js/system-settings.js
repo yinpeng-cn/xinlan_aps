@@ -451,9 +451,11 @@
   /* 拆并缸 / 计划锁定 / 资源与预警三块面板的每一项都直连 xinlan_operational_rules：
      打开页面按库里的值回填，改一项立刻落库，后端排产引擎读的就是这同一份 JSON。
      已接消费方：后端读 batch.max_batch_qty、lock 的 freeze_days/manual_confirm/
-     unlock_role/resource_release、resource 的 beam_turnaround_hours/beam_min_available；
+     unlock_role/resource_release、resource 的 beam_turnaround_hours/beam_min_available
+     /beam_type_strict_check（轴型与机型强校验，选轴时按台账轴型过滤）；
      织轴管理「需求预测」页读 resource 的 beam_machine_ratio/beam_forecast_days，
-     纱线看板读 resource 的 yarn_* 天数档；其余字段只落库留痕，改它们不影响任何结果。 */
+     纱线看板读 resource 的 yarn_* 天数档（该四档已按技术协议 §3 从设置页移除，
+     库里旧值仍被看板读取，改口径要动 yarn-purchase-shared.js）；其余字段只落库留痕，改它们不影响任何结果。 */
   const RUNTIME_RULES_KEY='xinlan_operational_rules';
   const RUNTIME_SECTIONS=['batch','lock','resource'];
   const RUNTIME_PANELS=['panel-batch','panel-lock','panel-resource'];
@@ -476,10 +478,7 @@
     {section:'resource',field:'beam_forecast_days',panel:'panel-resource',label:'织轴需求预测窗口',kind:'number'},
     {section:'resource',field:'beam_turnaround_hours',panel:'panel-resource',label:'织轴了机周转缓冲',kind:'number'},
     {section:'resource',field:'beam_min_available',panel:'panel-resource',label:'织轴最低可用阈值',kind:'number'},
-    {section:'resource',field:'yarn_sufficient_days',panel:'panel-resource',label:'纱线安全库存充足天数',kind:'number',id:'yarnSafeGreenDays'},
-    {section:'resource',field:'yarn_tight_from_days',panel:'panel-resource',label:'纱线安全库存紧张起始天数',kind:'number',id:'yarnSafeTightFromDays'},
-    {section:'resource',field:'yarn_tight_to_days',panel:'panel-resource',label:'纱线安全库存紧张结束天数',kind:'number',id:'yarnSafeTightToDays'},
-    {section:'resource',field:'yarn_shortage_days',panel:'panel-resource',label:'纱线安全库存紧缺天数',kind:'number',id:'yarnSafeShortageDays'}
+    {section:'resource',field:'beam_type_strict_check',panel:'panel-resource',label:'轴型与机型强校验',kind:'switch'}
   ];
   function runtimeControl(field){
     // 表格里的控件没有 .setting-name 行，按 id 直接定位（纱线安全库存四档天数）。

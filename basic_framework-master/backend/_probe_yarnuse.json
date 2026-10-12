@@ -1,0 +1,214 @@
+{
+ "fill": [
+  {
+   "tot": 36,
+   "ord_nn": 36,
+   "jw_nn": 36,
+   "ys_nn": 36,
+   "gy_nn": 36,
+   "st_nn": 36,
+   "buy_nn": 36,
+   "to_nn": 36,
+   "not_nn": 36,
+   "gy": 156898.6,
+   "st": 0.0,
+   "buy": 60986.6,
+   "tq": 37.0,
+   "nq": 95912.0
+  }
+ ],
+ "not_nonzero": [
+  {
+   "n": 16
+  }
+ ],
+ "to_nonzero": [
+  {
+   "n": 2
+  }
+ ],
+ "rows": [
+  {
+   "orderno": "MW200761-1",
+   "itemno": "XFS4843JFB",
+   "jingwei": "经1",
+   "yarnstyle": "0100066",
+   "gongyi_qty": 35500.0,
+   "stock_qty": 0.0,
+   "buy_qty": 0.0,
+   "to_qty": 0.0,
+   "not_qty": 35500.0,
+   "unit": "KG",
+   "status": "已完成"
+  },
+  {
+   "orderno": "MW200830-1",
+   "itemno": "XF41087FB",
+   "jingwei": "纬1",
+   "yarnstyle": "0200908",
+   "gongyi_qty": 3520.0,
+   "stock_qty": 0.0,
+   "buy_qty": 0.0,
+   "to_qty": 0.0,
+   "not_qty": 3520.0,
+   "unit": "KG",
+   "status": "已完成"
+  },
+  {
+   "orderno": "MW200830-1",
+   "itemno": "XF41087FB",
+   "jingwei": "经1",
+   "yarnstyle": "0100061",
+   "gongyi_qty": 10050.0,
+   "stock_qty": 0.0,
+   "buy_qty": 0.0,
+   "to_qty": 0.0,
+   "not_qty": 10050.0,
+   "unit": "KG",
+   "status": "已完成"
+  },
+  {
+   "orderno": "MW200848-1",
+   "itemno": "XF21219BB",
+   "jingwei": "纬1",
+   "yarnstyle": "0200752",
+   "gongyi_qty": 2070.0,
+   "stock_qty": 0.0,
+   "buy_qty": 0.0,
+   "to_qty": 0.0,
+   "not_qty": 2070.0,
+   "unit": "KG",
+   "status": "已完成"
+  },
+  {
+   "orderno": "MW200848-1",
+   "itemno": "XF21219BB",
+   "jingwei": "经1",
+   "yarnstyle": "0100086",
+   "gongyi_qty": 2300.0,
+   "stock_qty": 0.0,
+   "buy_qty": 0.0,
+   "to_qty": 0.0,
+   "not_qty": 2300.0,
+   "unit": "KG",
+   "status": "已完成"
+  },
+  {
+   "orderno": "MW200848-1",
+   "itemno": "XF21219BB",
+   "jingwei": "经2",
+   "yarnstyle": "0100156",
+   "gongyi_qty": 2300.0,
+   "stock_qty": 0.0,
+   "buy_qty": 0.0,
+   "to_qty": 0.0,
+   "not_qty": 2300.0,
+   "unit": "KG",
+   "status": "已完成"
+  },
+  {
+   "orderno": "MW200856-3",
+   "itemno": "XF21275BB",
+   "jingwei": "纬1",
+   "yarnstyle": "0200552",
+   "gongyi_qty": 14000.0,
+   "stock_qty": 0.0,
+   "buy_qty": 0.0,
+   "to_qty": 0.0,
+   "not_qty": 14000.0,
+   "unit": "KG",
+   "status": "已完成"
+  },
+  {
+   "orderno": "MW200856-3",
+   "itemno": "XF21275BB",
+   "jingwei": "经2",
+   "yarnstyle": "0100156",
+   "gongyi_qty": 17750.0,
+   "stock_qty": 0.0,
+   "buy_qty": 0.0,
+   "to_qty": 0.0,
+   "not_qty": 17750.0,
+   "unit": "KG",
+   "status": "已完成"
+  },
+  {
+   "orderno": "MW200856-4",
+   "itemno": "XFT1350A",
+   "jingwei": "经1",
+   "yarnstyle": "0100263",
+   "gongyi_qty": 3325.0,
+   "stock_qty": 0.0,
+   "buy_qty": 0.0,
+   "to_qty": 0.0,
+   "not_qty": 3325.0,
+   "unit": "KG",
+   "status": "已完成"
+  },
+  {
+   "orderno": "MW200856-4",
+   "itemno": "XFT1350A",
+   "jingwei": "纬1",
+   "yarnstyle": "0100082",
+   "gongyi_qty": 1960.0,
+   "stock_qty": 0.0,
+   "buy_qty": 0.0,
+   "to_qty": 0.0,
+   "not_qty": 1960.0,
+   "unit": "KG",
+   "status": "已完成"
+  },
+  {
+   "orderno": "MW200864-2",
+   "itemno": "XF1330A",
+   "jingwei": "经1",
+   "yarnstyle": "0100528",
+   "gongyi_qty": 1475.0,
+   "stock_qty": 0.0,
+   "buy_qty": 0.0,
+   "to_qty": 0.0,
+   "not_qty": 1475.0,
+   "unit": "KG",
+   "status": "已完成"
+  },
+  {
+   "orderno": "MW200864-2",
+   "itemno": "XF1330A",
+   "jingwei": "经2",
+   "yarnstyle": "0100284",
+   "gongyi_qty": 550.0,
+   "stock_qty": 0.0,
+   "buy_qty": 0.0,
+   "to_qty": 0.0,
+   "not_qty": 550.0,
+   "unit": "KG",
+   "status": "已完成"
+  },
+  {
+   "orderno": "MW200864-2",
+   "itemno": "XF1330A",
+   "jingwei": "纬1",
+   "yarnstyle": "0100528",
+   "gongyi_qty": 950.0,
+   "stock_qty": 0.0,
+   "buy_qty": 0.0,
+   "to_qty": 0.0,
+   "not_qty": 950.0,
+   "unit": "KG",
+   "status": "已完成"
+  },
+  {
+   "orderno": "MW221176-1",
+   "itemno": "XF22428BB",
+   "jingwei": "纬2",
+   "yarnstyle": "0201548",
+   "gongyi_qty": 12.0,
+   "stock_qty": 0.0,
+   "buy_qty": 0.0,
+   "to_qty": 12.0,
+   "not_qty": 12.0,
+   "unit": "KG",
+   "status": "已完成"
+  }
+ ]
+}
