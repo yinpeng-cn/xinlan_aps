@@ -1,7 +1,7 @@
 from datetime import datetime
 from decimal import Decimal
 
-from sqlalchemy import BigInteger, DateTime, Integer, Numeric, String
+from sqlalchemy import BigInteger, DateTime, Integer, JSON, Numeric, String
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.base_model import MappedBase
@@ -43,6 +43,9 @@ class ProductionBatchModel(MappedBase):
     production_order_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
     route_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
     quantity: Mapped[Decimal] = mapped_column(Numeric(18, 3), nullable=False)
+    # 订单工艺卡确定的原纱快照。链路首次生成时写入，后续正式排产和重算均沿用。
+    selected_yarns: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    yarn_selection_fixed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     status: Mapped[str] = mapped_column(String(20), nullable=False)
     material_ready_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     actual_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
