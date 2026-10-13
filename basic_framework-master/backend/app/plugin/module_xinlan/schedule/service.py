@@ -637,6 +637,29 @@ class ScheduleService:
         )
         await cls._release_task_beams(session, tenant_id, task_ids, now)
         await cls._release_task_combs(session, tenant_id, task_ids, now)
+        # 兜底收敛死占用：钢筘台账的 MOUNTING 只有排产锁定会写（ERP 迁移只给 AVAILABLE/
+        # OCCUPIED，维修等状态库里没用过），所以「上织机中但已无任何 HELD 预占」必然是
+        # 撤销/重排路径漏释放留下的，不收敛的话这根筘永远进不了编号候选池。
+        await session.execute(
+            text(
+                """
+                UPDATE public.xinlan_comb c
+                SET status = 'AVAILABLE',
+                    updated_time = :now,
+                    version = COALESCE(c.version, 0) + 1
+                WHERE c.tenant_id = :tenant_id
+                  AND c.status = 'MOUNTING'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM public.xinlan_resource_reservation r
+                      WHERE r.tenant_id = :tenant_id
+                        AND r.resource_type = 'COMB'
+                        AND r.status = 'HELD'
+                        AND r.resource_code = c.comb_code
+                  )
+                """
+            ),
+            {"tenant_id": tenant_id, "now": now},
+        )
 
     @staticmethod
     def _sync_task_reservations(
@@ -5429,7 +5452,8 @@ class ScheduleService:
                     await session.execute(
                         text(
                             """
-                            SELECT comb_code, COALESCE(inventory_qty, 0) AS inventory_qty,
+                            SELECT comb_code, status,
+                                   COALESCE(inventory_qty, 0) AS inventory_qty,
                                    COALESCE(in_machine_qty, 0) AS in_machine_qty
                             FROM public.xinlan_comb
                             WHERE tenant_id = :tenant_id
@@ -5440,8 +5464,16 @@ class ScheduleService:
                     )
                 ).mappings().all()
                 spec_codes = {row["comb_code"] for row in ledger}
-                # §11.2：当前空闲量 = 库存总量 − 数采当前在机数量；再扣除时窗内已预占把数。
+                # §11.2：当前空闲量 = 空闲状态台账行的库存 − 数采在机；再扣除时窗内已预占把数。
+                # 上织机中（MOUNTING）的行不能计空闲：编号选择那一步本来就按状态过滤，
+                # 把它们算进可用量会让页面显示「可用 N 把」而闸门判「无可用编号」。
+                free_rows = [
+                    row
+                    for row in ledger
+                    if str(row["status"] or "").strip().upper() in BEAM_FREE_STATUS
+                ]
                 total_qty = sum((Decimal(str(row["inventory_qty"])) for row in ledger), Decimal("0"))
+                free_total_qty = sum((Decimal(str(row["inventory_qty"])) for row in free_rows), Decimal("0"))
                 in_machine_qty = sum((Decimal(str(row["in_machine_qty"])) for row in ledger), Decimal("0"))
                 held_count = sum(
                     1
@@ -5450,7 +5482,7 @@ class ScheduleService:
                     and item.resource_code in spec_codes
                     and cls._overlaps(reed_span[0], reed_span[1], item.reserved_from, item.reserved_to)
                 )
-                idle_qty = max(Decimal("0"), total_qty - in_machine_qty)
+                idle_qty = max(Decimal("0"), free_total_qty - in_machine_qty)
                 available_qty = max(Decimal("0"), idle_qty - Decimal(held_count))
                 gap = max(Decimal("0"), required - available_qty)
                 blocked = required > 0 and gap > 0
