@@ -259,7 +259,7 @@
   async function loadApiReeds(){
     const rows=await resourceApi('/xinlan/reeds');
     if(!Array.isArray(rows))return;
-    apiReedRows=rows.map(row=>({id:row.id,code:row.comb_code,spec:row.specification||row.comb_no||'未维护规格',combNo:row.comb_no,width:row.width,endsPerDentOptions:Array.isArray(row.ends_per_dent_options)?row.ends_per_dent_options:[],inventoryQty:Number(row.inventory_qty||0),inMachineQty:Number(row.mounted_qty??row.in_machine_qty??0),location:row.location_code||'—',workshop:row.workshop_name||'共享工装库',status:row.status==='AVAILABLE'?'idle':row.status==='MAINTENANCE'?'maintenance':'inspection',inspectionStatus:'合格',useCount:0,maxUseCount:300}));
+    apiReedRows=rows.map(row=>({id:row.id,code:row.comb_code,spec:row.specification||row.comb_no||'未维护规格',combNo:row.comb_no,width:row.width,endsPerDentOptions:Array.isArray(row.ends_per_dent_options)?row.ends_per_dent_options:[],inventoryQty:Number(row.inventory_qty||0),inMachineQty:Number(row.mounted_qty??row.in_machine_qty??0),location:row.location_code||'—',rawStatus:String(row.status||''),workshop:row.workshop_name||'共享工装库',status:row.status==='AVAILABLE'?'idle':row.status==='MAINTENANCE'?'maintenance':'inspection',inspectionStatus:'合格',useCount:0,maxUseCount:300}));
     window.XinlanMasterData?.registerReeds(apiReedRows);renderReeds();
   }
   // 后端任务映射出来的 plan 只有 reed 键（= 排产参数表里的钢筘规格）；"未提供/不适用"等占位串不能参与规格匹配。

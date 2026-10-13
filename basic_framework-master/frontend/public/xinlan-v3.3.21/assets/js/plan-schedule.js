@@ -1482,6 +1482,8 @@
     if (other.hardReserved || other.status === "locked" || other.status === "running" || other.taskStage === "linkedScheduled" || other.taskStage === "running") return true;
     return Boolean(plan?.linkId && other.linkId === plan.linkId);
   }
+  // 与后端 resource.BEAM_FREE_STATUS / readiness.RESOURCE_FREE_STATUS 同一份空闲口径。
+  const XINLAN_REED_FREE_STATUS = ["AVAILABLE", "READY", "空闲", "可用"];
   function U(plan, chain = null, scheme = null) {
     const requirement = xinlanReedRequirement(plan, chain, scheme),
       master = window.XinlanMasterData,
@@ -1491,7 +1493,16 @@
       rows = requirement.known ? (master?.getReeds?.() || []).filter((row) => String(row?.spec || "").trim() === requirement.spec) : [],
       total = rows.reduce((sum, row) => sum + Math.max(0, Number(row?.inventoryQty || 0)), 0),
       inMachine = rows.reduce((sum, row) => sum + Math.max(0, Number(row?.inMachineQty || 0)), 0),
-      currentFree = Math.max(0, total - inMachine),
+      // 上织机中/维修/待检的台账行不能计空闲：正式排产选编号时按状态过滤，
+      // 把它们算进可用量就会出现「页面显示可用 22 把、闸门判无可用编号」的自相矛盾。
+      // 演示数据没有 rawStatus 字段，缺字段时按可用处理，不影响无后端场景。
+      isFreeReedRow = (row) => {
+        const status = String(row?.rawStatus || "").trim().toUpperCase();
+        return !status || XINLAN_REED_FREE_STATUS.includes(status);
+      },
+      freeQty = rows.reduce((sum, row) => sum + (isFreeReedRow(row) ? Math.max(0, Number(row?.inventoryQty || 0)) : 0), 0),
+      mountedQty = Math.max(0, total - freeQty),
+      currentFree = Math.max(0, freeQty - Math.min(inMachine, freeQty)),
       external = xinlanIsOutsourceWeave(plan),
       executionAssigned = Boolean(requirement.executionAssigned),
       usageWindow = xinlanReedOccupationWindow(plan),
@@ -1509,7 +1520,7 @@
           }))
         : [],
       plannedOccupied = conflicts.length,
-      windowAvailable = external ? 999 : usageWindow.known ? Math.max(0, total - plannedOccupied) : currentFree,
+      windowAvailable = external ? 999 : usageWindow.known ? Math.max(0, freeQty - plannedOccupied) : currentFree,
       requiredQty = external ? 0 : 1,
       shortage = external ? 0 : Math.max(0, requiredQty - windowAvailable),
       specCovered = requirement.known && total > 0,
@@ -1524,6 +1535,8 @@
           ? "工艺卡缺少钢筘规格"
           : total <= 0
             ? "钢筘规格库存为0"
+            : freeQty <= 0
+              ? "该规格钢筘全部在上机中"
             : shortage > 0
               ? `目标时窗钢筘不足${shortage}把`
               : usageWindow.known
@@ -1537,6 +1550,8 @@
       specSource: requirement.source,
       executionAssigned,
       total,
+      freeTotal: freeQty,
+      mounted: mountedQty,
       inMachine,
       currentFree,
       occupied: plannedOccupied,
@@ -1567,7 +1582,7 @@
           ? "外协织造不占用厂内钢筘"
           : legacyExecutionReady
             ? `正式任务已分配钢筘 ${requirement.assignedCodes.join("、")}；不因历史工艺规格字段缺失反向判阻断`
-            : `库存总量${total}把，数采在机${inMachine}把，目标时窗已有正式预占${plannedOccupied}把`,
+            : `库存总量${total}把，其中上机中/不可用${mountedQty}把，数采在机${inMachine}把，目标时窗已有正式预占${plannedOccupied}把`,
         inspectionStatus: "—",
       }] : [],
     };
@@ -1583,7 +1598,7 @@
           : missingSpec
             ? "工艺卡缺少钢筘规格"
             : check.shortage > 0
-              ? `钢筘不足 · 缺${check.shortage}把`
+              ? (check.total > 0 && check.freeTotal <= 0 ? "该规格钢筘全部上机中" : `钢筘不足 · 缺${check.shortage}把`)
               : check.usageWindow?.known
                 ? "钢筘时窗可用"
                 : "钢筘规格可用",
@@ -1597,6 +1612,8 @@
       assignedCode: external ? "外协资源" : "规格数量预占",
       recommendedCode: check?.recommendedCode || "—",
       total: check?.total || 0,
+      freeTotal: check?.freeTotal || 0,
+      mounted: check?.mounted || 0,
       inMachine: check?.inMachine || 0,
       currentFree: check?.currentFree || 0,
       plannedOccupied: check?.plannedOccupied || 0,
@@ -11466,7 +11483,7 @@
             ? reedInfo.external
               ? "外协织造不占用厂内钢筘"
               : reedInfo.usageWindow?.known
-                ? `钢筘规格${reedInfo.requiredSpecText||reedInfo.requiredSpec}：库存总量${reedInfo.total}把，数采在机${reedInfo.inMachine}把；目标占用${reedInfo.usageWindow.startText}至${reedInfo.usageWindow.releaseText}，时窗可用${reedInfo.available}把/需求${reedInfo.requiredQty}把。正式排产后按规格数量形成硬预占。`
+                ? `钢筘规格${reedInfo.requiredSpecText||reedInfo.requiredSpec}：库存总量${reedInfo.total}把，上机中${reedInfo.mounted}把，数采在机${reedInfo.inMachine}把；目标占用${reedInfo.usageWindow.startText}至${reedInfo.usageWindow.releaseText}，时窗可用${reedInfo.available}把/需求${reedInfo.requiredQty}把。正式排产后按规格数量形成硬预占。`
                 : `钢筘规格${reedInfo.requiredSpecText||reedInfo.requiredSpec}：库存总量${reedInfo.total}把，当前空闲${reedInfo.currentFree}把；联动排产确定织造时窗后，按穿综＋织造＋下机周转缓冲再次校验并预占。`
             : reedInfo.requiredSpec === "工艺卡缺少钢筘规格"
               ? "技术工艺卡未维护钢筘规格，无法计算钢筘需求；请先补充工艺卡后重新检查"
@@ -11677,7 +11694,7 @@
             ? "外协织造不占用厂内钢筘"
             : reedInfo.ready
               ? reedInfo.usageWindow?.known
-                ? `钢筘规格${reedInfo.requiredSpecText||reedInfo.requiredSpec}需求${reedInfo.requiredQty}把；库存总量${reedInfo.total}把、数采在机${reedInfo.inMachine}把、目标时窗其他正式预占${reedInfo.plannedOccupied}把，当前时窗可用${reedInfo.available}把。占用从穿综开始至下机周转缓冲结束，正式排产后形成规格数量硬预占。`
+                ? `钢筘规格${reedInfo.requiredSpecText||reedInfo.requiredSpec}需求${reedInfo.requiredQty}把；库存总量${reedInfo.total}把、上机中${reedInfo.mounted}把、数采在机${reedInfo.inMachine}把、目标时窗其他正式预占${reedInfo.plannedOccupied}把，当前时窗可用${reedInfo.available}把。占用从穿综开始至下机周转缓冲结束，正式排产后形成规格数量硬预占。`
                 : `钢筘规格${reedInfo.requiredSpecText||reedInfo.requiredSpec}库存总量${reedInfo.total}把、当前空闲${reedInfo.currentFree}把；正式排产前必须在最终织造时窗再次校验。`
               : `钢筘规格${reedInfo.requiredSpecText||reedInfo.requiredSpec}需求${reedInfo.requiredQty}把、目标时窗可用${reedInfo.available}把、缺口${reedInfo.shortage}把，当前方案禁止正式排产；建议调整时窗、拆批错峰或采购${Math.max(1, reedInfo.shortage)}把，建议最晚到货${reedInfo.purchaseLatestAt}。`;
         } else if (String(next.key).startsWith("染色资源") || String(next.key).startsWith("织造资源")) {
