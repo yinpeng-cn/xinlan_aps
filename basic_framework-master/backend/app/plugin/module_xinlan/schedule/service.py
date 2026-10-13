@@ -1104,6 +1104,10 @@ class ScheduleService:
 
         目前排产按工序依次生成，因此 FS 是主路径；同时支持数据库中定义的
         SS、FF、SF 最小滞后，避免只按 seq_no 排序而忽略显式约束。
+        交接缓冲（``min_transfer_minutes``）与 CP-SAT 同口径挂在**后继工序**那一行上
+        （求解器用的是 ``start >= previous_end + 后继.min_transfer_minutes``，service.py:1718），
+        所以这里加的是当前工序自己的值；此前由调用方加「前道工序」的值，
+        织造的 120 分钟在顺序回退路径上会整条丢失。
         """
         earliest = fallback
         for relation in precedences:
@@ -1122,7 +1126,7 @@ class ScheduleService:
             else:
                 candidate = predecessor.end_at + lag
             earliest = max(earliest, candidate)
-        return earliest
+        return earliest + timedelta(minutes=int(operation.min_transfer_minutes or 0))
 
     @classmethod
     def _has_resource_conflict(
@@ -3960,13 +3964,20 @@ class ScheduleService:
                 # CP-SAT 模型不含合缸共享染色任务的变量，合缸任务由启发式单独排，
                 # 可能与 CP-SAT 分配的普通任务在同一设备同一时段重叠。
                 # 使用前必须校验 CP-SAT 时间窗不与已生成任务（含合缸共享任务）冲突。
+                # 还必须校验它没有早于「按真实前道完工时刻算出的最早开工」：
+                # 前道一旦回退顺序启发式（换了设备或改了时长），求解器里那批
+                # 互相一致的变量就整体失效，照单采纳会把工序排到前道完工之前。
                 check_segments = cp_chunks or [(cp_start, cp_end)]
-                if check_segments and all(
-                    not cls._has_resource_conflict(
-                        cp_machine, segment_start, segment_end,
-                        task_windows + generated_tasks, reservations, exception_calendars,
+                if (
+                    earliest <= cp_start
+                    and check_segments
+                    and all(
+                        not cls._has_resource_conflict(
+                            cp_machine, segment_start, segment_end,
+                            task_windows + generated_tasks, reservations, exception_calendars,
+                        )
+                        for segment_start, segment_end in check_segments
                     )
-                    for segment_start, segment_end in check_segments
                 ):
                     return cp_assignment
                 # 有冲突则回退顺序启发式重新分配
@@ -4033,7 +4044,9 @@ class ScheduleService:
             machine, start_at, end_at, segments = assignment
             task = _add_task(batch, operation, machine, start_at, end_at, segments=segments)
             operation_tasks[operation.operation_id] = task
-            return end_at + timedelta(minutes=operation.min_transfer_minutes or 0)
+            # 只返回完工时刻：下一道工序的最早开工由 _dependency_earliest 按
+            # 「它自己的 min_transfer_minutes」加缓冲，与 CP-SAT 同一口径。
+            return end_at
 
         def _schedule_normal_batch(batch: dict) -> None:
             operations = operations_by_route.get(batch["route_id"], [])
@@ -5535,7 +5548,9 @@ class ScheduleService:
             )
             simulated.append(placeholder)
             operation_tasks[operation.operation_id] = placeholder
-            cursor = end_at + timedelta(minutes=operation.min_transfer_minutes or 0)
+            # 缓冲由下一道工序自己的 min_transfer_minutes 承担（见 _dependency_earliest），
+            # 与正式排产同口径；在这里按「前道工序」再加一次会双计。
+            cursor = end_at
 
         feasible = len(steps) == len(operations)
         # 末道工序可能是被跳过的无设备工序（没有时间窗），取最后一道真正排入的工序。
