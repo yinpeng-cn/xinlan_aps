@@ -884,7 +884,8 @@ class ScheduleService:
 
         # 织轴需求按台账口径倒算：本次米数 ÷ 台账单轴米数中位数向上取整，
         # 锁定同样根数的织轴，方案本身才与需求一致（否则页面会报“织轴待齐套”）。
-        # 台账无样本时不编造需求，退回“每个织造任务至少 1 根”的兜底。
+        # 台账无样本时不编造需求量（V3.3.50-5 禁止按 1 米/轴放大），只按每任务最少 1 根
+        # 占位锁定；缺失口径由 readiness 检查以「历史数据待导入/待校验」提示出来。
         demand = await cls._beam_demand_from_history(
             session,
             tenant_id,
@@ -3155,6 +3156,63 @@ class ScheduleService:
         return None
 
     @classmethod
+    async def _unconfirmed_tail_batch_ids(
+        cls,
+        session: AsyncSession,
+        tenant_id: str,
+        batch_ids: set[int],
+    ) -> set[int]:
+        """找出「拆/合缸确认时未选定本轮生产」的尾量批次 id（协议 §4.1）。
+
+        协议 §4.1：已确认的独立生产批次和有效合缸数量计入**已锁数**，未确认部分计入
+        **未锁数**；不满足进入联动排产条件的链路不得进入“待排产”可选状态。
+        页面把尾量选成「进入合缸候选池」(pool) 或「进入未排数」(unplanned) 时，
+        确认快照会记下这个选择，而批次本身仍是 READY——所以生成链路必须显式把它按住，
+        否则每轮排产都会让未确认的尾量单独占一条链路、一份染色时窗和一整套织轴钢筘。
+        `production_batch/service.py:_build_scheme_snapshot` 计算已锁数时同样按
+        `option in ("pool", "unplanned")` 只锁整缸量，这里必须与它同一口径。
+        selection='independent'（保持尾量独立生产）是已确认的独立生产批次，照常建链。
+        数量对不上的旧快照不算——那是页面重拆后的残留，不能继续扣住现有批次。
+        """
+        if not batch_ids:
+            return set()
+        rows = (
+            await session.execute(
+                text(
+                    """
+                    WITH latest_scheme AS (
+                        SELECT DISTINCT ON (a.after_json ->> 'productionOrderNo')
+                               a.after_json ->> 'productionOrderNo' AS order_no,
+                               a.after_json AS snapshot
+                        FROM public.xinlan_schedule_change_audit AS a
+                        WHERE a.tenant_id = :tenant_id
+                          AND a.change_type IN ('BATCH_SCHEME_CONFIRMED', 'BATCH_SCHEME_ROLLED_BACK')
+                          AND a.after_json IS NOT NULL
+                        ORDER BY a.after_json ->> 'productionOrderNo', a.operated_at DESC, a.id DESC
+                    )
+                    SELECT b.id
+                    FROM latest_scheme scheme
+                    CROSS JOIN LATERAL jsonb_array_elements(
+                        COALESCE(scheme.snapshot -> 'tailBatches', '[]'::jsonb)
+                    ) AS tail
+                    JOIN public.xinlan_production_batch AS b
+                      ON b.tenant_id = :tenant_id
+                     AND b.batch_no = tail ->> 'no'
+                    JOIN public.xinlan_production_order AS po
+                      ON po.tenant_id = b.tenant_id AND po.id = b.production_order_id
+                     AND po.production_order_no = scheme.order_no
+                    WHERE scheme.snapshot ->> 'status' <> '已撤销'
+                      AND scheme.snapshot ->> 'selection' IN ('pool', 'unplanned')
+                      AND b.id = ANY(:batch_ids)
+                      AND b.quantity = (tail ->> 'qty')::numeric
+                    """
+                ),
+                {"tenant_id": tenant_id, "batch_ids": sorted(int(batch_id) for batch_id in batch_ids)},
+            )
+        ).scalars().all()
+        return {int(batch_id) for batch_id in rows}
+
+    @classmethod
     async def _resolve_merge_groups(
         cls,
         session: AsyncSession,
@@ -3443,8 +3501,15 @@ class ScheduleService:
         tenant_id: str,
         data: ScheduleGenerateSchema,
         operator_id: int | None,
+        pending_unconfirmed_tail_ids: set[int] | None = None,
+        pending_tail_decision_scope_ids: set[int] | None = None,
     ) -> dict:
-        """按批次顺序生成最小可用试排；生成即按台账口径预占设备、织轴与钢筘。"""
+        """按批次顺序生成最小可用试排；生成即按台账口径预占设备、织轴与钢筘。
+
+        pending_unconfirmed_tail_ids / pending_tail_decision_scope_ids 由拆合缸确认流程传入：
+        本轮被确认订单的批次只认本轮尾量决策（协议 §4.1 未确认部分计入未锁数、不得生成链路），
+        按住名单里的批次即使状态仍是 READY 也不建链，除非已被本轮合缸组认领。
+        """
         # 多订单联合排产：一次请求覆盖全部选中订单，合缸成员扩展只做一次，
         # 避免按订单循环生成时共享批次（如合缸尾量）被排进多个方案。
         scope_order_nos = [no for no in (data.production_order_nos or []) if no]
@@ -3496,6 +3561,34 @@ class ScheduleService:
         batch_rows, merge_groups, merge_group_by_batch = await cls._resolve_merge_groups(
             session, tenant_id, batch_rows,
         )
+        # 协议 §4.1：拆/合缸确认里选了「进入合缸候选池」或「进入未排数」的尾量属未确认部分，
+        # 计入未锁数，不得生成排产链路（口径见 _unconfirmed_tail_batch_ids）。
+        # 已被本轮合缸组认领的尾量必须留下，否则「确认合缸」会静默失效、缸内成员各排一缸。
+        unconfirmed_tail_ids = await cls._unconfirmed_tail_batch_ids(
+            session, tenant_id, {int(row["id"]) for row in batch_rows},
+        )
+        # 确认快照是「先建链路、后写审计」，只读上一条快照两头都会错：第一次入池照样成链、
+        # 改回独立生产又被上一条 pool 快照误按住。所以本轮被确认订单的全部批次只认本轮决策，
+        # 这些批次的快照判定作废；范围外批次（联合排产里的其他订单）仍按各自快照判。
+        unconfirmed_tail_ids -= {
+            int(batch_id) for batch_id in (pending_tail_decision_scope_ids or set())
+        }
+        unconfirmed_tail_ids |= {
+            int(batch_id) for batch_id in (pending_unconfirmed_tail_ids or set())
+        }
+        if unconfirmed_tail_ids:
+            batch_rows = [
+                row for row in batch_rows
+                if int(row["id"]) not in unconfirmed_tail_ids
+                or int(row["id"]) in merge_group_by_batch
+            ]
+            if not batch_rows:
+                raise CustomException(
+                    msg="本次排产范围内没有已确认进入本轮生产的批次："
+                    "尾量都选择了「进入合缸候选池 / 进入未排数」，正在等待合缸配缸。"
+                    "请先完成合缸配对，或把尾量改选「保持尾量独立生产」后再生成链路",
+                    status_code=400,
+                )
         involved_order_nos = sorted({
             row["production_order_no"]
             for row in batch_rows
@@ -4345,6 +4438,30 @@ class ScheduleService:
             )
         await session.flush()
 
+    @staticmethod
+    async def _plan_task_batch_map(
+        session: AsyncSession, tenant_id: str, plan_id: int
+    ) -> dict[int, tuple[int, ...]]:
+        """方案内 task_id → 该任务服务的批次 id 元组（合缸共享任务会服务多个成员批次）。"""
+        rows = (
+            await session.execute(
+                text(
+                    """
+                    SELECT tb.task_id, tb.batch_id
+                    FROM public.xinlan_schedule_task_batch AS tb
+                    JOIN public.xinlan_schedule_task AS t
+                      ON t.tenant_id = :tenant_id AND t.id = tb.task_id
+                    WHERE t.plan_id = :plan_id
+                    """
+                ),
+                {"tenant_id": tenant_id, "plan_id": plan_id},
+            )
+        ).mappings().all()
+        grouped: dict[int, list[int]] = {}
+        for row in rows:
+            grouped.setdefault(int(row["task_id"]), []).append(int(row["batch_id"]))
+        return {task_id: tuple(batch_ids) for task_id, batch_ids in grouped.items()}
+
     @classmethod
     async def confirm_plan(
         cls,
@@ -4367,6 +4484,37 @@ class ScheduleService:
         if plan.status not in {"DRAFT", "TRIAL", "CONFIRMED"}:
             raise CustomException(msg="当前排产方案不能重复确认[已允许CONFIRMED重确认]", status_code=400)
 
+        # 单独正式排产：页面只勾选部分链路时，本轮只校验并锁定这些批次的任务。
+        # 空集合=整方案确认（旧行为）。合缸共享任务按**整条任务**锁定——缸内任一成员被
+        # 勾选就锁该任务，否则会出现半条染色任务已锁、同缸其余批次仍待排的裂口。
+        scope_batch_ids = {
+            int(batch_id) for batch_id in (data.batch_ids or []) if batch_id is not None
+        }
+        all_tasks = (
+            await session.scalars(
+                select(ScheduleTaskModel)
+                .where(
+                    ScheduleTaskModel.tenant_id == tenant_id,
+                    ScheduleTaskModel.plan_id == plan_id,
+                )
+                .order_by(ScheduleTaskModel.start_at, ScheduleTaskModel.sequence_no, ScheduleTaskModel.id)
+            )
+        ).all()
+        if not all_tasks:
+            raise CustomException(msg="排产方案没有任务，不能确认", status_code=400)
+        task_batch_ids = await cls._plan_task_batch_map(session, tenant_id, plan_id)
+        tasks = list(all_tasks)
+        if scope_batch_ids:
+            tasks = [
+                task for task in all_tasks
+                if int(task.batch_id or 0) in scope_batch_ids
+                or any(int(bid) in scope_batch_ids for bid in task_batch_ids.get(int(task.id), ()))
+            ]
+            if not tasks:
+                raise CustomException(
+                    msg="勾选的链路在该方案里没有对应任务，请刷新总览后重试", status_code=400,
+                )
+
         # 排产硬门槛：资源齐套与设备完备必须全部通过才允许正式排产。判定直接复用
         # readiness 服务——它与界面显示、锁定校验是同一份口径，从根上避免
         # “界面显示硬阻断、后端照样排产成功”的两套真值。
@@ -4375,7 +4523,12 @@ class ScheduleService:
 
         readiness = await ReadinessService.plan_readiness(session, tenant_id, plan_id)
         blocked_chains = [
-            chain for chain in readiness.get("chains", []) if not chain.get("ready", True)
+            chain for chain in readiness.get("chains", [])
+            if not chain.get("ready", True)
+            and (
+                not scope_batch_ids
+                or int(chain.get("batch_id") or 0) in scope_batch_ids
+            )
         ]
         if blocked_chains:
             reasons = "；".join(
@@ -4423,16 +4576,11 @@ class ScheduleService:
                 },
             )
 
-        # 已确认方案重新确认时，先释放旧的资源预占，避免重复预占导致冲突。
+        # 已确认方案重新确认时，先释放本轮要重锁任务旧的资源预占，避免重复预占导致冲突。
+        # 单独正式排产时只释放**勾选链路**的预占——整方案释放会把同方案里其他
+        # 已锁定链路的机台/织轴/钢筘占用一起洗掉，那些任务就变成"锁着但无预占"的脏数据。
         if plan.status == "CONFIRMED":
-            existing_task_ids = (
-                await session.execute(
-                    select(ScheduleTaskModel.id).where(
-                        ScheduleTaskModel.tenant_id == tenant_id,
-                        ScheduleTaskModel.plan_id == plan_id,
-                    )
-                )
-            ).scalars().all()
+            existing_task_ids = [task.id for task in tasks if task.id is not None]
             if existing_task_ids:
                 await session.execute(
                     delete(ScheduleResourceReservationModel).where(
@@ -4441,18 +4589,6 @@ class ScheduleService:
                     )
                 )
             plan.status = "TRIAL"
-        tasks = (
-            await session.scalars(
-                select(ScheduleTaskModel)
-                .where(
-                    ScheduleTaskModel.tenant_id == tenant_id,
-                    ScheduleTaskModel.plan_id == plan_id,
-                )
-                .order_by(ScheduleTaskModel.start_at, ScheduleTaskModel.sequence_no, ScheduleTaskModel.id)
-            )
-        ).all()
-        if not tasks:
-            raise CustomException(msg="排产方案没有任务，不能确认", status_code=400)
 
         machines = {
             machine.id: machine
@@ -4666,14 +4802,40 @@ class ScheduleService:
                 ),
                 {"tenant_id": tenant_id, "batch_ids": list(confirmed_batch_ids), "now": now},
             )
-        plan.status = "CONFIRMED"
-        plan.confirmed_at = now
+        # 单独正式排产后，方案里是否还有没锁定的批次：只有全部覆盖到了，方案才算
+        # 整单 CONFIRMED。还剩未锁批次时保持 TRIAL——CONFIRMED 会被后续重排当作
+        # "锁了资源、绝不动"的整单方案，而这里只锁了一部分链路。
+        plan_batch_ids: set[int] = set()
+        for task in all_tasks:
+            if task.status == "CANCELLED":
+                continue
+            linked = task_batch_ids.get(int(task.id)) or []
+            for batch_id in (linked or ([task.batch_id] if task.batch_id is not None else [])):
+                plan_batch_ids.add(int(batch_id))
+        covered_batch_ids = set(confirmed_batch_ids)
+        for task in all_tasks:
+            if task.status not in ("SCHEDULED", "RUNNING", "COMPLETED", "DONE"):
+                continue
+            linked = task_batch_ids.get(int(task.id)) or []
+            for batch_id in (linked or ([task.batch_id] if task.batch_id is not None else [])):
+                covered_batch_ids.add(int(batch_id))
+        pending_batch_ids = plan_batch_ids - covered_batch_ids
+        fully_confirmed = not pending_batch_ids
+        if fully_confirmed:
+            plan.status = "CONFIRMED"
+            plan.confirmed_at = now
+        else:
+            # 还有链路没正式排产：方案退回 TRIAL，页面据此把未锁链路继续显示为"待排产"。
+            plan.status = "TRIAL"
         plan.confirmed_by = operator_id
         plan.updated_time = now
         plan.version = (plan.version or 0) + 1
         plan.summary = {
             **(plan.summary or {}),
             "resource_reservation": "CONFIRMED plan holds machine and support resources",
+            "confirmed_batch_ids": sorted(covered_batch_ids),
+            "pending_batch_ids": sorted(pending_batch_ids),
+            "partial_confirm": not fully_confirmed,
         }
         await session.flush()
         confirmed_task_ids = [task.id for task in tasks if task.id is not None]

@@ -66,6 +66,7 @@ interface XinlanWindow extends Window {
     schedule: {
       generate: (productionOrderNo: string, planName?: string) => Promise<Record<string, unknown>>;
       confirm: (planId: number, reason?: string) => Promise<Record<string, unknown>>;
+      readiness: (planId: number) => Promise<Record<string, unknown>>;
     };
   };
 }
@@ -314,6 +315,17 @@ function installCustomerBridge() {
         });
         const json = await resp.json();
         if (!json.success || !json.data) throw new Error(json.msg || "后端没有返回排产确认结果");
+        return json.data as unknown as Record<string, unknown>;
+      },
+      // 批次就绪性判定真值（9 项检查，含织轴时窗可用性）。页面用它替代本地测算，
+      // 同订单的每个批次各自取自己的结论，不再共用一个汇总口径。
+      async readiness(planId: number) {
+        const token = readStoredToken();
+        const resp = await fetch(`/api/v1/xinlan/readiness/plans/${planId}`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        const json = await resp.json();
+        if (!json.success || !json.data) throw new Error(json.msg || "后端没有返回排产就绪性");
         return json.data as unknown as Record<string, unknown>;
       },
     },

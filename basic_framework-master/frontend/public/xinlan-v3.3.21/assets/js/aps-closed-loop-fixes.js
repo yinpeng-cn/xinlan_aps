@@ -334,6 +334,18 @@
   }
   // 后端链路的主纱需求与库存以染色任务 dye-resources 接口（BOM 定额 + 批次净库存）为准，
   // 不能回退到仅覆盖原型订单的静态 orderMaterialMap，否则数据库订单会被误判为“主纱挂接缺失”。
+  // 合缸共享染色任务的 dye_resources 按主批次批次量报需求，这条任务却同时服务缸内每条链路。
+  // 与总览 xinlanBackendYarnBase 同一口径：按本链路在缸内的份额（merge_members.share_quantity）
+  // 折算需求量，否则两个面板对同一条链路会给出不同的纱线需求。
+  function mergeShareRatio(plan,chain){
+    const members=Array.isArray(plan?.mergeMembers)?plan.mergeMembers:[];
+    if(members.length<2||!chain)return 1;
+    const total=members.reduce((sum,member)=>sum+(Number(member?.shareQuantity)||0),0);
+    const own=Number(chain?.mergedTaskShares?.[plan?.id])
+      ||Number(members.find(member=>member?.batchNo&&String(member.batchNo)===String(chain?.batchNo||''))?.shareQuantity)||0;
+    if(!(total>0)||!(own>0)||own>=total)return 1;
+    return own/total;
+  }
   function backendChainPrimaryYarn(chain){
     if(chain?.source!=='backend')return null;
     const merged=new Map(),countedRequirements=new Set();
@@ -342,13 +354,14 @@
       // 只能按批次计一次，否则需求会随任务数翻倍；不同批次仍要累加。
       const batchText=String(plan?.batchNo||plan?.split||'').trim();
       const batchKey=!batchText||batchText.startsWith('数据库')?('#'+(plan?.id??'')):batchText;
+      const shareRatio=mergeShareRatio(plan,chain);
       (Array.isArray(plan?.dyeResources?.yarns)?plan.dyeResources.yarns:[]).forEach(y=>{
         if(!y||y.requirement_known!==true||!Number.isFinite(Number(y.required_qty)))return;
         const code=String(y.material_code||'');
         const cur=merged.get(code)||{code,name:'',spec:'',required:0,stock:0,leftover:0,inbound:0,reserved:0};
         // 库存/回用纱/在途/预占是物料级口径，同一物料在多个任务里会重复上报同一个数字，只能取一次。
         const countedKey=batchKey+'@@'+code;
-        if(!countedRequirements.has(countedKey)){countedRequirements.add(countedKey);cur.required+=Number(y.required_qty)||0;}
+        if(!countedRequirements.has(countedKey)){countedRequirements.add(countedKey);cur.required+=(Number(y.required_qty)||0)*shareRatio;}
         cur.stock=Math.max(cur.stock,Number(y.stock_qty)||0);
         cur.leftover=Math.max(cur.leftover,Number(y.leftover_qty)||0);
         cur.inbound=Math.max(cur.inbound,Number(y.inbound_qty)||0);

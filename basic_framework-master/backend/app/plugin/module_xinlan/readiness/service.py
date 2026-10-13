@@ -841,7 +841,8 @@ class ReadinessService:
                 "（product_id + batch.route_id）缺少织轴或钢筘排产参数（beam_id 为空）。",
             )
         # 需求根数与 _task_support_resources 同一口径：本次米数 ÷ 台账单轴米数中位数向上取整，
-        # 最少 1 根；台账无样本时退回单根兜底。直接复用 schedule 的算法，不重写第三份真值。
+        # 最少 1 根。台账无样本时不按「1 米/轴」放大需求量（V3.3.50-5），只按每任务最少 1 根
+        # 占位并在结论里提示「历史数据待导入/待校验」。直接复用 schedule 的算法，不重写第三份真值。
         from app.plugin.module_xinlan.schedule.service import ScheduleService
 
         demand = await ScheduleService._beam_demand_from_history(
@@ -856,7 +857,8 @@ class ReadinessService:
             f"按台账口径需要 {beam_need} 根（本次 {cls._fmt(row.get('quantity'))} 米 ÷ "
             f"单轴米数 {demand['meters_per_beam']} 米）"
             if demand["status"] == "OK"
-            else f"按台账口径需要 {beam_need} 根（台账无单轴米数样本，退回单根兜底）"
+            else f"需要 {beam_need} 根（该轴类/规格的织轴台账历史数据待导入/待校验，"
+            f"暂按每任务最少 1 根占位，非台账倒算结果）"
         )
         # 本任务已持有的织轴（确认排产写下 HELD 预占的那些）必须算进可用量：它们在台账里
         # 已经是「上织机中/使用中」，不会再出现在空闲候选池里，不认它们会让已确认的方案

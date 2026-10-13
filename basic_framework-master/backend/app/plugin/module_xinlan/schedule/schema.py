@@ -48,6 +48,9 @@ class ScheduleGenerateSchema(BaseModel):
 
 class ScheduleConfirmSchema(BaseModel):
     reason: str | None = Field(default=None, max_length=512)
+    # 单独正式排产：只确认勾选链路的任务。空列表=整方案确认（旧行为）。
+    # 合缸共享任务按整条任务锁定，勾选缸内任一成员即锁定该共享任务。
+    batch_ids: list[int] = Field(default_factory=list, max_length=256)
 
 
 class ScheduleLockSchema(BaseModel):
