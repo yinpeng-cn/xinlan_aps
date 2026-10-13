@@ -24,7 +24,16 @@ from app.plugin.module_xinlan.equipment.model import (
     WorkshopModel,
 )
 from app.plugin.module_xinlan.resource.model import BeamModel, CombModel
-from app.plugin.module_xinlan.resource.service import beam_meters_statistics, pick_beam_meters
+from app.plugin.module_xinlan.resource.service import (
+    BEAM_FREE_STATUS,
+    beam_available_in_window,
+    beam_meters_statistics,
+    beam_machine_compatible,
+    beam_turnover_buffer_minutes,
+    beam_type_compatible,
+    pick_beam_meters,
+    rule_flag,
+)
 from app.plugin.module_xinlan.yarn.crud import YarnCRUD
 from app.plugin.module_xinlan.process_route.model import (
     OperationModel,
@@ -68,6 +77,14 @@ def is_effective_shortage(shortage_qty: Decimal | None, required_qty: Decimal | 
     if shortage_qty is None:
         return False
     return Decimal(str(shortage_qty)) > shortage_tolerance(required_qty)
+
+
+def _json_default(value):
+    if isinstance(value, Decimal):
+        return float(value)
+    if isinstance(value, datetime):
+        return value.isoformat()
+    raise TypeError(f"{type(value).__name__} is not JSON serializable")
 
 
 class ScheduleService:
@@ -856,10 +873,19 @@ class ScheduleService:
         # 同时段织造任务。确认模拟方案时，从可用台账中选择未被本次方案占用的
         # 具体编号，形成真正可落库的编号级资源闭环；首选参数仍保持最高优先级。
         blocked = blocked_resource_codes or set()
+        # 协议 §10.5 的「了机后还要经过周转缓冲」取系统设置全局值（资源与预警 → 织轴了机
+        # 周转缓冲，单位小时）；台账行的 turnover_buffer_minutes 没有写入者，只在全局缺失时兜底。
+        # 同一份 JSON 里的 resource.beam_type_strict_check 就是页面「轴型与机型强校验」开关。
+        resource_rules = (
+            await get_json_param("xinlan_operational_rules", session, tenant_id=tenant_id)
+        ).get("resource", {})
+        beam_buffer_hours = resource_rules.get("beam_turnaround_hours")
+        beam_strict_type = rule_flag(resource_rules.get("beam_type_strict_check"))
 
         # 织轴需求按台账口径倒算：本次米数 ÷ 台账单轴米数中位数向上取整，
         # 锁定同样根数的织轴，方案本身才与需求一致（否则页面会报“织轴待齐套”）。
-        # 台账无样本时不编造需求，退回“每个织造任务至少 1 根”的兜底。
+        # 台账无样本时不编造需求量（V3.3.50-5 禁止按 1 米/轴放大），只按每任务最少 1 根
+        # 占位锁定；缺失口径由 readiness 检查以「历史数据待导入/待校验」提示出来。
         demand = await cls._beam_demand_from_history(
             session,
             tenant_id,
@@ -874,15 +900,38 @@ class ScheduleService:
         ) -> list[tuple[int, str]]:
             model = BeamModel if resource_type == "BEAM" else CombModel
             code_column = model.beam_code if resource_type == "BEAM" else model.comb_code
-            candidates = await session.scalars(
-                select(model)
-                .where(
-                    model.tenant_id == tenant_id,
-                    model.status.in_(("AVAILABLE", "READY", "空闲", "可用")),
+            query = select(model).where(model.tenant_id == tenant_id)
+            if resource_type != "BEAM":
+                query = query.where(model.status.in_(BEAM_FREE_STATUS))
+            candidates = await session.scalars(query.order_by(model.id))
+
+            def beam_usable(item: BeamModel) -> bool:
+                # 织轴按协议 §10.5 判定可用性：状态空闲，或「预计了机时间 + 周转缓冲」
+                # 不晚于本任务开始。台账状态只有 ERP 的已入库/已出库加排产写的上织机中，
+                # 只按状态枚举过滤会让「已出库但早已过了预计了机时间」的轴永远进不了候选池。
+                if not beam_available_in_window(
+                    item.status,
+                    item.expected_off_machine_at,
+                    beam_turnover_buffer_minutes(beam_buffer_hours, item.turnover_buffer_minutes),
+                    task.start_at,
+                ):
+                    return False
+                # 协议 §5.2 把「轴型、目标织机兼容」列为织轴硬约束，由系统设置
+                # 「轴型与机型强校验」开关控制；任一侧未维护时不判定。
+                return not beam_strict_type or (
+                    beam_type_compatible(item.beam_type, row["beam_type"])
+                    and beam_machine_compatible(
+                        item.compatible_machine_types,
+                        machine.machine_code,
+                        getattr(machine, "machine_model", None),
+                    )
                 )
-                .order_by(model.id)
-            )
-            rows = list(candidates.all())
+
+            rows = [
+                item
+                for item in candidates.all()
+                if resource_type != "BEAM" or beam_usable(item)
+            ]
             rows.sort(key=lambda item: (0 if getattr(item, code_column.key) == preferred_code else 1, item.id))
             held = list(
                 (
@@ -919,6 +968,9 @@ class ScheduleService:
         # 预占记录都会无痕跳变）。
         own_beam_picks = await cls._reusable_own_beams(session, tenant_id, task)
         beam_need_more = max(0, beam_need - len(own_beam_picks))
+        # §10.5 放宽后，本任务已持有的轴（台账已是上织机中/使用中）也可能通过「预计了机
+        # + 周转缓冲」的空闲判定，必须显式占住，否则会在 own_beam_picks 之外重复选到同一根。
+        blocked = blocked | {code for _, code in own_beam_picks}
         new_beam_picks = (
             await choose_resources("BEAM", row["beam_code"], beam_need_more)
             if beam_need_more
@@ -1053,6 +1105,10 @@ class ScheduleService:
 
         目前排产按工序依次生成，因此 FS 是主路径；同时支持数据库中定义的
         SS、FF、SF 最小滞后，避免只按 seq_no 排序而忽略显式约束。
+        交接缓冲（``min_transfer_minutes``）与 CP-SAT 同口径挂在**后继工序**那一行上
+        （求解器用的是 ``start >= previous_end + 后继.min_transfer_minutes``，service.py:1718），
+        所以这里加的是当前工序自己的值；此前由调用方加「前道工序」的值，
+        织造的 120 分钟在顺序回退路径上会整条丢失。
         """
         earliest = fallback
         for relation in precedences:
@@ -1071,7 +1127,7 @@ class ScheduleService:
             else:
                 candidate = predecessor.end_at + lag
             earliest = max(earliest, candidate)
-        return earliest
+        return earliest + timedelta(minutes=int(operation.min_transfer_minutes or 0))
 
     @classmethod
     def _has_resource_conflict(
@@ -1251,12 +1307,13 @@ class ScheduleService:
     # 两边都以北京时间为准，展开可生产区间时按它锚定日边界。
     CALENDAR_TIMEZONE = timezone(timedelta(hours=8))
 
-    # 页面「排产策略」两张权重卡的默认口径，与前端 aps-policy.js 的 defaults 对齐。
-    # 第一张卡四项（交期/同色/客户等级/跨工序等待）合计 100%，
-    # 第二张卡四项（最早完成/产能/换色换型/负荷）合计 100%；能耗无字段，页面上已删除。
+    # 页面「排产策略」两张权重卡的默认口径，与前端 aps-policy.js 的 defaults 对齐，
+    # 数值取技术协议 §5.4（交期50/同色20/客户15/衔接15）与 §5.5（最早完成35/产能30/
+    # 换型20/负荷10）；§5.5 的能耗 5% 没有数据源、页面上已删除，所以第二张卡只到 95。
+    # 注意：一旦页面「发布规则」写过 policy，库里那份就覆盖这里的默认值。
     PLANNING_POLICY_DEFAULTS: dict = {
-        "weights": {"due": 40, "color": 20, "customer": 20, "continuity": 20},
-        "deviceWeights": {"completion": 40, "capacity": 30, "setup": 20, "load": 10},
+        "weights": {"due": 50, "color": 20, "customer": 15, "continuity": 15},
+        "deviceWeights": {"completion": 35, "capacity": 30, "setup": 20, "load": 10},
         "customerFactors": {"S": 1.5, "A": 1.25, "B": 1.1, "C": 1.0},
         "dueSegments": [
             {"maxDays": 10, "factor": 1.8},
@@ -1349,15 +1406,17 @@ class ScheduleService:
             except (TypeError, ValueError):
                 value = fallback
             grade_factors[grade] = max(0, int(round(value * 100)))
+        default_weights = defaults["weights"]
+        default_device_weights = defaults["deviceWeights"]
         return {
-            "due_weight": percent(weights, "due", 40),
-            "completion_weight": percent(device_weights, "completion", 40),
-            "color_weight": percent(weights, "color", 20) if same_color else 0,
-            "setup_weight": percent(device_weights, "setup", 20) if same_color else 0,
-            "continuity_weight": percent(weights, "continuity", 20) if general.get("continuity", True) is not False else 0,
-            "load_weight": percent(device_weights, "load", 10),
-            "customer_weight": percent(weights, "customer", 20),
-            "capacity_weight": percent(device_weights, "capacity", 30) if high_capacity else 0,
+            "due_weight": percent(weights, "due", default_weights["due"]),
+            "completion_weight": percent(device_weights, "completion", default_device_weights["completion"]),
+            "color_weight": percent(weights, "color", default_weights["color"]) if same_color else 0,
+            "setup_weight": percent(device_weights, "setup", default_device_weights["setup"]) if same_color else 0,
+            "continuity_weight": percent(weights, "continuity", default_weights["continuity"]) if general.get("continuity", True) is not False else 0,
+            "load_weight": percent(device_weights, "load", default_device_weights["load"]),
+            "customer_weight": percent(weights, "customer", default_weights["customer"]),
+            "capacity_weight": percent(device_weights, "capacity", default_device_weights["capacity"]) if high_capacity else 0,
             "capacity_basis": str(device_config.get("capacityBasis") or "产品 × 设备实际产能"),
             "grade_factors": grade_factors,
             "due_segments": segments,
@@ -3097,6 +3156,63 @@ class ScheduleService:
         return None
 
     @classmethod
+    async def _unconfirmed_tail_batch_ids(
+        cls,
+        session: AsyncSession,
+        tenant_id: str,
+        batch_ids: set[int],
+    ) -> set[int]:
+        """找出「拆/合缸确认时未选定本轮生产」的尾量批次 id（协议 §4.1）。
+
+        协议 §4.1：已确认的独立生产批次和有效合缸数量计入**已锁数**，未确认部分计入
+        **未锁数**；不满足进入联动排产条件的链路不得进入“待排产”可选状态。
+        页面把尾量选成「进入合缸候选池」(pool) 或「进入未排数」(unplanned) 时，
+        确认快照会记下这个选择，而批次本身仍是 READY——所以生成链路必须显式把它按住，
+        否则每轮排产都会让未确认的尾量单独占一条链路、一份染色时窗和一整套织轴钢筘。
+        `production_batch/service.py:_build_scheme_snapshot` 计算已锁数时同样按
+        `option in ("pool", "unplanned")` 只锁整缸量，这里必须与它同一口径。
+        selection='independent'（保持尾量独立生产）是已确认的独立生产批次，照常建链。
+        数量对不上的旧快照不算——那是页面重拆后的残留，不能继续扣住现有批次。
+        """
+        if not batch_ids:
+            return set()
+        rows = (
+            await session.execute(
+                text(
+                    """
+                    WITH latest_scheme AS (
+                        SELECT DISTINCT ON (a.after_json ->> 'productionOrderNo')
+                               a.after_json ->> 'productionOrderNo' AS order_no,
+                               a.after_json AS snapshot
+                        FROM public.xinlan_schedule_change_audit AS a
+                        WHERE a.tenant_id = :tenant_id
+                          AND a.change_type IN ('BATCH_SCHEME_CONFIRMED', 'BATCH_SCHEME_ROLLED_BACK')
+                          AND a.after_json IS NOT NULL
+                        ORDER BY a.after_json ->> 'productionOrderNo', a.operated_at DESC, a.id DESC
+                    )
+                    SELECT b.id
+                    FROM latest_scheme scheme
+                    CROSS JOIN LATERAL jsonb_array_elements(
+                        COALESCE(scheme.snapshot -> 'tailBatches', '[]'::jsonb)
+                    ) AS tail
+                    JOIN public.xinlan_production_batch AS b
+                      ON b.tenant_id = :tenant_id
+                     AND b.batch_no = tail ->> 'no'
+                    JOIN public.xinlan_production_order AS po
+                      ON po.tenant_id = b.tenant_id AND po.id = b.production_order_id
+                     AND po.production_order_no = scheme.order_no
+                    WHERE scheme.snapshot ->> 'status' <> '已撤销'
+                      AND scheme.snapshot ->> 'selection' IN ('pool', 'unplanned')
+                      AND b.id = ANY(:batch_ids)
+                      AND b.quantity = (tail ->> 'qty')::numeric
+                    """
+                ),
+                {"tenant_id": tenant_id, "batch_ids": sorted(int(batch_id) for batch_id in batch_ids)},
+            )
+        ).scalars().all()
+        return {int(batch_id) for batch_id in rows}
+
+    @classmethod
     async def _resolve_merge_groups(
         cls,
         session: AsyncSession,
@@ -3385,8 +3501,15 @@ class ScheduleService:
         tenant_id: str,
         data: ScheduleGenerateSchema,
         operator_id: int | None,
+        pending_unconfirmed_tail_ids: set[int] | None = None,
+        pending_tail_decision_scope_ids: set[int] | None = None,
     ) -> dict:
-        """按批次顺序生成最小可用试排；生成即按台账口径预占设备、织轴与钢筘。"""
+        """按批次顺序生成最小可用试排；生成即按台账口径预占设备、织轴与钢筘。
+
+        pending_unconfirmed_tail_ids / pending_tail_decision_scope_ids 由拆合缸确认流程传入：
+        本轮被确认订单的批次只认本轮尾量决策（协议 §4.1 未确认部分计入未锁数、不得生成链路），
+        按住名单里的批次即使状态仍是 READY 也不建链，除非已被本轮合缸组认领。
+        """
         # 多订单联合排产：一次请求覆盖全部选中订单，合缸成员扩展只做一次，
         # 避免按订单循环生成时共享批次（如合缸尾量）被排进多个方案。
         scope_order_nos = [no for no in (data.production_order_nos or []) if no]
@@ -3438,6 +3561,34 @@ class ScheduleService:
         batch_rows, merge_groups, merge_group_by_batch = await cls._resolve_merge_groups(
             session, tenant_id, batch_rows,
         )
+        # 协议 §4.1：拆/合缸确认里选了「进入合缸候选池」或「进入未排数」的尾量属未确认部分，
+        # 计入未锁数，不得生成排产链路（口径见 _unconfirmed_tail_batch_ids）。
+        # 已被本轮合缸组认领的尾量必须留下，否则「确认合缸」会静默失效、缸内成员各排一缸。
+        unconfirmed_tail_ids = await cls._unconfirmed_tail_batch_ids(
+            session, tenant_id, {int(row["id"]) for row in batch_rows},
+        )
+        # 确认快照是「先建链路、后写审计」，只读上一条快照两头都会错：第一次入池照样成链、
+        # 改回独立生产又被上一条 pool 快照误按住。所以本轮被确认订单的全部批次只认本轮决策，
+        # 这些批次的快照判定作废；范围外批次（联合排产里的其他订单）仍按各自快照判。
+        unconfirmed_tail_ids -= {
+            int(batch_id) for batch_id in (pending_tail_decision_scope_ids or set())
+        }
+        unconfirmed_tail_ids |= {
+            int(batch_id) for batch_id in (pending_unconfirmed_tail_ids or set())
+        }
+        if unconfirmed_tail_ids:
+            batch_rows = [
+                row for row in batch_rows
+                if int(row["id"]) not in unconfirmed_tail_ids
+                or int(row["id"]) in merge_group_by_batch
+            ]
+            if not batch_rows:
+                raise CustomException(
+                    msg="本次排产范围内没有已确认进入本轮生产的批次："
+                    "尾量都选择了「进入合缸候选池 / 进入未排数」，正在等待合缸配缸。"
+                    "请先完成合缸配对，或把尾量改选「保持尾量独立生产」后再生成链路",
+                    status_code=400,
+                )
         involved_order_nos = sorted({
             row["production_order_no"]
             for row in batch_rows
@@ -3906,13 +4057,20 @@ class ScheduleService:
                 # CP-SAT 模型不含合缸共享染色任务的变量，合缸任务由启发式单独排，
                 # 可能与 CP-SAT 分配的普通任务在同一设备同一时段重叠。
                 # 使用前必须校验 CP-SAT 时间窗不与已生成任务（含合缸共享任务）冲突。
+                # 还必须校验它没有早于「按真实前道完工时刻算出的最早开工」：
+                # 前道一旦回退顺序启发式（换了设备或改了时长），求解器里那批
+                # 互相一致的变量就整体失效，照单采纳会把工序排到前道完工之前。
                 check_segments = cp_chunks or [(cp_start, cp_end)]
-                if check_segments and all(
-                    not cls._has_resource_conflict(
-                        cp_machine, segment_start, segment_end,
-                        task_windows + generated_tasks, reservations, exception_calendars,
+                if (
+                    earliest <= cp_start
+                    and check_segments
+                    and all(
+                        not cls._has_resource_conflict(
+                            cp_machine, segment_start, segment_end,
+                            task_windows + generated_tasks, reservations, exception_calendars,
+                        )
+                        for segment_start, segment_end in check_segments
                     )
-                    for segment_start, segment_end in check_segments
                 ):
                     return cp_assignment
                 # 有冲突则回退顺序启发式重新分配
@@ -3979,7 +4137,9 @@ class ScheduleService:
             machine, start_at, end_at, segments = assignment
             task = _add_task(batch, operation, machine, start_at, end_at, segments=segments)
             operation_tasks[operation.operation_id] = task
-            return end_at + timedelta(minutes=operation.min_transfer_minutes or 0)
+            # 只返回完工时刻：下一道工序的最早开工由 _dependency_earliest 按
+            # 「它自己的 min_transfer_minutes」加缓冲，与 CP-SAT 同一口径。
+            return end_at
 
         def _schedule_normal_batch(batch: dict) -> None:
             operations = operations_by_route.get(batch["route_id"], [])
@@ -4278,6 +4438,30 @@ class ScheduleService:
             )
         await session.flush()
 
+    @staticmethod
+    async def _plan_task_batch_map(
+        session: AsyncSession, tenant_id: str, plan_id: int
+    ) -> dict[int, tuple[int, ...]]:
+        """方案内 task_id → 该任务服务的批次 id 元组（合缸共享任务会服务多个成员批次）。"""
+        rows = (
+            await session.execute(
+                text(
+                    """
+                    SELECT tb.task_id, tb.batch_id
+                    FROM public.xinlan_schedule_task_batch AS tb
+                    JOIN public.xinlan_schedule_task AS t
+                      ON t.tenant_id = :tenant_id AND t.id = tb.task_id
+                    WHERE t.plan_id = :plan_id
+                    """
+                ),
+                {"tenant_id": tenant_id, "plan_id": plan_id},
+            )
+        ).mappings().all()
+        grouped: dict[int, list[int]] = {}
+        for row in rows:
+            grouped.setdefault(int(row["task_id"]), []).append(int(row["batch_id"]))
+        return {task_id: tuple(batch_ids) for task_id, batch_ids in grouped.items()}
+
     @classmethod
     async def confirm_plan(
         cls,
@@ -4300,46 +4484,13 @@ class ScheduleService:
         if plan.status not in {"DRAFT", "TRIAL", "CONFIRMED"}:
             raise CustomException(msg="当前排产方案不能重复确认[已允许CONFIRMED重确认]", status_code=400)
 
-        # 排产硬门槛：资源齐套与设备完备必须全部通过才允许正式排产。判定直接复用
-        # readiness 服务——它与界面显示、锁定校验是同一份口径，从根上避免
-        # “界面显示硬阻断、后端照样排产成功”的两套真值。
-        # 惰性导入：readiness 依赖本模块的 get_dye_resources，模块级导入会成环。
-        from app.plugin.module_xinlan.readiness.service import ReadinessService
-
-        readiness = await ReadinessService.plan_readiness(session, tenant_id, plan_id)
-        blocked_chains = [
-            chain for chain in readiness.get("chains", []) if not chain.get("ready", True)
-        ]
-        if blocked_chains:
-            reasons = "；".join(
-                f"{chain.get('production_order_no')}/{chain.get('batch_no')} "
-                f"未通过 {ReadinessService.blocked_check_names(chain)}"
-                for chain in blocked_chains[:5]
-            )
-            raise CustomException(
-                msg=f"存在硬约束未通过，不能正式排产：{reasons}",
-                status_code=400,
-            )
-
-        # 已确认方案重新确认时，先释放旧的资源预占，避免重复预占导致冲突。
-        if plan.status == "CONFIRMED":
-            existing_task_ids = (
-                await session.execute(
-                    select(ScheduleTaskModel.id).where(
-                        ScheduleTaskModel.tenant_id == tenant_id,
-                        ScheduleTaskModel.plan_id == plan_id,
-                    )
-                )
-            ).scalars().all()
-            if existing_task_ids:
-                await session.execute(
-                    delete(ScheduleResourceReservationModel).where(
-                        ScheduleResourceReservationModel.tenant_id == tenant_id,
-                        ScheduleResourceReservationModel.task_id.in_(existing_task_ids),
-                    )
-                )
-            plan.status = "TRIAL"
-        tasks = (
+        # 单独正式排产：页面只勾选部分链路时，本轮只校验并锁定这些批次的任务。
+        # 空集合=整方案确认（旧行为）。合缸共享任务按**整条任务**锁定——缸内任一成员被
+        # 勾选就锁该任务，否则会出现半条染色任务已锁、同缸其余批次仍待排的裂口。
+        scope_batch_ids = {
+            int(batch_id) for batch_id in (data.batch_ids or []) if batch_id is not None
+        }
+        all_tasks = (
             await session.scalars(
                 select(ScheduleTaskModel)
                 .where(
@@ -4349,8 +4500,95 @@ class ScheduleService:
                 .order_by(ScheduleTaskModel.start_at, ScheduleTaskModel.sequence_no, ScheduleTaskModel.id)
             )
         ).all()
-        if not tasks:
+        if not all_tasks:
             raise CustomException(msg="排产方案没有任务，不能确认", status_code=400)
+        task_batch_ids = await cls._plan_task_batch_map(session, tenant_id, plan_id)
+        tasks = list(all_tasks)
+        if scope_batch_ids:
+            tasks = [
+                task for task in all_tasks
+                if int(task.batch_id or 0) in scope_batch_ids
+                or any(int(bid) in scope_batch_ids for bid in task_batch_ids.get(int(task.id), ()))
+            ]
+            if not tasks:
+                raise CustomException(
+                    msg="勾选的链路在该方案里没有对应任务，请刷新总览后重试", status_code=400,
+                )
+
+        # 排产硬门槛：资源齐套与设备完备必须全部通过才允许正式排产。判定直接复用
+        # readiness 服务——它与界面显示、锁定校验是同一份口径，从根上避免
+        # “界面显示硬阻断、后端照样排产成功”的两套真值。
+        # 惰性导入：readiness 依赖本模块的 get_dye_resources，模块级导入会成环。
+        from app.plugin.module_xinlan.readiness.service import ReadinessService
+
+        readiness = await ReadinessService.plan_readiness(session, tenant_id, plan_id)
+        blocked_chains = [
+            chain for chain in readiness.get("chains", [])
+            if not chain.get("ready", True)
+            and (
+                not scope_batch_ids
+                or int(chain.get("batch_id") or 0) in scope_batch_ids
+            )
+        ]
+        if blocked_chains:
+            reasons = "；".join(
+                f"{chain.get('production_order_no')}/{chain.get('batch_no')} "
+                f"未通过 {ReadinessService.blocked_check_names(chain)}："
+                f"{ReadinessService.blocked_check_details(chain) or '后端未给出判定依据'}"
+                for chain in blocked_chains[:5]
+            )
+            lock_rules = (
+                await get_json_param("xinlan_operational_rules", session, tenant_id=tenant_id)
+            ).get("lock", {})
+            if rule_flag(lock_rules.get("strict_readiness")):
+                raise CustomException(
+                    msg=f"存在硬约束未通过，不能正式排产：{reasons}",
+                    status_code=400,
+                )
+            # 页面「锁定前齐套校验」拨到停用才走到这里：放行，但必须留下谁跳过了哪些
+            # 硬约束的审计，否则总览显示阻断、计划却已正式生效，事后无从追溯。
+            await session.execute(
+                text(
+                    """
+                    INSERT INTO public.xinlan_schedule_change_audit (
+                        tenant_id, tenant_name, plan_id, task_id, change_type,
+                        before_json, after_json, reason_text, operated_by, operated_at, created_time
+                    ) VALUES (
+                        :tenant_id, :tenant_name, :plan_id, NULL, 'PLAN_CONFIRMED_WITH_RISK',
+                        CAST(:before_json AS JSONB), CAST(:after_json AS JSONB),
+                        :reason_text, :operated_by, :now, :now
+                    )
+                    """
+                ),
+                {
+                    "tenant_id": tenant_id,
+                    "tenant_name": plan.tenant_name,
+                    "plan_id": plan.id,
+                    "before_json": json.dumps({"strict_readiness": False}, default=str),
+                    "after_json": json.dumps(
+                        {"blocked_chain_count": len(blocked_chains), "reasons": reasons},
+                        default=str,
+                    ),
+                    "reason_text": f"「锁定前齐套校验」已停用，跳过 {len(blocked_chains)} 条链路的硬约束："
+                    f"{reasons}",
+                    "operated_by": operator_id,
+                    "now": datetime.now(timezone.utc),
+                },
+            )
+
+        # 已确认方案重新确认时，先释放本轮要重锁任务旧的资源预占，避免重复预占导致冲突。
+        # 单独正式排产时只释放**勾选链路**的预占——整方案释放会把同方案里其他
+        # 已锁定链路的机台/织轴/钢筘占用一起洗掉，那些任务就变成"锁着但无预占"的脏数据。
+        if plan.status == "CONFIRMED":
+            existing_task_ids = [task.id for task in tasks if task.id is not None]
+            if existing_task_ids:
+                await session.execute(
+                    delete(ScheduleResourceReservationModel).where(
+                        ScheduleResourceReservationModel.tenant_id == tenant_id,
+                        ScheduleResourceReservationModel.task_id.in_(existing_task_ids),
+                    )
+                )
+            plan.status = "TRIAL"
 
         machines = {
             machine.id: machine
@@ -4564,14 +4802,40 @@ class ScheduleService:
                 ),
                 {"tenant_id": tenant_id, "batch_ids": list(confirmed_batch_ids), "now": now},
             )
-        plan.status = "CONFIRMED"
-        plan.confirmed_at = now
+        # 单独正式排产后，方案里是否还有没锁定的批次：只有全部覆盖到了，方案才算
+        # 整单 CONFIRMED。还剩未锁批次时保持 TRIAL——CONFIRMED 会被后续重排当作
+        # "锁了资源、绝不动"的整单方案，而这里只锁了一部分链路。
+        plan_batch_ids: set[int] = set()
+        for task in all_tasks:
+            if task.status == "CANCELLED":
+                continue
+            linked = task_batch_ids.get(int(task.id)) or []
+            for batch_id in (linked or ([task.batch_id] if task.batch_id is not None else [])):
+                plan_batch_ids.add(int(batch_id))
+        covered_batch_ids = set(confirmed_batch_ids)
+        for task in all_tasks:
+            if task.status not in ("SCHEDULED", "RUNNING", "COMPLETED", "DONE"):
+                continue
+            linked = task_batch_ids.get(int(task.id)) or []
+            for batch_id in (linked or ([task.batch_id] if task.batch_id is not None else [])):
+                covered_batch_ids.add(int(batch_id))
+        pending_batch_ids = plan_batch_ids - covered_batch_ids
+        fully_confirmed = not pending_batch_ids
+        if fully_confirmed:
+            plan.status = "CONFIRMED"
+            plan.confirmed_at = now
+        else:
+            # 还有链路没正式排产：方案退回 TRIAL，页面据此把未锁链路继续显示为"待排产"。
+            plan.status = "TRIAL"
         plan.confirmed_by = operator_id
         plan.updated_time = now
         plan.version = (plan.version or 0) + 1
         plan.summary = {
             **(plan.summary or {}),
             "resource_reservation": "CONFIRMED plan holds machine and support resources",
+            "confirmed_batch_ids": sorted(covered_batch_ids),
+            "pending_batch_ids": sorted(pending_batch_ids),
+            "partial_confirm": not fully_confirmed,
         }
         await session.flush()
         confirmed_task_ids = [task.id for task in tasks if task.id is not None]
@@ -4725,6 +4989,7 @@ class ScheduleService:
         task_id: int,
         data: ScheduleAdjustSchema,
         operator_id: int | None,
+        operator_roles: list[str] | None = None,
     ) -> dict:
         task = await cls._get_task(session, tenant_id, task_id)
         if task.lock_state == "LOCKED":
@@ -4759,6 +5024,13 @@ class ScheduleService:
         reservations = (
             await session.scalars(cls._active_held_reservations(tenant_id))
         ).all()
+        lock_rules = (
+            await get_json_param("xinlan_operational_rules", session, tenant_id=tenant_id)
+        ).get("lock", {})
+        # 系统设置「计划锁定 → 锁定冲突保存策略」：禁止保存 / 主管确认后保存 / 仅预警。
+        # 取值缺失或无法识别时按最严的「禁止保存」处理，与改动前行为一致。
+        conflict_policy = str(lock_rules.get("conflict_policy") or "禁止保存").strip()
+        conflict_codes: list[str] = []
         for resource_type, resource_code in support_resources:
             if cls._has_reservation_conflict(
                 resource_type,
@@ -4768,8 +5040,21 @@ class ScheduleService:
                 reservations,
                 task.id,
             ):
+                conflict_codes.append(resource_code)
+        if conflict_codes:
+            supervisor_role = str(lock_rules.get("unlock_role") or "计划主管").strip()
+            role_names = {str(item).strip() for item in (operator_roles or [])}
+            supervisor_ok = supervisor_role in role_names or "系统管理员" in role_names
+            if conflict_policy == "主管确认后保存":
+                if not supervisor_ok:
+                    raise CustomException(
+                        msg=f"调整后存在资源冲突（{'、'.join(conflict_codes)}）；"
+                        f"「主管确认后保存」需要角色 {supervisor_role} 才能放行",
+                        status_code=403,
+                    )
+            elif conflict_policy != "仅预警":
                 raise CustomException(
-                    msg=f"调整后的资源 {resource_code} 与其他任务冲突",
+                    msg=f"调整后的资源 {'、'.join(conflict_codes)} 与其他任务冲突",
                     status_code=400,
                 )
         calendars = (
@@ -4807,7 +5092,11 @@ class ScheduleService:
                 change_type="TASK_ADJUST",
                 before_json=before,
                 after_json=after,
-                reason_text=data.reason,
+                reason_text=(
+                    f"{data.reason}（按「{conflict_policy}」放行，冲突资源：{'、'.join(conflict_codes)}）"
+                    if conflict_codes
+                    else data.reason
+                ),
                 operated_by=operator_id,
                 operated_at=now,
                 created_time=now,
@@ -5066,13 +5355,22 @@ class ScheduleService:
             beams = (
                 await session.scalars(
                     select(BeamModel)
-                    .where(
-                        BeamModel.tenant_id == tenant_id,
-                        BeamModel.status.in_(("AVAILABLE", "READY", "空闲", "可用")),
-                    )
+                    .where(BeamModel.tenant_id == tenant_id)
                     .order_by(BeamModel.id)
                 )
             ).all()
+            # 与正式排产同口径（协议 §10.5）：空闲轴，或在目标时窗开始前已完成
+            # 「预计了机 + 周转缓冲」的轴都算可用；只按状态枚举会把延期未回写的轴排除在外。
+            beams = [
+                beam
+                for beam in beams
+                if beam_available_in_window(
+                    beam.status,
+                    beam.expected_off_machine_at,
+                    buffer_minutes,
+                    beam_span[0],
+                )
+            ]
             held_beams = [item for item in reservations if item.resource_type == "BEAM"]
             free_beams = [
                 beam
@@ -5412,7 +5710,9 @@ class ScheduleService:
             )
             simulated.append(placeholder)
             operation_tasks[operation.operation_id] = placeholder
-            cursor = end_at + timedelta(minutes=operation.min_transfer_minutes or 0)
+            # 缓冲由下一道工序自己的 min_transfer_minutes 承担（见 _dependency_earliest），
+            # 与正式排产同口径；在这里按「前道工序」再加一次会双计。
+            cursor = end_at
 
         feasible = len(steps) == len(operations)
         # 末道工序可能是被跳过的无设备工序（没有时间窗），取最后一道真正排入的工序。

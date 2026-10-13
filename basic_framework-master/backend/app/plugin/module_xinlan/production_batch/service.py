@@ -520,6 +520,62 @@ class ProductionBatchService:
                 return plans[0] if plans else None
         return None
 
+    @classmethod
+    def _pending_tail_hold_and_release(
+        cls,
+        before_context: dict,
+        after_context: dict,
+        tail_option: str | None,
+        batch_capacity_override: Decimal | None,
+    ) -> tuple[set[int], set[int]]:
+        """本轮拆合缸确认的尾量处置，返回（要按住, 本单批次范围）。
+
+        确认流程是**先建链路、后写审计**，`schedule/service.py::_unconfirmed_tail_batch_ids`
+        只能看到上一条快照，于是两头都会错：
+        * 第一次选「进入合缸候选池 / 进入未排数」时读不到本轮决策 → 尾量照样成链，
+          还和整缸待在同一个方案里被整单正式排产锁死；
+        * 反过来把已入池的尾量改回「保持独立生产」时，上一条 pool 快照仍在 → 本轮被误按住。
+        所以本单的全部批次都交给生成端作为**覆盖范围**：范围内的批次只认本轮决策，
+        范围外（联合排产里的其他订单）仍按各自最新快照判。
+        判定尾量用与 `_build_scheme_snapshot` 相同的条件（本轮新批次中数量小于固定单批容量的那批），
+        两处一份口径，页面的未锁数与实际生成的链路才不会互相矛盾。
+        """
+        scope_ids = {
+            int(row["id"])
+            for row in cls._active_batch_rows(after_context)
+            if row.get("id") is not None
+        }
+        capacity = Decimal(str(
+            batch_capacity_override
+            if batch_capacity_override is not None
+            else after_context.get("batch_capacity") or 0
+        ))
+        if capacity <= 0:
+            return set(), scope_ids
+        previously_linked_ids = {
+            int(row["id"])
+            for row in cls._active_batch_rows(before_context)
+            if row.get("id") is not None and row.get("status") in ("SCHEDULED", "COMPLETED")
+        }
+        tail_ids = {
+            int(row["id"])
+            for row in cls._active_batch_rows(after_context)
+            if row.get("id") is not None
+            and int(row["id"]) not in previously_linked_ids
+            and row.get("quantity") is not None
+            and Decimal(str(row["quantity"])) < capacity
+        }
+        option = str(tail_option or "").strip().lower() or (
+            # 与 _build_scheme_snapshot 的默认值一致：页面没传时按尾量是否存在回落。
+            "independent" if tail_ids else "none"
+        )
+        if option in ("pool", "unplanned", "merge"):
+            # pool=进候选池等配缸、unplanned=进未排数、merge=与候选尾量合缸，
+            # 三者都不是「本轮独立生产」；merge 若真被已 ACCEPTED 的提案认领，
+            # generate_plan 会用合缸组成员名单把它从按住集合里豁免，照常排进共享缸。
+            return tail_ids, scope_ids
+        return set(), scope_ids
+
     @staticmethod
     def _build_scheme_snapshot(
         before_context: dict,
@@ -566,7 +622,10 @@ class ProductionBatchService:
             if row.get("quantity") is not None
             and Decimal(str(row["quantity"])) < batch_capacity
         ]
-        option = tail_option or ("independent" if tail_rows else "none")
+        # 必须与 `_pending_tail_hold_and_release` 同一口径做小写归一：快照 selection 会被
+        # `schedule/service.py::_unconfirmed_tail_batch_ids` 按 'pool'/'unplanned' 精确匹配，
+        # 大小写不一致会让已入池的尾量漏检、重新生成链路。
+        option = str(tail_option or "").strip().lower() or ("independent" if tail_rows else "none")
         option_text = {
             "merge": "与候选尾量合缸",
             "independent": "保持尾量独立生产",
@@ -2255,7 +2314,16 @@ class ProductionBatchService:
                 msg="该生产订单已全部建链并锁定，不能重复生成排产链路",
                 status_code=400,
             )
+        tail_hold_ids, tail_decision_scope_ids = cls._pending_tail_hold_and_release(
+            before_context or context, context, data.tail_option, data.batch_capacity,
+        )
         plan = await cls._latest_plan_for_current_batches(session, tenant_id, context)
+        # 复用旧方案的前提是本轮决策不改变建链范围。`_latest_plan_for_current_batches`
+        # 要求方案覆盖的批次与本单全部活动批次完全相等，因此命中即说明本轮要按住的尾量
+        # 也已被旧方案建成链路（只改尾量选项、批次集合不变时不会失配）。这时必须作废
+        # 复用重排一次，否则「改选进入合缸候选池」只写进审计、链路照旧存在。
+        if plan is not None and tail_hold_ids:
+            plan = None
         reused = plan is not None
         if plan is None:
             plan = await ScheduleService.generate_plan(
@@ -2263,6 +2331,8 @@ class ProductionBatchService:
                 tenant_id,
                 ScheduleGenerateSchema(plan_name=data.plan_name, production_order_no=production_order_no),
                 user_id,
+                pending_unconfirmed_tail_ids=tail_hold_ids,
+                pending_tail_decision_scope_ids=tail_decision_scope_ids,
             )
         snapshot = await cls._record_chain_generation(
             session,

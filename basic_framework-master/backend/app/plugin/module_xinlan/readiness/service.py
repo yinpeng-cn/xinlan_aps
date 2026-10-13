@@ -18,10 +18,20 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.plugin.module_xinlan.resource.service import (
+    beam_available_in_window,
+    beam_machine_compatible,
+    beam_turnover_buffer_minutes,
+    beam_type_compatible,
+    rule_flag,
+)
+from app.utils.system_param_util import get_json_param
+
 # 织造大类的设备标识（与 _task_support_resources 的 machine_text 判定一致）：
 # 不含 WARP —— 分经机台（machine_type=WARPING）与织造用的是同一套织轴，不该各占一套。
 WEAVING_MACHINE_MARKERS = ("WEAVE", "织", "LOOM")
-# 织轴/钢筘的可选用状态（与 _task_support_resources.choose_resource 一致）
+# 钢筘的可选用状态（与 _task_support_resources.choose_resource 一致）；
+# 织轴不再只看这个集合，协议 §10.5 允许「预计了机 + 周转缓冲」早于任务开始的使用中轴参与排产。
 RESOURCE_FREE_STATUS = ("AVAILABLE", "READY", "空闲", "可用")
 # 库存“合格在库”口径（与 _task_support_resources 的库存子查询一致）
 QUALIFIED_STOCK_SQL = (
@@ -565,12 +575,15 @@ class ReadinessService:
         resource_type: str,
         preferred_code: str | None,
         need: int = 1,
+        reserved_codes: set[str] | None = None,
+        required_beam_type: str | None = None,
     ) -> list[tuple[int, str]]:
         """照抄 _task_support_resources.choose_resources 的编号选择逻辑（可多选）。
 
-        候选必须处于 AVAILABLE/READY/空闲/可用，且在本任务时间窗内没有
-        status='HELD' 的 xinlan_resource_reservation 冲突，同时不能与本次方案内
-        已选编号重复。首选编号优先，其余按 id 升序，最多取 need 个。
+        织轴候选须满足协议 §10.5：状态空闲，或「预计了机时间 + 周转缓冲」不晚于本任务开始；
+        钢筘仍只认 AVAILABLE/READY/空闲/可用。两者都还要求本任务时间窗内没有 status='HELD'
+        的 xinlan_resource_reservation 冲突，且不与本次方案内已选编号重复。
+        首选编号优先，其余按 id 升序，最多取 need 个。
         织轴一次要按台账口径锁多根，所以这里必须支持多选，否则就绪性会比
         确认排产宽松（说 ok 却锁定失败）。
         """
@@ -580,13 +593,37 @@ class ReadinessService:
             context[key],
             key=lambda item: (0 if item[code_key] == preferred_code else 1, item["id"]),
         )
-        blocked = {code for kind, code in context["selected"] if kind == resource_type}
+        blocked = {code for kind, code in context["selected"] if kind == resource_type} | (reserved_codes or set())
         picked: list[tuple[int, str]] = []
         for candidate in candidates:
             if len(picked) >= max(1, need):
                 break
             code = candidate[code_key]
             if not code or code in blocked:
+                continue
+            if resource_type == "BEAM" and not (
+                beam_available_in_window(
+                    candidate.get("status"),
+                    candidate.get("expected_off_machine_at"),
+                    beam_turnover_buffer_minutes(
+                        context.get("beam_buffer_hours"),
+                        candidate.get("turnover_buffer_minutes"),
+                    ),
+                    task.get("start_at"),
+                )
+                # 协议 §5.2 轴型/机型兼容硬约束，受系统设置「轴型与机型强校验」开关控制。
+                and (
+                    not context.get("beam_strict_type", True)
+                    or (
+                        beam_type_compatible(candidate.get("beam_type"), required_beam_type)
+                        and beam_machine_compatible(
+                            candidate.get("compatible_machine_types"),
+                            task.get("machine_code"),
+                            task.get("machine_model"),
+                        )
+                    )
+                )
+            ):
                 continue
             if cls._has_reservation_conflict(
                 resource_type,
@@ -728,14 +765,14 @@ class ReadinessService:
             await session.execute(
                 text(
                     """
-                    SELECT id, beam_code, status
+                    SELECT id, beam_code, status, beam_type, compatible_machine_types,
+                           expected_off_machine_at, turnover_buffer_minutes
                     FROM public.xinlan_beam
                     WHERE tenant_id = :tenant_id
-                      AND status = ANY(:statuses)
                     ORDER BY id
                     """
                 ),
-                {"tenant_id": tenant_id, "statuses": list(RESOURCE_FREE_STATUS)},
+                {"tenant_id": tenant_id},
             )
         ).mappings().all()
         combs = (
@@ -766,10 +803,17 @@ class ReadinessService:
                 {"tenant_id": tenant_id, "resource_types": ["BEAM", "COMB"]},
             )
         ).mappings().all()
+        # 协议 §10.5 的周转缓冲取系统设置全局值（资源与预警 → 织轴了机周转缓冲，小时），
+        # 与 _task_support_resources / _check_insert_resources 同一份来源。
+        resource_rules = (
+            await get_json_param("xinlan_operational_rules", session, tenant_id=tenant_id)
+        ).get("resource", {})
         return {
             "beams": [dict(item) for item in beams],
             "combs": [dict(item) for item in combs],
             "held_reservations": [dict(item) for item in reservations],
+            "beam_buffer_hours": resource_rules.get("beam_turnaround_hours"),
+            "beam_strict_type": rule_flag(resource_rules.get("beam_type_strict_check")),
             "selected": [],
         }
 
@@ -797,7 +841,8 @@ class ReadinessService:
                 "（product_id + batch.route_id）缺少织轴或钢筘排产参数（beam_id 为空）。",
             )
         # 需求根数与 _task_support_resources 同一口径：本次米数 ÷ 台账单轴米数中位数向上取整，
-        # 最少 1 根；台账无样本时退回单根兜底。直接复用 schedule 的算法，不重写第三份真值。
+        # 最少 1 根。台账无样本时不按「1 米/轴」放大需求量（V3.3.50-5），只按每任务最少 1 根
+        # 占位并在结论里提示「历史数据待导入/待校验」。直接复用 schedule 的算法，不重写第三份真值。
         from app.plugin.module_xinlan.schedule.service import ScheduleService
 
         demand = await ScheduleService._beam_demand_from_history(
@@ -812,7 +857,8 @@ class ReadinessService:
             f"按台账口径需要 {beam_need} 根（本次 {cls._fmt(row.get('quantity'))} 米 ÷ "
             f"单轴米数 {demand['meters_per_beam']} 米）"
             if demand["status"] == "OK"
-            else f"按台账口径需要 {beam_need} 根（台账无单轴米数样本，退回单根兜底）"
+            else f"需要 {beam_need} 根（该轴类/规格的织轴台账历史数据待导入/待校验，"
+            f"暂按每任务最少 1 根占位，非台账倒算结果）"
         )
         # 本任务已持有的织轴（确认排产写下 HELD 预占的那些）必须算进可用量：它们在台账里
         # 已经是「上织机中/使用中」，不会再出现在空闲候选池里，不认它们会让已确认的方案
@@ -820,8 +866,17 @@ class ReadinessService:
         owned_codes = cls._own_held_codes(context, task, "BEAM")
         owned_qty = min(beam_need, len(owned_codes))
         need_more = max(0, beam_need - owned_qty)
+        # §10.5 放宽后，本任务已持有的轴也可能通过空闲判定，显式占住避免重复选同一根。
         picks = (
-            cls._choose_resources(context, task, "BEAM", param.get("beam_code"), need_more)
+            cls._choose_resources(
+                context,
+                task,
+                "BEAM",
+                param.get("beam_code"),
+                need_more,
+                reserved_codes=set(owned_codes[:owned_qty]),
+                required_beam_type=param.get("beam_type"),
+            )
             if need_more
             else []
         )
@@ -841,9 +896,15 @@ class ReadinessService:
             )
             detail = (
                 f"任务 {task['task_no']}（{task.get('start_at')} ~ {task.get('end_at')}）{demand_desc}，"
-                "AVAILABLE/READY/空闲/可用 的织轴台账中只找到 "
+                "空闲或可在本任务开始前完成周转释放（协议 §10.5 按预计了机时间+周转缓冲判定）"
+                "的织轴台账中只找到 "
                 f"{len(picks)} 根未被 HELD 预占冲突的编号"
             )
+            if context.get("beam_strict_type") and param.get("beam_type"):
+                detail += (
+                    f"；系统设置已启用「轴型与机型强校验」，本方案只接受轴型 "
+                    f"{param.get('beam_type')} 的织轴"
+                )
             if pick_codes:
                 detail += f"（已选 {'、'.join(pick_codes)}）"
             if owned_codes:
@@ -1321,7 +1382,7 @@ class ReadinessService:
                                po.operation_id,
                                po.resource_type AS operation_resource_type,
                                o.operation_name,
-                               m.machine_code, m.machine_name, m.machine_type,
+                               m.machine_code, m.machine_name, m.machine_type, m.machine_model,
                                m.status AS machine_status,
                                line.product_id
                         FROM public.xinlan_schedule_task st
@@ -1514,6 +1575,22 @@ class ReadinessService:
             if item.get("key") in blocked
         ]
         return "、".join(name for name in names if name) or "、".join(sorted(blocked)) or "未知检查项"
+
+    @classmethod
+    def blocked_check_details(cls, chain: dict) -> str:
+        """被阻断检查项的判定依据原文，用于把「为什么没过」直接带回前端。
+
+        只报检查项名称时，界面无法区分「无织造任务」「缺排产参数」「时窗内数量不足」
+        三种完全不同的修法，只能另开面板重查。多条详情用「；」相连（前端按它逐条拆行），
+        所以单条详情内部的分号先换成逗号，否则一条判断会被劈成两条。
+        """
+        blocked = set(chain.get("blocked_by") or [])
+        details = [
+            str(item.get("detail") or "").strip().replace("；", "，")
+            for item in chain.get("checks") or []
+            if item.get("key") in blocked and item.get("detail")
+        ]
+        return "；".join(details)
 
 
 __all__ = ["ReadinessService"]

@@ -7,8 +7,8 @@
     version:"APS-POLICY-3.0-R000",
     revision:0,
     savedAt:"",
-    weights:{due:40,color:20,customer:20,continuity:20},
-    deviceWeights:{completion:40,capacity:30,setup:20,load:10},
+    weights:{due:50,color:20,customer:15,continuity:15},
+    deviceWeights:{completion:35,capacity:30,setup:20,load:10},
     dueSegments:[
       {maxDays:10,factor:1.8,label:"近期0–10天"},
       {maxDays:30,factor:1.35,label:"短期11–30天"},

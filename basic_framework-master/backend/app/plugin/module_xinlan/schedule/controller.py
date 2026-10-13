@@ -140,7 +140,14 @@ async def adjust_schedule_task_controller(
     db: Annotated[AsyncSession, Depends(db_getter)],
     auth: Annotated[AuthSchema, Depends(AuthPermission(["module_xinlan:schedule:adjust"]))],
 ) -> ResponseSchema[dict]:
-    result = await ScheduleService.adjust_task(db, auth.tenant_id, task_id, data, auth.user.id if auth.user else None)
+    result = await ScheduleService.adjust_task(
+        db,
+        auth.tenant_id,
+        task_id,
+        data,
+        auth.user.id if auth.user else None,
+        [getattr(role, "name", "") for role in (getattr(auth.user, "roles", None) or [])],
+    )
     return ResponseSchema(data=result, msg="排产任务调整成功")
 
 

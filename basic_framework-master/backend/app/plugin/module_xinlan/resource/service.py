@@ -1123,6 +1123,115 @@ async def beam_meters_statistics(session: AsyncSession, tenant_id: str) -> dict:
     return result
 
 
+# 协议 §10.2 的织轴生命周期有七态（空轴/染色中/满轴/上织机中/使用中/了机待周转/外协占用），
+# 但台账里的 status 实际只有三个来源值：ERP「已入库/已出库」映射出的 AVAILABLE/OCCUPIED
+# （见 15_clean_resource_master.sql），加上排产锁定时写的 MOUNTING。协议 §10.5 又明确
+# 「当前使用中的织轴可基于预计了机时间参与未来排产，预计了机后还需经过周转缓冲才重新可用」
+# ——所以候选池不能按状态枚举一票否决，否则台账里只要没有 AVAILABLE 就恒报「织轴不足」。
+BEAM_FREE_STATUS = ("AVAILABLE", "READY", "空闲", "可用")
+
+
+def beam_turnover_buffer_minutes(configured_hours: object, row_minutes: object) -> int:
+    """织轴周转缓冲分钟数：系统设置「资源与预警 → 织轴了机周转缓冲」（小时）优先。
+
+    台账列 ``xinlan_beam.turnover_buffer_minutes`` 没有任何写入者（ERP 织轴档案没有这个
+    字段，排产锁定也只写了 expected_off_machine_at），全库恒为 0；协议 §10.5/§11.2 都写明
+    周转缓冲取全局配置，所以这里只在系统设置缺失时才退回行值。
+    """
+    try:
+        if configured_hours not in (None, ""):
+            return max(0, int(float(configured_hours) * 60))
+    except (TypeError, ValueError):
+        pass
+    try:
+        return max(0, int(row_minutes or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def beam_available_in_window(
+    status: object,
+    expected_off_machine_at: datetime | None,
+    buffer_minutes: object,
+    task_start_at: datetime | None,
+) -> bool:
+    """织轴能否用于目标时窗：本身空闲，或按协议 §10.5 能在任务开始前完成周转释放。"""
+    if str(status or "").strip() in BEAM_FREE_STATUS:
+        return True
+    if expected_off_machine_at is None or task_start_at is None:
+        return False
+    try:
+        minutes = max(0, int(buffer_minutes or 0))
+    except (TypeError, ValueError):
+        minutes = 0
+    return expected_off_machine_at + timedelta(minutes=minutes) <= task_start_at
+
+
+_BEAM_METER_TYPE = re.compile(r"^2\.\d米轴型$")
+
+
+def rule_flag(value: object, default: bool = True) -> bool:
+    """系统设置 JSON 里的开关取值：缺键按 default，兼容 true/"true"/1/"on" 等写法。"""
+    if value is None or value == "":
+        return default
+    if isinstance(value, bool):
+        return value
+    return str(value).strip().lower() in ("1", "true", "yes", "y", "on")
+
+
+def normalize_beam_type(value: object) -> str:
+    """把轴型写法归一：机型规格号（JZ-230/2300/Φ800×2200）折算成「2.3米轴型」，其余去空格原样比。"""
+    text = re.sub(r"\s+", "", str(value or ""))
+    # Φ800×2200 这类整串写法要先判，否则会被下面「2200」的裸数字规则抢去归成 2.2 米。
+    if re.search(r"Φ800×2200|Φ800x2200|JZ-230|2\.3米|2300", text, re.IGNORECASE):
+        return "2.3米轴型"
+    if re.search(r"JZ-220|2\.2米|2200", text, re.IGNORECASE):
+        return "2.2米轴型"
+    if re.search(r"JZ-250|2\.5米|2500", text, re.IGNORECASE):
+        return "2.5米轴型"
+    return text
+
+
+def beam_type_compatible(ledger_type: object, required_type: object) -> bool:
+    """系统设置「轴型与机型强校验」启用时的轴型判定（协议 §5.2 织轴编号级硬约束）。
+
+    任何一侧没维护就不判定（ERP 没有的不补充，不拿空值当不兼容）；两侧一套是米数写法、
+    一套是机型名时口径不可比，也放行；只有同口径且都维护时才要求严格相等。
+    """
+    ledger_text = str(ledger_type or "").strip()
+    required_text = str(required_type or "").strip()
+    if not ledger_text or not required_text:
+        return True
+    left = normalize_beam_type(ledger_type)
+    right = normalize_beam_type(required_type)
+    if bool(_BEAM_METER_TYPE.match(left)) != bool(_BEAM_METER_TYPE.match(right)):
+        return True
+    return left == right
+
+
+def beam_machine_compatible(compatible_machine_types: object, machine_code: object, machine_model: object) -> bool:
+    """按织轴台账的适配机型列表判定；列表为空＝未维护，不判定。
+
+    注意不要拿台账 ``beam_type``（当前存的是「必佳乐新/宽必佳乐」这类轴型名）去和机台
+    ``machine_model``（opti/伽玛/短大轴）比：两套词表只有「必佳乐」偶然重合，一旦判定会让
+    opti 机台的候选轴恒为 0。真正的机型适配要靠 ``compatible_machine_types``，目前全库为空。
+    """
+    if isinstance(compatible_machine_types, (list, tuple, set)):
+        allowed = {str(item).strip() for item in compatible_machine_types if str(item or "").strip()}
+    elif isinstance(compatible_machine_types, str) and compatible_machine_types.strip():
+        allowed = {
+            item.strip()
+            for item in re.split(r"[,，、\[\]\"]+", compatible_machine_types)
+            if item.strip() and item.strip() != "null"
+        }
+    else:
+        allowed = set()
+    if not allowed:
+        return True
+    targets = {str(value).strip() for value in (machine_code, machine_model) if str(value or "").strip()}
+    return bool(targets & allowed)
+
+
 def pick_beam_meters(baseline: dict, beam_type: str | None, beam_spec: str | None) -> dict:
     """按「同轴类+同规格 → 同轴类 → 全厂」三级择优取单轴米数。
 

@@ -20,6 +20,18 @@ from .model import (
 from .schema import PurchasePlanUpdateSchema, PurchasePlanUpsertSchema
 
 
+def _order_root(order_no: str) -> str:
+    """拆单号（MW261994-01）归回 ERP 主单号（MW261994）；无数字后缀时原样返回。"""
+    value = (order_no or "").strip()
+    head, _, tail = value.rpartition("-")
+    return head if head and tail.isdigit() else value
+
+
+def _reservation_sort_key(item: dict):
+    planned = item.get("planned_use_at")
+    return (planned is None, planned or datetime.max.replace(tzinfo=timezone.utc))
+
+
 class YarnCRUD:
     """纱线管理的数据访问层，只负责查表和写表。"""
 
@@ -271,9 +283,58 @@ class YarnCRUD:
                 {"tenant_id": tenant_id},
             )
         ).mappings().all()
-        result: dict[int, list[dict]] = {}
+
+        # 账面库存已按「入库−出库」扣掉领料量，同一笔正式排产需求若再全额预占就是双扣，
+        # 会把已经在产线上的纱当成仓库缺口。领料量取自 WMS-PICKED 批次号
+        # PICK-<生产单号>-<纱线编码>，拆单号先归到主单号，再按开工时间先后冲抵。
+        picked: dict[tuple[int, str], Decimal] = {}
+        for row in (
+            await session.execute(
+                text(
+                    """
+                    SELECT i.material_id,
+                           substring(i.lot_no FROM '^PICK-([^-]+)-') AS order_no,
+                           COALESCE(SUM(i.on_hand_qty), 0) AS picked_qty
+                    FROM public.xinlan_inventory_lot i
+                    WHERE i.tenant_id = :tenant_id
+                      AND i.source_system = 'WMS-PICKED'
+                      AND i.lot_no LIKE 'PICK-%'
+                      AND COALESCE(i.quality_status, 'QUALIFIED') IN ('QUALIFIED', '合格')
+                      AND COALESCE(i.status, 'AVAILABLE') IN ('AVAILABLE', 'ACTIVE', '可用', '在库')
+                    GROUP BY 1, 2
+                    """
+                ),
+                {"tenant_id": tenant_id},
+            )
+        ).mappings().all():
+            order_no = str(row["order_no"] or "").strip()
+            if order_no:
+                picked[(int(row["material_id"]), _order_root(order_no))] = Decimal(str(row["picked_qty"] or 0))
+
+        grouped: dict[tuple[int, str], list[dict]] = {}
         for row in rows:
-            result.setdefault(int(row["material_id"]), []).append(dict(row))
+            item = dict(row)
+            key = (int(item["material_id"]), _order_root(str(item.get("production_order_no") or "")))
+            grouped.setdefault(key, []).append(item)
+        for (material_id, root), items in grouped.items():
+            remaining = picked.get((material_id, root), Decimal(0))
+            if remaining <= 0:
+                continue
+            items.sort(key=_reservation_sort_key)
+            for item in items:
+                if remaining <= 0:
+                    break
+                cut = min(Decimal(str(item["reserved_qty"] or 0)), remaining)
+                item["reserved_qty"] = Decimal(str(item["reserved_qty"] or 0)) - cut
+                remaining -= cut
+
+        result: dict[int, list[dict]] = {}
+        for (material_id, _root), items in grouped.items():
+            for item in items:
+                if Decimal(str(item["reserved_qty"] or 0)) > 0:
+                    result.setdefault(material_id, []).append(item)
+        for items in result.values():
+            items.sort(key=_reservation_sort_key)
         return result
 
     @staticmethod
