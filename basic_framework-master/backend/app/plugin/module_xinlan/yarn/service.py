@@ -1,7 +1,9 @@
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 
 from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.utils.system_param_util import get_json_param
 
 from .crud import YarnCRUD
 from .schema import (
@@ -19,9 +21,63 @@ from .schema import (
 class YarnService:
     """纱线管理业务层：把数据库字段整理成原前端页面能直接使用的数据。"""
 
+    # 协议 §14.1：安全库存＝日均需求量×安全天数×风险修正系数。
+    # 两个系数取系统设置「资源与预警 → 纱线安全库存」，下面是参数缺失时的默认值。
+    SAFETY_DAYS = Decimal("3")
+    SAFETY_RISK_FACTOR = Decimal("1")
+    DEMAND_BASE_DAYS = 30
+    # 页面窗口按北京日历起算：164 的操作系统时钟是 UTC，不能用进程本地日期。
+    LOCAL_TZ = timezone(timedelta(hours=8))
+
+    @staticmethod
+    def _param_number(value: object, fallback: Decimal) -> Decimal:
+        try:
+            number = Decimal(str(value))
+        except (ArithmeticError, TypeError, ValueError):
+            return fallback
+        return number if number >= 0 else fallback
+
+    @classmethod
+    async def safety_rules(cls, session: AsyncSession, tenant_id: str) -> tuple[Decimal, Decimal]:
+        """读取系统设置里的纱线安全天数与风险修正系数。"""
+        resource_rules = (await get_json_param("xinlan_operational_rules", session, tenant_id=tenant_id)).get(
+            "resource"
+        ) or {}
+        return (
+            cls._param_number(resource_rules.get("yarn_safety_days"), cls.SAFETY_DAYS),
+            cls._param_number(resource_rules.get("yarn_risk_factor"), cls.SAFETY_RISK_FACTOR),
+        )
+
     @staticmethod
     def _date(value) -> str:
         return value.date().isoformat() if value else datetime.now(timezone.utc).date().isoformat()
+
+    @classmethod
+    def today(cls) -> date:
+        return datetime.now(cls.LOCAL_TZ).date()
+
+    @classmethod
+    def _use_date(cls, item: dict) -> date:
+        """预占的计划用料日。已过期的预占仍占着现货，从今天起算，不能掉出窗口。"""
+        planned = item.get("planned_use_at")
+        if planned is None:
+            return cls.today()
+        if planned.tzinfo is None:
+            planned = planned.replace(tzinfo=cls.LOCAL_TZ)
+        return max(planned.astimezone(cls.LOCAL_TZ).date(), cls.today())
+
+    @classmethod
+    def _reserved_within(cls, reservations: list[dict], days: int) -> Decimal:
+        """协议 §14.1 的「毛需求」＝排产预占中计划用料日落在未来 ``days`` 天内的量。"""
+        start = cls.today()
+        return sum(
+            (
+                Decimal(str(item.get("reserved_qty") or 0))
+                for item in reservations
+                if (cls._use_date(item) - start).days < days
+            ),
+            Decimal("0"),
+        )
 
     @staticmethod
     def _front_yarn_type(material_code: str) -> str:
@@ -33,18 +89,16 @@ class YarnService:
             return "weft"
         return "both"
 
-    @staticmethod
-    def _reservation_out(reservation) -> dict:
+    @classmethod
+    def _reservation_out(cls, reservation: dict) -> dict:
         """把数据库预占记录转换成原前端直接可渲染的订单对象。"""
-        value = reservation.get if isinstance(reservation, dict) else lambda key, default=None: getattr(reservation, key, default)
-        planned = value("planned_use_at")
         return {
-            "orderNo": value("production_order_no", ""),
-            "product": value("product_name", "原纱"),
-            "use": value("yarn_usage", "经纬纱"),
-            "qty": value("reserved_qty", 0),
-            "status": value("status", "正式排产"),
-            "plannedUseDate": planned.date().isoformat() if planned else None,
+            "orderNo": reservation.get("production_order_no", ""),
+            "product": reservation.get("product_name", "原纱"),
+            "use": reservation.get("yarn_usage", "经纬纱"),
+            "qty": reservation.get("reserved_qty", 0),
+            "status": "正式排产" if reservation.get("plan_status") == "CONFIRMED" else "待排产",
+            "plannedUseDate": cls._use_date(reservation).isoformat(),
         }
 
     @staticmethod
@@ -75,20 +129,30 @@ class YarnService:
     async def inventory_list(cls, session: AsyncSession, tenant_id: str, keyword: str | None = None) -> list[dict]:
         materials = await YarnCRUD.get_yarn_materials(session, tenant_id, keyword)
         profiles = await YarnCRUD.material_profiles(session, tenant_id)
-        # 只显示 CONFIRMED 正式排产形成的预占。历史演示台账和采购需求不扣减现货。
-        reservations = await YarnCRUD.formal_reservations_by_material(session, tenant_id)
+        # 预占口径与联动排产总览一致：已拆合缸建链的批次（含未正式排产的试排链路）
+        # 都按毛需求占住现货；历史演示台账和采购需求不扣减现货。
+        reservations = await YarnCRUD.scheme_reservations_by_material(session, tenant_id)
         stock_sums = await YarnCRUD.stock_sums(session, tenant_id)
         leftover_sums = await YarnCRUD.leftover_sums(session, tenant_id)
         demand_sums = await YarnCRUD.purchase_demand_sums(session, tenant_id)
+        safety_days, risk_factor = await cls.safety_rules(session, tenant_id)
         zero = Decimal("0")
         rows: list[dict] = []
         for material in materials:
             stock = stock_sums.get(material.id, zero)
             leftover = leftover_sums.get(material.id, zero)
             demand7, demand14, demand30 = demand_sums.get(material.id, (zero, zero, zero))
-            daily = (demand30 / Decimal("30")) if demand30 else zero
+            # 日均需求量与毛需求同源（协议 §14.1）：取排产预占的 30 天窗口，不取采购需求表。
+            material_reservations = reservations.get(material.id, [])
+            daily = cls._reserved_within(material_reservations, cls.DEMAND_BASE_DAYS) / Decimal(
+                cls.DEMAND_BASE_DAYS
+            )
             profile = profiles.get(material.id)
-            safety = profile.safety_stock if profile else max(Decimal("100"), daily * Decimal("3"))
+            # 档案里人工维护的安全库存优先；无档案时按 §14.1 公式计算，不再兜底成固定 100 kg。
+            if profile is not None and profile.safety_stock > 0:
+                safety = profile.safety_stock
+            else:
+                safety = daily * safety_days * risk_factor
             supplier = material.source_system or "未维护供应商"
             row = YarnInventoryOutSchema(
                 material_id=material.id,
@@ -107,7 +171,7 @@ class YarnService:
                 leftover=leftover,
                 lead=7,
                 update=cls._date(material.updated_time or material.created_time),
-                orders=[cls._reservation_out(item) for item in reservations.get(material.id, [])],
+                orders=[cls._reservation_out(item) for item in material_reservations],
                 history=cls._history_series(profile.daily_history if profile else None) or cls._daily_history(daily),
             )
             rows.append(row.model_dump(mode="json"))

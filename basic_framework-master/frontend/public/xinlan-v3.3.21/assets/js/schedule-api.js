@@ -100,11 +100,15 @@
   }
 
   async function request(path, options = {}) {
+    const requestOptions = { ...options };
+    // 总览/就绪性是实时资源口径，避免浏览器或反向代理复用旧的钢筘时窗结果。
+    requestOptions.cache = requestOptions.cache || "no-store";
     const response = await fetch(`/api/v1${path}`, {
-      ...options,
+      ...requestOptions,
       credentials: "include",
       headers: {
         "Content-Type": "application/json",
+        "Cache-Control": "no-cache",
         ...(accessToken() ? { Authorization: `Bearer ${accessToken()}` } : {}),
         ...(options.headers || {}),
       },
@@ -345,23 +349,19 @@
   }
 
   document.getElementById("syncBtn")?.addEventListener("click", () => {
-    syncOverview();
+    // “同步”必须重新读取总览、车间任务和就绪性，不得命中页面内存中的旧结论。
+    syncOverview(true);
   });
   bindBackendActions();
   window.addEventListener("xinlan:module-changed", (event) => {
-    if (event.detail?.name === "plan") {
-      const mode = event.detail?.mode;
-      if (mode === "weaving" || mode === "dye") {
-        syncWorkshop(mode === "weaving" ? "织造" : "染色");
-      } else {
-        syncOverview();
-      }
-    }
+    // 页面切换只切换视图，不重新请求或重绘。数据刷新统一由“同步”按钮
+    // 或生成/锁定等明确业务动作触发，避免进入方案页时反复渲染。
+    if (event.detail?.name !== "plan") return;
   });
   // The workshop submenu is handled inside the prototype, so it emits its
   // own event instead of relying on the outer module navigation mode.
   window.addEventListener("xinlan:schedule-workshop-requested", (event) => {
-    syncWorkshop(event.detail?.workshop);
+    // 车间菜单切换不触发自动同步；显式同步流程仍可直接调用 API。
   });
   window.setTimeout(syncOverview, 800);
 })();

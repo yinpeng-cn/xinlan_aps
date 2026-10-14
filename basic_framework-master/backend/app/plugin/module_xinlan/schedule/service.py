@@ -5,7 +5,7 @@ from math import ceil
 from types import SimpleNamespace
 from uuid import uuid4
 
-from sqlalchemy import and_, select, text, delete, update
+from sqlalchemy import and_, or_, select, text, delete, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 try:
@@ -925,7 +925,18 @@ class ScheduleService:
             code_column = model.beam_code if resource_type == "BEAM" else model.comb_code
             query = select(model).where(model.tenant_id == tenant_id)
             if resource_type != "BEAM":
-                query = query.where(model.status.in_(BEAM_FREE_STATUS))
+                # ERP 迁移中部分钢筘状态仍为 MOUNTING，但在机数量为 0、
+                # inventory_qty 仍有余量；与页面库存口径一致，将其作为可选编号，
+                # 再由 HELD 时间窗冲突校验排除实际占用。
+                query = query.where(
+                    or_(
+                        model.status.in_(BEAM_FREE_STATUS),
+                        and_(
+                            model.status == "MOUNTING",
+                            model.in_machine_qty < model.inventory_qty,
+                        ),
+                    )
+                )
             candidates = await session.scalars(query.order_by(model.id))
 
             def beam_usable(item: BeamModel) -> bool:
@@ -1849,7 +1860,9 @@ class ScheduleService:
         model.AddMaxEquality(makespan, ends)
         model.Minimize(makespan * cls.MAKESPAN_BASE_WEIGHT + sum(objective_terms))
         solver = cp_model.CpSolver()
-        solver.parameters.max_time_in_seconds = 300.0
+        # 单次正式排产不允许长时间占住请求；找到可行解后最多优化 60 秒。
+        # 资源硬约束仍由 confirm_plan 复核，超时返回的 FEASIBLE 解仍可安全确认。
+        solver.parameters.max_time_in_seconds = 60.0
         solver.parameters.num_search_workers = 8
         print(
             f"[CP-SAT] 目标系数: 交期={due_weight}(分段={due_segments}) 客户等级={customer_weight}(系数={grade_factors}) "
@@ -2111,18 +2124,26 @@ class ScheduleService:
                               AND binding.status = 'ACTIVE'
                         ) AS tech_card_bound,
                         CASE
-                            WHEN machine.machine_type = 'WEAVING'
+                            WHEN upper(COALESCE(machine.machine_type, '')) LIKE '%%WEAV%%'
                               OR machine.machine_code ILIKE 'WEAVE%%'
                               OR workshop.workshop_code ILIKE 'WEAVE%%'
-                              OR workshop.workshop_code ILIKE 'WS-WV%%' THEN 'weaving'
-                            WHEN machine.machine_type = 'DYEING'
+                              OR workshop.workshop_code ILIKE 'WS-WV%%'
+                              OR workshop.workshop_name ILIKE '%%织%%'
+                              OR machine.machine_name ILIKE '%%织%%'
+                              OR op.operation_name ILIKE '%%织造%%'
+                              OR op.operation_category ILIKE '%%织%%'
+                              OR upper(COALESCE(op.operation_category, '')) LIKE '%%WEAV%%' THEN 'weaving'
+                            WHEN upper(COALESCE(machine.machine_type, '')) LIKE '%%DYE%%'
                               OR machine.machine_code ILIKE 'DYE%%'
                               OR workshop.workshop_code ILIKE 'DYE%%'
-                              OR workshop.workshop_code ILIKE 'WS-DY%%' THEN 'dye'
-                            WHEN op.operation_name ILIKE '%%织造%%' THEN 'weaving'
-                            WHEN op.operation_name ILIKE '%%染色%%'
+                              OR workshop.workshop_code ILIKE 'WS-DY%%'
+                              OR workshop.workshop_name ILIKE '%%染%%'
+                              OR machine.machine_name ILIKE '%%染%%'
+                              OR op.operation_name ILIKE '%%染色%%'
                               OR op.operation_name ILIKE '%%片染%%'
-                              OR op.operation_name ILIKE '%%束染%%' THEN 'dye'
+                              OR op.operation_name ILIKE '%%束染%%'
+                              OR op.operation_category ILIKE '%%染%%'
+                              OR upper(COALESCE(op.operation_category, '')) LIKE '%%DYE%%' THEN 'dye'
                             ELSE 'other'
                         END AS workshop_kind
                     FROM public.xinlan_schedule_task AS st
@@ -2214,6 +2235,84 @@ class ScheduleService:
         if task_id in errors:
             raise CustomException(msg=errors[task_id], status_code=500)
         raise CustomException(msg="未找到染色排产任务", status_code=404)
+
+    @staticmethod
+    def _order_root_key(order_no: object) -> str:
+        """拆单号（MW261994-01）归回 ERP 主单号（MW261994）；备纱预占登记在主单号上。"""
+        value = str(order_no or "").strip().casefold()
+        head, _, tail = value.rpartition("-")
+        return head if head and tail.isdigit() else value
+
+    @classmethod
+    def _own_reservation_keys(cls, order_no: object) -> set[str]:
+        value = str(order_no or "").strip().casefold()
+        return {value, cls._order_root_key(value)}
+
+    @classmethod
+    def _pledge_purchase_inbound(
+        cls,
+        inbound_rows_by_material: dict[int, list[dict]],
+        reserved_rows_by_material: dict[int, list[dict]],
+        stock_by_material: dict[int, object],
+        leftover_by_material: dict[int, object],
+    ) -> dict[tuple[int, str], Decimal]:
+        """协议 §7.2：对采购待到形成内部「提前预支」，防止同一批未来采购量被多个订单重复承诺。
+
+        同一物料的采购待到按顺位分配：正式排产方案优先，其次计划用料时间早的订单；
+        每个订单只能取「到货时间不晚于本订单计划用料时间」且前面订单未用完的量。
+        预支只是计划占用，不代表已到货，也不回写 ERP/WMS。
+        """
+        pledges: dict[tuple[int, str], Decimal] = {}
+        for material_id, transit_rows in inbound_rows_by_material.items():
+            claims: dict[str, dict] = {}
+            for row in reserved_rows_by_material.get(material_id, []):
+                planned = row.get("planned_use_at")
+                if planned is None:
+                    continue
+                root = cls._order_root_key(row.get("production_order_no"))
+                claim = claims.setdefault(
+                    root,
+                    {"need": Decimal(0), "cutoff": planned, "formal": False},
+                )
+                claim["need"] += Decimal(str(row.get("reserved_qty") or 0))
+                claim["cutoff"] = min(claim["cutoff"], planned)
+                claim["formal"] = claim["formal"] or str(row.get("plan_status") or "") == "CONFIRMED"
+            if not claims:
+                continue
+            pool = sorted(
+                (
+                    {
+                        "eta": row["expected_arrival_at"],
+                        "remaining": Decimal(str(row["pending_qty"] or 0)),
+                    }
+                    for row in transit_rows
+                    if row["expected_arrival_at"] is not None
+                    and Decimal(str(row["pending_qty"] or 0)) > 0
+                ),
+                key=lambda item: item["eta"],
+            )
+            remaining_spot = Decimal(str(stock_by_material.get(material_id, 0) or 0)) + Decimal(
+                str(leftover_by_material.get(material_id, 0) or 0)
+            )
+            ordered = sorted(
+                claims.items(),
+                key=lambda entry: (not entry[1]["formal"], entry[1]["cutoff"], entry[0]),
+            )
+            # 依次分配：顺位靠前的链路先吃现货，不够再取采购待到，后面的链路只能用剩下的量，
+            # 因此同一批未来采购量不会重复承诺给两个订单。
+            for root, claim in ordered:
+                from_spot = min(max(remaining_spot, Decimal(0)), claim["need"])
+                remaining_spot -= from_spot
+                shortage = claim["need"] - from_spot
+                taken = Decimal(0)
+                for item in pool:
+                    if shortage - taken <= 0 or item["eta"] > claim["cutoff"] or item["remaining"] <= 0:
+                        continue
+                    use = min(item["remaining"], shortage - taken)
+                    item["remaining"] -= use
+                    taken += use
+                pledges[(material_id, root)] = taken
+        return pledges
 
     @classmethod
     async def get_dye_resources_batch(
@@ -2519,11 +2618,20 @@ class ScheduleService:
                 )
             ).mappings().all():
                 inbound_rows_by_material.setdefault(int(row["material_id"]), []).append(dict(row))
-            # 只扣减已确认正式排产形成的动态预占。历史演示台账、采购需求和试排
-            # 不属于正式预占，也不能从现货中扣减。
-            reserved_rows_by_material = await YarnCRUD.formal_reservations_by_material(
+            # 预占口径与总览链路一致：已拆合缸建链的批次（含试排/未排）都占住现货，
+            # 历史演示台账和采购需求不属于预占。
+            reserved_rows_by_material = await YarnCRUD.scheme_reservations_by_material(
                 session, tenant_id
             )
+
+        # 采购待到按订单顺位分配成「提前预支」（协议 §7.2），后面每条链路只取自己那份，
+        # 不再把同一批未来采购量重复承诺给多个订单。
+        inbound_pledges = cls._pledge_purchase_inbound(
+            inbound_rows_by_material=inbound_rows_by_material,
+            reserved_rows_by_material=reserved_rows_by_material,
+            stock_by_material=stock_by_material,
+            leftover_by_material=leftover_by_material,
+        )
 
         beam_by_id: dict[int, dict] = {}
         needed_beam_ids = sorted(
@@ -2634,6 +2742,7 @@ class ScheduleService:
                     stock_by_material=stock_by_material,
                     leftover_by_material=leftover_by_material,
                     inbound_rows_by_material=inbound_rows_by_material,
+                    inbound_pledges=inbound_pledges,
                     reserved_rows_by_material=reserved_rows_by_material,
                     beam_by_id=beam_by_id,
                     downstream_rows=downstream_by_batch.get(
@@ -2754,8 +2863,9 @@ class ScheduleService:
             )
         return required_by_material
 
-    @staticmethod
+    @classmethod
     def _build_dye_resources(
+        cls,
         *,
         context: dict,
         required_by_material: dict[int, Decimal],
@@ -2764,6 +2874,7 @@ class ScheduleService:
         stock_by_material: dict[int, Decimal],
         leftover_by_material: dict[int, Decimal],
         inbound_rows_by_material: dict[int, list[dict]],
+        inbound_pledges: dict[tuple[int, str], Decimal],
         reserved_rows_by_material: dict[int, list[dict]],
         beam_by_id: dict[int, dict],
         downstream_rows: list[dict],
@@ -2773,12 +2884,10 @@ class ScheduleService:
         cutoff = context["start_at"] or now
         # ERP 的订单备纱既登记成预占、又体现为该订单的车间已领料批次，
         # 算本订单可用量时再扣一次会让库存与预占相互抵消成 0；其他订单的预占照常扣减。
-        own_order_no = str(context["production_order_no"] or "").strip().casefold()
-        # 备纱预占登记在 ERP 主单号（MW261994），本订单是拆单号（MW261994-01），
+        # 备纱预占登记在 ERP 主单号（MW261994），本订单可能是拆单号（MW261994-01），
         # 只比全等会让本单备纱被当成他人占用扣成净可用 0，所以主单号也要认。
-        own_root_no = own_order_no.rsplit("-", 1)[0] \
-            if own_order_no.rsplit("-", 1)[-1].isdigit() else own_order_no
-        own_reservation_keys = {own_order_no, own_root_no}
+        own_reservation_keys = cls._own_reservation_keys(context["production_order_no"])
+        own_root = cls._order_root_key(context["production_order_no"])
         # 同一物料可能同时承担经纱和纬纱角色，详情中只展示一次并合并角色。
         material_roles: dict[int, list[str]] = {}
         material_code_to_id = {
@@ -2807,7 +2916,9 @@ class ScheduleService:
                 continue
             stock = stock_by_material.get(material_id, 0)
             leftover = leftover_by_material.get(material_id, 0)
-            inbound = sum(
+            # 采购待到总量（截止本任务开工）；本链路只能按 §7.2 的顺位取到自己那份预支，
+            # 同一批未来采购量不再被多个订单重复当成自己的保障。
+            inbound_pool = sum(
                 (
                     row["pending_qty"]
                     for row in inbound_rows_by_material.get(material_id, [])
@@ -2815,6 +2926,7 @@ class ScheduleService:
                 ),
                 Decimal(0),
             )
+            inbound = inbound_pledges.get((material_id, own_root), Decimal(0))
             reserved = sum(
                 (
                     row["reserved_qty"]
@@ -2857,6 +2969,7 @@ class ScheduleService:
                     "stock_qty": stock or 0,
                     "leftover_qty": leftover or 0,
                     "inbound_qty": inbound or 0,
+                    "inbound_pool_qty": inbound_pool or 0,
                     "reserved_qty": reserved or 0,
                     "net_available_qty": net,
                     "shortage_qty": shortage_qty,
@@ -3145,6 +3258,40 @@ class ScheduleService:
                           WHERE t4.plan_id = p.id
                             AND t4.status <> 'CANCELLED'
                             AND tb4.batch_id = ANY(:batch_ids)
+                      )
+                      -- 旧方案可能只留下单车间任务，不能作为新一轮完整方案复用。
+                      -- 每个目标批次必须同时覆盖非取消的染色和织造任务。
+                      AND NOT EXISTS (
+                          SELECT 1
+                          FROM unnest(CAST(:batch_ids AS BIGINT[])) AS wanted(batch_id)
+                          WHERE NOT EXISTS (
+                              SELECT 1
+                              FROM public.xinlan_schedule_task t_dye
+                              JOIN public.xinlan_schedule_task_batch tb_dye
+                                ON tb_dye.task_id = t_dye.id
+                              JOIN public.xinlan_process_operation po_dye
+                                ON po_dye.id = t_dye.process_operation_id
+                              JOIN public.xinlan_operation op_dye
+                                ON op_dye.id = po_dye.operation_id
+                              WHERE t_dye.plan_id = p.id
+                                AND t_dye.status <> 'CANCELLED'
+                                AND tb_dye.batch_id = wanted.batch_id
+                                AND op_dye.operation_name LIKE '%染%'
+                          )
+                          OR NOT EXISTS (
+                              SELECT 1
+                              FROM public.xinlan_schedule_task t_weave
+                              JOIN public.xinlan_schedule_task_batch tb_weave
+                                ON tb_weave.task_id = t_weave.id
+                              JOIN public.xinlan_process_operation po_weave
+                                ON po_weave.id = t_weave.process_operation_id
+                              JOIN public.xinlan_operation op_weave
+                                ON op_weave.id = po_weave.operation_id
+                              WHERE t_weave.plan_id = p.id
+                                AND t_weave.status <> 'CANCELLED'
+                                AND tb_weave.batch_id = wanted.batch_id
+                                AND op_weave.operation_name LIKE '%织%'
+                          )
                       )
                     ORDER BY
                         CASE p.status WHEN 'CONFIRMED' THEN 0 ELSE 1 END,
@@ -3538,6 +3685,7 @@ class ScheduleService:
         scope_order_nos = [no for no in (data.production_order_nos or []) if no]
         if not scope_order_nos and data.production_order_no:
             scope_order_nos = [data.production_order_no]
+        scope_batch_ids = [int(batch_id) for batch_id in (data.batch_ids or []) if int(batch_id) > 0]
         batch_rows = (
             await session.execute(
                 text(
@@ -3568,12 +3716,18 @@ class ScheduleService:
                       ON c.tenant_id = so.tenant_id AND c.id = so.customer_id
                     WHERE b.tenant_id = :tenant_id
                       AND b.status = 'READY'
-                      AND (cardinality(CAST(:order_nos AS VARCHAR[])) = 0
-                           OR po.production_order_no = ANY(CAST(:order_nos AS VARCHAR[])))
+                       AND (
+                            (cardinality(CAST(:batch_ids AS BIGINT[])) > 0
+                             AND b.id = ANY(CAST(:batch_ids AS BIGINT[])))
+                            OR
+                            (cardinality(CAST(:batch_ids AS BIGINT[])) = 0
+                             AND (cardinality(CAST(:order_nos AS VARCHAR[])) = 0
+                                  OR po.production_order_no = ANY(CAST(:order_nos AS VARCHAR[]))))
+                       )
                     ORDER BY b.material_ready_at, b.id
                     """
                 ),
-                {"tenant_id": tenant_id, "order_nos": scope_order_nos},
+                {"tenant_id": tenant_id, "order_nos": scope_order_nos, "batch_ids": scope_batch_ids},
             )
         ).mappings().all()
         if not batch_rows:
@@ -3612,11 +3766,6 @@ class ScheduleService:
                     "请先完成合缸配对，或把尾量改选「保持尾量独立生产」后再生成链路",
                     status_code=400,
                 )
-        involved_order_nos = sorted({
-            row["production_order_no"]
-            for row in batch_rows
-            if row.get("production_order_no")
-        })
         resolved_batch_ids = {int(row["id"]) for row in batch_rows}
         await cls._fix_batch_yarns(session, tenant_id, resolved_batch_ids, datetime.now(timezone.utc), operator_id)
         # 重排会作废旧方案；这些旧方案身上的"已确认建链"审计必须转到新方案，
@@ -3642,6 +3791,18 @@ class ScheduleService:
                     WHERE p.tenant_id = :tenant_id
                       AND p.status = 'TRIAL'
                       AND tb.batch_id = ANY(:resolved_batch_ids)
+                      /* 只有方案全部属于本轮范围时才能整案清扫。
+                       * 混有 P02/P03 等未选批次时，必须保留这些批次的链路。 */
+                      AND NOT EXISTS (
+                          SELECT 1
+                          FROM public.xinlan_schedule_task AS keep_t
+                          JOIN public.xinlan_schedule_task_batch AS keep_tb
+                            ON keep_tb.task_id = keep_t.id
+                          WHERE keep_t.tenant_id = p.tenant_id
+                            AND keep_t.plan_id = p.id
+                            AND keep_t.status <> 'CANCELLED'
+                            AND NOT (keep_tb.batch_id = ANY(:resolved_batch_ids))
+                      )
                     """
                 ),
                 {"tenant_id": tenant_id, "resolved_batch_ids": sorted(resolved_batch_ids)},
@@ -3712,7 +3873,7 @@ class ScheduleService:
 
         # 重新排产前先释放相关订单（含合缸成员订单）已有方案的资源预占并撤销旧方案，
         # 避免旧方案的设备预占导致新排产候选产线全部不可用。
-        if scope_order_nos:
+        if resolved_batch_ids:
             existing_plan_ids = (
                 await session.execute(
                     text(
@@ -3721,14 +3882,12 @@ class ScheduleService:
                         FROM public.xinlan_schedule_plan AS p
                         JOIN public.xinlan_schedule_task AS t ON t.plan_id = p.id
                         JOIN public.xinlan_schedule_task_batch AS tb ON tb.task_id = t.id
-                        JOIN public.xinlan_production_batch AS b ON b.id = tb.batch_id
-                        JOIN public.xinlan_production_order AS po ON po.id = b.production_order_id
                         WHERE p.tenant_id = :tenant_id
-                          AND po.production_order_no = ANY(:order_nos)
+                          AND tb.batch_id = ANY(:resolved_batch_ids)
                           AND p.status IN ('TRIAL', 'CONFIRMED')
                         """
                     ),
-                    {"tenant_id": tenant_id, "order_nos": involved_order_nos},
+                    {"tenant_id": tenant_id, "resolved_batch_ids": sorted(resolved_batch_ids)},
                 )
             ).scalars().all()
             if existing_plan_ids:
@@ -3800,6 +3959,30 @@ class ScheduleService:
                     int(task_id) for task_id in (*full_cancel_task_ids, *partial_cancel_task_ids)
                 ]
                 if obsolete_task_ids:
+                    # 先依据现有 task_batch 关联恢复本轮被摘除的批次状态；
+                    # 后面会删除这些关联，顺序反过来会导致 UPDATE 找不到批次。
+                    await session.execute(
+                        text(
+                            """
+                            UPDATE public.xinlan_production_batch AS b
+                            SET status = 'READY',
+                                updated_time = :now,
+                                version = COALESCE(b.version, 0) + 1
+                            FROM public.xinlan_schedule_task_batch AS tb
+                            WHERE tb.tenant_id = :tenant_id
+                              AND tb.task_id = ANY(:task_ids)
+                              AND b.id = tb.batch_id
+                              AND b.id = ANY(:resolved)
+                              AND b.status NOT IN ('COMPLETED', 'CLOSED', 'RUNNING', 'IN_PROGRESS')
+                            """
+                        ),
+                        {
+                            "tenant_id": tenant_id,
+                            "task_ids": obsolete_task_ids,
+                            "resolved": list(resolved_batch_ids),
+                            "now": datetime.now(timezone.utc),
+                        },
+                    )
                     await session.execute(
                         delete(ScheduleResourceReservationModel).where(
                             ScheduleResourceReservationModel.tenant_id == tenant_id,
@@ -4526,12 +4709,39 @@ class ScheduleService:
         if not all_tasks:
             raise CustomException(msg="排产方案没有任务，不能确认", status_code=400)
         task_batch_ids = await cls._plan_task_batch_map(session, tenant_id, plan_id)
+        # task_batch 是合缸共享任务的 M:N 关联表。历史脏数据可能把同一订单的
+        # 多个普通任务错误地关联到一起；普通任务不能因此把未勾选批次一并正式排产。
+        # 只有染色设备上的多批次任务才允许按协议作为合缸共享任务扩展范围。
+        task_machine_ids = {int(task.machine_id) for task in all_tasks if task.machine_id is not None}
+        task_machine_types: dict[int, str] = {}
+        if task_machine_ids:
+            machine_rows = (
+                await session.scalars(
+                    select(MachineModel).where(
+                        MachineModel.tenant_id == tenant_id,
+                        MachineModel.id.in_(task_machine_ids),
+                    )
+                )
+            ).all()
+            task_machine_types = {
+                int(machine.id): str(machine.machine_type or '').upper()
+                for machine in machine_rows
+            }
+
+        def is_shared_dye_task(task: ScheduleTaskModel) -> bool:
+            linked = task_batch_ids.get(int(task.id), ())
+            machine_type = task_machine_types.get(int(task.machine_id or 0), '')
+            return len(linked) > 1 and ('DYE' in machine_type or '染' in machine_type)
+
         tasks = list(all_tasks)
         if scope_batch_ids:
             tasks = [
                 task for task in all_tasks
                 if int(task.batch_id or 0) in scope_batch_ids
-                or any(int(bid) in scope_batch_ids for bid in task_batch_ids.get(int(task.id), ()))
+                or (
+                    is_shared_dye_task(task)
+                    and any(int(bid) in scope_batch_ids for bid in task_batch_ids.get(int(task.id), ()))
+                )
             ]
             if not tasks:
                 raise CustomException(
@@ -4560,43 +4770,12 @@ class ScheduleService:
                 f"{ReadinessService.blocked_check_details(chain) or '后端未给出判定依据'}"
                 for chain in blocked_chains[:5]
             )
-            lock_rules = (
-                await get_json_param("xinlan_operational_rules", session, tenant_id=tenant_id)
-            ).get("lock", {})
-            if rule_flag(lock_rules.get("strict_readiness")):
-                raise CustomException(
-                    msg=f"存在硬约束未通过，不能正式排产：{reasons}",
-                    status_code=400,
-                )
-            # 页面「锁定前齐套校验」拨到停用才走到这里：放行，但必须留下谁跳过了哪些
-            # 硬约束的审计，否则总览显示阻断、计划却已正式生效，事后无从追溯。
-            await session.execute(
-                text(
-                    """
-                    INSERT INTO public.xinlan_schedule_change_audit (
-                        tenant_id, tenant_name, plan_id, task_id, change_type,
-                        before_json, after_json, reason_text, operated_by, operated_at, created_time
-                    ) VALUES (
-                        :tenant_id, :tenant_name, :plan_id, NULL, 'PLAN_CONFIRMED_WITH_RISK',
-                        CAST(:before_json AS JSONB), CAST(:after_json AS JSONB),
-                        :reason_text, :operated_by, :now, :now
-                    )
-                    """
-                ),
-                {
-                    "tenant_id": tenant_id,
-                    "tenant_name": plan.tenant_name,
-                    "plan_id": plan.id,
-                    "before_json": json.dumps({"strict_readiness": False}, default=str),
-                    "after_json": json.dumps(
-                        {"blocked_chain_count": len(blocked_chains), "reasons": reasons},
-                        default=str,
-                    ),
-                    "reason_text": f"「锁定前齐套校验」已停用，跳过 {len(blocked_chains)} 条链路的硬约束："
-                    f"{reasons}",
-                    "operated_by": operator_id,
-                    "now": datetime.now(timezone.utc),
-                },
+            # 钢筘、织轴、任务完整性和设备时窗属于正式排产硬约束，
+            # 不允许通过运行参数关闭。否则页面显示“阻断”，确认接口却把
+            # 方案写成 CONFIRMED，最终形成“已排产 + 资源缺少”的矛盾状态。
+            raise CustomException(
+                msg=f"存在硬约束未通过，不能正式排产：{reasons}",
+                status_code=400,
             )
 
         # 已确认方案重新确认时，先释放本轮要重锁任务旧的资源预占，避免重复预占导致冲突。
@@ -4809,7 +4988,15 @@ class ScheduleService:
             )
         ).scalars().all()
         confirmed_batch_ids = {int(batch_id) for batch_id in confirmed_batch_id_rows}
-        confirmed_batch_ids.update(task.batch_id for task in tasks if task.batch_id is not None)
+        # 普通任务只确认其主批次；只有真实合缸染色任务才确认 task_batch 的全部成员。
+        # 这一步防止 P01 的脏 M:N 关联把同订单 P02 一起置为 SCHEDULED。
+        for task in tasks:
+            if is_shared_dye_task(task):
+                confirmed_batch_ids.update(
+                    int(batch_id) for batch_id in task_batch_ids.get(int(task.id), ())
+                )
+            elif task.batch_id is not None:
+                confirmed_batch_ids.add(int(task.batch_id))
         if confirmed_batch_ids:
             await session.execute(
                 text(
@@ -4832,14 +5019,22 @@ class ScheduleService:
         for task in all_tasks:
             if task.status == "CANCELLED":
                 continue
-            linked = task_batch_ids.get(int(task.id)) or []
+            linked = (
+                task_batch_ids.get(int(task.id)) or []
+                if is_shared_dye_task(task)
+                else ([task.batch_id] if task.batch_id is not None else [])
+            )
             for batch_id in (linked or ([task.batch_id] if task.batch_id is not None else [])):
                 plan_batch_ids.add(int(batch_id))
         covered_batch_ids = set(confirmed_batch_ids)
         for task in all_tasks:
             if task.status not in ("SCHEDULED", "RUNNING", "COMPLETED", "DONE"):
                 continue
-            linked = task_batch_ids.get(int(task.id)) or []
+            linked = (
+                task_batch_ids.get(int(task.id)) or []
+                if is_shared_dye_task(task)
+                else ([task.batch_id] if task.batch_id is not None else [])
+            )
             for batch_id in (linked or ([task.batch_id] if task.batch_id is not None else [])):
                 covered_batch_ids.add(int(batch_id))
         pending_batch_ids = plan_batch_ids - covered_batch_ids
@@ -5470,7 +5665,14 @@ class ScheduleService:
                 free_rows = [
                     row
                     for row in ledger
-                    if str(row["status"] or "").strip().upper() in BEAM_FREE_STATUS
+                    if (
+                        str(row["status"] or "").strip().upper() in BEAM_FREE_STATUS
+                        or (
+                            str(row["status"] or "").strip().upper() == "MOUNTING"
+                            and Decimal(str(row["in_machine_qty"] or 0))
+                            < Decimal(str(row["inventory_qty"] or 0))
+                        )
+                    )
                 ]
                 total_qty = sum((Decimal(str(row["inventory_qty"])) for row in ledger), Decimal("0"))
                 free_total_qty = sum((Decimal(str(row["inventory_qty"])) for row in free_rows), Decimal("0"))
