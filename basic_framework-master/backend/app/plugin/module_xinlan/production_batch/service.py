@@ -25,7 +25,23 @@ _BATCH_SELECT = text(
         so.sales_order_no,
         c.customer_name,
         p.product_name,
-        COALESCE(material.material_shortage_qty, 0) AS material_shortage_qty
+        COALESCE(material.material_shortage_qty, 0) AS material_shortage_qty,
+        -- 批次当前存活方案：确认页的链路编号必须跟着最新未作废方案走，
+        -- 不能停留在审计快照里那个已被撤销的 plan_id 上。
+        (
+            SELECT latest.plan_id
+            FROM (
+                SELECT t.plan_id, pl.generated_at
+                FROM public.xinlan_schedule_task t
+                JOIN public.xinlan_schedule_plan pl
+                  ON pl.tenant_id = :tenant_id AND pl.id = t.plan_id
+                WHERE t.batch_id = b.id
+                  AND t.status NOT IN ('CANCELLED', 'CANCELED')
+                  AND pl.status NOT IN ('CANCELLED', 'CANCELED')
+                ORDER BY pl.generated_at DESC NULLS LAST, pl.id DESC
+                LIMIT 1
+            ) latest
+        ) AS live_plan_id
     FROM public.xinlan_production_batch b
     LEFT JOIN public.xinlan_production_order po
       ON po.tenant_id = b.tenant_id AND po.id = b.production_order_id
@@ -569,6 +585,10 @@ class ProductionBatchService:
             # 与 _build_scheme_snapshot 的默认值一致：页面没传时按尾量是否存在回落。
             "independent" if tail_ids else "none"
         )
+        # split 是旧前端“按当前批次生产”的显示值，不代表尾量处置。
+        # 统一归一为 none，避免未知枚举进入审计快照和尾量判断。
+        if option == "split":
+            option = "none"
         if option in ("pool", "unplanned", "merge"):
             # pool=进候选池等配缸、unplanned=进未排数、merge=与候选尾量合缸，
             # 三者都不是「本轮独立生产」；merge 若真被已 ACCEPTED 的提案认领，
@@ -626,6 +646,8 @@ class ProductionBatchService:
         # `schedule/service.py::_unconfirmed_tail_batch_ids` 按 'pool'/'unplanned' 精确匹配，
         # 大小写不一致会让已入池的尾量漏检、重新生成链路。
         option = str(tail_option or "").strip().lower() or ("independent" if tail_rows else "none")
+        if option == "split":
+            option = "none"
         option_text = {
             "merge": "与候选尾量合缸",
             "independent": "保持尾量独立生产",
@@ -1089,7 +1111,17 @@ class ProductionBatchService:
         # PostgreSQL 无法从 NULL 参数推断类型；显式转换后，空筛选条件也能稳定执行。
         statement = str(_BATCH_SELECT) + " AND (CAST(:status AS VARCHAR) IS NULL OR b.status = CAST(:status AS VARCHAR))"
         statement += " AND (CAST(:production_order_no AS VARCHAR) IS NULL OR po.production_order_no ILIKE CAST(:production_order_no AS VARCHAR))"
-        statement += " ORDER BY b.id"
+        # 批次序号以 APS 批次号末尾的 -P<n> 为准，不能按数据库自增 id 排序。
+        # 旧数据可能先写入 P02、后补写 P01，因此 b.id 并不代表批次顺序。
+        statement += """
+            ORDER BY po.production_order_no,
+                     CASE
+                       WHEN b.batch_no ~ '-P[0-9]+$'
+                         THEN substring(b.batch_no FROM '-P([0-9]+)$')::integer
+                       ELSE 2147483647
+                     END,
+                     b.id
+        """
         result = await session.execute(
             text(statement),
             {
@@ -1115,7 +1147,18 @@ class ProductionBatchService:
     ) -> dict | None:
         """返回生产批次确认页面需要的真实批次、建议和历史数据。"""
         batches_result = await session.execute(
-            text(str(_BATCH_SELECT) + " AND po.production_order_no = :production_order_no ORDER BY b.id"),
+            text(
+                str(_BATCH_SELECT)
+                + """
+                  AND po.production_order_no = :production_order_no
+                  ORDER BY CASE
+                             WHEN b.batch_no ~ '-P[0-9]+$'
+                               THEN substring(b.batch_no FROM '-P([0-9]+)$')::integer
+                             ELSE 2147483647
+                           END,
+                           b.id
+                """
+            ),
             {"tenant_id": tenant_id, "production_order_no": production_order_no},
         )
         batches = [_as_dict(row) for row in batches_result.mappings().all()]

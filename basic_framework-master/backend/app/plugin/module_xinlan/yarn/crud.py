@@ -20,13 +20,6 @@ from .model import (
 from .schema import PurchasePlanUpdateSchema, PurchasePlanUpsertSchema
 
 
-def _order_root(order_no: str) -> str:
-    """拆单号（MW261994-01）归回 ERP 主单号（MW261994）；无数字后缀时原样返回。"""
-    value = (order_no or "").strip()
-    head, _, tail = value.rpartition("-")
-    return head if head and tail.isdigit() else value
-
-
 def _reservation_sort_key(item: dict):
     planned = item.get("planned_use_at")
     return (planned is None, planned or datetime.max.replace(tzinfo=timezone.utc))
@@ -180,35 +173,62 @@ class YarnCRUD:
         return result
 
     @staticmethod
-    async def formal_reservations_by_material(
+    async def scheme_reservations_by_material(
         session: AsyncSession, tenant_id: str
     ) -> dict[int, list[dict]]:
-        """只计算已确认正式排产批次的原纱需求。
+        """按联动排产总览的链路口径计算原纱预占（含未正式排产的试排链路）。
 
-        ``xinlan_yarn_reservation`` 里既有历史演示数据，也有采购侧台账，不能直接
-        当成正式排产预占。正式预占从 CONFIRMED 计划的批次和订单工艺卡动态计算，
-        既不会修改 WMS 库存，也不会把试排/采购需求扣进现货。
+        取数范围与 ``ScheduleService.overview`` 完全一致：只认带
+        ``BATCH_SCHEME_CONFIRMED`` 审计（即已完成拆/合缸建链）且未作废的方案，
+        同一生产批次只保留一个方案（CONFIRMED 优先，其次方案编号最大），
+        因此既不会漏掉待排链路的毛需求，也不会把历史作废方案重复计入。
+
+        ``xinlan_yarn_reservation`` 里既有历史演示数据也有采购台账，不能当预占用；
+        本函数只动态计算，不修改 WMS 库存。协议 §7.4 要求待排产阶段就展示需求量，
+        所以试排/未排链路的毛需求同样要占住现货，否则其他链路会误判纱线仍可用。
         """
         rows = (
             await session.execute(
                 text(
                     """
-                    WITH formal_batches AS (
+                    WITH chain_plans AS (
+                        SELECT DISTINCT plan_id
+                        FROM public.xinlan_schedule_change_audit
+                        WHERE tenant_id = :tenant_id
+                          AND plan_id IS NOT NULL
+                          AND change_type = 'BATCH_SCHEME_CONFIRMED'
+                    ), live_plans AS (
+                        SELECT p.id AS plan_id, p.status AS plan_status
+                        FROM public.xinlan_schedule_plan p
+                        JOIN chain_plans cp ON cp.plan_id = p.id
+                        WHERE p.tenant_id = :tenant_id
+                          AND p.status NOT IN ('CANCELLED', 'CANCELED')
+                    ), batch_plan AS (
+                        SELECT DISTINCT ON (b.id)
+                               b.id AS batch_id, lp.plan_id, lp.plan_status
+                        FROM public.xinlan_production_batch b
+                        JOIN public.xinlan_schedule_task t
+                          ON t.tenant_id = b.tenant_id AND t.batch_id = b.id
+                         AND t.status <> 'CANCELLED'
+                        JOIN live_plans lp ON lp.plan_id = t.plan_id
+                        WHERE b.tenant_id = :tenant_id
+                        ORDER BY b.id, (lp.plan_status = 'CONFIRMED') DESC, lp.plan_id DESC
+                    ), scheme_batches AS (
                         SELECT b.id AS batch_id,
                                b.quantity AS batch_quantity,
+                               bp.plan_status,
                                po.production_order_no,
                                COALESCE(card.production_quantity,
                                         sol.quantity, b.quantity) AS source_quantity,
                                COALESCE(card.warp_yarns::jsonb, '[]'::jsonb) AS warp_yarns,
                                COALESCE(card.weft_yarns::jsonb, '[]'::jsonb) AS weft_yarns,
                                b.selected_yarns::jsonb AS selected_yarns,
-                               MIN(t.start_at) AS planned_use_at
-                        FROM public.xinlan_schedule_plan p
+                               COALESCE(MIN(t.start_at), now()) AS planned_use_at
+                        FROM batch_plan bp
+                        JOIN public.xinlan_production_batch b ON b.id = bp.batch_id
                         JOIN public.xinlan_schedule_task t
-                          ON t.tenant_id = p.tenant_id AND t.plan_id = p.id
-                         AND t.status <> 'CANCELLED'
-                        JOIN public.xinlan_production_batch b
-                          ON b.tenant_id = t.tenant_id AND b.id = t.batch_id
+                          ON t.tenant_id = b.tenant_id AND t.batch_id = b.id
+                         AND t.plan_id = bp.plan_id AND t.status <> 'CANCELLED'
                         JOIN public.xinlan_production_order po
                           ON po.tenant_id = b.tenant_id AND po.id = b.production_order_id
                         LEFT JOIN public.xinlan_sales_order_line sol
@@ -225,24 +245,23 @@ class YarnCRUD:
                                      oo.seq_no NULLS LAST, oo.id
                             LIMIT 1
                         ) card ON TRUE
-                        WHERE p.tenant_id = :tenant_id
-                          AND p.status = 'CONFIRMED'
-                        GROUP BY b.id, b.quantity, po.production_order_no,
+                        GROUP BY b.id, b.quantity, bp.plan_status, po.production_order_no,
                                  card.production_quantity, sol.quantity,
                                  card.warp_yarns, card.weft_yarns, b.selected_yarns
                     ), yarn_rows AS (
                         SELECT fb.*, item AS yarn
-                        FROM formal_batches fb
+                        FROM scheme_batches fb
                         CROSS JOIN LATERAL jsonb_array_elements(fb.selected_yarns) item
                         WHERE fb.selected_yarns IS NOT NULL
                         UNION ALL
                         SELECT fb.*, item AS yarn
-                        FROM formal_batches fb
+                        FROM scheme_batches fb
                         CROSS JOIN LATERAL jsonb_array_elements(fb.warp_yarns || fb.weft_yarns) item
                         WHERE fb.selected_yarns IS NULL
                     ), resolved AS (
                         SELECT COALESCE(NULLIF(yarn->>'material_id', '')::bigint, m.id) AS material_id,
                                yr.production_order_no,
+                               yr.plan_status,
                                yr.planned_use_at,
                                yarn,
                                yr.batch_quantity,
@@ -256,6 +275,7 @@ class YarnCRUD:
                     )
                     SELECT material_id,
                            production_order_no,
+                           plan_status,
                            COALESCE(material_name, '原纱') AS product_name,
                            COALESCE(yarn->>'role', '经纬纱') AS yarn_usage,
                            SUM(
@@ -268,7 +288,7 @@ class YarnCRUD:
                            planned_use_at
                     FROM resolved
                     WHERE material_id IS NOT NULL
-                    GROUP BY material_id, production_order_no, material_name,
+                    GROUP BY material_id, production_order_no, plan_status, material_name,
                              yarn->>'role', planned_use_at
                     HAVING SUM(
                                CASE
@@ -284,55 +304,13 @@ class YarnCRUD:
             )
         ).mappings().all()
 
-        # 账面库存已按「入库−出库」扣掉领料量，同一笔正式排产需求若再全额预占就是双扣，
-        # 会把已经在产线上的纱当成仓库缺口。领料量取自 WMS-PICKED 批次号
-        # PICK-<生产单号>-<纱线编码>，拆单号先归到主单号，再按开工时间先后冲抵。
-        picked: dict[tuple[int, str], Decimal] = {}
-        for row in (
-            await session.execute(
-                text(
-                    """
-                    SELECT i.material_id,
-                           substring(i.lot_no FROM '^PICK-([^-]+)-') AS order_no,
-                           COALESCE(SUM(i.on_hand_qty), 0) AS picked_qty
-                    FROM public.xinlan_inventory_lot i
-                    WHERE i.tenant_id = :tenant_id
-                      AND i.source_system = 'WMS-PICKED'
-                      AND i.lot_no LIKE 'PICK-%'
-                      AND COALESCE(i.quality_status, 'QUALIFIED') IN ('QUALIFIED', '合格')
-                      AND COALESCE(i.status, 'AVAILABLE') IN ('AVAILABLE', 'ACTIVE', '可用', '在库')
-                    GROUP BY 1, 2
-                    """
-                ),
-                {"tenant_id": tenant_id},
-            )
-        ).mappings().all():
-            order_no = str(row["order_no"] or "").strip()
-            if order_no:
-                picked[(int(row["material_id"]), _order_root(order_no))] = Decimal(str(row["picked_qty"] or 0))
-
-        grouped: dict[tuple[int, str], list[dict]] = {}
+        # 预占按链路的原始毛需求全额计入，不用 WMS-PICKED 领料量冲抵：纱一旦被排产
+        # 链路占住就必须从可用量里减掉，否则库存预警和后续链路会把它当成仍可支配的现货。
+        result: dict[int, list[dict]] = {}
         for row in rows:
             item = dict(row)
-            key = (int(item["material_id"]), _order_root(str(item.get("production_order_no") or "")))
-            grouped.setdefault(key, []).append(item)
-        for (material_id, root), items in grouped.items():
-            remaining = picked.get((material_id, root), Decimal(0))
-            if remaining <= 0:
-                continue
-            items.sort(key=_reservation_sort_key)
-            for item in items:
-                if remaining <= 0:
-                    break
-                cut = min(Decimal(str(item["reserved_qty"] or 0)), remaining)
-                item["reserved_qty"] = Decimal(str(item["reserved_qty"] or 0)) - cut
-                remaining -= cut
-
-        result: dict[int, list[dict]] = {}
-        for (material_id, _root), items in grouped.items():
-            for item in items:
-                if Decimal(str(item["reserved_qty"] or 0)) > 0:
-                    result.setdefault(material_id, []).append(item)
+            if Decimal(str(item["reserved_qty"] or 0)) > 0:
+                result.setdefault(int(item["material_id"]), []).append(item)
         for items in result.values():
             items.sort(key=_reservation_sort_key)
         return result

@@ -64,8 +64,8 @@ interface XinlanWindow extends Window {
       generateScheduleChain: (productionOrderNo: string, planName?: string, reason?: string) => Promise<unknown>;
     };
     schedule: {
-      generate: (productionOrderNo: string, planName?: string) => Promise<Record<string, unknown>>;
-      confirm: (planId: number, reason?: string) => Promise<Record<string, unknown>>;
+      generate: (productionOrderNo: string | string[], planName?: string, batchIds?: number[]) => Promise<Record<string, unknown>>;
+      confirm: (planId: number, reason?: string, batchIds?: number[]) => Promise<Record<string, unknown>>;
       readiness: (planId: number) => Promise<Record<string, unknown>>;
     };
   };
@@ -288,7 +288,7 @@ function installCustomerBridge() {
       },
     },
     schedule: {
-      async generate(productionOrderNo: string | string[], planName?: string) {
+      async generate(productionOrderNo: string | string[], planName?: string, batchIds: number[] = []) {
         const token = readStoredToken();
         // 多订单联合排产：一次请求覆盖全部选中订单，避免按订单循环生成
         // 把合缸共享批次重复排进多个方案（确认第二个方案时必然资源冲突）。
@@ -299,6 +299,7 @@ function installCustomerBridge() {
           body: JSON.stringify({
             production_order_nos: orderNos,
             production_order_no: orderNos.length === 1 ? orderNos[0] : undefined,
+            batch_ids: batchIds.filter((id) => Number.isInteger(id) && id > 0),
             plan_name: planName || "正式排产 CP-SAT 计算",
           }),
         });
@@ -306,12 +307,15 @@ function installCustomerBridge() {
         if (!json.success || !json.data) throw new Error(json.msg || "后端没有返回排产计算结果");
         return json.data as unknown as Record<string, unknown>;
       },
-      async confirm(planId: number, reason?: string) {
+      async confirm(planId: number, reason?: string, batchIds: number[] = []) {
         const token = readStoredToken();
         const resp = await fetch(`/api/v1/xinlan/schedules/plans/${planId}/confirm`, {
           method: "POST",
           headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-          body: JSON.stringify({ reason: reason || "前端结果确认" }),
+          body: JSON.stringify({
+            reason: reason || "前端结果确认",
+            batch_ids: batchIds.filter((id) => Number.isInteger(id) && id > 0),
+          }),
         });
         const json = await resp.json();
         if (!json.success || !json.data) throw new Error(json.msg || "后端没有返回排产确认结果");
@@ -322,7 +326,11 @@ function installCustomerBridge() {
       async readiness(planId: number) {
         const token = readStoredToken();
         const resp = await fetch(`/api/v1/xinlan/readiness/plans/${planId}`, {
-          headers: { Authorization: `Bearer ${token}` },
+          cache: "no-store",
+          headers: {
+            Authorization: `Bearer ${token}`,
+            "Cache-Control": "no-cache",
+          },
         });
         const json = await resp.json();
         if (!json.success || !json.data) throw new Error(json.msg || "后端没有返回排产就绪性");

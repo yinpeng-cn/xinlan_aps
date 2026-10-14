@@ -33,6 +33,19 @@ WEAVING_MACHINE_MARKERS = ("WEAVE", "织", "LOOM")
 # 钢筘的可选用状态（与 _task_support_resources.choose_resource 一致）；
 # 织轴不再只看这个集合，协议 §10.5 允许「预计了机 + 周转缓冲」早于任务开始的使用中轴参与排产。
 RESOURCE_FREE_STATUS = ("AVAILABLE", "READY", "空闲", "可用")
+
+
+def comb_row_is_available(row: dict) -> bool:
+    """页面库存口径：迁移残留 MOUNTING 但仍有未在机数量的记录也可用。"""
+    status = str(row.get("status") or "").strip().upper()
+    if status in RESOURCE_FREE_STATUS:
+        return True
+    if status != "MOUNTING":
+        return False
+    try:
+        return Decimal(str(row.get("in_machine_qty") or 0)) < Decimal(str(row.get("inventory_qty") or 0))
+    except (InvalidOperation, ValueError):
+        return False
 # 库存“合格在库”口径（与 _task_support_resources 的库存子查询一致）
 QUALIFIED_STOCK_SQL = (
     "COALESCE(i.quality_status, 'QUALIFIED') IN ('QUALIFIED', '合格') "
@@ -593,7 +606,28 @@ class ReadinessService:
             context[key],
             key=lambda item: (0 if item[code_key] == preferred_code else 1, item["id"]),
         )
-        blocked = {code for kind, code in context["selected"] if kind == resource_type} | (reserved_codes or set())
+        # 同一方案内的钢筘/织轴只有在时间窗重叠时才互斥。
+        # 旧逻辑把 selected 里的编号全局排除，导致前两道连续工序选过一把钢筘后，
+        # 后续不重叠工序也永远不能复用；库存明明有 1 把可用钢筘，却被错误判为时窗可用 0。
+        blocked = set(reserved_codes or set())
+        for selected_item in context.get("selected", []):
+            if len(selected_item) >= 4:
+                selected_kind, selected_code, selected_start, selected_end = selected_item[:4]
+                overlaps = (
+                    task.get("start_at") is not None
+                    and task.get("end_at") is not None
+                    and selected_start is not None
+                    and selected_end is not None
+                    and task["start_at"] < selected_end
+                    and task["end_at"] > selected_start
+                )
+                if selected_kind == resource_type and overlaps:
+                    blocked.add(selected_code)
+            else:
+                # 兼容旧上下文格式；仅在无法取得时间窗时保守互斥。
+                selected_kind, selected_code = selected_item[:2]
+                if selected_kind == resource_type:
+                    blocked.add(selected_code)
         picked: list[tuple[int, str]] = []
         for candidate in candidates:
             if len(picked) >= max(1, need):
@@ -779,10 +813,16 @@ class ReadinessService:
             await session.execute(
                 text(
                     """
-                    SELECT id, comb_code, status
+                    SELECT id, comb_code, status, inventory_qty, in_machine_qty
                     FROM public.xinlan_comb
                     WHERE tenant_id = :tenant_id
-                      AND status = ANY(:statuses)
+                      AND (
+                          status = ANY(:statuses)
+                          OR (
+                              status = 'MOUNTING'
+                              AND COALESCE(in_machine_qty, 0) < COALESCE(inventory_qty, 0)
+                          )
+                      )
                     ORDER BY id
                     """
                 ),
@@ -913,7 +953,10 @@ class ReadinessService:
                 detail += f"；时间窗内被其他任务占用：{'、'.join(held_codes)}"
             detail += "。"
             return cls._check("beam", "织轴需求", "hard", "bad", "织轴在当前时窗不足", detail)
-        context["selected"].extend(("BEAM", code) for _, code in picks)
+        context["selected"].extend(
+            ("BEAM", code, task.get("start_at"), task.get("end_at"))
+            for _, code in picks
+        )
         codes = owned_codes[:owned_qty] + pick_codes
         if pick_codes and param.get("beam_code") == pick_codes[0]:
             preferred_note = f"（首选参数织轴 {param.get('beam_code')}）"
@@ -987,7 +1030,9 @@ class ReadinessService:
                 detail += f"；时间窗内已占用编号：{'、'.join(held_codes)}"
             detail += "。"
             return cls._check("reed", "钢筘资源", "hard", "bad", "钢筘在当前时窗无可用编号", detail)
-        context["selected"].append(("COMB", comb_code))
+        context["selected"].append(
+            ("COMB", comb_code, task.get("start_at"), task.get("end_at"))
+        )
         if param.get("comb_code") == comb_code:
             preferred_note = f"（首选参数钢筘 {param.get('comb_code')}）"
         else:
@@ -1380,6 +1425,7 @@ class ReadinessService:
                                st.start_at, st.end_at, st.status, st.plan_id,
                                po.id AS process_operation_id,
                                po.operation_id,
+                               o.operation_code,
                                po.resource_type AS operation_resource_type,
                                o.operation_name,
                                m.machine_code, m.machine_name, m.machine_type, m.machine_model,
@@ -1447,10 +1493,24 @@ class ReadinessService:
             batch_id_list = [int(value) for value in (record.pop("batch_id_list", None) or []) if value is not None]
             record["serves_batch_ids"] = sorted(batch_id_list)
             record["serves_batch_count"] = len(batch_id_list)
-            operation_name = record.get("operation_name") or ""
-            if "染" in operation_name:
+            # 历史迁移数据中 operation_name 可能为空，或 process_operation
+            # 的关联路线已被清洗；任务仍可由工序编码、资源类型和设备大类
+            # 判定。只依赖 operation_name 会把真实任务归为 other，导致每个
+            # 批次都显示“缺少染色/织造任务”。
+            operation_text = " ".join(
+                str(record.get(field) or "")
+                for field in (
+                    "operation_name",
+                    "operation_code",
+                    "operation_resource_type",
+                    "machine_code",
+                    "machine_type",
+                    "machine_name",
+                )
+            ).upper()
+            if "染" in operation_text or any(marker in operation_text for marker in ("DYE", "DYEING")):
                 record["kind"] = "dye"
-            elif "织" in operation_name:
+            elif "织" in operation_text or any(marker in operation_text for marker in ("WEAV", "LOOM")):
                 record["kind"] = "weave"
             else:
                 record["kind"] = "other"

@@ -286,6 +286,9 @@ function effectiveTransitsOf(m,h){return transitsOfCode(m.code).filter(t=>t.stat
 function nearestTransitDaysOf(m,h){const list=effectiveTransitsOf(m,h);return list.length?Math.min(...list.map(t=>t.dayOffset)):null}
 function toast(msg,type=''){const el=$('toast');el.textContent=msg;el.className=`toast ${type} show`;clearTimeout(el._t);el._t=setTimeout(()=>el.classList.remove('show'),2200)}
 function qualifiedOf(m){return Math.max(0,Number(m.stock||0)-Number(m.frozen||0)-Number(m.bad||0)-Number(m.customer||0))}
+// 协议 §14.1 的「初始可用库存」＝账面合格现货＋筒脚料。排产预占只在「可用库存」这一列扣一次；
+// 逐日推演和缺口公式必须从未扣预占的量起算，否则同一笔毛需求会被减两遍。
+function initialStockOf(m){return Math.max(0,qualifiedOf(m))+Math.max(0,Number(m.leftover||0))}
 function taskOffsetOf(task){if(task.dayOffset===undefined)task.dayOffset=dayOffsetOf(task.plannedUseDate);return task.dayOffset}
 function horizonOrderItems(m,h){
 // 只有已确认正式排产形成的 formalOrders 才能占用现货；试排和采购需求单独展示，
@@ -299,7 +302,7 @@ function forecastOrderItems(m,h){return (m.orders||[]).filter(task=>task&&task.p
 function availableDaysOf(m,h=currentHorizon()){
 h=Number(h)||7;
 const ds=dailySeries(m,h),as=arrivals(m,h);
-let stock=availableOf(m,h);
+let stock=initialStockOf(m);
 for(let i=0;i<h;i++){
 stock+=as[i];
 const demand=Number(ds[i]||0);
@@ -310,9 +313,9 @@ stock-=demand;
 const avg=demandOf(m,h)/h;
 return avg>0?h+Math.max(0,stock)/avg:999;
 }
-// 纱线库存颜色按「可支撑生产天数」判定，四档天数读系统设置「资源与预警」；
-// 档案里的安全库存公斤数仍用于采购缺口与详情展示，不再决定颜色。
-const YARN_SAFETY_DAYS={sufficient:7,tightFrom:4,tightTo:6,shortage:3};
+// 紧缺/紧张/充足已改为协议 §14.1 的逐日预计库存判定，旧的固定天数阈值（7 / 4-6 / ≤3）按 §3 删除。
+// 这里只保留「充足线」作为逐日推演的最小窗口长度，避免 7 天窗口把撑得更久的物料压成同一档。
+const YARN_SAFETY_DAYS={sufficient:7};
 async function loadYarnSafetyDays(){
 try{
 const headers={},token=yarnToken();if(token)headers.Authorization=`Bearer ${token}`;
@@ -322,25 +325,17 @@ const body=await response.json();
 const row=((body.data||{}).items||[]).find(item=>item.config_key==='xinlan_operational_rules');
 if(!row||!row.config_value)return;
 const resource=(JSON.parse(row.config_value)||{}).resource||{};
-const pick=(value,fallback)=>{const num=Number(value);return Number.isFinite(num)&&num>=0?num:fallback};
-YARN_SAFETY_DAYS.sufficient=pick(resource.yarn_sufficient_days,7);
-YARN_SAFETY_DAYS.tightFrom=pick(resource.yarn_tight_from_days,4);
-YARN_SAFETY_DAYS.tightTo=pick(resource.yarn_tight_to_days,6);
-YARN_SAFETY_DAYS.shortage=pick(resource.yarn_shortage_days,3);
-}catch(error){console.warn('纱线安全库存天数读取失败，按默认 7/4-6/3 天判定',error)}
+const num=Number(resource.yarn_sufficient_days);
+if(Number.isFinite(num)&&num>=0)YARN_SAFETY_DAYS.sufficient=num;
+}catch(error){console.warn('纱线推演窗口读取失败，按默认 7 天',error)}
 }
-// 可支撑天数 = 预计断料日距今天数；窗口内不断料时按窗口长度计。
-// 推演窗口至少取到「充足线」那么长，否则窗口 7 天会把撑得更久的物料压成同一档。
-function yarnSupportDays(m,h){
-const horizon=Number(h)||7,span=Math.max(horizon,YARN_SAFETY_DAYS.sufficient);
-const risk=riskOf(m,span);
-return risk.firstShort===null?span:risk.firstShort;
-}
+// 协议 §14.1：逐日预计库存任一日 <0 → 紧缺；未断料但曾跌破安全库存 → 紧张；全程不低于安全库存 → 充足。
+// 推演窗口至少取到「充足线」那么长，否则 7 天窗口会把撑得更久的物料压成同一档。
 function statusOf(m,h=currentHorizon()){
-const days=yarnSupportDays(m,Number(h)||7);
-if(days<=YARN_SAFETY_DAYS.shortage)return 'shortage';
-if(days>=YARN_SAFETY_DAYS.sufficient)return 'sufficient';
-return 'tight';
+const risk=riskOf(m,Math.max(Number(h)||7,YARN_SAFETY_DAYS.sufficient));
+if(risk.firstShort!==null)return 'shortage';
+if(risk.firstSafety!==null)return 'tight';
+return 'sufficient';
 }
 function demandOf(m,h){return forecastOrderItems(m,Number(h)||currentHorizon()).reduce((sum,item)=>sum+Number(item.task.qty||0),0)}
 function effectiveTransitOf(m,h){return effectiveTransitsOf(m,h).reduce((s,t)=>s+Math.max(0,Number(t.qty||0)-Number(t.received||0)),0)}
@@ -349,12 +344,12 @@ function purchasePlanEtaDaysTo(plan){const d=parseDateOnly(plan.latestDate||plan
 function activePurchasePlansOf(m,h,excludePlanNo=''){return plansOfCode(m.code).filter(p=>p.planNo!==excludePlanNo&&p.status!=='received'&&p.status!=='cancelled'&&Math.max(0,Number(p.qty||0)-Number(p.received||0))>0&&p.etaOffset>=0&&p.etaOffset<h)}
 function pendingPurchaseOf(m,h,excludePlanNo=''){return activePurchasePlansOf(m,h,excludePlanNo).reduce((s,p)=>s+Math.max(0,Number(p.qty||0)-Number(p.received||0)),0)}
 function inboundOf(m,h,excludePlanNo=''){return effectiveTransitOf(m,h)+pendingPurchaseOf(m,h,excludePlanNo)}
-function gapOf(m,h,excludePlanNo=''){return Math.max(0,demandOf(m,h)+Number(m.safety||0)-availableOf(m,h)-inboundOf(m,h,excludePlanNo))}
+function gapOf(m,h,excludePlanNo=''){return Math.max(0,demandOf(m,h)+Number(m.safety||0)-initialStockOf(m)-inboundOf(m,h,excludePlanNo))}
 function currentHorizon(){return Number($('horizonFilter').value)}
 let apsPlanFocusContext=null;
 function dailySeries(m,h){const src=Array.isArray(m.history)&&m.history.length?m.history.map(v=>Number(v||0)):[Number(m.daily||0)],arr=Array.from({length:h},(_,i)=>src[i%src.length]);const factor=demandOf(m,h)/arr.reduce((a,b)=>a+b,0);let out=arr.map(v=>Math.max(0,Math.round(v*factor)));const diff=demandOf(m,h)-out.reduce((a,b)=>a+b,0);out[out.length-1]+=diff;return out}
 function arrivals(m,h){const a=Array(h).fill(0);effectiveTransitsOf(m,h).forEach(t=>{a[t.dayOffset]+=Math.max(0,Number(t.qty||0)-Number(t.received||0))});activePurchasePlansOf(m,h).forEach(p=>{a[p.etaOffset]+=Math.max(0,Number(p.qty||0)-Number(p.received||0))});return a}
-function riskOf(m,h){const ds=dailySeries(m,h),as=arrivals(m,h),safety=Number(m.safety||0);let stock=availableOf(m,h),firstSafety=null,firstShort=null;const points=ds.map((d,i)=>{stock+=as[i];stock-=d;if(firstSafety===null&&stock<safety)firstSafety=i;if(firstShort===null&&stock<0)firstShort=i;return {d,arrival:as[i],raw:stock,stock:Math.max(0,stock)}});return {points,firstSafety,firstShort}}
+function riskOf(m,h){const ds=dailySeries(m,h),as=arrivals(m,h),safety=Number(m.safety||0);let stock=initialStockOf(m),firstSafety=null,firstShort=null;const points=ds.map((d,i)=>{stock+=as[i];stock-=d;if(firstSafety===null&&stock<safety)firstSafety=i;if(firstShort===null&&stock<0)firstShort=i;return {d,arrival:as[i],raw:stock,stock:Math.max(0,stock)}});return {points,firstSafety,firstShort}}
 function purchaseDeadlineOffsetOf(m,h){h=Number(h)||currentHorizon();const r=riskOf(m,h);const buffer=Number(window.purchaseReceiptBufferDays||0);if(r.firstSafety!==null)return Math.max(0,r.firstSafety-buffer);if(r.firstShort!==null)return Math.max(0,r.firstShort-buffer);return Math.max(0,h-1)}function purchaseDeadlineDateOf(m,h){return isoDate(addDays(todayStart(),purchaseDeadlineOffsetOf(m,h)))}
 function purchaseSuggestionDeadlineDateOf(m,h){return purchaseDeadlineDateOf(m,h)}
 function renderSummary(){const h=currentHorizon(),totalDemandValue=materials.reduce((s,m)=>s+demandOf(m,h),0),totalInboundValue=materials.reduce((s,m)=>s+inboundOf(m,h),0),totalGapValue=materials.reduce((s,m)=>s+gapOf(m,h),0);$('totalStock').innerHTML=`${fmt(materials.reduce((s,m)=>s+m.stock,0))}<span class="summary-unit">kg</span>`;$('riskCount').innerHTML=`${materials.filter(m=>statusOf(m,h)==='shortage').length}<span class="summary-unit">项</span>`;$('totalDemand').innerHTML=`${fmt(totalDemandValue)}<span class="summary-unit">kg</span>`;$('totalDemandLabel').textContent=`${h}天毛需求量`;$('totalTransit').innerHTML=`${fmt(totalInboundValue)}<span class="summary-unit">kg</span>`;$('totalGap').innerHTML=`${fmt(totalGapValue)}<span class="summary-unit">kg</span>`;const risks=materials.filter(m=>statusOf(m,h)==='shortage');$('alertTitle').textContent=`当前存在 ${risks.length} 项紧缺纱线，预测周期为未来 ${h} 天。`;const suggestion=risks.length?`建议优先处理 ${risks.slice(0,2).map(m=>escapeHtml(m.spec)).join('、')} 的到货确认或采购补充。`:'当前库存状态正常，暂无紧缺纱线。';$('alertDesc').textContent=suggestion}

@@ -44,6 +44,8 @@ class ScheduleGenerateSchema(BaseModel):
     # 多订单联合排产：一次请求把选中订单的全部批次排进同一个方案，
     # 合缸成员扩展只做一次，避免按订单循环生成导致共享批次重复排产。
     production_order_nos: list[str] = Field(default_factory=list, max_length=64)
+    # 局部重排时优先按批次收窄范围；为空时保持按订单联合排产。
+    batch_ids: list[int] = Field(default_factory=list, max_length=256)
 
 
 class ScheduleConfirmSchema(BaseModel):

@@ -468,7 +468,17 @@
         reserveAt=defaultReserveAt||needAt,
         weaveEnd=endExclusive(weave),external=isOutsourcePlan(weave),externalExpectedReturnAt=weave.externalBeamExpectedReturnAt||branch?.externalBeamExpectedReturnAt||chain.externalBeamExpectedReturnAt||'',releaseAt=external?externalExpectedReturnAt:(weave.start?`${weaveEnd} 20:00`:''),
         targetWorkshop=external?'外协/委外':(master()?.getMachine?.(weave.machine)?.workshop||weave.workshop||''),
-        assignedCodes=new Set([String(weave?.beam||''),...dyes.map(plan=>String(plan?.beam||''))].flatMap(text=>text.split('/')).map(x=>x.trim()).filter(x=>x.startsWith('JZ-')));
+      // 织轴台账编号并不固定使用 JZ- 前缀，ERP/WMS 常见纯数字轴号。
+      // 只按 JZ- 过滤会丢掉当前链路已经绑定的数字织轴，随后被重新当成未认领资源。
+      assignedCodes=new Set([String(weave?.beam||''),...dyes.map(plan=>String(plan?.beam||''))]
+        .flatMap(text=>text.split('/')).map(x=>x.trim()).filter(Boolean));
+      // 正式排产任务保存的是 beam_id/beam_ids，补充通过台账 id 还原的真实编号。
+      const assignedIds=[...(weave?.backendBeamIds||[])];
+      if(weave?.backendBeamId!=null)assignedIds.push(weave.backendBeamId);
+      assignedIds.forEach(id=>{
+        const ledgerBeam=(state.beams||[]).find(beam=>String(beam?.id)===String(id));
+        if(ledgerBeam?.code)assignedCodes.add(String(ledgerBeam.code));
+      });
       const reedPool=(master()?.findReeds?.(spec,{includeUnavailable:true})||[])
         .map(reed=>({reed,availability:reedAvailability(reed,weave.start,weaveEnd,weave.id,weave.machine)}))
         .sort((a,b)=>String(a.reed.code).localeCompare(String(b.reed.code)));

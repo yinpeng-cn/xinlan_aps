@@ -251,7 +251,7 @@
     if(calendarPanel&&!$(".p0-calendar-source",calendarPanel)){
       const badge=document.createElement("span");
       badge.className="master-source-badge p0-calendar-source";
-      badge.textContent="正式字段：resource_calendar.resource_type / calendar_type / start_at / end_at / shift_name";
+      badge.textContent="数据来源：资源日历与班次模板";
       calendarPanel.appendChild(badge);
     }
   }

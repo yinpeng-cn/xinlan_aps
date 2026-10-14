@@ -137,7 +137,13 @@ UPDATE public.xinlan_machine
 
 -- ----------------------------------------------------------------------------
 -- 5. 产能映射三列：单批上限 / 最小连续量 / 来源（按工序）
---    单批上限 = ERP 实绩反算值（09-23 定）；min := 上限（10-08 最终口径）
+--    单批上限 = 按技术协议 §351 的历史测算口径重算（2026-10-14）：
+--      **先去重到业务粒度**（计划 / 织轴 / 明细行）→ 取**算术平均** → **向上取整**。
+--      数据源＝164 线上整窗镜像（stg_raw_*），不是 dev 的部分抽取切片。
+--    min := 上限（10-08 最终口径）
+--    ⚠ 旧值（2700/2320/5100/1667/2320）作废：一是取自 dev 切片小样本，
+--      二是 X_CRAFT_PIANRANPLANDETAIL.LENGTH 与 ZONGGANGSHU 同为**计划级重复列**
+--      （164 实测：4,382/4,458 个计划内 length 恒定），按明细行直接聚合会重复计数。
 -- ----------------------------------------------------------------------------
 UPDATE public.xinlan_product_resource_mapping m
    SET max_batch_qty = v.max_qty,
@@ -145,11 +151,11 @@ UPDATE public.xinlan_product_resource_mapping m
        source        = '近30天报工均值',
        updated_time  = CURRENT_TIMESTAMP
   FROM (VALUES
-        ('OP-101',  2700),  -- 片染：单缸米中位（X_CRAFT_PIANRANPLANDETAIL.LENGTH ÷ ZONGGANGSHU，n=50）
-        ('OP-001',  2320),  -- 织造：织轴单轴米中位（X_ZHIZAOZHIZHOUGONGYIKA.LENGTH，n=68）
-        ('OP-102',  5100),  -- 束染：束染长度众数（X_CRAFT_SHURANPLANDETAIL.SHURANCHANGDU）
-        ('OP-107',  1667),  -- 分经：球经单轴米中位（X_CRAFT_WARPINGDETAIL.LENGHT ÷ DOZHOUSHU，n=67）
-        ('OP-108',  2320)   -- 浆纱：按织轴单轴中位 2320（浆纱出轴）
+        ('OP-101',  6773),  -- 片染：单缸米数 = 计划LENGTH ÷ 计划总缸数，按 waijid 去重，n=2361（中位 6250）
+        ('OP-001',  3136),  -- 织造：织轴单轴米数，按 zhizhouhao 去重（31969 行→1227 轴），n=1227（中位 3070）
+        ('OP-102',  8849),  -- 束染：SHURANCHANGDU 计划级恒定（1150/1150），按 waijid 去重，n=1150（中位 10000）
+        ('OP-107',  2431),  -- 分经：LENGHT ÷ DOZHOUSHU，明细行键唯一（4997 行=4997 键）无重复，n=4997
+        ('OP-108',  3136)   -- 浆纱：随织造同源（浆纱出轴＝织轴单轴米数）
        ) AS v(operation_code, max_qty),
        public.xinlan_operation o
  WHERE o.id = m.operation_id

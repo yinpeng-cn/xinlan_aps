@@ -1051,13 +1051,17 @@
 </div></div>
 </div>
 <!-- 资源预警 -->
-<div class="setting-panel" data-search="织轴 织轴 机台 配比 1.9 预警 库存 绿色 黄色 红色 7天 40个" id="panel-resource">
+<div class="setting-panel" data-search="织轴 织轴 机台 配比 1.9 预警 库存 绿色 黄色 红色 7天 40个 纱线 安全库存 安全天数 风险修正系数" id="panel-resource">
 <div class="panel-heading"><div class="panel-icon">◎</div><div><div class="panel-title">资源与预警</div><div class="panel-sub">维护织轴配比、未来需求阈值以及纱线库存颜色规则。</div></div></div>
 <div class="section-card"><div class="section-head"><span class="section-title">织轴与机台</span></div><div class="section-body">
 <div class="setting-row"><div><div class="setting-name">织机 : 织轴配比</div><div class="setting-help">扩产或设备调整时，用于判断织轴配置是否与织机规模匹配。</div></div><div class="control"><span>1 台织机：</span><input class="input number config-input" value="1.9"/><span class="unit">个织轴</span></div></div>
 <div class="setting-row"><div><div class="setting-name">织轴需求预测窗口</div><div class="setting-help">统计未来指定天数内的织轴需求。</div></div><div class="control"><input class="input number config-input" type="number" value="2"/><span class="unit">天</span></div></div><div class="setting-row"><div><div class="setting-name">织轴了机周转缓冲</div><div class="setting-help">实际了机后经过清理、搬运和再次准备的统一缓冲时间；缓冲结束后织轴才重新进入空轴资源池。</div></div><div class="control"><input class="input number config-input" id="beamTurnaroundHours" min="0" type="number" value="2"/><span class="unit">小时</span></div></div>
 <div class="setting-row"><div><div class="setting-name">织轴最低可用阈值</div><div class="setting-help">预测窗口内可用数量低于阈值时触发调拨、错峰或拆批提醒。</div></div><div class="control"><input class="input number config-input" type="number" value="40"/><span class="unit">个</span></div></div>
 <div class="setting-row"><div><div class="setting-name">轴型与机型强校验</div><div class="setting-help">不同机型对应不同轴型，排程不允许分配不兼容资源。</div></div><div class="control"><div class="switch on config-switch"></div><span class="switch-label">启用</span></div></div>
+</div></div>
+<div class="section-card"><div class="section-head"><span class="section-title">纱线安全库存</span></div><div class="section-body">
+<div class="setting-row"><div><div class="setting-name">纱线安全天数</div><div class="setting-help">技术协议 §14.1：安全库存＝日均需求量×安全天数×风险修正系数。日均需求量按未来 30 天排产预占÷30 计算。</div></div><div class="control"><input class="input number config-input" id="yarnSafetyDays" min="0" step="1" type="number" value="3"/><span class="unit">天</span></div></div>
+<div class="setting-row"><div><div class="setting-name">纱线风险修正系数</div><div class="setting-help">紧缺纱线、进口纱或长交期品种可上调系数放大缓冲；填 1 表示不修正。纱线档案里人工维护过安全库存的物料仍以档案值为准。</div></div><div class="control"><input class="input number config-input" id="yarnRiskFactor" min="0" step="0.05" type="number" value="1"/><span class="unit">倍</span></div></div>
 </div></div>
 <div class="section-card"><div class="section-head"><span class="section-title">联动规则</span></div><div class="section-body">
 <div class="setting-row"><div><div class="setting-name">排程时自动获取实时库存</div><div class="setting-help">从 ERP/WMS 获取公斤级纱线库存和领用记录。</div></div><div class="control"><div class="switch on config-switch"></div><span class="switch-label">启用</span></div></div>

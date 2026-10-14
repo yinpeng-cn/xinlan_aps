@@ -39,6 +39,7 @@ class ProductionBatchModel(MappedBase):
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     tenant_id: Mapped[str] = mapped_column(String(32), nullable=False)
     tenant_name: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    source_plan_no: Mapped[str | None] = mapped_column(String(128), nullable=True)
     batch_no: Mapped[str] = mapped_column(String(64), nullable=False)
     production_order_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
     route_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
