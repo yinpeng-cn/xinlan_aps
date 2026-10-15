@@ -144,28 +144,15 @@
       const requestedWorkshop = options?.workshop === "织造" || options?.workshop === "染色"
         ? options.workshop
         : "";
-      const summaryOnly = !requestedWorkshop && options?.overviewOnly === true;
       window.dispatchEvent(
         new CustomEvent("xinlan:schedule-backend-loaded", {
-          detail: {
-            ...latestOverview,
-            __requestedWorkshops: requestedWorkshop ? [requestedWorkshop] : ["织造", "染色"],
-            __deferReadiness: summaryOnly,
-          },
+          detail: { ...latestOverview, __requestedWorkshops: requestedWorkshop ? [requestedWorkshop] : ["织造", "染色"] },
         }),
       );
       // 总览需要两车间数据；进入单个车间页时只取当前车间，避免每次切换
       // 都额外执行另一车间的复杂关联和资源齐套查询。
-      if (requestedWorkshop) await syncWorkshop(requestedWorkshop, planIds, true, false);
-      else await Promise.all([
-        syncWorkshop("织造", planIds, !summaryOnly, summaryOnly),
-        syncWorkshop("染色", planIds, !summaryOnly, summaryOnly),
-      ]);
-      if (summaryOnly) {
-        window.dispatchEvent(new CustomEvent("xinlan:readiness-loaded", {
-          detail: { changed: false, deferred: true, planIds },
-        }));
-      }
+      if (requestedWorkshop) await syncWorkshop(requestedWorkshop, planIds);
+      else await Promise.all([syncWorkshop("织造", planIds), syncWorkshop("染色", planIds)]);
       return latestOverview;
       } catch (error) {
         showStatus(`后端排产数据加载失败：${error.message}`, true);
@@ -182,7 +169,7 @@
     return overviewRequest;
   }
 
-  async function syncWorkshop(workshop, planIds = visiblePlanIds(), includeResources = true, deferReadiness = false) {
+  async function syncWorkshop(workshop, planIds = visiblePlanIds()) {
     if (!workshop) return [];
     const ids = (Array.isArray(planIds) ? planIds : [planIds])
       .map(Number)
@@ -191,7 +178,7 @@
     if (!ids.length) {
       latestWorkshopTasks = [];
       window.dispatchEvent(new CustomEvent("xinlan:schedule-workshop-loaded", {
-        detail: { workshop, plan_ids: [], plan_no: "", plan_count: 0, tasks: [], deferReadiness },
+        detail: { workshop, plan_ids: [], plan_no: "", plan_count: 0, tasks: [] },
       }));
       return latestWorkshopTasks;
     }
@@ -206,18 +193,17 @@
       // 资源详情随任务列表一次取回，不再逐任务发请求，避免任务数增长后
       // 请求数线性膨胀、连接池排队。织造页也带同一参数，只为取回批次物料齐套率
       // （后端只回标量，不会把染色的资源负载挂到织造行上）。
-      const params = { workshop, plan_ids: ids.join(",") };
-      if (includeResources) params.include = "dye_resources";
+      const params = { workshop, plan_ids: ids.join(","), include: "dye_resources" };
       latestWorkshopTasks = await request("/xinlan/schedules/tasks" + queryString(params));
       window.dispatchEvent(new CustomEvent("xinlan:schedule-workshop-loaded", {
-        detail: { workshop, plan_ids: ids, plan_no: planNo, plan_count: ids.length, tasks: latestWorkshopTasks, deferReadiness },
+        detail: { workshop, plan_ids: ids, plan_no: planNo, plan_count: ids.length, tasks: latestWorkshopTasks },
       }));
       return latestWorkshopTasks;
       } catch (error) {
         showStatus(`${workshop}车间排产数据加载失败：${error.message}`, true);
         // 失败也要发送空结果，让当前车间移除旧的数据库任务和原型任务。
         window.dispatchEvent(new CustomEvent("xinlan:schedule-workshop-loaded", {
-          detail: { workshop, plan_ids: ids, plan_no: planNo, plan_count: ids.length, tasks: [], deferReadiness },
+          detail: { workshop, plan_ids: ids, plan_no: planNo, plan_count: ids.length, tasks: [] },
         }));
         return [];
       } finally {
@@ -382,6 +368,5 @@
   window.addEventListener("xinlan:schedule-workshop-requested", (event) => {
     // 车间菜单切换由 plan-schedule.js 触发一次强制同步。
   });
-  // 首屏只建立总览摘要；资源就绪性和染色资源详情由用户点击或手动刷新时读取。
-  window.setTimeout(() => syncOverview(false, { overviewOnly: true }), 800);
+  window.setTimeout(syncOverview, 800);
 })();
