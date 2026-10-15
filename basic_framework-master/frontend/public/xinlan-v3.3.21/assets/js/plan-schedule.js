@@ -1894,7 +1894,7 @@
       );
     if (t === "weaving" || t === "dye") {
       // 页面切换是一次明确的用户操作；重新读取后端，避免正式排产后仍显示旧缓存。
-      void Promise.resolve(window.XinlanScheduleApi?.sync?.(true))
+      void Promise.resolve(window.XinlanScheduleApi?.sync?.(true, { workshop: t === "dye" ? "染色" : "织造" }))
         .then(() => {
           window.dispatchEvent(
             new CustomEvent("xinlan:schedule-workshop-requested", {
@@ -11382,18 +11382,20 @@
   let xinlanOverviewSyncWorkshops = new Set();
   let xinlanOverviewSyncReadinessDone = false;
   let xinlanOverviewSyncRepainted = false;
-  function xinlanBeginOverviewSync() {
+  let xinlanOverviewSyncExpected = new Set(["织造", "染色"]);
+  function xinlanBeginOverviewSync(expectedWorkshops = ["织造", "染色"]) {
     xinlanOverviewSyncActive = true;
     // 本轮重新读取期间不能继续显示上一轮的钢筘时窗结论；否则库存已恢复，
     // 页面仍会沿用旧的“时窗可用 0”直到下一次完整加载。
     xinlanBackendReadiness.clear();
     xinlanOverviewSyncWorkshops = new Set();
+    xinlanOverviewSyncExpected = new Set(expectedWorkshops);
     xinlanOverviewSyncReadinessDone = false;
     xinlanOverviewSyncRepainted = false;
   }
   function xinlanFinishOverviewSyncIfReady() {
     if (!xinlanOverviewSyncActive || xinlanOverviewSyncRepainted) return;
-    if (xinlanOverviewSyncWorkshops.size < 2 || !xinlanOverviewSyncReadinessDone) return;
+    if (xinlanOverviewSyncWorkshops.size < xinlanOverviewSyncExpected.size || !xinlanOverviewSyncReadinessDone) return;
     xinlanOverviewSyncRepainted = true;
     xinlanOverviewSyncActive = false;
     try {
@@ -16133,7 +16135,7 @@
 
       window.addEventListener("xinlan:schedule-backend-loaded", (event) => {
         if (event.detail) {
-          xinlanBeginOverviewSync();
+          xinlanBeginOverviewSync(event.detail.__requestedWorkshops || ["织造", "染色"]);
           return;
         }
         // 总览接口失败时，清空所有前端数据，展示空页面。

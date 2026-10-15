@@ -120,7 +120,7 @@
     return body.data;
   }
 
-  async function syncOverview(force = false) {
+  async function syncOverview(force = false, options = {}) {
     if (!force && !overviewRequest && latestOverview && Date.now() - latestOverviewAt < 1500) return latestOverview;
     if (overviewRequest) return overviewRequest;
     overviewRequest = (async () => {
@@ -141,13 +141,18 @@
             }`
           : "后端已连接：当前没有已确认建链的排产方案",
       );
+      const requestedWorkshop = options?.workshop === "织造" || options?.workshop === "染色"
+        ? options.workshop
+        : "";
       window.dispatchEvent(
         new CustomEvent("xinlan:schedule-backend-loaded", {
-          detail: latestOverview,
+          detail: { ...latestOverview, __requestedWorkshops: requestedWorkshop ? [requestedWorkshop] : ["织造", "染色"] },
         }),
       );
-      // 总览和两个车间页必须使用同一批方案的数据库任务，不能混入未建链的历史方案。
-      await Promise.all([syncWorkshop("织造", planIds), syncWorkshop("染色", planIds)]);
+      // 总览需要两车间数据；进入单个车间页时只取当前车间，避免每次切换
+      // 都额外执行另一车间的复杂关联和资源齐套查询。
+      if (requestedWorkshop) await syncWorkshop(requestedWorkshop, planIds);
+      else await Promise.all([syncWorkshop("织造", planIds), syncWorkshop("染色", planIds)]);
       return latestOverview;
       } catch (error) {
         showStatus(`后端排产数据加载失败：${error.message}`, true);
@@ -217,7 +222,7 @@
     workshopTasks: () => latestWorkshopTasks,
     syncWorkshop,
     // 原型先展示本地试算，再把同一次操作保存为可刷新读取的后端试排方案。
-    generate: (planName = "开发环境试排方案") =>
+    generate: (planName = "试排方案") =>
       request("/xinlan/schedules/generate", {
         method: "POST",
         body: JSON.stringify({ plan_name: planName }),

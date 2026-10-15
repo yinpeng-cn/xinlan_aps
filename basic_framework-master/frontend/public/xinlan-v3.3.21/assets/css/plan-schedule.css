@@ -6313,6 +6313,13 @@ body[data-plan-mode="dye"] .module-head {
     112px !important;
   min-width: 1374px !important;
 }
+/* 总览可能包含数千条历史链路。浏览器只渲染滚动视口附近的行，
+   保留行高占位，避免切换页面和滚动时一次性布局全部复杂卡片。 */
+.linkage-row {
+  content-visibility: auto;
+  contain: layout paint style;
+  contain-intrinsic-size: 180px;
+}
 .linkage-seq-head {
   text-align: center !important;
   padding: 0 !important;

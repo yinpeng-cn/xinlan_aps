@@ -43,7 +43,7 @@
   function collectLines(){return [...root.querySelectorAll(".order-line-row")].map(row=>{const value=name=>row.querySelector(`[data-line="${name}"]`)?.value.trim();return {id:Number(row.dataset.lineId)||null,line_no:Number(value("line_no")),product_id:Number(value("product_id")),color_code:value("color_code")||null,quantity:Number(value("quantity")),quantity_unit:value("quantity_unit")||"M",status:row.dataset.lineStatus||"PENDING"}})}
   async function load(){
     $("orderNotice").textContent="正在从 PostgreSQL 查询订单数据……";
-    try{rows=await api("/xinlan/orders")||[];$("orderNotice").textContent=`已从后端加载 ${rows.length} 条订单；订单数据不是浏览器本地模拟数据。`;render()}
+    try{rows=await api("/xinlan/orders")||[];$("orderNotice").textContent=`订单数据已同步，共 ${rows.length} 条；`;render()}
     catch(error){$("orderNotice").textContent=`订单数据加载失败：${error.message}`;toast(error.message,"error")}
     finally{window.dispatchEvent(new CustomEvent("xinlan:initial-data-ready",{detail:{source:"order"}}))}
   }
