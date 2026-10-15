@@ -132,7 +132,7 @@ async function startSync() {
 
     const syncInfo = result.data || {};
     updateNotice(
-      `后端工艺数据刷新成功：当前 ${syncInfo.route_count || 0} 条路线，来源：${syncInfo.source || "后端数据库"}，同步时间：${localStamp(syncInfo.sync_time) || now()}`,
+      `工艺数据刷新成功：当前 ${syncInfo.route_count || 0} 条路线，同步时间：${localStamp(syncInfo.sync_time) || now()}`,
       "success",
     );
 

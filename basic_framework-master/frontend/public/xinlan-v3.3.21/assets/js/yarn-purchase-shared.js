@@ -1137,7 +1137,7 @@ host?.addEventListener('xinlan:set-mode',event=>applyShellMode(event.detail?.mod
 function bindPurchaseEvents(){
 if(!$('purchasePage'))return;
 document.querySelectorAll('[data-page-target]').forEach(item=>item.addEventListener('click',()=>showModulePage(item.dataset.pageTarget,item.dataset.inventoryTab||'inventory')));
-document.querySelectorAll('.menu-item:not([data-page-target])').forEach(item=>item.addEventListener('click',()=>toast('该模块为菜单占位，当前原型未展开')));
+document.querySelectorAll('.menu-item:not([data-page-target])').forEach(item=>item.addEventListener('click',()=>toast('该功能暂未开放')));
 ['pcSearch','pcStatusFilter','pcSupplierFilter','pcUrgencyFilter'].forEach(id=>$(id)?.addEventListener(id==='pcSearch'?'input':'change',renderPurchasePage));
 $('pcHorizonFilter')?.addEventListener('change',e=>{syncHorizon(e.target.value,'pcHorizonFilter');renderPurchasePage()});
 $('pcResetBtn')?.addEventListener('click',()=>{$('pcSearch').value='';$('pcStatusFilter').value='';$('pcSupplierFilter').value='';$('pcUrgencyFilter').value='';pcOnlyUrgent=false;$('pcOnlyUrgentBtn').textContent='仅看加急';renderPurchasePage()});
