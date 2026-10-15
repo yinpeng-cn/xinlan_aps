@@ -87,9 +87,9 @@
 </div>
 <div class="head-spacer"></div>
 <div class="head-actions">
-<button class="btn" id="syncBtn">同步生产订单</button>
-<button class="btn" id="conflictBtn">冲突检查</button>
-<button class="btn primary" id="autoScheduleBtn">
+<button class="btn" id="syncBtn" style="display:none">同步生产订单</button>
+<button class="btn" id="conflictBtn" style="display:none">冲突检查</button>
+<button class="btn primary" id="autoScheduleBtn" style="display:none">
               正式排产
             </button>
 <div class="workshop-head-summary" id="workshopHeadSummary" hidden>
@@ -1118,10 +1118,8 @@
 <!-- 权限 -->
 <div class="setting-panel" data-search="权限 角色 按钮级 权限码 授权 403 超管" id="panel-permission">
 <div class="panel-heading"><div class="panel-icon">♜</div><div><div class="panel-title">权限管理</div><div class="panel-sub">按角色控制查看、排产、锁定、解锁、系统配置及审计权限。</div></div></div>
-<div class="notice" id="permissionSourceNote">ⓘ 页面把按钮变灰只是提示，真正的拦截在后端接口（无权限返回 403）。「解锁计划」和「修改固定工艺映射」属于高风险权限，建议仅授予计划主管或系统管理员。</div>
-<div class="ops-toolbar"><span class="section-tip" id="permissionSummary">权限数据加载中…</span><span class="spacer"></span><label class="check-item" style="font-size:12px"><input checked="" id="permissionOnlyXinlan" type="checkbox"/>只看鑫兰业务权限码</label><button class="btn small" id="permissionRefreshBtn" type="button">重新加载</button></div>
-<div id="permissionMatrix"><div class="empty">加载中…</div></div>
-<div class="pagination-bar" id="permissionPager"></div>
+<div class="section-card permission-realtime-card"><div class="section-head"><span class="section-title">按钮级权限实时控制</span></div><div class="section-body"><div class="permission-realtime-status" id="permissionRealtimeStatus">权限数据加载中…</div><div class="setting-help">勾选后立即作用于主页面和各业务模块；按钮状态跟随当前登录账号的系统角色实时更新。</div><div id="permissionLiveMatrix"><div class="empty">加载中…</div></div></div></div>
+<div class="section-card"><div class="section-head"><span class="section-title">角色权限矩阵（按权限组归并）</span><div class="right"><button class="btn small" id="permissionRefreshBtn" type="button">重新加载</button></div></div><div class="ops-toolbar"><span class="section-tip" id="permissionSummary">权限数据加载中…</span><span class="spacer"></span><label class="check-item" style="font-size:12px"><input checked="" id="permissionOnlyXinlan" type="checkbox"/>只看鑫兰业务权限码</label></div><div id="permissionMatrix"><div class="empty">加载中…</div></div><div class="pagination-bar" id="permissionPager"></div></div>
 </div>
 <!-- 安全与通知（结构照高保真设计图；控件值接 sys_param，见 assets/js/xinlan-settings-real.js） -->
 <div class="setting-panel" data-search="安全 登录 锁定 高风险 二次确认 通知 渠道 站内消息 企业微信 邮件" id="panel-security">
