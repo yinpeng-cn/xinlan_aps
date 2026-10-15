@@ -1888,7 +1888,7 @@
         se("linkage"),
         (e("pageTitle").textContent = "联动排产总览"),
         (e("pageSubtitle").textContent = ""),
-        void Promise.resolve(window.XinlanScheduleApi?.sync?.(true))
+        void Promise.resolve(window.XinlanScheduleApi?.sync?.(true, { overviewOnly: true }))
           .then(() => { ce(); we(); })
           .catch(() => { ce(); we(); })
       );
@@ -16152,7 +16152,7 @@
         he("后端排产数据加载失败，页面已清空。请检查登录状态后刷新。", "error");
       });
 
-      function applyWorkshopTasks(workshop, tasks) {
+      function applyWorkshopTasks(workshop, tasks, deferReadiness = false) {
         // 同一车间重新同步时先移除旧方案任务，避免旧方案残留到当前方案页面。
         for (const key of backendTasksById.keys()) {
           if (key.startsWith(`${workshop}:`)) backendTasksById.delete(key);
@@ -16166,7 +16166,7 @@
           xinlanFinishOverviewSyncIfReady();
         }
         // 任务带的就是本方案的 plan_id，顺手把每个批次的权威就绪性结论同步回来。
-        xinlanSyncBackendReadinessFromTasks(tasks);
+        if (!deferReadiness) xinlanSyncBackendReadinessFromTasks(tasks);
         // 首次同步由总览、两车间和就绪性闸门统一重绘；后续单独刷新车间时
         // 仍保留一次更新，避免用户点击同步后页面不变化。
         if (!xinlanOverviewSyncActive) {
@@ -16182,7 +16182,7 @@
       window.addEventListener("xinlan:schedule-workshop-loaded", (event) => {
         const tasks = Array.isArray(event.detail?.tasks) ? event.detail.tasks : [];
         const workshop = event.detail?.workshop === "染色" ? "染色" : "织造";
-        applyWorkshopTasks(workshop, tasks);
+        applyWorkshopTasks(workshop, tasks, event.detail?.deferReadiness === true);
       });
     })(),
     window.addEventListener("xinlan:schedule-workshop-loaded", (event) => {
