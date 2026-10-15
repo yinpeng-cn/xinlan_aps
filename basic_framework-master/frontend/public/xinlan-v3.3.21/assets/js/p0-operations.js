@@ -26,6 +26,14 @@
   safeLocal.removeItem("xinlan_aps_current_role_v3");
   const Rbac={loaded:false,error:"",isSuper:false,username:"",accountRoles:[],serverPerms:new Set(),roles:[],buttons:[],rolePerms:new Map(),roleState:new Map(),preview:""};
   const roleName=r=>String(r?.name||r?.code||"");
+  // 角色编码是权限矩阵的唯一业务键。旧库可能存在同一租户重复角色，
+  // 页面只展示一列，数据库中的重复记录需通过合并脚本清理。
+  const ROLE_ORDER={ADMIN:1,SYSTEM_ADMIN:1,PLAN_SUPERVISOR:2,PLANNER:3,SALES:4,WORKSHOP:5,MAINTENANCE:6};
+  const uniqueRoles=roles=>{const seen=new Set();return (roles||[]).filter(role=>{const key=String(role?.code||`id:${role?.id||""}`).trim();if(!key||seen.has(key))return false;seen.add(key);return true}).sort((a,b)=>{
+    const ao=Number(a?.order??ROLE_ORDER[String(a?.code||"").toUpperCase()]??999);
+    const bo=Number(b?.order??ROLE_ORDER[String(b?.code||"").toUpperCase()]??999);
+    return ao-bo||String(a?.code||a?.id||"").localeCompare(String(b?.code||b?.id||""));
+  })};
   const Permissions={
     // 后端 AuthPermission 的判定口径：超管放行；否则权限码必须命中。
     // 权限数据未加载完成前不灰化控件，避免把「还没取到」误判成「没权限」。
@@ -33,16 +41,23 @@
       if(!permission)return true;
       if(!Rbac.loaded)return true;
       if(Rbac.preview){const set=Rbac.rolePerms.get(Rbac.preview)||new Set();return set.has(permission)}
+      // admin 账号按系统角色 ADMIN 的授权显示本账号权限，避免超级管理员 bypass
+      // 导致“本账号”与系统管理员列永远不一致。
+      if(Rbac.accountRoles.length){
+        const accountPerms=new Set();
+        Rbac.accountRoles.forEach(role=>(Rbac.rolePerms.get(String(role.id))||new Set()).forEach(code=>accountPerms.add(code)));
+        if(accountPerms.size)return accountPerms.has(permission)||accountPerms.has("*");
+      }
       if(Rbac.isSuper)return true;
       return Rbac.serverPerms.has(permission)||Rbac.serverPerms.has("*");
     },
     hasFor(roleId,permission){const set=Rbac.rolePerms.get(String(roleId))||new Set();return set.has(permission)},
     role:()=>Rbac.preview||Rbac.accountRoles.map(r=>r.code).filter(Boolean).join(",")||"",
     roleLabel(){
-      if(Rbac.preview){const role=Rbac.roles.find(r=>String(r.id)===Rbac.preview);return `${roleName(role)}（预览）`}
+      if(Rbac.preview){const role=Rbac.roles.find(r=>String(r.id)===Rbac.preview);return roleName(role)}
       const names=Rbac.accountRoles.map(roleName).filter(Boolean);
       if(names.length)return names.join("、");
-      return Rbac.isSuper?"超级管理员":"未分配角色";
+      return Rbac.isSuper?"系统管理员":"未分配角色";
     },
     state:()=>Rbac,
     matrix(){
@@ -77,10 +92,40 @@
   document.addEventListener("click",e=>{const target=e.target.closest?.("[data-permission]");if(target&&!Permissions.has(target.dataset.permission)){e.preventDefault();e.stopImmediatePropagation();Audit.log("权限拦截",target.textContent.trim().slice(0,40)||target.dataset.permission,{module:"权限管理",risk:"HIGH",result:"DENIED",detail:`${Permissions.roleLabel()}无权限：${target.dataset.permission}`});alert(`当前角色“${Permissions.roleLabel()}”没有此操作权限。`)}},true);
 
   /* ===== 真实权限数据：/user/current/info + /menu/tree + /role/list + /role/detail ===== */
-  const PERM_GROUPS={schedule:"排产计算与计划",beam:"织轴台账",reed:"钢筘台账",customer:"客户主数据",calendar:"车间日历",operation:"工序字典",process_route:"工艺路线",process_operation:"工艺工序",process_precedence:"工序先后",process_constraint:"排产约束",resource_mapping:"设备产能映射",yarn:"纱线",order:"订单",equipment_fault:"设备状态与停机记录",sync:"数据同步与导出",param:"系统参数",role:"角色授权",log:"操作日志",user:"账号"};
+  const PERM_GROUPS={schedule:"排产计算与计划",beam:"织轴台账",reed:"钢筘台账",customer:"客户主数据",calendar:"车间日历",operation:"工序字典",process_route:"工艺路线",process_operation:"工艺工序",process_precedence:"工序先后",process_constraint:"排产约束",resource_mapping:"设备产能映射",yarn:"纱线",order:"订单",equipment_fault:"设备状态与停机记录",sync:"数据同步与导出",param:"系统参数",role:"角色授权",log:"操作日志",user:"账号",oauth:"OAuth认证",position:"岗位管理",task:"任务管理",dept:"部门管理",menu:"菜单管理",tenant:"租户管理",dict:"字典管理"};
   const PLATFORM_CODES=["module_system:param:query","module_system:param:update","module_system:log:query","module_system:log:export","module_system:role:query","module_system:role:detail","module_system:role:permission","module_system:user:query","module_system:user:update"];
+  // 完整权限仍来自 sys_menu；页面按模块归组，父项可一次性包含该组子权限。
   const permGroup=code=>{const seg=String(code).split(":")[1]||"";return PERM_GROUPS[seg]||seg||"其他"};
-  const permLabel=menu=>String(menu?.title||menu?.name||menu?.permission||"");
+  const ACTION_LABELS={create:"新增",delete:"删除",detail:"详情",export:"导出",patch:"批量修改",query:"查询",update:"修改",permission:"权限配置",reset:"重置密码",import:"导入"};
+  const HIGH_FIDELITY_LABELS={
+    "module_xinlan:schedule:query":"查看全部排程",
+    "module_xinlan:schedule:generate":"执行排产计算",
+    "module_xinlan:schedule:insert_analysis":"生成排产分析",
+    "module_xinlan:schedule:load":"加载排产方案",
+    "module_xinlan:schedule:confirm":"正式排产",
+    "module_xinlan:schedule:adjust":"异常事件处理/局部重排",
+    "module_xinlan:schedule:lock":"锁定计划",
+    "module_xinlan:schedule:unlock":"提交/审批解锁",
+    "module_xinlan:schedule:dispatch":"下发MES/失败重试",
+    "module_xinlan:customer:query":"查看客户主数据",
+    "module_xinlan:customer:update":"维护客户排产参数",
+    "module_xinlan:reed:update":"维护钢筘",
+    "module_xinlan:sync:query":"执行数据同步",
+    "module_system:log:query":"查看审计日志",
+    "module_system:log:export":"导出审计日志"
+  };
+  const permLabel=menu=>{
+    const code=String(menu?.permission||"");
+    const raw=String(menu?.title||menu?.name||"").trim();
+    if(HIGH_FIDELITY_LABELS[code])return HIGH_FIDELITY_LABELS[code];
+    // 数据库历史权限标题存在英文或 ??? 占位符时，按权限码生成稳定中文名称。
+    if(raw&&!/[?]/.test(raw)&&/[\u4e00-\u9fff]/.test(raw))return raw;
+    const parts=code.split(":");
+    const module=parts[1]||"";
+    const action=parts[2]||"";
+    const moduleName=PERM_GROUPS[module]||module||"系统";
+    return `${moduleName}${ACTION_LABELS[action]||"操作"}`;
+  };
   const flattenMenus=(nodes,out=[])=>{(nodes||[]).forEach(node=>{out.push(node);if(node?.children?.length)flattenMenus(node.children,out)});return out};
   const canEditPermissions=()=>Rbac.isSuper||Rbac.serverPerms.has("module_system:role:permission");
 
@@ -89,13 +134,13 @@
       const info=await resourceApi("/system/user/current/info");
       Rbac.isSuper=!!info?.is_superuser;
       Rbac.username=String(info?.username||"");
-      Rbac.accountRoles=(info?.roles||[]).filter(role=>role&&role.status==="0");
+      Rbac.accountRoles=uniqueRoles((info?.roles||[]).filter(role=>role&&role.status==="0"));
       Rbac.serverPerms=new Set(info?.permissions||[]);
       const tree=await resourceApi("/system/menu/tree");
       Rbac.buttons=flattenMenus(Array.isArray(tree)?tree:tree?.items).filter(menu=>menu&&menu.type===3&&menu.permission&&menu.status!=="1")
         .sort((a,b)=>permGroup(a.permission).localeCompare(permGroup(b.permission),"zh-CN")||String(a.permission).localeCompare(String(b.permission)));
       const roleData=await resourceApi("/system/role/list?page_no=1&page_size=100");
-      Rbac.roles=(Array.isArray(roleData)?roleData:roleData?.items||[]).filter(role=>role&&role.status==="0");
+      Rbac.roles=uniqueRoles((Array.isArray(roleData)?roleData:roleData?.items||[]).filter(role=>role&&role.status==="0"));
       await Promise.all(Rbac.roles.map(async role=>{
         const detail=await resourceApi(`/system/role/detail/${role.id}`);
         const menus=Array.isArray(detail?.menus)?detail.menus:[];
@@ -120,10 +165,10 @@
   function populateRoleSelect(){
     const select=document.getElementById("currentRoleSelect");if(!select)return;
     const own=Rbac.accountRoles.map(roleName).join("、");
-    select.innerHTML=[`<option value="">本账号实际权限（${esc(own||(Rbac.isSuper?"超级管理员":"无角色"))}）</option>`]
-      .concat(Rbac.roles.map(role=>`<option value="${role.id}">预览角色：${esc(roleName(role))}</option>`)).join("");
+    select.innerHTML=[`<option value="">本账号（${esc(own||(Rbac.isSuper?"系统管理员":"无角色"))}）</option>`]
+      .concat(Rbac.roles.map(role=>`<option value="${role.id}">${esc(roleName(role))}</option>`)).join("");
     select.value=Rbac.preview;
-    select.title="预览只改变界面按钮是否灰化；接口调用仍按登录账号的服务端权限校验";
+    select.title="切换系统角色查看对应权限";
   }
 
   function setPreviewRole(roleId){
@@ -134,19 +179,21 @@
     window.dispatchEvent(new CustomEvent("xinlan:permission-changed",{detail:{role:Permissions.role()}}));
   }
 
-  async function toggleRolePermission(role,menu,enabled){
+  async function toggleRolePermissions(role,menus,enabled){
     const state=Rbac.roleState.get(String(role.id));
     if(!state)throw new Error(`角色「${roleName(role)}」的现有授权未加载`);
     if(state.unverified)throw new Error(`角色「${roleName(role)}」的现有授权读取异常，已拒绝保存以免清空授权（请刷新重试）`);
     const ids=new Set(state.menu_ids);
-    enabled?ids.add(menu.id):ids.delete(menu.id);
+    menus.forEach(menu=>enabled?ids.add(menu.id):ids.delete(menu.id));
     if(!ids.size)throw new Error("不能把角色的全部菜单授权清空，请先保留其所属页面菜单");
     await resourceApi("/system/role/permission/setting",{method:"PATCH",body:JSON.stringify({role_ids:[Number(role.id)],data_scope:state.data_scope,menu_ids:[...ids],dept_ids:state.dept_ids})});
     state.menu_ids=[...ids];
     const set=Rbac.rolePerms.get(String(role.id))||new Set();
-    enabled?set.add(menu.permission):set.delete(menu.permission);
+    menus.forEach(menu=>enabled?set.add(menu.permission):set.delete(menu.permission));
     Rbac.rolePerms.set(String(role.id),set);
   }
+
+  const toggleRolePermission=(role,menu,enabled)=>toggleRolePermissions(role,[menu],enabled);
 
   // 换模块时模板会重新克隆，分页条是全新节点，绑在旧节点上的翻页监听会随节点失效
   let permPager=null,permPagerBar=null;
@@ -160,36 +207,69 @@
   }
   const hidePermPager=root=>{const bar=root.getElementById("permissionPager");if(bar)bar.style.display="none"};
 
+  const permissionTableHtml=(menus,grouped,editable,allMenus=menus)=>{
+    let group="",rows="";
+    menus.forEach(menu=>{
+      const label=permGroup(menu.permission);
+      if(grouped&&label!==group){
+        group=label;
+        // 父项始终操作完整权限组，不能因为表格分页而只操作当前页的子项。
+        const groupMenus=allMenus.filter(item=>permGroup(item.permission)===label);
+        rows+=`<tr class="perm-group-row"><td><b>${esc(group)}</b><div style="font-size:11px;color:#909399">包含 ${groupMenus.length} 项权限</div></td>`
+          +Rbac.roles.map(role=>{
+            const selected=groupMenus.filter(item=>Permissions.hasFor(role.id,item.permission)).length;
+            return `<td><input type="checkbox" data-perm-group="${esc(group)}" data-role-id="${role.id}" data-menu-ids="${groupMenus.map(item=>item.id).join(",")}" ${selected===groupMenus.length?"checked":""} ${editable?"":"disabled"}></td>`;
+          }).join("")
+          +`<td><span class="tag ${groupMenus.every(item=>Permissions.has(item.permission))?"success":"denied"}">${groupMenus.every(item=>Permissions.has(item.permission))?"可用":"部分/禁止"}</span></td></tr>`;
+      }
+      rows+=`<tr><td>${esc(permLabel(menu))}<div style="font-size:11px;color:#909399">${esc(menu.permission)}</div></td>`
+        +Rbac.roles.map(role=>`<td><input type="checkbox" ${editable?`data-perm-code data-role-id="${role.id}" data-menu-id="${menu.id}"`:""} ${Permissions.hasFor(role.id,menu.permission)?"checked":""} ${editable?"":"disabled"}></td>`).join("")
+        +`<td><span class="tag ${Permissions.has(menu.permission)?"success":"denied"}">${Permissions.has(menu.permission)?"可用":"禁止"}</span></td></tr>`;
+    });
+    return `<div class="table-wrap"><table class="matrix"><thead><tr><th>权限项</th>${Rbac.roles.map(role=>`<th>${esc(roleName(role))}<div style="font-size:11px;color:#909399">${esc(role.code||role.id)}</div></th>`).join("")}<th>本账号</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+  };
+
+  async function handlePermissionChange(root,event){
+    const cb=event.target;
+    if(!cb.matches?.("input[data-perm-code],input[data-perm-group]"))return;
+    const role=Rbac.roles.find(item=>String(item.id)===cb.dataset.roleId);
+    const menus=cb.dataset.permGroup
+      ? String(cb.dataset.menuIds||"").split(",").map(id=>Rbac.buttons.find(item=>String(item.id)===id)).filter(Boolean)
+      : [Rbac.buttons.find(item=>String(item.id)===cb.dataset.menuId)].filter(Boolean);
+    if(!role||!menus.length){cb.checked=!cb.checked;return}
+    cb.disabled=true;
+    try{
+      await toggleRolePermissions(role,menus,cb.checked);
+      const label=cb.dataset.permGroup||permLabel(menus[0]);
+      Audit.log(cb.checked?"授予角色权限":"回收角色权限",`${roleName(role)} / ${label}`,{module:"权限管理",risk:"HIGH",before:cb.checked?"无权限":"有权限",after:cb.checked?"有权限":"无权限",detail:`${menus.length} 项子权限`});
+      summary(root,`已保存：${roleName(role)} · ${label} → ${cb.checked?"允许":"禁止"}（${menus.length} 项子权限）`);
+      renderPermissionMatrix();
+    }catch(error){
+      cb.checked=!cb.checked;
+      Audit.log("修改角色权限失败",menus.map(menu=>menu.permission).join(","),{module:"权限管理",risk:"HIGH",result:"DENIED",detail:error?.message||String(error)});
+      summary(root,`保存失败：${error?.message||error}`,true);
+    }finally{cb.disabled=false}
+  }
+
   function renderPermissionMatrix(){
     const root=window.XinlanModuleRegistry?.getHost("system-settings")?.shadowRoot;
     const panel=root?.getElementById("panel-permission"),box=root?.getElementById("permissionMatrix");
     if(!panel||!box)return;
     if(!panel.__permBound){
       panel.__permBound=true;
-      box.addEventListener("change",async event=>{
-        const cb=event.target;
-        if(!cb.matches?.("input[data-perm-code]"))return;
-        const role=Rbac.roles.find(item=>String(item.id)===cb.dataset.roleId);
-        const menu=Rbac.buttons.find(item=>String(item.id)===cb.dataset.menuId);
-        if(!role||!menu){cb.checked=!cb.checked;return}
-        cb.disabled=true;
-        try{
-          await toggleRolePermission(role,menu,cb.checked);
-          Audit.log(cb.checked?"授予角色权限":"回收角色权限",`${roleName(role)} / ${menu.permission}`,{module:"权限管理",risk:"HIGH",before:cb.checked?"无权限":"有权限",after:cb.checked?"有权限":"无权限",detail:permLabel(menu)});
-          summary(root,`已保存：${roleName(role)} · ${permLabel(menu)} → ${cb.checked?"允许":"禁止"}（后端权限缓存已即时清除）`);
-        }catch(error){
-          cb.checked=!cb.checked;
-          Audit.log("修改角色权限失败",menu.permission,{module:"权限管理",risk:"HIGH",result:"DENIED",detail:error?.message||String(error)});
-          summary(root,`保存失败：${error?.message||error}`,true);
-        }finally{cb.disabled=false}
-      });
+      box.addEventListener("change",event=>handlePermissionChange(root,event));
       root.getElementById("permissionRefreshBtn")?.addEventListener("click",()=>{permPager?.reset();loadRbac()});
       root.getElementById("permissionOnlyXinlan")?.addEventListener("change",()=>{permPager?.reset();renderPermissionMatrix()});
     }
-    const onlyXinlan=root.getElementById("permissionOnlyXinlan");
-    const inScope=menu=>!onlyXinlan?.checked||String(menu.permission).startsWith("module_xinlan:")||PLATFORM_CODES.includes(menu.permission);
-    const buttons=Rbac.buttons.filter(inScope);
-    permScopeCount=buttons.length;
+    const buttons=Rbac.buttons;
+    const onlyXinlan=root.getElementById("permissionOnlyXinlan")?.checked!==false;
+    const visibleButtons=onlyXinlan?buttons.filter(menu=>String(menu.permission).startsWith("module_xinlan:")):buttons;
+    permScopeCount=visibleButtons.length;
+    permTotalCount=buttons.length;
+    const realtime=root.getElementById("permissionRealtimeStatus");
+    if(realtime)realtime.textContent=Rbac.loaded
+      ? `当前账号：${Permissions.roleLabel()} · ${Permissions.has("module_xinlan:schedule:query")?"已启用按钮级权限控制":"当前账号暂无业务权限"}`
+      : `权限数据加载中…`;
     if(!Rbac.loaded){
       box.innerHTML=`<div class="empty">权限数据未加载：${esc(Rbac.error||"加载中…")}</div>`;
       setSummary(root,`权限数据未加载：${Rbac.error||"加载中…"}`,true);
@@ -204,22 +284,29 @@
     }
     const editable=canEditPermissions();
     const pager=permPagerFor(root.getElementById("permissionPager"));
-    const paged=pager?pager.slice(buttons):buttons;
-    let group="",rows="";
-    paged.forEach(menu=>{
-      const label=permGroup(menu.permission);
-      if(label!==group){group=label;rows+=`<tr class="perm-group-row"><td colspan="${Rbac.roles.length+2}"><b>${esc(group)}</b></td></tr>`}
-      rows+=`<tr><td>${esc(permLabel(menu))}<div style="font-size:11px;color:#909399">${esc(menu.permission)}</div></td>`
-        +Rbac.roles.map(role=>`<td><input type="checkbox" data-perm-code data-role-id="${role.id}" data-menu-id="${menu.id}" ${Permissions.hasFor(role.id,menu.permission)?"checked":""} ${editable?"":"disabled"}></td>`).join("")
-        +`<td><span class="tag ${Permissions.has(menu.permission)?"success":"denied"}">${Permissions.has(menu.permission)?"可用":"禁止"}</span></td></tr>`;
+    const paged=pager?pager.slice(visibleButtons):visibleButtons;
+    box.innerHTML=permissionTableHtml(paged,true,editable,visibleButtons);
+    const liveRoot=root.getElementById("permissionLiveMatrix");
+    if(liveRoot){
+      const liveButtons=buttons.filter(menu=>Object.prototype.hasOwnProperty.call(HIGH_FIDELITY_LABELS,String(menu.permission)));
+      liveRoot.innerHTML=permissionTableHtml(liveButtons,false,editable,buttons);
+      if(!liveRoot.__permBound){
+        liveRoot.__permBound=true;
+        liveRoot.addEventListener("change",event=>handlePermissionChange(root,event));
+      }
+    }
+    box.querySelectorAll("input[data-perm-group]").forEach(cb=>{
+      const menus=String(cb.dataset.menuIds||"").split(",").map(id=>buttons.find(item=>String(item.id)===id)).filter(Boolean);
+      const role=Rbac.roles.find(item=>String(item.id)===cb.dataset.roleId);
+      const selected=menus.filter(item=>Permissions.hasFor(role?.id,item.permission)).length;
+      cb.indeterminate=selected>0&&selected<menus.length;
     });
-    box.innerHTML=`<div class="table-wrap"><table class="matrix"><thead><tr><th>权限项（sys_menu）</th>${Rbac.roles.map(role=>`<th>${esc(roleName(role))}<div style="font-size:11px;color:#909399">${esc(role.code||role.id)}</div></th>`).join("")}<th>本账号</th></tr></thead><tbody>${rows}</tbody></table></div>`;
     setSummary(root,steadySummary());
   }
 
   // 摘要里的「权限码 N 项」必须跟表格实际渲染的那批一致，否则筛选后两个数字对不上
-  let permScopeCount=0;
-  const steadySummary=()=>`权限码 ${permScopeCount} 项${permScopeCount===Rbac.buttons.length?"":`（全部 ${Rbac.buttons.length} 项）`} · 角色 ${Rbac.roles.length} 个 · 数据源 sys_menu / sys_role_menus`;
+  let permScopeCount=0,permTotalCount=0;
+  const steadySummary=()=>`权限码 ${permScopeCount} 项${permScopeCount!==permTotalCount?`（全部 ${permTotalCount} 项）`:""} · 权限组已归并 · 角色 ${Rbac.roles.length} 个`;
   function setSummary(root,text,isError){
     const node=root.getElementById("permissionSummary");
     if(!node)return;

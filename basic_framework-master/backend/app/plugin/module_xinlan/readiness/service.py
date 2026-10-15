@@ -1602,6 +1602,8 @@ class ReadinessService:
             ]
             chains.append(
                 {
+                    "plan_id": int(plan_id),
+                    "plan_status": plan["status"] if plan else None,
                     "production_order_no": row.get("production_order_no"),
                     "batch_id": int(row["batch_id"]),
                     "batch_no": row.get("batch_no"),
@@ -1615,6 +1617,7 @@ class ReadinessService:
         return {
             "plan_id": int(plan_id),
             "plan_no": plan["plan_no"] if plan else None,
+            "plan_status": plan["status"] if plan else None,
             "chain_count": len(chains),
             "ready_count": sum(1 for chain in chains if chain["ready"]),
             "blocked_count": sum(1 for chain in chains if not chain["ready"]),

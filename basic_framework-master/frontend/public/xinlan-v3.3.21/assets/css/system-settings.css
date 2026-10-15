@@ -211,6 +211,8 @@
   .section-tip{color:var(--muted);font-size:12px;margin-left:10px}
   .section-head .right{margin-left:auto;display:flex;align-items:center;gap:8px}
   .section-body{padding:4px 16px}
+  .permission-realtime-card .section-body{padding:13px 16px;background:#fafbff}
+  .permission-realtime-status{font-size:13px;color:#303133;font-weight:600;margin-bottom:5px}
   .setting-row{
     min-height:58px;display:grid;grid-template-columns:minmax(220px,1fr) minmax(280px,1.35fr);
     gap:24px;align-items:center;padding:10px 0;border-bottom:1px solid #f3f4f7;

@@ -286,16 +286,20 @@ class ScheduleService:
         operation_mappings: list[ProductResourceMappingModel],
         capacity_basis: str,
     ) -> int:
-        """工序在某台设备上的时长：优先按产能矩阵口径折算，缺数据时回落工艺卡节拍。
+        """保留原有分钟计算，仅将有效日产能替换为最小连续量。
 
-        产能矩阵给的是「米/日」（实际产能，缺失时 _effective_capacity 已回落到设备
-        标准产能），所以按米计量的工序用 加工量 ÷ 日产能 × 1440 分钟 折算，得出的是
-        这台设备自己的工期——同一道工序落在产能不同的设备上，时长不同。
-        按批计量的固定工时工序（上机、穿综等）与没有产能数据的设备沿用工艺卡的
-        节拍/固定工时口径，不臆造时长。
+        最小连续量的单位是米/日，因此仍按「加工量 ÷ 日口径 × 1440 分钟」
+        计算。没有维护最小连续量时，暂时回落到旧的设备产能口径，避免历史
+        设备数据直接无法排产。
         """
         quantity_unit = (getattr(operation, "quantity_unit", "") or "").strip().upper()
         if quantity_unit in ("M", "米"):
+            min_continuous_qty = cls._effective_min_continuous_qty(machine, operation_mappings)
+            if min_continuous_qty > 0:
+                overhead = (getattr(operation, "setup_minutes", 0) or 0) + (
+                    getattr(operation, "changeover_minutes", 0) or 0
+                )
+                return max(1, overhead + ceil(quantity * 1440 / Decimal(str(min_continuous_qty))))
             capacity = cls._effective_capacity(machine, operation_mappings, capacity_basis)
             if capacity > 0:
                 overhead = (getattr(operation, "setup_minutes", 0) or 0) + (
@@ -303,6 +307,27 @@ class ScheduleService:
                 )
                 return max(1, overhead + ceil(quantity * 1440 / Decimal(str(capacity))))
         return cls._operation_minutes(operation, quantity)
+
+    @staticmethod
+    def _effective_min_continuous_qty(
+        machine: MachineModel,
+        operation_mappings: list[ProductResourceMappingModel],
+    ) -> float:
+        """读取产品×设备矩阵中的最小连续量，单位为米/日。"""
+        machine_code = str(getattr(machine, "machine_code", "") or "").strip()
+        row = next(
+            (
+                item
+                for item in operation_mappings
+                if str(getattr(item, "resource_code", "") or "").strip() == machine_code
+            ),
+            None,
+        )
+        try:
+            value = float(getattr(row, "min_batch_qty", 0) or 0)
+        except (TypeError, ValueError):
+            value = 0.0
+        return value if value > 0 else 0.0
 
     @staticmethod
     def _machine_matches_operation(
@@ -1624,8 +1649,8 @@ class ScheduleService:
                           f"工序 op_id={operation.operation_id} seq={operation.seq_no} "
                           f"无可用设备 (product_id={batch['product_id']}, mappings={len(operation_mappings)})", flush=True)
                     return None
-                # 每台候选设备按产能矩阵各自折算时长：同一道工序落到产能不同的设备上
-                # 占用分钟不同，模型才能按「实际分配到的设备」算工期与负荷。
+                # 每台候选设备按产品×设备最小连续量各自折算时长，模型按实际
+                # 分配到的设备计算工期与负荷。
                 quantity = Decimal(str(batch["quantity"]))
                 durations = {
                     machine.id: cls._machine_minutes(
@@ -1633,14 +1658,12 @@ class ScheduleService:
                     )
                     for machine in eligible
                 }
-                # 「候选设备产能高低」：同一工序的候选设备产能不一致时，选低产能设备的
-                # 代价按「本工序加工分钟 ×（1 − 该设备有效产能 ÷ 候选最高有效产能）」
-                # 折算成分钟当量，再按产能权重缩放。候选设备产能相同或没有产能数据时
-                # 这一项恒为 0，不影响结果。
+                # 「候选设备最小连续量高低」：同一工序的候选设备最小连续量不一致时，
+                # 选较小连续量设备的代价按分钟当量计算，再按原产能权重缩放。
                 capacity_penalty: dict[int, int] = {}
                 if capacity_weight:
                     caps = {
-                        machine.id: cls._effective_capacity(machine, operation_mappings, capacity_basis)
+                        machine.id: cls._effective_min_continuous_qty(machine, operation_mappings)
                         for machine in eligible
                     }
                     best_cap = max(caps.values(), default=0.0)
@@ -3126,6 +3149,29 @@ class ScheduleService:
                 )
             ).scalars().all()
         )
+        # 正式排产后可能产生新的 CONFIRMED 方案（例如只正式排产单个批次），
+        # 该方案不一定携带生产批次确认页的审计记录。正式方案本身就是已建链
+        # 的权威事实，必须纳入总览，否则该批次会在生产批次页显示“已排产”，
+        # 却从联动排产总览消失。
+        confirmed_plan_ids = set(
+            (
+                await session.execute(
+                    text(
+                        """
+                        SELECT DISTINCT p.id
+                        FROM public.xinlan_schedule_plan AS p
+                        JOIN public.xinlan_schedule_task AS t
+                          ON t.tenant_id = p.tenant_id AND t.plan_id = p.id
+                         AND t.status NOT IN ('CANCELLED', 'CANCELED')
+                        WHERE p.tenant_id = :tenant_id
+                          AND p.status = 'CONFIRMED'
+                        """
+                    ),
+                    {"tenant_id": tenant_id},
+                )
+            ).scalars().all()
+        )
+        chain_plan_ids.update(confirmed_plan_ids)
         # 先过滤再批量水合：历史方案越攒越多时，不再为每个未取消方案
         # 各查一轮任务、设备和指标。
         live_plans = await cls._plans_out(

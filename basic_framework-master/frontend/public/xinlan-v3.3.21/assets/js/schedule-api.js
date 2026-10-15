@@ -354,14 +354,14 @@
   });
   bindBackendActions();
   window.addEventListener("xinlan:module-changed", (event) => {
-    // 页面切换只切换视图，不重新请求或重绘。数据刷新统一由“同步”按钮
-    // 或生成/锁定等明确业务动作触发，避免进入方案页时反复渲染。
+    // 计划页内部切换由 plan-schedule.js 处理；进入总览或车间页时会按一次
+    // 用户操作重新读取后端，避免正式排产后继续显示旧方案缓存。
     if (event.detail?.name !== "plan") return;
   });
   // The workshop submenu is handled inside the prototype, so it emits its
   // own event instead of relying on the outer module navigation mode.
   window.addEventListener("xinlan:schedule-workshop-requested", (event) => {
-    // 车间菜单切换不触发自动同步；显式同步流程仍可直接调用 API。
+    // 车间菜单切换由 plan-schedule.js 触发一次强制同步。
   });
   window.setTimeout(syncOverview, 800);
 })();
