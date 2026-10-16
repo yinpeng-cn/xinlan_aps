@@ -493,10 +493,13 @@ class ResourceService:
                         -- 否则当前占用的那根轴会把自己的另一份记录当成「下一计划」。
                         SELECT expanded.beam_id, array_rows.batch_id, array_rows.start_at, array_rows.end_at
                         FROM (
-                            SELECT locked.batch_id, locked.start_at, locked.end_at, locked.beam_ids
+                        SELECT locked.batch_id, locked.start_at, locked.end_at, locked.beam_ids
                             FROM locked
                             WHERE jsonb_typeof(locked.beam_ids) = 'array'
                               AND locked.beam_ids <> '[]'::jsonb
+                          -- 必须先按当前请求的织轴 ID 过滤，再展开 JSON 数组；
+                          -- 否则 1.4 万根织轴的详情请求会先展开全部历史锁定任务。
+                          AND locked.beam_ids ?| CAST(:beam_text_ids AS text[])
                         ) array_rows
                         CROSS JOIN LATERAL jsonb_array_elements_text(array_rows.beam_ids) AS elem(value)
                         CROSS JOIN LATERAL (SELECT elem.value::bigint AS beam_id) expanded
@@ -513,7 +516,11 @@ class ResourceService:
                     ORDER BY s.beam_id, start_at
                     """
                 ),
-                {"tenant_id": tenant_id, "ids": list(set(beam_ids))},
+                {
+                    "tenant_id": tenant_id,
+                    "ids": list(set(beam_ids)),
+                    "beam_text_ids": [str(value) for value in set(beam_ids)],
+                },
             )
         ).mappings().all()
         grouped: dict[int, list] = {}
@@ -544,6 +551,18 @@ class ResourceService:
     @classmethod
     async def beams(cls, session: AsyncSession, tenant_id: str, query: ResourceQuery) -> list[dict]:
         statement = select(BeamModel, WorkshopModel).outerjoin(WorkshopModel, and_(WorkshopModel.id == BeamModel.workshop_id, WorkshopModel.tenant_id == BeamModel.tenant_id)).where(BeamModel.tenant_id == tenant_id)
+        # 排产页面只需要当前链路已经涉及的织轴。没有 beam_ids 时保留台账管理页的全量查询，
+        # 但计划总览不得再用这个默认分支加载整张台账。
+        requested_beam_ids: list[int] = []
+        for raw_id in str(getattr(query, "beam_ids", "") or "").split(","):
+            try:
+                beam_id = int(raw_id.strip())
+            except (TypeError, ValueError):
+                continue
+            if beam_id > 0:
+                requested_beam_ids.append(beam_id)
+        if requested_beam_ids:
+            statement = statement.where(BeamModel.id.in_(sorted(set(requested_beam_ids))))
         if query.keyword:
             word = f"%{query.keyword.strip()}%"
             # 关键词覆盖页面上的识别口径：轴编号/轴型/规格/库位 + ERP 档案（织轴号/缸号/产品号/

@@ -14,11 +14,13 @@ class ResourceQuery:  # noqa: B903 - FastAPI 通过 Depends 收集查询参数
         status: str | None = Query(default=None, description="资源状态"),
         workshop_id: int | None = Query(default=None, description="车间 ID"),
         view: str | None = Query(default=None, description="列表视图：slim 仅返回注册表/表格列"),
+        beam_ids: str | None = Query(default=None, description="按织轴台账 ID 过滤，逗号分隔"),
     ) -> None:
         self.keyword = keyword
         self.status = status
         self.workshop_id = workshop_id
         self.view = view
+        self.beam_ids = beam_ids
 
 
 class OccupancyQuery:  # noqa: B903 - FastAPI 通过 Depends 收集查询参数
