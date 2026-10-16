@@ -12102,13 +12102,25 @@
       anyPartial = dispatchStates.includes("PARTIAL"),
       anyFailed = dispatchStates.includes("FAILED"),
       anyRecalled = dispatchStates.includes("RECALLED"),
-      postLockBlockingRows = precheck.rows.filter(({ result }) =>
-        result.blockers.length > 0 || result.blockingWarnings.length > 0,
-      ),
-      firstPostLockBlockingRow = postLockBlockingRows[0] || null,
-      firstPostLockBlockingItem = firstPostLockBlockingRow
-        ? firstPostLockBlockingRow.result.blockers[0] || firstPostLockBlockingRow.result.blockingWarnings[0]
-        : null;
+       postLockBlockingRows = precheck.rows.filter(({ result }) =>
+         result.blockers.length > 0 || result.blockingWarnings.length > 0,
+       ),
+       firstPostLockBlockingRow = postLockBlockingRows[0] || null,
+       firstPostLockBlockingItem = firstPostLockBlockingRow
+         ? firstPostLockBlockingRow.result.blockers[0] || firstPostLockBlockingRow.result.blockingWarnings[0]
+         : null,
+       // 正式排产的失败/阻断记录是一次真实执行结论，必须优先于“部分已排产”
+       // 和“已排产”生命周期状态。实时复核的硬阻断也同样优先；允许带风险
+       // 的原纱/交期 warning 不进入这里，仍按“风险可排产”展示。
+       formalBlockingRows = chains
+         .map((chain) => ({ chain, issue: chain?.formalScheduleException }))
+         .filter(({ issue }) => Boolean(issue)),
+       firstFormalBlockingRow = formalBlockingRows[0] || null,
+       firstFormalBlockingItem = firstFormalBlockingRow?.issue
+         ? { label: firstFormalBlockingRow.issue.category || "正式排产阻断", status: firstFormalBlockingRow.issue.reason || "正式排产未通过" }
+         : null,
+       firstBlockingRow = firstFormalBlockingRow || firstPostLockBlockingRow,
+       firstBlockingItem = firstFormalBlockingItem || firstPostLockBlockingItem;
 
     if (!chains.length)
       return {
@@ -12121,6 +12133,21 @@
         precheck,
         stepNo: 1,
         stepLabel: "待检查",
+      };
+    // 正式排产阻断/失败是权威结果，优先于已完成、生产中和部分已排产等
+    // 生命周期展示；否则页面会用生命周期状态覆盖“不可排产”。
+    if (firstBlockingRow)
+      return {
+        stateCode: "BLOCKED",
+        text: "不可排产",
+        sub: `${xinlanChainBatchNo(firstBlockingRow.chain)} · ${firstBlockingItem?.label || "正式排产阻断"}：${firstBlockingItem?.status || "存在正式排产硬阻断"}；请处理后重新复核`,
+        className: "bad",
+        linkedQty,
+        pendingQty,
+        precheck,
+        stepNo: 4,
+        stepLabel: "不可排产",
+        nextLabel: "处理阻断项",
       };
     if (allCompleted)
       return {
@@ -12145,21 +12172,6 @@
         precheck,
         stepNo: 6,
         stepLabel: "生产中",
-      };
-    // 已正式排产但资源复核出现硬阻断时，不能继续显示正常“已排产”。
-    // 生产中/已完成链路在上方优先返回，不再套用正式排产前置检查。
-    if (progress.all && firstPostLockBlockingRow)
-      return {
-        stateCode: "FORMAL_INVALID",
-        text: "已排产异常",
-        sub: `${xinlanChainBatchNo(firstPostLockBlockingRow.chain)} · ${firstPostLockBlockingItem?.label || "资源复核"}：${firstPostLockBlockingItem?.status || "锁定资源已失效"}；请处理后重新复核`,
-        className: "bad",
-        linkedQty,
-        pendingQty,
-        precheck,
-        stepNo: 4,
-        stepLabel: "已排产异常",
-        nextLabel: "处理资源异常",
       };
     if (progress.all && allReceived)
       return {
