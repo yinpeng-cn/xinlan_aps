@@ -45,6 +45,14 @@
   function showStatus(text, failed = false) {
     const node = statusNode();
     if (!node) return;
+    // 总览同步成功属于页面初始化过程，不在标题栏重复显示接口统计文本；
+    // 失败提示和用户主动执行排产后的结果仍然保留。
+    const isOverviewSyncMessage = !failed && /^排产数据已同步：/.test(String(text || ""));
+    node.hidden = isOverviewSyncMessage;
+    if (isOverviewSyncMessage) {
+      node.textContent = "";
+      return;
+    }
     node.textContent = text;
     node.style.color = failed ? "#f56c6c" : "#606266";
   }

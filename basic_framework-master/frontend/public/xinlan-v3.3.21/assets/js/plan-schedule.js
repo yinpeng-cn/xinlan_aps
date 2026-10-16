@@ -9086,6 +9086,13 @@
     );
   }
   function Pt() {
+    // 总览同步期间只保留加载态。织轴基准、车间任务等异步回调可能各自
+    // 触发 Pt()；此时提前重绘会对全部方案重复做风险计算，造成首屏跳变
+    // 和大数据量页面卡顿，最终绘制统一由 xinlanFinishOverviewSyncIfReady() 触发。
+    if ("overview" === d && xinlanOverviewSyncActive) {
+      xinlanUpdateGanttAdjustControls();
+      return;
+    }
     xinlanInvalidateCandidateCache();
     if ("overview" === d) {
       we();
