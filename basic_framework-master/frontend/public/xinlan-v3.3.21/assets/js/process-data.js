@@ -110,7 +110,7 @@ async function startSync() {
 
   btn.disabled = true;
   btn.textContent = "同步中...";
-  updateNotice("正在请求后端刷新工艺数据...", "warn");
+  updateNotice("正在刷新工艺数据...", "warn");
 
   try {
     // 调用后端同步接口
@@ -140,7 +140,7 @@ async function startSync() {
   } catch (error) {
     console.error("工艺数据同步失败:", error);
     updateNotice(
-      `工艺数据同步失败：${error.message || "请检查后端服务"}`,
+      `工艺数据同步失败：${error.message || "请检查服务连接"}`,
       "warn",
     );
   } finally {
@@ -369,7 +369,7 @@ async function startSync() {
     console.error("加载后端工艺数据失败：", error);
     md.registerProcessRoutes([]);
     updateNotice(
-      `后端工艺数据加载失败：${error.message}`,
+      `工艺数据加载失败：${error.message}`,
       "warn",
     );
   } finally {

@@ -129,7 +129,7 @@
       if(showNotice)toast(`已从 PG 同步 ${Array.isArray(rows)?rows.length:0} 条产品×设备产能映射`);
     }catch(err){
       backendCapacityReady=false;
-      if(showNotice)toast(`产能矩阵后端同步失败：${err.message||"请检查登录或服务状态"}`,"error");
+      if(showNotice)toast(`产能矩阵同步失败：${err.message||"请检查登录或服务状态"}`,"error");
     }
   }
   function toast(text,type="success"){

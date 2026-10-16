@@ -157,12 +157,12 @@ try{
 const data=await yarnApi('/dashboard');
 applyBackendYarnData(data);
 renderPurchasePage();renderInventory();renderForecast();renderTransits();renderLeftovers();
-if(showSuccess)toast(`已从后端加载纱线数据：${materials.length} 条库存，${purchasePlans.length} 条采购计划`);
+if(showSuccess)toast(`纱线数据已加载：${materials.length} 条库存，${purchasePlans.length} 条采购计划`);
 }catch(error){
 console.error('纱线管理数据加载失败',error);
 clearYarnViewData();
 renderPurchasePage();renderInventory();renderForecast();renderTransits();renderLeftovers();
-toast(`纱线后端数据加载失败：${error.message||'请检查后端服务'}`,'error');
+toast(`纱线数据加载失败：${error.message||'请检查服务连接'}`,'error');
 }finally{yarnBackendLoading=false}
 }
 async function syncYarnScope(scope,message){
@@ -172,7 +172,7 @@ await loadYarnFromBackend(false);
 toast(message||'纱线数据已从后端刷新');
 }catch(error){
 console.error('纱线数据同步失败',error);
-toast(`纱线数据同步失败：${error.message||'请检查后端服务'}`,'error');
+toast(`纱线数据同步失败：${error.message||'请检查服务连接'}`,'error');
 }
 }
 function purchasePlanPayload(plan){
@@ -195,7 +195,7 @@ try{
 await yarnApi('/purchase-plans',{method:'POST',body:JSON.stringify(purchasePlanPayload(plan))});
 }catch(error){
 console.error('采购计划保存失败',error);
-toast(`采购计划保存到后端失败：${error.message||'请检查接口'}`,'error');
+toast(`采购计划保存失败：${error.message||'请检查接口'}`,'error');
 }
 }
 async function updatePurchasePlanToBackend(plan){
@@ -214,7 +214,7 @@ required_at:`${String(plan.latestDate||isoDate(todayStart())).slice(0,10)}T00:00
 return true;
 }catch(error){
 console.error('采购计划修改失败',error);
-toast(`采购计划修改到后端失败：${error.message||'请检查接口'}`,'error');
+toast(`采购计划修改失败：${error.message||'请检查接口'}`,'error');
 // 后端拒绝时重新加载，撤销前端内存中的乐观修改。
 await loadYarnFromBackend(false);
 return false;

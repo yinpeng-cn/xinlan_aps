@@ -217,7 +217,7 @@
     <div class="fault-section-title">APS排产影响</div>
     ${tasks.length?`<table class="fault-impact-table"><thead><tr><th>任务</th><th>状态</th><th>计划时窗</th><th>预警</th></tr></thead><tbody>${tasks.map(task=>`<tr><td>${esc(task.task_no)}</td><td>${esc(task.status)}</td><td>${formatDateTime(task.start_at)} 至 ${formatDateTime(task.end_at)}</td><td>${esc(task.warning_text||"-")}</td></tr>`).join("")}</tbody></table>`:'<div style="color:#909399;padding:10px 0">当前未识别到受影响的已排任务。</div>'}
     <div class="fault-section-title">处理边界</div>
-    <div class="equipment-readonly-note">设备故障、保养、维修和恢复状态不在 APS 页面直接修改。当前页面读取 PostgreSQL 模拟快照；后续 ERP/MES 对接完成后，后端同步接口会替换为真实取数。</div>`;
+    <div class="equipment-readonly-note">设备故障、保养、维修和恢复状态不在 APS 页面直接修改。当前页面展示设备状态与停机记录。</div>`;
   }
 
   function openDrawer(row){
