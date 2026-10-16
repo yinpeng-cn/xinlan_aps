@@ -213,7 +213,27 @@
     }
     overviewOrderSaving = !0;
     xinlanSyncOverviewAdjustUi();
+    const previousOrder = overviewManualOrder.length
+      ? [...overviewManualOrder]
+      : xinlanOverviewOrderedSchemes(Gt()).map((scheme) => scheme.id);
     const nextOrder = [...overviewDraftOrder];
+    const changedPositions = nextOrder
+      .map((schemeId, index) => ({ schemeId, index }))
+      .filter(({ schemeId, index }) => previousOrder[index] !== schemeId);
+    const movedRange = changedPositions.length
+      ? [
+          Math.min(...changedPositions.map((row) => row.index)),
+          Math.max(...changedPositions.map((row) => row.index)),
+        ]
+      : [0, -1];
+    // 顺序调整影响的是新旧位置发生变化区间内的未排方案，并且包含被移动方案本身。
+    // 已正式排产链路不参与顺序重算。
+    const orderImpactSchemeIds = nextOrder
+      .slice(movedRange[0], movedRange[1] + 1)
+      .filter((schemeId) => {
+        const scheme = Vt(schemeId);
+        return scheme?.chains?.some((chain) => !chain.linkedScheduled && "locked" !== gt(chain));
+      });
     overviewManualOrder = nextOrder;
     overviewDraftOrder = [];
     overviewOrderDirty = !1;
@@ -221,7 +241,7 @@
     // 顺序是原纱滚动分配、资源排序和交期风险的实际输入（使用说明 V3.3.36：
     // 保存顺序后按新顺序重新计算原纱、资源与交期）。这里必须走一遍带遮罩的
     // 重算流程，只 ce() 重绘等于把旧顺序算出来的结果换个位置显示。
-    return xinlanRunOverviewOrderRecalculation(nextOrder).then(() => {
+    return xinlanRunOverviewOrderRecalculation(nextOrder, orderImpactSchemeIds).then(() => {
       overviewOrderSaving = !1;
       xinlanSyncOverviewAdjustUi();
       he("订单顺序已保存，联动结果已重新计算", "success");
@@ -1038,15 +1058,23 @@
         .filter((row) => row?.code);
     if (mapped.length) window.XinlanMasterData?.registerBeams(mapped);
   }
-  let xinlanBeamLedgerRequested = false;
-  function xinlanLoadBeamLedger() {
-    if (xinlanBeamLedgerRequested) return;
-    if ((window.XinlanMasterData?.getBeams?.() || []).length) return;
-    xinlanBeamLedgerRequested = true;
+  const xinlanBeamLedgerRequests = new Map();
+  function xinlanLoadBeamLedgerForTasks(tasks = [], force = false) {
+    const ids = [...new Set((Array.isArray(tasks) ? tasks : [])
+      .flatMap((task) => [task?.beam_id, ...(Array.isArray(task?.beam_ids) ? task.beam_ids : [])])
+      .map((value) => Number(value))
+      .filter((value) => Number.isInteger(value) && value > 0))].sort((left, right) => left - right);
+    // 总览中的未排链路没有已分配织轴，不需要为了显示一条“待分配”去拉全库台账。
+    if (!ids.length) return Promise.resolve([]);
+    const loaded = window.XinlanMasterData?.getBeams?.() || [];
+    const loadedIds = new Set(loaded.map((row) => Number(row?.id)).filter((id) => id > 0));
+    const missing = force ? ids : ids.filter((id) => !loadedIds.has(id));
+    if (!missing.length) return Promise.resolve(loaded);
+    const requestKey = missing.join(",");
+    if (xinlanBeamLedgerRequests.has(requestKey)) return xinlanBeamLedgerRequests.get(requestKey);
     const token = xinlanReadAccessToken();
-    // 注册表只消费 19 列，且登录落地页是产线监控：全量 41 列（线上 1.4 万行约 17.7MB）
-    // 不放首屏，改为计划排产首次激活再拉，并且只要 slim 列。
-    fetch("/api/v1/xinlan/beams?view=slim", {
+    // 只按当前车间任务已经使用的织轴 ID 查询；总览初始化不再拉取 1.4 万根全量台账。
+    const request = fetch(`/api/v1/xinlan/beams?view=slim&beam_ids=${encodeURIComponent(missing.join(","))}`, {
       credentials: "include",
       headers: token ? { Authorization: `Bearer ${token}` } : {},
     })
@@ -1061,19 +1089,21 @@
           console.warn("织轴台账加载后重绘失败", error);
         }
       })
-      .catch((error) => {
-        xinlanBeamLedgerRequested = false;
-        console.warn("织轴台账加载失败", error);
-      });
+      .catch((error) => console.warn("当前链路织轴台账加载失败", error))
+      .finally(() => xinlanBeamLedgerRequests.delete(requestKey));
+    xinlanBeamLedgerRequests.set(requestKey, request);
+    return request;
   }
-  window.addEventListener("xinlan:module-changed", (event) => {
-    if (event.detail?.name === "plan") xinlanLoadBeamLedger();
-  });
   // 建链/正式排产会改写台账占用（status、current_batch_no），一次性加载的缓存会给出
   // 上一轮方案的编号归属，失败面板的证据表就会把别人的轴算到本链路头上。这里强制重拉。
-  function xinlanRefreshBeamLedger() {
+  function xinlanRefreshBeamLedger(tasks = []) {
+    const ids = [...new Set((Array.isArray(tasks) ? tasks : [])
+      .flatMap((task) => [task?.beam_id, ...(Array.isArray(task?.beam_ids) ? task.beam_ids : [])])
+      .map((value) => Number(value))
+      .filter((value) => Number.isInteger(value) && value > 0))];
+    if (!ids.length) return Promise.resolve([]);
     const token = xinlanReadAccessToken();
-    return fetch("/api/v1/xinlan/beams?view=slim", {
+    return fetch(`/api/v1/xinlan/beams?view=slim&beam_ids=${encodeURIComponent(ids.join(","))}`, {
       credentials: "include",
       headers: token ? { Authorization: `Bearer ${token}` } : {},
     })
@@ -6614,10 +6644,11 @@
     xinlanCloseDyeOverviewPopover();
     pt();
     const t = xinlanBackendPendingOrderCount ?? O.filter((e) => "pending" === e.status).length;
-    ((e("overviewTabCount").textContent = E.length),
+    const overviewChainCount = Gt().reduce((sum, scheme) => sum + (scheme.chains?.length || 0), 0);
+    ((e("overviewTabCount").textContent = overviewChainCount),
       e("pendingTabCount") && (e("pendingTabCount").textContent = xinlanBackendBatchCount ?? (xinlanBackendOrderCount ?? t)),
       e("overviewStageLinkageCount") &&
-        (e("overviewStageLinkageCount").textContent = E.length),
+        (e("overviewStageLinkageCount").textContent = overviewChainCount),
       e("overviewStagePendingCount") &&
         (e("overviewStagePendingCount").textContent = t));
     const linkageMode = e("linkageSearchMode")?.value || "text",
@@ -10780,7 +10811,8 @@
             e
           ),
         )
-        .filter((scheme) => xinlanSchemeCanEnterOverview(scheme))
+        // 总览必须保留全部已生成生产链路。工艺卡缺失属于前置阻断，
+        // 应在链路中显示并禁止正式排产，不能在进入总览前直接隐藏。
         .sort(
           (e, t) =>
             e.due.localeCompare(t.due) || e.order.localeCompare(t.order),
@@ -10943,12 +10975,15 @@
         ? (schemeMaterialCodes.size ? schemeSupply.transit : results.reduce((sum, row) => sum + (row.inTransitKg || 0), 0))
         : null,
       availableKg = known ? stockAllocatedKg + inTransitKg : null,
-      shortage = known
-        ? (schemeMaterialCodes.size ? schemeSupply.shortage : Math.max(0, demandKg - (stockAllocatedKg || 0)))
-        : null,
-      supplyShortage = known
-        ? (schemeMaterialCodes.size ? schemeSupply.supplyShortage : Math.max(0, demandKg - (stockAllocatedKg || 0) - (inTransitKg || 0)))
-        : null,
+       // 顶部统计、方案原纱卡和链路正式排产必须复用同一份链路分配结果。
+       // 不能再次按方案物料汇总，否则同一物料在不同批次间会出现
+       // “链路显示齐套、方案显示缺口”的两套口径。
+       shortage = known
+         ? results.reduce((sum, row) => sum + Math.max(0, Number(row.shortage || 0)), 0)
+         : null,
+       supplyShortage = known
+         ? results.reduce((sum, row) => sum + Math.max(0, Number(row.supplyShortage || 0)), 0)
+         : null,
       rate = known && demandKg ? Math.min(100, Math.round((100 * stockAllocatedKg) / demandKg)) : null,
       transitRisk = known && results.some((row) => row.transitRisk),
       purchaseDelayRisk = known && results.some((row) => row.purchaseDelayRisk),
@@ -13444,13 +13479,15 @@
     return [...new Map(rows.map((chain) => [chain.id, chain])).values()];
   }
   function xinlanUpdateOverviewHeader(visibleSchemes) {
-    const currentCount = visibleSchemes.length;
-    const shortageCount = visibleSchemes.filter((scheme) => Number(zt(scheme).supplyShortage || 0) > 0).length;
-    const formalReadyCount = visibleSchemes.filter((scheme) => {
-      const pendingChains = (scheme.chains || []).filter((chain) => !chain.linkedScheduled && "locked" !== gt(chain));
-      return pendingChains.some((chain) => xinlanChainFormalSelectable(chain));
-    }).length;
-    const dispatchReadyCount = visibleSchemes.filter((scheme) => xinlanDispatchEligibleChains(scheme).length > 0).length;
+    const allVisibleChains = visibleSchemes.flatMap((scheme) => scheme.chains || []);
+    const currentCount = allVisibleChains.length;
+    const shortageCount = allVisibleChains.filter((chain) => Number(St(chain).supplyShortage || 0) > 0).length;
+    const formalReadyCount = allVisibleChains.filter((chain) => xinlanChainFormalSelectable(chain)).length;
+    const dispatchReadyCount = allVisibleChains.filter((chain) =>
+      xinlanChainLifecycleState(chain) === "formal" &&
+      !chain.published &&
+      !["SENDING", "RECEIVED"].includes(chain.dispatchStatus || ""),
+    ).length;
     e("linkageCurrentCount") && (e("linkageCurrentCount").textContent = String(currentCount));
     e("linkageShortageCount") && (e("linkageShortageCount").textContent = String(shortageCount));
     e("linkageFormalReadyCount") && (e("linkageFormalReadyCount").textContent = String(formalReadyCount));
@@ -13501,15 +13538,16 @@
         : "请先选择待排产或已排产状态后全选"
       : `全选当前筛选下${targets.length}条${statusName}可操作链路`;
   }
-  function ce() {
+  function ce(scopeSchemeIds = null) {
     if ("pending" === d) pt();
     xinlanSyncTaskWindowFilterUI();
     const t = O.filter((e) => "pending" === e.status).length,
       a = Gt();
-    ((e("overviewTabCount").textContent = a.length),
+    const overviewChainCount = a.reduce((sum, scheme) => sum + (scheme.chains?.length || 0), 0);
+    ((e("overviewTabCount").textContent = overviewChainCount),
       e("pendingTabCount") && (e("pendingTabCount").textContent = xinlanBackendBatchCount ?? t),
       e("overviewStageLinkageCount") &&
-        (e("overviewStageLinkageCount").textContent = a.length),
+        (e("overviewStageLinkageCount").textContent = overviewChainCount),
       e("overviewStagePendingCount") &&
         (e("overviewStagePendingCount").textContent = t),
       (() => {
@@ -13542,11 +13580,17 @@
       overviewPager?.reset();
     }
     const pageSchemes = overviewPager ? overviewPager.slice(i) : i;
+    const scopedSchemeSet = scopeSchemeIds
+      ? new Set((Array.isArray(scopeSchemeIds) ? scopeSchemeIds : [scopeSchemeIds]).map(String))
+      : null;
+    const schemesToRender = scopedSchemeSet
+      ? pageSchemes.filter((scheme) => scopedSchemeSet.has(String(scheme.id)))
+      : pageSchemes;
     const overviewSchemeIndex = new Map(i.map((scheme, index) => [scheme.id, index]));
     overviewVirtualStart = 0;
     overviewVirtualEnd = pageSchemes.length;
-    ((e("linkageList").innerHTML = i.length
-      ? pageSchemes
+    const renderedOverviewHtml = i.length
+      ? schemesToRender
           .map((e, h) => {
             const t = Xt(e),
               a = zt(e),
@@ -13777,7 +13821,21 @@
     </article>`;
           })
           .join("")
-      : '<div class="linkage-empty">当前筛选条件下没有跨车间排产方案链路</div>'),
+      : '<div class="linkage-empty">当前筛选条件下没有跨车间排产方案链路</div>';
+    if (!scopedSchemeSet) {
+      e("linkageList").innerHTML = renderedOverviewHtml;
+    } else {
+      // 正式排产只改变当前方案及其批次；避免把全部方案的 DOM 一起销毁重建，
+      // 也避免未参与本轮排产的链路因全量重绘出现视觉跳变。
+      const detached = document.createElement("div");
+      detached.innerHTML = renderedOverviewHtml;
+      scopedSchemeSet.forEach((schemeId) => {
+        const next = detached.querySelector(`[data-scheme-row="${CSS.escape(String(schemeId))}"]`);
+        const current = e("linkageList").querySelector(`[data-scheme-row="${CSS.escape(String(schemeId))}"]`);
+        if (next && current) current.replaceWith(next);
+      });
+    }
+    (
       xinlanApplyOverviewVirtualSpacers(overviewPager ? 0 : i.length, linkageList),
       xinlanSyncOverviewHead(linkageList),
       document.querySelectorAll("[data-scheme-select]").forEach(
@@ -13970,10 +14028,11 @@
     mask.innerHTML = '<section class="overview-order-recalc-dialog"><div class="overview-order-recalc-head"><i class="overview-order-recalc-spinner"></i><span>正在重新校验排产链路</span></div><p id="overviewOrderRecalcMessage">正在重新校验原纱、资源和交期，请稍候。</p><div class="overview-order-recalc-progress"><i id="overviewOrderRecalcProgress"></i></div><div class="overview-order-recalc-foot"><span>系统正在处理，暂不能进行其他操作</span><b id="overviewOrderRecalcPercent">0%</b></div></section>';
     document.body.appendChild(mask); return mask;
   }
-  function xinlanRunOverviewOrderRecalculation(changed) {
+  function xinlanRunOverviewOrderRecalculation(changed, scopeSchemeIds = null) {
     const mask = xinlanEnsureOverviewOrderRecalcMask(), message = e("overviewOrderRecalcMessage"), progress = e("overviewOrderRecalcProgress"), percent = e("overviewOrderRecalcPercent");
     overviewOrderRecalculating = true; document.body.classList.add("overview-order-recalculating"); mask.classList.add("open"); mask.focus(); xinlanSyncOverviewAdjustUi();
-    const steps = [["正在重新分配原纱需求与占用", () => we()], ["正在重新校验染色、织轴和钢筘资源", () => ce()], ["正在重新校验织机时窗与交期风险", () => ce()], ["正在刷新联动排产结论和操作状态", () => { ce(); xinlanRenderExecutionBar(); }]];
+    const renderScope = () => ce(scopeSchemeIds);
+    const steps = [["正在重新分配原纱需求与占用", () => we()], ["正在重新校验染色、织轴和钢筘资源", renderScope], ["正在重新校验织机时窗与交期风险", renderScope], ["正在刷新联动排产结论和操作状态", () => { renderScope(); xinlanRenderExecutionBar(); }]];
     // 步骤链必须用 setTimeout 驱动：窗口被遮挡或后台节流时 requestAnimationFrame
     // 可能完全不回调，会让遮罩永远停在 0%（真实浏览器前台可用，但被遮挡就卡死）。
     return new Promise((resolve) => { let index = 0; const next = () => { if (index >= steps.length) { overviewOrderRecalculating = false; document.body.classList.remove("overview-order-recalculating"); mask.classList.remove("open"); xinlanSyncOverviewAdjustUi(); resolve(); return; } const step = steps[index++]; if (message) message.textContent = step[0]; if (progress) progress.style.width = `${Math.round(index / steps.length * 100)}%`; if (percent) percent.textContent = `${Math.round(index / steps.length * 100)}%`; step[1](); setTimeout(next, 110); }; setTimeout(next, 30); });
@@ -14005,8 +14064,9 @@
     const affectedChains = [...new Set(changed.map((plan) => xinlanGanttFindChain(plan.id)).filter(Boolean))];
     affectedChains.forEach((chain) => xinlanRefreshChainAfterGantt(chain, changed, at));
     xinlanOverviewMarkTrialDraft(scheme, changed, at);
-    overviewInlineAdjustSchemeId = ""; overviewInlineAdjustBefore = null; overviewInlineAdjustDraft = null; Fe(); ce();
-    return xinlanRunOverviewOrderRecalculation(changed.map((plan) => plan.id)).then(() => { he("链路调整已保存并重新校验", "success"); });
+    const affectedSchemeIds = [...new Set(affectedChains.map((chain) => Ft(chain)).filter(Boolean))];
+    overviewInlineAdjustSchemeId = ""; overviewInlineAdjustBefore = null; overviewInlineAdjustDraft = null; Fe(); ce(affectedSchemeIds);
+    return xinlanRunOverviewOrderRecalculation(changed.map((plan) => plan.id), affectedSchemeIds).then(() => { he("链路调整已保存并重新校验", "success"); });
   }
   function xinlanCommitLinkageAdjustment(schemeId) {
     return xinlanOverviewSaveInlineAdjust(schemeId);
@@ -15132,7 +15192,14 @@
         if (chain) chain.formalScheduleException = issueRecord(chain, [{ title, detail }]);
       });
       version.formalBlockedChainIds = [...new Set([...(version.formalBlockedChainIds || []), ...pendingIds])];
-      xinlanRenderExecutionBar(); Pt(); ce();
+      const affectedSchemeIds = [...new Set(
+        pendingIds
+          .map((chainId) => E.find((chain) => chain.id === chainId))
+          .map((chain) => (chain ? Ft(chain) : ""))
+          .filter(Boolean),
+      )];
+      xinlanRenderExecutionBar();
+      ce(affectedSchemeIds);
       he(`${pendingIds.length}条链路未正式排产，详情见“失败计算过程与处理建议”`, "error");
       return false;
     };
@@ -15311,17 +15378,20 @@
       operator: xinlanCurrentGanttUser(),
       detail: `逐链路执行：成功${locked.length}条，阻断${blocked.length}条，执行失败${failed.length}条；阻断详情已写入失败计算过程与处理建议`,
     });
-    xinlanRenderExecutionBar(); Pt(); ce();
+    // 正式排产只更新本轮链路所属方案的总览行。不要在这里调用 Pt() 或
+    // ScheduleApi.sync(true)：前者会重绘全部方案，后者会重新读取全部方案、
+    // 两车间任务并触发全量就绪性同步，导致未参与本轮的链路显示跟着变化。
+    const affectedSchemeIds = [...new Set(
+      pendingIds
+        .map((chainId) => E.find((chain) => chain.id === chainId))
+        .map((chain) => (chain ? Ft(chain) : ""))
+        .filter(Boolean),
+    )];
+    xinlanRenderExecutionBar();
+    ce(affectedSchemeIds);
     if (locked.length && !blocked.length && !failed.length) he(`${locked.length}条链路已正式排产并锁定资源`, "success");
     else if (locked.length) he(`正式排产完成：成功${locked.length}条，阻断${blocked.length}条，失败${failed.length}条；详情见“失败计算过程与处理建议”`, "warning");
     else he(`本次没有链路完成正式排产；${blocked.length + failed.length}条详情见“失败计算过程与处理建议”`, "error");
-    if (locked.length) {
-      // 后端已把方案置为 CONFIRMED、任务置为锁定，页面按数据库真实状态重绘，
-      // 车间排产页与总览才不会依赖本地临时标记。
-      void Promise.resolve(window.XinlanScheduleApi?.sync?.(true)).catch((error) => {
-        console.warn("正式排产后刷新联动排产数据失败", error);
-      });
-    }
     return locked.length ? version : false;
   }
   function xinlanLockCurrentVersion() {
@@ -15459,7 +15529,7 @@
     });
     ce();
     he(`已纳入${runnable.length}个可重试批次，开始重新执行正式排产`, "success");
-    xinlanStartTrialRun("selected", "scheme");
+    xinlanStartTrialRun("retry", "scheme");
   }
   // 上一轮未锁定的计算结果在新一轮开始前清理，避免旧结果残留；已正式锁定的链路不受影响。
   function xinlanResetUnconfirmedTrialChains(chainIds = null) {
@@ -15589,31 +15659,7 @@
             // 页面“正式排产”按钮的业务含义就是正式排产：计算完成后进入正式确认，
             // 但必须先经过后端硬约束闸门；钢筘等资源不足时不会写入 CONFIRMED。
             const confirmed = await xinlanConfirmCurrentTrial();
-            // 只刷新本轮新生成的后端方案。读取当前页面全部 planIds
-            // 会把同订单的其他历史链路也重新套用就绪性结论，造成未选链路
-            // 看起来跟着变化。
-            xinlanSyncBackendReadiness(
-              xinlanBackendSchedulePlans.map((plan) => plan?.id).filter(Boolean),
-              version.backendBatchIds || [],
-            );
-            xinlanRefreshBeamLedger().then(() => {
-              try {
-                Pt();
-              } catch (error) {
-                console.warn("织轴台账刷新后重绘失败", error);
-              }
-            });
-            // 正式排产后，不能只刷新就绪性和织轴台账；方案状态、
-            // 任务状态、设备时窗及车间任务也必须重新从后端读取，否则页面会
-            // 同时出现“可排产”、旧钢筘缺口和“待正式排产”等互相矛盾的数据。
-            try {
-              await window.XinlanScheduleApi?.sync?.(true);
-            } catch (error) {
-              console.warn("重新排产后的方案与车间数据同步失败", error);
-            }
             xinlanRenderExecutionBar();
-            ce();
-            Pt();
             const failed = result.exceptions.length, blockedCount = result.blocked.length;
             e("apsProgressBar") && (e("apsProgressBar").style.width = "100%");
             e("apsProgressPercent") && (e("apsProgressPercent").textContent = "100%");
@@ -15646,9 +15692,14 @@
   }
   function xinlanSchemesForRun(mode = "all", scope = "scheme") {
     const allSchemes = Gt();
-    let baseSchemes = "exceptions" === mode
-      ? allSchemes.filter((scheme) => scheme.chains.some((chain) => chain.linkedScheduleException && !chain.linkedScheduled))
-      : allSchemes.filter((scheme) => scheme.chains.some((chain) => wt.has(chain.id)));
+    const retryIds = "retry" === mode
+      ? new Set(xinlanRetryableFailedChainIds(apsCurrentVersion))
+      : null;
+    let baseSchemes = "retry" === mode
+      ? allSchemes.filter((scheme) => scheme.chains.some((chain) => retryIds.has(chain.id) && !chain.linkedScheduled))
+      : "exceptions" === mode
+        ? allSchemes.filter((scheme) => scheme.chains.some((chain) => chain.linkedScheduleException && !chain.linkedScheduled))
+        : allSchemes.filter((scheme) => scheme.chains.some((chain) => wt.has(chain.id)));
     if (scope === "order") {
       const orders = new Set(baseSchemes.map((scheme) => scheme.order));
       baseSchemes = allSchemes.filter((scheme) => orders.has(scheme.order));
@@ -15656,7 +15707,11 @@
     return baseSchemes
       .map((scheme) => {
         const pending = scheme.chains.filter((chain) => !chain.linkedScheduled && "locked" !== gt(chain));
-        let targets = pending.filter((chain) => xinlanChainPreScheduleCheck(chain).runnable);
+        // 重试失败以失败/阻断链路所属方案为边界；同方案其他待排批次也必须
+        // 一并重算，保证方案内顺序、共享设备和工序衔接重新统一计算。
+        // 方案外链路不进入本轮。
+        let targets = pending
+          .filter((chain) => xinlanChainPreScheduleCheck(chain).runnable);
         if (scope === "failure") targets = targets.filter((chain) => chain.linkedScheduleException);
         // selected 模式只允许本轮勾选的链路参与计算；旧逻辑只在 all
         // 模式过滤，导致选中一条链路时把同方案其余待排链路也一起重排。
@@ -16303,6 +16358,8 @@
         tasks.forEach((task) => {
           backendTasksById.set(`${workshop}:${task.id}`, { ...task, __workshop: workshop });
         });
+        // 只为当前车间任务中已经分配的织轴补充台账明细；未排链路不触发全量织轴查询。
+        void xinlanLoadBeamLedgerForTasks(tasks);
         rebuildBackendSchedule([...backendTasksById.values()]);
         if (xinlanOverviewSyncActive) {
           xinlanOverviewSyncWorkshops.add(workshop);

@@ -5,7 +5,7 @@ from math import ceil
 from types import SimpleNamespace
 from uuid import uuid4
 
-from sqlalchemy import and_, or_, select, text, delete, update
+from sqlalchemy import and_, case, or_, select, text, delete, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 try:
@@ -959,7 +959,23 @@ class ScheduleService:
             model = BeamModel if resource_type == "BEAM" else CombModel
             code_column = model.beam_code if resource_type == "BEAM" else model.comb_code
             query = select(model).where(model.tenant_id == tenant_id)
-            if resource_type != "BEAM":
+            if resource_type == "BEAM":
+                # 先在数据库排除明确不可能的织轴：没有空闲状态、且预计了机时间
+                # 晚于本任务开始的织轴不可能被本轮使用。剩下的候选再按轴型、机型
+                # 和占用时窗逐条确认，避免把全量织轴加载到 Python 后才筛选。
+                release_cutoff = (
+                    # 这里只排除“明确晚于开工”的候选；每根轴自己的周转缓冲
+                    # 仍由 beam_usable() 做最终判定，避免 SQL 预筛选误删缓冲值
+                    # 小于全局配置的可用织轴。
+                    task.start_at
+                    if task.start_at
+                    else None
+                )
+                availability = [model.status.in_(BEAM_FREE_STATUS)]
+                if release_cutoff is not None:
+                    availability.append(model.expected_off_machine_at <= release_cutoff)
+                query = query.where(or_(*availability))
+            else:
                 # ERP 迁移中部分钢筘状态仍为 MOUNTING，但在机数量为 0、
                 # inventory_qty 仍有余量；与页面库存口径一致，将其作为可选编号，
                 # 再由 HELD 时间窗冲突校验排除实际占用。
@@ -972,7 +988,24 @@ class ScheduleService:
                         ),
                     )
                 )
-            candidates = await session.scalars(query.order_by(model.id))
+            if preferred_code:
+                query = query.order_by(
+                    case((code_column == preferred_code, 0), else_=1), model.id
+                )
+            else:
+                query = query.order_by(model.id)
+
+            # 预占冲突表通常远小于织轴台账；保留一次批量读取，候选织轴本身改为
+            # 流式消费，一旦找到本任务所需根数就立即停止数据库游标。
+            held = list(
+                (
+                    await session.scalars(
+                        cls._active_held_reservations(tenant_id).where(
+                            ScheduleResourceReservationModel.resource_type == resource_type,
+                        )
+                    )
+                ).all()
+            )
 
             def beam_usable(item: BeamModel) -> bool:
                 # 织轴按协议 §10.5 判定可用性：状态空闲，或「预计了机时间 + 周转缓冲」
@@ -996,39 +1029,30 @@ class ScheduleService:
                     )
                 )
 
-            rows = [
-                item
-                for item in candidates.all()
-                if resource_type != "BEAM" or beam_usable(item)
-            ]
-            rows.sort(key=lambda item: (0 if getattr(item, code_column.key) == preferred_code else 1, item.id))
-            held = list(
-                (
-                    await session.scalars(
-                        cls._active_held_reservations(tenant_id).where(
-                            ScheduleResourceReservationModel.resource_type == resource_type,
-                        )
-                    )
-                ).all()
-            )
             picked: list[tuple[int, str]] = []
-            for candidate in rows:
-                if len(picked) >= max(1, need):
-                    break
-                code = getattr(candidate, code_column.key)
-                if not code or code in blocked:
-                    continue
-                if any(code == picked_code for _, picked_code in picked):
-                    continue
-                if not cls._has_reservation_conflict(
-                    resource_type,
-                    code,
-                    task.start_at,
-                    task.end_at,
-                    held,
-                    task.id,
-                ):
-                    picked.append((candidate.id, code))
+            candidates = await session.stream_scalars(query.execution_options(yield_per=256))
+            try:
+                async for candidate in candidates:
+                    if len(picked) >= max(1, need):
+                        break
+                    if resource_type == "BEAM" and not beam_usable(candidate):
+                        continue
+                    code = getattr(candidate, code_column.key)
+                    if not code or code in blocked:
+                        continue
+                    if any(code == picked_code for _, picked_code in picked):
+                        continue
+                    if not cls._has_reservation_conflict(
+                        resource_type,
+                        code,
+                        task.start_at,
+                        task.end_at,
+                        held,
+                        task.id,
+                    ):
+                        picked.append((candidate.id, code))
+            finally:
+                await candidates.close()
             return picked
 
         # 已锁定/已预占过的织轴必须复用：重复确认或试排生成即预占后，这些轴已被本任务
@@ -2236,7 +2260,7 @@ class ScheduleService:
         await cls._attach_task_links(session, workshop_rows)
         # 车间页的甘特图要按生产片段绘制才能看出跨假期的空档，这条查询路径同样要挂 segments。
         await cls._attach_task_segments(session, workshop_rows, tenant_id)
-        if include == "dye_resources" and workshop_rows:
+        if include in {"dye_resources", "dye_summary"} and workshop_rows:
             # 物料齐套率是批次级口径（批次 BOM × 合格库存），织造与染色的同一批次
             # 得到同一个值；完整 dye_resources 负载仍只挂在染色行，避免织造页因为
             # 多出的织轴/下游字段改变既有展示。
@@ -2250,7 +2274,27 @@ class ScheduleService:
                         "coverage_rate"
                     )
                     if workshop_kind == "dye":
-                        row["dye_resources"] = resources[task_id]
+                        resource = resources[task_id]
+                        if include == "dye_summary":
+                            # 总览保留纱线需求、齐套结论、织轴数量和交接时间，
+                            # 不返回逐项下游任务和完整资源明细。
+                            downstream = resource.get("downstream") or {}
+                            row["dye_resources"] = {
+                                "source": resource.get("source"),
+                                "task_id": resource.get("task_id"),
+                                "task_no": resource.get("task_no"),
+                                "batch_no": resource.get("batch_no"),
+                                "yarns": resource.get("yarns", []),
+                                "totals": resource.get("totals", {}),
+                                "beam_output": resource.get("beam_output", {}),
+                                "downstream": {
+                                    key: value
+                                    for key, value in downstream.items()
+                                    if key != "tasks"
+                                },
+                            }
+                        else:
+                            row["dye_resources"] = resource
                 elif workshop_kind == "dye":
                     row["dye_resources_error"] = errors.get(task_id, "未找到染色排产任务")
         return workshop_rows

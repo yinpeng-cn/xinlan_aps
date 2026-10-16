@@ -159,8 +159,13 @@
       );
       // 总览需要两车间数据；进入单个车间页时只取当前车间，避免每次切换
       // 都额外执行另一车间的复杂关联和资源齐套查询。
-      if (requestedWorkshop) await syncWorkshop(requestedWorkshop, planIds);
-      else await Promise.all([syncWorkshop("织造", planIds), syncWorkshop("染色", planIds)]);
+      // 总览保留纱线需求和齐套摘要，但不请求完整染色资源明细；
+      // 展开染色详情时再取完整资源和下游任务。
+      if (requestedWorkshop) await syncWorkshop(requestedWorkshop, planIds, { includeResources: true });
+      else await Promise.all([
+        syncWorkshop("织造", planIds, { includeResources: "dye_summary" }),
+        syncWorkshop("染色", planIds, { includeResources: "dye_summary" }),
+      ]);
       return latestOverview;
       } catch (error) {
         showStatus(`排产数据加载失败：${error.message}`, true);
@@ -177,7 +182,7 @@
     return overviewRequest;
   }
 
-  async function syncWorkshop(workshop, planIds = visiblePlanIds()) {
+  async function syncWorkshop(workshop, planIds = visiblePlanIds(), options = {}) {
     if (!workshop) return [];
     const ids = (Array.isArray(planIds) ? planIds : [planIds])
       .map(Number)
@@ -201,7 +206,9 @@
       // 资源详情随任务列表一次取回，不再逐任务发请求，避免任务数增长后
       // 请求数线性膨胀、连接池排队。织造页也带同一参数，只为取回批次物料齐套率
       // （后端只回标量，不会把染色的资源负载挂到织造行上）。
-      const params = { workshop, plan_ids: ids.join(","), include: "dye_resources" };
+      const params = { workshop, plan_ids: ids.join(",") };
+      if (options.includeResources === "dye_summary") params.include = "dye_summary";
+      else if (options.includeResources) params.include = "dye_resources";
       latestWorkshopTasks = await request("/xinlan/schedules/tasks" + queryString(params));
       window.dispatchEvent(new CustomEvent("xinlan:schedule-workshop-loaded", {
         detail: { workshop, plan_ids: ids, plan_no: planNo, plan_count: ids.length, tasks: latestWorkshopTasks },
