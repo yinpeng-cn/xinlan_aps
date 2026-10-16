@@ -83,7 +83,7 @@
   }
   function backendBeamStatus(value){return ({'空轴':'AVAILABLE','染色中':'DYEING','满轴':'FULL','上织机中':'MOUNTING','使用中':'OCCUPIED','了机待周转':'TURNAROUND'})[value]||'AVAILABLE';}
   async function loadBeams(){
-    try{const rows=await beamApi('/xinlan/beams');if(Array.isArray(rows)){beams=rows.map(mapBeamRow);beams.forEach(item=>{item.turnaroundHours=TURNAROUND_HOURS;});filteredBeams=[...beams];window.XinlanMasterData?.registerBeams(beams);syncFilterOptions();renderBeams();renderOccupancy();showToast('已从后端加载织轴台账');}}
+    try{const rows=await beamApi('/xinlan/beams');if(Array.isArray(rows)){beams=rows.map(mapBeamRow);beams.forEach(item=>{item.turnaroundHours=TURNAROUND_HOURS;});filteredBeams=[...beams];window.XinlanMasterData?.registerBeams(beams);syncFilterOptions();renderBeams();renderOccupancy();showToast('织轴台账已加载');}}
     catch(error){
       beams=[];filteredBeams=[];window.XinlanMasterData?.registerBeams([]);syncFilterOptions();
       renderBeams();renderOccupancy();showToast(`织轴接口加载失败：${error.message}`);
@@ -604,7 +604,7 @@
                location_code:area,status,is_universal:universal,compatible_machine_types:compatible,
                ...readBeamArchive()};
     }
-    try{const row=await beamApi(beamEditingId?`/xinlan/beams/${beamEditingId}`:'/xinlan/beams',{method:beamEditingId?'PUT':'POST',body:JSON.stringify(payload)});const mapped=mapBeamRow(row);if(beamEditingId){beams=beams.map(item=>item.id===beamEditingId?mapped:item);}else{beams.unshift(mapped);}filteredBeams=[...beams];window.XinlanMasterData?.registerBeams(beams);syncFilterOptions();renderBeams();closeModals();beamEditingId=null;document.getElementById('newCode').disabled=false;showToast('织轴已保存到后端');}catch(error){showToast(`织轴保存失败：${error.message}`);}
+    try{const row=await beamApi(beamEditingId?`/xinlan/beams/${beamEditingId}`:'/xinlan/beams',{method:beamEditingId?'PUT':'POST',body:JSON.stringify(payload)});const mapped=mapBeamRow(row);if(beamEditingId){beams=beams.map(item=>item.id===beamEditingId?mapped:item);}else{beams.unshift(mapped);}filteredBeams=[...beams];window.XinlanMasterData?.registerBeams(beams);syncFilterOptions();renderBeams();closeModals();beamEditingId=null;document.getElementById('newCode').disabled=false;showToast('织轴已保存成功');}catch(error){showToast(`织轴保存失败：${error.message}`);}
   });
 
   document.getElementById('confirmBind').addEventListener('click',()=>{
@@ -624,7 +624,7 @@
       if(beamActiveTab==='plan'){
         const ok=await loadOccupancy();
         overlay.classList.remove('show');
-        showToast(ok?'占用计划已从后端同步':'占用计划同步失败');
+        showToast(ok?'占用计划已同步':'占用计划同步失败');
         return;
       }
       await loadBeams();overlay.classList.remove('show');showToast('织轴台账已从后端同步');

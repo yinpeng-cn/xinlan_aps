@@ -1,6 +1,7 @@
 import json
 from datetime import datetime, timezone
 from decimal import Decimal
+import re
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -244,12 +245,76 @@ class ProductionBatchService:
         ]
 
     @staticmethod
+    def _historical_linked_batch_ids(context: dict) -> set[int]:
+        """返回已经在有效确认方案中建链的批次。
+
+        试排方案不会把批次状态改成 SCHEDULED；后续轮次不能只看数据库状态，
+        否则会把上一轮的 P01 当成未排批次重新拆分、改量和重复建链。
+        """
+        result: set[int] = set()
+        for snapshot in context.get("scheme_history") or context.get("history") or []:
+            if not isinstance(snapshot, dict) or snapshot.get("status") == "已撤销":
+                continue
+            for row in snapshot.get("batches") or []:
+                if not isinstance(row, dict) or not row.get("chainId"):
+                    continue
+                if row.get("status") != "已生成链路":
+                    continue
+                batch_no = str(row.get("no") or "")
+                for current in context.get("batches") or []:
+                    if str(current.get("batch_no") or "") == batch_no and current.get("id") is not None:
+                        result.add(int(current["id"]))
+        return result
+
+    @staticmethod
     def _all_active_batches_locked(context: dict) -> bool:
         active_batches = ProductionBatchService._active_batch_rows(context)
         return bool(active_batches) and all(
             str(row.get("status") or "").upper() in ("SCHEDULED", "COMPLETED")
             for row in active_batches
         )
+
+    @staticmethod
+    async def _assert_plan_covers_batches(
+        session: AsyncSession,
+        tenant_id: str,
+        plan_id: int,
+        batch_ids: list[int] | set[int],
+    ) -> None:
+        """确认本轮所有批次都实际落在同一份有效链路方案中。
+
+        方案生成器可能因为资源、工序或合缸候选过滤而只生成部分任务。
+        这种结果不能写入“确认成功”历史，否则会出现页面显示已确认、
+        但部分批次仍未建链且总览缺链的状态。校验失败会让外层事务回滚。
+        """
+        expected = {int(batch_id) for batch_id in batch_ids if int(batch_id) > 0}
+        if not expected:
+            raise CustomException(msg="本轮没有可建链的生产批次", status_code=400)
+        result = await session.execute(
+            text(
+                """
+                SELECT DISTINCT tb.batch_id
+                FROM public.xinlan_schedule_task_batch AS tb
+                JOIN public.xinlan_schedule_task AS task
+                  ON task.tenant_id = tb.tenant_id AND task.id = tb.task_id
+                JOIN public.xinlan_schedule_plan AS plan
+                  ON plan.tenant_id = task.tenant_id AND plan.id = task.plan_id
+                WHERE tb.tenant_id = :tenant_id
+                  AND task.plan_id = :plan_id
+                  AND task.status NOT IN ('CANCELLED', 'CANCELED')
+                  AND plan.status NOT IN ('CANCELLED', 'CANCELED')
+                  AND tb.batch_id = ANY(:batch_ids)
+                """
+            ),
+            {"tenant_id": tenant_id, "plan_id": int(plan_id), "batch_ids": sorted(expected)},
+        )
+        covered = {int(batch_id) for (batch_id,) in result.all()}
+        missing = sorted(expected - covered)
+        if missing:
+            raise CustomException(
+                msg=f"本轮生产批次未全部生成链路，缺少批次ID：{','.join(map(str, missing))}，本轮确认已回滚",
+                status_code=409,
+            )
 
     @staticmethod
     async def _reconcile_open_batches(
@@ -259,6 +324,7 @@ class ProductionBatchService:
         quantities: list[Decimal],
         user_id: int | None,
         now: datetime,
+        excluded_batch_ids: set[int] | None = None,
     ) -> None:
         """把页面本轮计算出的容量结果同步到未正式排产的批次。
 
@@ -266,9 +332,11 @@ class ProductionBatchService:
         MATERIAL_WAIT/READY 批次才允许按新的固定单批容量调整。数量变化
         时保留已有批次号，只有确实需要时才新增或取消未正式排产的批次。
         """
+        excluded_batch_ids = {int(batch_id) for batch_id in (excluded_batch_ids or set())}
         open_batches = [
             row for row in ProductionBatchService._active_batch_rows(context)
             if row.get("status") in ("MATERIAL_WAIT", "READY")
+            and int(row.get("id") or 0) not in excluded_batch_ids
         ]
         if not quantities:
             return
@@ -298,7 +366,12 @@ class ProductionBatchService:
             )
 
         if len(quantities) > len(open_batches):
-            template = open_batches[-1] if open_batches else None
+            template = open_batches[-1] if open_batches else next(
+                (
+                    row for row in reversed(ProductionBatchService._active_batch_rows(context))
+                    if row.get("route_id") is not None
+                ),
+            )
             if template is None:
                 raise CustomException(msg="没有可调整的未排产批次", status_code=400)
             status = (
@@ -310,6 +383,49 @@ class ProductionBatchService:
                 template.get("material_ready_at")
                 or (now if status == "READY" else None)
             )
+            # 已进入未排数的拟批次号可以在下一轮复用。只有已经在有效方案
+            # 中建链的批次才不能复用，否则 P02 被撤销后会错误跳到 P07。
+            historical_linked_ids = ProductionBatchService._historical_linked_batch_ids(context)
+            reusable_cancelled = sorted(
+                (
+                    row for row in context.get("batches", [])
+                    if str(row.get("status") or "").upper() == "CANCELLED"
+                    and int(row.get("id") or 0) not in excluded_batch_ids
+                    and int(row.get("id") or 0) not in historical_linked_ids
+                    and row.get("route_id") is not None
+                ),
+                key=lambda row: (
+                    int(match.group(1)) if (match := re.search(r"-P(\d+)$", str(row.get("batch_no") or ""))) else 10**9,
+                    int(row.get("id") or 0),
+                ),
+            )
+            extra_quantities = quantities[len(open_batches):]
+            reuse_count = min(len(extra_quantities), len(reusable_cancelled))
+            for row, quantity in zip(reusable_cancelled[:reuse_count], extra_quantities):
+                await session.execute(
+                    text(
+                        """
+                        UPDATE public.xinlan_production_batch
+                        SET quantity = :quantity, status = :status,
+                            material_ready_at = :material_ready_at,
+                            updated_id = :user_id, updated_time = :now,
+                            version = COALESCE(version, 0) + 1
+                        WHERE tenant_id = :tenant_id AND id = :batch_id
+                        """
+                    ),
+                    {
+                        "tenant_id": tenant_id,
+                        "batch_id": int(row["id"]),
+                        "quantity": quantity,
+                        "status": status,
+                        "material_ready_at": material_ready_at,
+                        "user_id": user_id,
+                        "now": now,
+                    },
+                )
+            remaining_new = extra_quantities[reuse_count:]
+            if not remaining_new:
+                return
             # 批次号在数据库中是租户范围内的永久唯一标识；已取消批次
             # 仍保留在表中用于审计，不能只从当前有效批次中取号，否则
             # 重新确认时会再次生成已使用过的批次号并触发唯一约束。
@@ -345,8 +461,16 @@ class ProductionBatchService:
                     )
                 ).scalar_one()
             )
-            sequence = 1
-            for quantity in quantities[len(open_batches):]:
+            # 没有可复用的未正式建链批次时，新增批次才按租户唯一约束跳过历史编号。
+            order_prefix = f"PB-{context['production_order_no']}-P"
+            order_sequences = [
+                int(match.group(1))
+                for number in existing_numbers
+                if str(number).startswith(order_prefix)
+                and (match := re.search(r"-P(\d+)$", str(number)))
+            ]
+            sequence = max(order_sequences, default=0) + 1
+            for quantity in remaining_new:
                 while True:
                     batch_no = (
                         f"PB-{context['production_order_no']}-P{sequence:02d}"
@@ -493,20 +617,43 @@ class ProductionBatchService:
     @staticmethod
     async def _latest_plan_for_current_batches(
         session: AsyncSession, tenant_id: str, context: dict,
+        excluded_batch_ids: set[int] | None = None,
     ) -> dict | None:
+        # 方案比较必须覆盖订单的全部有效批次，包括已经
+        # SCHEDULED/COMPLETED 的批次。锁定只改变执行状态，不改变拆分方案的
+        # 覆盖范围；否则第二轮只剩 1,000 米时会把同一订单错误拆成局部方案。
+        excluded_batch_ids = {int(batch_id) for batch_id in (excluded_batch_ids or set())}
         batch_ids = {
             int(row["id"])
             for row in ProductionBatchService._active_batch_rows(context)
-            if row.get("status") in ("MATERIAL_WAIT", "READY", "SCHEDULED", "COMPLETED")
+            if row.get("id") is not None
+            and int(row["id"]) not in excluded_batch_ids
         }
+        batch_quantities = {
+            int(row["id"]): Decimal(str(row.get("quantity") or 0))
+            for row in ProductionBatchService._active_batch_rows(context)
+            if row.get("id") is not None
+            and int(row["id"]) not in excluded_batch_ids
+        }
+        locked_batch_ids = ProductionBatchService._historical_linked_batch_ids(context) | {
+            int(row["id"])
+            for row in ProductionBatchService._active_batch_rows(context)
+            if row.get("id") is not None
+            and int(row["id"]) not in excluded_batch_ids
+            and row.get("status") in ("SCHEDULED", "COMPLETED")
+        }
+        open_batch_ids = batch_ids - locked_batch_ids
         if not batch_ids:
             return None
         result = await session.execute(
             text(
                 """
                 SELECT plan.id, plan.generated_at,
-                       MAX(batch.updated_time) AS latest_batch_updated_at,
-                       ARRAY_AGG(DISTINCT tb.batch_id) AS batch_ids
+                       ARRAY_AGG(DISTINCT tb.batch_id) AS batch_ids,
+                       JSONB_OBJECT_AGG(
+                           tb.batch_id::text,
+                           COALESCE(tb.quantity, batch.quantity)
+                       ) AS batch_quantities
                 FROM public.xinlan_schedule_plan plan
                 JOIN public.xinlan_schedule_task task
                   ON task.tenant_id = plan.tenant_id AND task.plan_id = plan.id
@@ -525,16 +672,109 @@ class ProductionBatchService:
             {"tenant_id": tenant_id, "order_id": context["production_order_id"]},
         )
         for row in result.mappings().all():
+            plan_quantities = {
+                int(batch_id): Decimal(str(quantity or 0))
+                for batch_id, quantity in (row["batch_quantities"] or {}).items()
+            }
+            plan_batch_ids = {int(batch_id) for batch_id in row["batch_ids"] or []}
             if (
-                {int(batch_id) for batch_id in row["batch_ids"] or []} == batch_ids
-                and (
-                    row["latest_batch_updated_at"] is None
-                    or row["generated_at"] >= row["latest_batch_updated_at"]
-                )
+                not (plan_batch_ids & excluded_batch_ids)
+                and plan_batch_ids <= batch_ids
+                # 方案任务只会为 READY 批次重新生成；已锁定批次由已有
+                # 正式任务补齐覆盖范围，但仍必须参与方案匹配。
+                and plan_batch_ids | locked_batch_ids == batch_ids
+                and open_batch_ids <= plan_batch_ids
+                and all(plan_quantities.get(batch_id) == batch_quantities[batch_id]
+                        for batch_id in open_batch_ids)
             ):
                 plans = await ScheduleService.list_plans(session, tenant_id, plan_id=int(row["id"]))
                 return plans[0] if plans else None
         return None
+
+    @classmethod
+    async def _remove_excluded_trial_tasks(
+        cls,
+        session: AsyncSession,
+        tenant_id: str,
+        batch_ids: set[int],
+    ) -> None:
+        """清理尾量本轮明确不排时遗留的试排任务。
+
+        旧版本可能已经把尾量放进 TRIAL 方案。仅从本轮生成范围中排除尾量还不够，
+        页面仍会从旧方案读到染色/织轴/织造任务。因此必须在同一事务中释放预占、
+        取消相关试排任务和方案；CONFIRMED/正式排产数据绝不触碰。
+        """
+        ids = sorted({int(batch_id) for batch_id in batch_ids if batch_id})
+        if not ids:
+            return
+        task_ids = [
+            int(task_id)
+            for task_id in (
+                await session.execute(
+                    text(
+                        """
+                        SELECT DISTINCT t.id
+                        FROM public.xinlan_schedule_task t
+                        JOIN public.xinlan_schedule_plan p
+                          ON p.tenant_id = t.tenant_id AND p.id = t.plan_id
+                        JOIN public.xinlan_schedule_task_batch tb
+                          ON tb.tenant_id = t.tenant_id AND tb.task_id = t.id
+                        WHERE t.tenant_id = :tenant_id
+                          AND p.status = 'TRIAL'
+                          AND t.status <> 'CANCELLED'
+                          AND tb.batch_id = ANY(:batch_ids)
+                        """
+                    ),
+                    {"tenant_id": tenant_id, "batch_ids": ids},
+                )
+            ).scalars().all()
+        ]
+        if not task_ids:
+            return
+        await ScheduleService._release_task_resources(
+            session, tenant_id, task_ids, datetime.now(timezone.utc)
+        )
+        await session.execute(
+            text(
+                """
+                DELETE FROM public.xinlan_schedule_task_batch
+                WHERE tenant_id = :tenant_id AND task_id = ANY(:task_ids)
+                """
+            ),
+            {"tenant_id": tenant_id, "task_ids": task_ids},
+        )
+        await session.execute(
+            text(
+                """
+                UPDATE public.xinlan_schedule_task
+                SET status = 'CANCELLED', lock_state = 'UNLOCKED',
+                    updated_time = CURRENT_TIMESTAMP
+                WHERE tenant_id = :tenant_id AND id = ANY(:task_ids)
+                """
+            ),
+            {"tenant_id": tenant_id, "task_ids": task_ids},
+        )
+        await session.execute(
+            text(
+                """
+                UPDATE public.xinlan_schedule_plan p
+                SET status = 'CANCELLED'
+                WHERE p.tenant_id = :tenant_id
+                  AND p.status = 'TRIAL'
+                  AND p.id IN (
+                      SELECT DISTINCT t.plan_id
+                      FROM public.xinlan_schedule_task t
+                      WHERE t.tenant_id = p.tenant_id AND t.id = ANY(:task_ids)
+                  )
+                  AND NOT EXISTS (
+                      SELECT 1 FROM public.xinlan_schedule_task t2
+                      WHERE t2.tenant_id = p.tenant_id
+                        AND t2.plan_id = p.id AND t2.status <> 'CANCELLED'
+                  )
+                """
+            ),
+            {"tenant_id": tenant_id, "task_ids": task_ids},
+        )
 
     @classmethod
     def _pending_tail_hold_and_release(
@@ -568,7 +808,7 @@ class ProductionBatchService:
         ))
         if capacity <= 0:
             return set(), scope_ids
-        previously_linked_ids = {
+        previously_linked_ids = cls._historical_linked_batch_ids(before_context) | {
             int(row["id"])
             for row in cls._active_batch_rows(before_context)
             if row.get("id") is not None and row.get("status") in ("SCHEDULED", "COMPLETED")
@@ -616,11 +856,22 @@ class ProductionBatchService:
         ))
         after_batches = ProductionBatchService._active_batch_rows(after_context)
         before_batches = ProductionBatchService._active_batch_rows(before_context)
+        prior_rounds = [
+            int(snapshot.get("round") or 0)
+            for snapshot in (before_context.get("scheme_history") or [])
+            if isinstance(snapshot, dict)
+        ]
+        current_round = max(prior_rounds, default=0) + 1
+        previously_linked_ids = ProductionBatchService._historical_linked_batch_ids(before_context) | {
+            int(row["id"])
+            for row in before_batches
+            if row.get("id") is not None and row.get("status") in ("SCHEDULED", "COMPLETED")
+        }
         previously_linked = sum(
-            (Decimal(str(row.get("quantity") or 0)) for row in before_batches if row.get("status") in ("SCHEDULED", "COMPLETED")),
+            (Decimal(str(row.get("quantity") or 0)) for row in before_batches if int(row.get("id") or 0) in previously_linked_ids),
             Decimal("0"),
         )
-        previously_linked_ids = {
+        previously_linked_ids |= ProductionBatchService._historical_linked_batch_ids(after_context) | {
             int(row["id"])
             for row in before_batches
             if row.get("status") in ("SCHEDULED", "COMPLETED")
@@ -655,13 +906,24 @@ class ProductionBatchService:
             "unplanned": "进入未排数",
             "none": "无尾量",
         }.get(option, option)
-        linked_batch_ids = {
+        # pool/unplanned 尾量只是本轮明确暂缓的数量，历史试排方案即使曾经
+        # 包含它，也不能继续在快照里显示为“已生成链路”。
+        excluded_tail_ids = {
+            int(row["id"])
+            for row in tail_rows
+            if option in ("pool", "unplanned") and row.get("id") is not None
+        }
+        linked_batch_ids = ProductionBatchService._historical_linked_batch_ids(after_context) | {
             int(task["batch_id"])
             for task in plan.get("tasks", [])
             if task.get("batch_id") is not None
+            and int(task["batch_id"]) not in excluded_tail_ids
         }
+        # 历史快照只记录本轮确认的批次。已在前序轮次建链的批次继续
+        # 留在前序快照和总览中，但不能被复制到本轮，否则第 2 轮会看起来
+        # 又重新确认了 P01，并把旧批次误算进当前轮次。
         batch_rows = []
-        for row in after_batches:
+        for row in current_batches:
             quantity = Decimal(str(row.get("quantity") or 0))
             is_tail = bool(batch_capacity and quantity < batch_capacity)
             chain_id = f"DB-LINK-{plan.get('id')}-{row.get('id') or row.get('batch_no')}"
@@ -669,19 +931,24 @@ class ProductionBatchService:
                 "no": row.get("batch_no"),
                 "qty": float(quantity),
                 "kind": "tail" if is_tail else "normal",
-                "status": "已生成链路" if int(row["id"]) in linked_batch_ids else "待生成链路",
-                "chainId": chain_id,
+                "status": (
+                    "进入未排数" if option == "unplanned" and int(row["id"]) in excluded_tail_ids
+                    else "待合缸" if option == "pool" and int(row["id"]) in excluded_tail_ids
+                    else "已生成链路" if int(row["id"]) in linked_batch_ids
+                    else "待生成链路"
+                ),
+                "chainId": "" if int(row["id"]) in excluded_tail_ids else chain_id,
             })
-        tail_batches = [
+        tail_batches = [] if option == "unplanned" else [
             {
                 "no": row.get("batch_no"),
                 "qty": float(Decimal(str(row.get("quantity") or 0))),
-                "status": "waiting" if option == "pool" else "independent",
-                "round": 1,
+                "status": "waiting" if option == "pool" else "unplanned" if option == "unplanned" else "independent",
+                "round": current_round,
                 "enteredAt": operated_at.isoformat(),
                 "confirmedAt": operated_at.isoformat(),
                 "source": "确认方案并生成排产链路",
-                "chainId": f"DB-LINK-{plan.get('id')}-{row.get('id') or row.get('batch_no')}",
+                "chainId": "" if option in ("pool", "unplanned") else f"DB-LINK-{plan.get('id')}-{row.get('id') or row.get('batch_no')}",
             }
             for row in tail_rows
         ]
@@ -702,7 +969,7 @@ class ProductionBatchService:
         )
         return {
             "id": f"SCH-{order_no}-{plan.get('id')}",
-            "round": 1,
+            "round": current_round,
             "productionOrderNo": order_no,
             "planId": plan.get("id"),
             "planNo": plan.get("plan_no"),
@@ -772,23 +1039,23 @@ class ProductionBatchService:
                 if row.get("id") is not None
             ],
         }
+        # 一轮确认对应一条不可覆盖的历史快照。不能按 plan_id 去重：
+        # 同一个试排方案可能承载同一订单的第 1、2、3 轮批次，plan_id
+        # 相同不代表业务轮次相同。重复点击由订单级 advisory lock、当前
+        # 未建链批次集合和 _all_active_batches_locked 拦截，不能用丢历史
+        # 的方式实现幂等。
         await session.execute(
             text(
                 """
                 INSERT INTO public.xinlan_schedule_change_audit (
                     tenant_id, tenant_name, plan_id, task_id, change_type,
                     before_json, after_json, reason_text, operated_by, operated_at
-                )
-                SELECT CAST(:tenant_id AS VARCHAR(32)), CAST(:tenant_name AS VARCHAR(64)),
-                       CAST(:plan_id AS BIGINT), NULL, 'BATCH_SCHEME_CONFIRMED',
-                       CAST(:before_json AS JSONB), CAST(:after_json AS JSONB),
-                       CAST(:reason AS TEXT), CAST(:user_id AS BIGINT),
-                       CAST(:operated_at AS TIMESTAMPTZ)
-                WHERE NOT EXISTS (
-                    SELECT 1 FROM public.xinlan_schedule_change_audit
-                    WHERE tenant_id = CAST(:tenant_id AS VARCHAR(32))
-                      AND plan_id = CAST(:plan_id AS BIGINT)
-                      AND change_type = 'BATCH_SCHEME_CONFIRMED'
+                ) VALUES (
+                    CAST(:tenant_id AS VARCHAR(32)), CAST(:tenant_name AS VARCHAR(64)),
+                    CAST(:plan_id AS BIGINT), NULL, 'BATCH_SCHEME_CONFIRMED',
+                    CAST(:before_json AS JSONB), CAST(:after_json AS JSONB),
+                    CAST(:reason AS TEXT), CAST(:user_id AS BIGINT),
+                    CAST(:operated_at AS TIMESTAMPTZ)
                 )
                 """
             ),
@@ -1513,21 +1780,22 @@ class ProductionBatchService:
                 """
                 SELECT id, plan_id, change_type, before_json, after_json,
                        reason_text, operated_by, operated_at
-                FROM public.xinlan_schedule_change_audit
-                WHERE tenant_id = :tenant_id
-                  AND change_type IN ('BATCH_SCHEME_CONFIRMED', 'BATCH_SCHEME_ROLLED_BACK')
-                  -- 一个正式排产计划会同时承载多个订单的方案审计，只按 plan_id
-                  -- 取历史会把同计划其他订单的容量和已锁数量算进本订单（例如 007
-                  -- 显示“已锁 2,000米”）。必须同时按审计里的生产订单号过滤。
-                  AND after_json ->> 'productionOrderNo' = :production_order_no
-                  AND plan_id IN (
-                      SELECT DISTINCT task.plan_id
-                      FROM public.xinlan_schedule_task task
-                      JOIN public.xinlan_production_batch batch
-                        ON batch.tenant_id = task.tenant_id AND batch.id = task.batch_id
-                      WHERE task.tenant_id = :tenant_id
-                        AND batch.production_order_id = :order_id
-                  )
+                FROM (
+                    SELECT DISTINCT ON (
+                        after_json ->> 'productionOrderNo',
+                        after_json ->> 'round'
+                    )
+                           id, plan_id, change_type, before_json, after_json,
+                           reason_text, operated_by, operated_at
+                    FROM public.xinlan_schedule_change_audit
+                    WHERE tenant_id = :tenant_id
+                      AND change_type IN ('BATCH_SCHEME_CONFIRMED', 'BATCH_SCHEME_ROLLED_BACK')
+                      -- 同一轮可能因旧方案被替换而产生 carry audit；carry
+                      -- 不是新业务轮次，只保留该轮最新快照，避免历史重复。
+                      AND after_json ->> 'productionOrderNo' = :production_order_no
+                    ORDER BY after_json ->> 'productionOrderNo',
+                             after_json ->> 'round', operated_at DESC, id DESC
+                ) latest_round
                 ORDER BY operated_at, id
                 """
             ),
@@ -2205,8 +2473,14 @@ class ProductionBatchService:
         now = datetime.now(timezone.utc)
         # 确认前重新校正尚未正式排产的批次，避免旧演示拆分在固定单批
         # 容量变化后继续被当作有效结果。已排产/已完成批次不参与调整。
+        historical_linked_ids = cls._historical_linked_batch_ids(context)
+        locked_ids = historical_linked_ids | {
+            int(row["id"])
+            for row in context["batches"]
+            if row.get("id") is not None and row["status"] in ("SCHEDULED", "COMPLETED")
+        }
         locked_quantity = sum(
-            (Decimal(str(row["quantity"] or 0)) for row in context["batches"] if row["status"] in ("SCHEDULED", "COMPLETED")),
+            (Decimal(str(row["quantity"] or 0)) for row in context["batches"] if int(row.get("id") or 0) in locked_ids),
             Decimal("0"),
         )
         order_quantity = Decimal(str((context["production_order"] or {}).get("quantity") or 0))
@@ -2240,6 +2514,7 @@ class ProductionBatchService:
             canonical_quantities,
             user_id,
             now,
+            excluded_batch_ids=locked_ids,
         )
         await session.execute(
             text(
@@ -2326,13 +2601,34 @@ class ProductionBatchService:
             batch_capacity=data.batch_capacity,
             schedule_qty=data.schedule_qty,
         )
+        # 第二轮只对上一轮确认后仍未排的批次建链。不能按生产订单号把
+        # 已经在历史方案中建链的 P01 一并重新送入排产，否则总览会出现
+        # “旧批次 + 新批次”而确认页只记录一轮的分裂状态。
+        current_context = await cls.get_order_context(session, tenant_id, production_order_no)
+        historical_linked_ids = cls._historical_linked_batch_ids(current_context or {})
+        current_batch_ids = [
+            int(row["id"])
+            for row in (current_context or {}).get("batches", [])
+            if str(row.get("status") or "").upper() == "READY"
+            and int(row.get("id") or 0) not in historical_linked_ids
+        ]
+        if not current_batch_ids:
+            raise CustomException(msg="没有上一轮确认后仍未排的生产批次", status_code=400)
         result = await cls.generate_schedule_chain(
             session,
             tenant_id,
             production_order_no,
-            data,
+            data.model_copy(update={
+                "batch_ids": current_batch_ids,
+            }),
             user_id,
             before_context=before_context,
+        )
+        await cls._assert_plan_covers_batches(
+            session,
+            tenant_id,
+            int(result["plan"]["id"]),
+            current_batch_ids,
         )
         return result
 
@@ -2357,16 +2653,34 @@ class ProductionBatchService:
                 msg="该生产订单已全部建链并锁定，不能重复生成排产链路",
                 status_code=400,
             )
+        historical_linked_ids = cls._historical_linked_batch_ids(context)
+        pending_ready_ids = {
+            int(row["id"])
+            for row in cls._active_batch_rows(context)
+            if row.get("id") is not None
+            and str(row.get("status") or "").upper() == "READY"
+            and int(row["id"]) not in historical_linked_ids
+        }
+        if not pending_ready_ids:
+            raise CustomException(
+                msg="当前订单没有上一轮确认后仍未建链的 READY 批次，已防止重复生成链路",
+                status_code=409,
+            )
         tail_hold_ids, tail_decision_scope_ids = cls._pending_tail_hold_and_release(
             before_context or context, context, data.tail_option, data.batch_capacity,
         )
-        plan = await cls._latest_plan_for_current_batches(session, tenant_id, context)
-        # 复用旧方案的前提是本轮决策不改变建链范围。`_latest_plan_for_current_batches`
-        # 要求方案覆盖的批次与本单全部活动批次完全相等，因此命中即说明本轮要按住的尾量
-        # 也已被旧方案建成链路（只改尾量选项、批次集合不变时不会失配）。这时必须作废
-        # 复用重排一次，否则「改选进入合缸候选池」只写进审计、链路照旧存在。
-        if plan is not None and tail_hold_ids:
-            plan = None
+        # 进入未排数/候选池的尾量不能继续沿用旧 TRIAL 方案中的任务；否则
+        # 旧染色、织轴和织造任务会在确认页与总览中“复活”。清理后再做方案复用。
+        await cls._remove_excluded_trial_tasks(session, tenant_id, tail_hold_ids)
+        plan = await cls._latest_plan_for_current_batches(
+            session,
+            tenant_id,
+            context,
+            excluded_batch_ids=tail_hold_ids,
+        )
+        # `_latest_plan_for_current_batches` 已按当前未正式排产批次的实际任务关联做
+        # 精确匹配。命中后必须直接复用；此前只要存在尾量待处理就强制作废旧方案，
+        # 导致同一批 1,000 米重复点击不断新增 TRIAL 方案和重复链路。
         reused = plan is not None
         if plan is None:
             plan = await ScheduleService.generate_plan(
@@ -2386,6 +2700,28 @@ class ProductionBatchService:
             data,
             user_id,
         )
+        # “进入未排数”会撤销本轮尾量的拟批次号。快照已经保留审计记录，
+        # 数据库活动批次则回到无批次号未排，下一轮会按最大历史批次号新增。
+        if str(data.tail_option or "").strip().lower() == "unplanned" and tail_hold_ids:
+            await session.execute(
+                text(
+                    """
+                    UPDATE public.xinlan_production_batch
+                    SET status = 'CANCELLED',
+                        updated_id = :user_id,
+                        updated_time = CURRENT_TIMESTAMP,
+                        version = COALESCE(version, 0) + 1
+                    WHERE tenant_id = :tenant_id
+                      AND id = ANY(:batch_ids)
+                      AND status IN ('READY', 'MATERIAL_WAIT')
+                    """
+                ),
+                {
+                    "tenant_id": tenant_id,
+                    "batch_ids": sorted(int(batch_id) for batch_id in tail_hold_ids),
+                    "user_id": user_id,
+                },
+            )
         # 本单确认时可能刚把尾量放进合缸候选池，其他待确认订单的候选要跟着更新。
         await cls.refresh_merge_proposals_for_pending_orders(
             session, tenant_id, user_id, exclude_order_no=production_order_no

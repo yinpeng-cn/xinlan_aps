@@ -136,10 +136,10 @@
       const unconfirmedPlans = overviewPlans(latestOverview).filter((plan) => plan?.status !== "CONFIRMED").length;
       showStatus(
         planIds.length
-          ? `后端已连接：${planIds.length} 个已建链方案，共 ${taskTotal} 个任务${
+          ? `排产数据已同步：${planIds.length} 个已建链方案，共 ${taskTotal} 个任务${
               unconfirmedPlans > 0 ? `（其中 ${unconfirmedPlans} 个方案正式排产未通过）` : ""
             }`
-          : "后端已连接：当前没有已确认建链的排产方案",
+          : "排产数据已同步：当前没有已确认建链的排产方案",
       );
       const requestedWorkshop = options?.workshop === "织造" || options?.workshop === "染色"
         ? options.workshop
@@ -155,7 +155,7 @@
       else await Promise.all([syncWorkshop("织造", planIds), syncWorkshop("染色", planIds)]);
       return latestOverview;
       } catch (error) {
-        showStatus(`后端排产数据加载失败：${error.message}`, true);
+        showStatus(`排产数据加载失败：${error.message}`, true);
         // 请求失败时通知页面清空已映射任务，避免继续显示初始化的原型排产数据。
         window.dispatchEvent(new CustomEvent("xinlan:schedule-backend-loaded", {
           detail: null,
@@ -291,7 +291,7 @@
       showStatus(typeof result === "string" ? result : successText);
       await syncOverview();
     } catch (error) {
-      showStatus(`后端排产操作失败：${error.message}`, true);
+      showStatus(`排产操作失败：${error.message}`, true);
     } finally {
       inFlightActions.delete(key);
     }
@@ -313,7 +313,7 @@
               const plan = await window.XinlanScheduleApi.generate("页面执行排产计算");
               showStatus(`后端已生成试排方案：${plan.plan_no}，${plan.tasks?.length || 0} 个任务`);
             },
-            "后端试排方案已生成并同步",
+            "试排方案已生成并同步",
           );
           return;
         }
@@ -368,5 +368,7 @@
   window.addEventListener("xinlan:schedule-workshop-requested", (event) => {
     // 车间菜单切换由 plan-schedule.js 触发一次强制同步。
   });
-  window.setTimeout(syncOverview, 800);
+  // 计划页初始化会按当前模式主动同步。这里不再在所有模块启动后盲目
+  // 拉取总览和两个车间的任务，避免用户尚未进入排产页面时就占用网络、
+  // 连接池和浏览器主线程。
 })();

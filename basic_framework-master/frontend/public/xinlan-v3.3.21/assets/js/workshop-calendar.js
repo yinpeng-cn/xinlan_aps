@@ -136,7 +136,7 @@
       shutdownPlans=[];
       calendarRowsByDay={};
       renderCurrent();
-      toast(`车间日历数据库数据加载失败：${error.message}`,'warn');
+      toast(`车间日历加载失败：${error.message}`,'warn');
     }
   }
 
@@ -272,7 +272,7 @@
     link.href=URL.createObjectURL(blob);link.download=`${state.workshop}_${y}-${String(m+1).padStart(2,'0')}_车间日历.csv`;link.click();URL.revokeObjectURL(link.href);
     toast(`${state.workshop}日历已导出`);
   });
-  $('calendarSyncBtn').addEventListener('click',async()=>{try{const result=await calendarApi('/xinlan/workshop-calendars/sync',{method:'POST'});logs.unshift({time:new Date().toLocaleString('zh-CN',{hour12:false}),type:'同步',object:state.workshop,summary:`从 PostgreSQL 读取 ${result?.count||0} 条车间日历并同步至排产引擎`,user:currentUser(),result:'成功',trace:`TR-CAL-${Date.now().toString().slice(-4)}`});window.dispatchEvent(new CustomEvent('xinlan:calendar-synced',{detail:{workshop:state.workshop,source:'后端车间日历接口'}}));toast(`${state.workshop}日历已同步至排产引擎`);await loadCalendarData();}catch(error){toast(`同步失败：${error.message}`,'warn')}});
+  $('calendarSyncBtn').addEventListener('click',async()=>{try{const result=await calendarApi('/xinlan/workshop-calendars/sync',{method:'POST'});logs.unshift({time:new Date().toLocaleString('zh-CN',{hour12:false}),type:'同步',object:state.workshop,summary:`从 PostgreSQL 读取 ${result?.count||0} 条车间日历并同步至排产引擎`,user:currentUser(),result:'成功',trace:`TR-CAL-${Date.now().toString().slice(-4)}`});window.dispatchEvent(new CustomEvent('xinlan:calendar-synced',{detail:{workshop:state.workshop,source:'车间日历接口'}}));toast(`${state.workshop}日历已同步至排产引擎`);await loadCalendarData();}catch(error){toast(`同步失败：${error.message}`,'warn')}});
   $('calendarModalClose').addEventListener('click',closeModal);$('calendarModalCancel').addEventListener('click',closeModal);$('calendarModalMask').addEventListener('click',closeModal);
   $('calendarModalConfirm').addEventListener('click',async()=>{
     if(state.modalAction==='batch'){
@@ -291,13 +291,13 @@
         }));
         days.forEach((key,index)=>{const id=saved[index]?.id;if(id)calendarRowsByDay[`${state.workshop}|${key}`]=[{id,type:calendarType,shiftName}];});
         days.forEach(key=>currentExceptions()[key]={type,label,shifts,remark});
-        logs.unshift({time:new Date().toLocaleString('zh-CN',{hour12:false}),type:'日期设置',object:`${state.workshop} / ${days.length}天`,summary:`批量设置为${label}`,user:currentUser(),result:'成功',trace:`TR-CAL-${Date.now().toString().slice(-4)}`});state.selected.clear();closeModal();renderCalendar();toast('日期设置已保存到后端');}catch(error){toast(`保存失败：${error.message}`,'warn')}return;
+        logs.unshift({time:new Date().toLocaleString('zh-CN',{hour12:false}),type:'日期设置',object:`${state.workshop} / ${days.length}天`,summary:`批量设置为${label}`,user:currentUser(),result:'成功',trace:`TR-CAL-${Date.now().toString().slice(-4)}`});state.selected.clear();closeModal();renderCalendar();toast('日期设置已保存成功');}catch(error){toast(`保存失败：${error.message}`,'warn')}return;
     }
     if(state.modalAction==='shift'){
-      const data={template_code:$('xlwcShiftId').value.trim(),template_name:$('xlwcShiftName').value.trim(),shifts:$('xlwcShiftDesc').value.split(/\n+/).map((line,index)=>{const m=line.trim().match(/^(.+?)\s+(\d{1,2}:\d{2})[—-](\d{1,2}:\d{2})$/);return m?{name:m[1].trim(),start:m[2],end:m[3],breakMinutes:0}:{name:line.trim()||`班次${index+1}`,start:'08:00',end:'16:00',breakMinutes:0};}).filter(item=>item.name),active:true};try{const path=state.editingId?`/xinlan/shift-templates/${state.editingId}`:'/xinlan/shift-templates';await calendarApi(path,{method:state.editingId?'PUT':'POST',body:JSON.stringify(data)});await loadCalendarData();closeModal();toast('班次模板已保存到后端');}catch(error){toast(`保存失败：${error.message}`,'warn')}return;
+      const data={template_code:$('xlwcShiftId').value.trim(),template_name:$('xlwcShiftName').value.trim(),shifts:$('xlwcShiftDesc').value.split(/\n+/).map((line,index)=>{const m=line.trim().match(/^(.+?)\s+(\d{1,2}:\d{2})[—-](\d{1,2}:\d{2})$/);return m?{name:m[1].trim(),start:m[2],end:m[3],breakMinutes:0}:{name:line.trim()||`班次${index+1}`,start:'08:00',end:'16:00',breakMinutes:0};}).filter(item=>item.name),active:true};try{const path=state.editingId?`/xinlan/shift-templates/${state.editingId}`:'/xinlan/shift-templates';await calendarApi(path,{method:state.editingId?'PUT':'POST',body:JSON.stringify(data)});await loadCalendarData();closeModal();toast('班次模板已保存成功');}catch(error){toast(`保存失败：${error.message}`,'warn')}return;
     }
     if(state.modalAction==='shutdown'){
-      const data={id:$('xlwcStopId').value.trim(),workshop:$('xlwcStopWorkshop').value,start:$('xlwcStopStart').value.replace('T',' '),end:$('xlwcStopEnd').value.replace('T',' '),shifts:$('xlwcStopShifts').value.trim(),reason:$('xlwcStopReason').value.trim(),affected:0,status:'待生效'};try{const payload={resource_type:'WORKSHOP',resource_code:data.workshop,calendar_type:'STOP',start_at:calendarInstant(data.start),end_at:calendarInstant(data.end),shift_name:data.shifts,reason:data.reason,status:'ACTIVE'};const saved=Number(state.editingId)?await calendarApi(`/xinlan/workshop-calendars/${state.editingId}`,{method:'PUT',body:JSON.stringify(payload)}):await calendarApi('/xinlan/workshop-calendars',{method:'POST',body:JSON.stringify(payload)});data.id=saved?.id||data.id;const index=shutdownPlans.findIndex(x=>String(x.id)===String(state.editingId));if(index>=0)shutdownPlans[index]={...shutdownPlans[index],...data};else shutdownPlans.push(data);closeModal();renderShutdowns();toast('停产计划已保存到后端');}catch(error){toast(`保存失败：${error.message}`,'warn')}return;
+      const data={id:$('xlwcStopId').value.trim(),workshop:$('xlwcStopWorkshop').value,start:$('xlwcStopStart').value.replace('T',' '),end:$('xlwcStopEnd').value.replace('T',' '),shifts:$('xlwcStopShifts').value.trim(),reason:$('xlwcStopReason').value.trim(),affected:0,status:'待生效'};try{const payload={resource_type:'WORKSHOP',resource_code:data.workshop,calendar_type:'STOP',start_at:calendarInstant(data.start),end_at:calendarInstant(data.end),shift_name:data.shifts,reason:data.reason,status:'ACTIVE'};const saved=Number(state.editingId)?await calendarApi(`/xinlan/workshop-calendars/${state.editingId}`,{method:'PUT',body:JSON.stringify(payload)}):await calendarApi('/xinlan/workshop-calendars',{method:'POST',body:JSON.stringify(payload)});data.id=saved?.id||data.id;const index=shutdownPlans.findIndex(x=>String(x.id)===String(state.editingId));if(index>=0)shutdownPlans[index]={...shutdownPlans[index],...data};else shutdownPlans.push(data);closeModal();renderShutdowns();toast('停产计划已保存成功');}catch(error){toast(`保存失败：${error.message}`,'warn')}return;
     }
     closeModal();
   });

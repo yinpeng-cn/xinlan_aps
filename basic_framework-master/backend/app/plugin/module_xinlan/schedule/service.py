@@ -215,6 +215,16 @@ class ScheduleService:
         for row in task_rows:
             members = links_by_task.get(int(row["id"])) if row.get("id") is not None else None
             if members:
+                # 普通任务也必须回填其唯一批次的订单元数据。此前只有合缸任务
+                # 设置 merge_members，前端读取普通任务的 product/due/color 等
+                # 字段时只能显示“待同步”。
+                primary = members[0]
+                for key in (
+                    "production_order_no", "sales_order_no", "customer_name",
+                    "color_code", "product_code", "product_name", "specification",
+                    "promised_date", "batch_no", "route_code", "route_version",
+                ):
+                    row[key] = primary.get(key)
                 row["batch_ids"] = [member["batch_id"] for member in members]
                 row["merge_members"] = members if len(members) > 1 else None
             else:
@@ -2125,6 +2135,7 @@ class ScheduleService:
                         so.salesperson_name,
                         c.customer_name,
                         sol.line_no, sol.color_code,
+                        p.default_color AS product_default_color,
                         p.product_code, p.product_name, p.specification,
                         route.route_code, route.route_version,
                         param.beam_id AS parameter_beam_id,
@@ -3199,17 +3210,29 @@ class ScheduleService:
         selected: list[dict] = []
         covered_batch_ids: set[int] = set()
         for plan in sorted(live_plans, key=_rank):
-            batch_ids = set()
+            # 按任务/批次去重，而不是按方案整体去重。一个旧方案可能覆盖
+            # P01-P05，新一轮方案只覆盖 P02；整体跳过旧方案或整体保留旧方案
+            # 都会让新旧链路串状态。优先级顺序下，每个批次只保留最新有效任务。
+            kept_tasks: list[dict] = []
             for task in plan.get("tasks", []):
+                task_batch_ids: set[int] = set()
                 if isinstance(task.get("batch_ids"), list) and task["batch_ids"]:
-                    batch_ids.update(int(bid) for bid in task["batch_ids"])
+                    task_batch_ids.update(int(bid) for bid in task["batch_ids"])
                 elif task.get("batch_id") is not None:
-                    batch_ids.add(int(task["batch_id"]))
-            if not batch_ids or batch_ids & covered_batch_ids:
-                continue
-            covered_batch_ids |= batch_ids
-            selected.append(plan)
-        # 总览是"全部已建链批次"的汇总视图：去重后保留的方案全部返回给前端渲染。
+                    task_batch_ids.add(int(task["batch_id"]))
+                if not task_batch_ids:
+                    continue
+                new_batch_ids = task_batch_ids - covered_batch_ids
+                if not new_batch_ids:
+                    continue
+                # 合缸共享任务必须整体保留，不能拆掉共享染色任务；普通任务
+                # 只要主批次尚未被覆盖即可保留。
+                kept_tasks.append(task)
+                covered_batch_ids.update(task_batch_ids)
+            if kept_tasks:
+                selected.append({**plan, "tasks": kept_tasks})
+        # 总览是“全部已建链批次”的汇总视图：同一批次只保留一个最新任务，
+        # 不会再让最后一次生成方案覆盖订单的全部历史批次。
         # current_plan 只作为"最新的那一个方案"保留（供单方案操作使用），不能再让
         # 旧的 CONFIRMED 方案长期占据视图——否则后建的接口链路永远被挡在后面。
         plans = sorted(selected, key=lambda plan: -int(plan.get("id") or 0))
@@ -4132,21 +4155,6 @@ class ScheduleService:
             row for row in calendars
             if str(row.calendar_type or "").upper() in {"MAINTENANCE", "STOP", "HOLIDAY"}
         ]
-        mappings = (
-            await session.scalars(
-                select(ProductResourceMappingModel).where(
-                    ProductResourceMappingModel.tenant_id == tenant_id,
-                    ProductResourceMappingModel.status == "ACTIVE",
-                )
-            )
-        ).all()
-        precedence_rows = (
-            await session.scalars(
-                select(ProcessOperationPrecedenceModel).where(
-                    ProcessOperationPrecedenceModel.tenant_id == tenant_id,
-                )
-            )
-        ).all()
         operations_by_route: dict[int, list[ProcessOperationModel]] = {}
         for batch in batch_rows:
             operations_by_route[batch["route_id"]] = (
@@ -4158,6 +4166,68 @@ class ScheduleService:
                     ).order_by(ProcessOperationModel.seq_no, ProcessOperationModel.id)
                 )
             ).all()
+        mappings = (
+            await session.scalars(
+                select(ProductResourceMappingModel).where(
+                    ProductResourceMappingModel.tenant_id == tenant_id,
+                    ProductResourceMappingModel.status == "ACTIVE",
+                    ProductResourceMappingModel.product_id.in_(
+                        {int(row["product_id"]) for row in batch_rows if row["product_id"] is not None}
+                    ),
+                    ProductResourceMappingModel.operation_id.in_(
+                        {
+                            int(operation.operation_id)
+                            for operations in operations_by_route.values()
+                            for operation in operations
+                        }
+                    ),
+                )
+            )
+        ).all()
+        precedence_rows = (
+            await session.scalars(
+                select(ProcessOperationPrecedenceModel).where(
+                    ProcessOperationPrecedenceModel.tenant_id == tenant_id,
+                    ProcessOperationPrecedenceModel.route_id.in_(operations_by_route.keys()),
+                )
+            )
+        ).all()
+        # 当前请求只把所选批次涉及的兼容设备送入求解器。此前这里把租户下
+        # 所有 AVAILABLE 设备、全部锁定任务和全部设备日历交给 CP-SAT，
+        # 设备越多，候选变量和时间区间越多，页面就越容易长时间无响应。
+        # 没有任何能力映射时保留全量设备，让后续校验继续返回“缺少能力映射”
+        # 的业务原因，不改变原有阻断口径。
+        selected_machine_ids: set[int] = set()
+        for batch in batch_rows:
+            for operation in operations_by_route.get(batch["route_id"], []):
+                operation_mappings = [
+                    mapping
+                    for mapping in mappings
+                    if mapping.product_id == batch["product_id"]
+                    and mapping.operation_id == operation.operation_id
+                ]
+                selected_machine_ids.update(
+                    machine.id
+                    for machine in machines
+                    if cls._machine_matches_operation(machine, operation, operation_mappings)
+                )
+        if selected_machine_ids:
+            machines = [machine for machine in machines if machine.id in selected_machine_ids]
+            selected_machine_codes = {machine.machine_code for machine in machines}
+            task_windows = [
+                task for task in task_windows
+                if task.machine_id in selected_machine_ids
+            ]
+            reservations = [
+                reservation for reservation in reservations
+                if reservation.resource_type != "MACHINE"
+                or reservation.resource_code in selected_machine_codes
+            ]
+            calendars = [
+                calendar for calendar in calendars
+                if calendar.resource_type != "MACHINE"
+                or calendar.resource_code in selected_machine_codes
+            ]
         now = datetime.now(timezone.utc)
         # 设备可生产区间：CP-SAT 分配校验、任务区间落库和顺序回退都要用，
         # epoch/horizon 必须与 _solve_cp_sat 内部同口径，否则两边算出的区间不一致。

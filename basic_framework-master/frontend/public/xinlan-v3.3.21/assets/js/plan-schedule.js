@@ -43,6 +43,17 @@
     overviewOrderRecalculating = !1,
     overviewPager = null,
     overviewPagerFilterKey = "";
+  let xinlanCandidateCache = new WeakMap();
+
+  const xinlanFiniteNumber = (value, fallback = 0) => {
+    const normalized = typeof value === "string" ? value.replaceAll(",", "").trim() : value;
+    const parsed = Number(normalized);
+    return Number.isFinite(parsed) ? parsed : fallback;
+  };
+
+  function xinlanInvalidateCandidateCache() {
+    xinlanCandidateCache = new WeakMap();
+  }
 
   function xinlanSyncOverviewAdjustUi() {
     const pane = e("linkageStagePane"),
@@ -261,10 +272,12 @@
       () => {
         if (overviewVirtualRenderQueued) return;
         overviewVirtualRenderQueued = !0;
-        requestAnimationFrame(() => {
-          overviewVirtualRenderQueued = !1;
-          "overview" === d && ce();
-        });
+        setTimeout(() => {
+          requestAnimationFrame(() => {
+            overviewVirtualRenderQueued = !1;
+            "overview" === d && ce();
+          });
+        }, 80);
       },
       { passive: !0 },
     );
@@ -472,7 +485,13 @@
       }
     }));
     const normalizeDate = (value) => String(value || "").slice(0, 10).replaceAll("/", "-");
-    const numberValue = (value) => Number(value || 0);
+    // 接口中的 Numeric 可能序列化为字符串；异常字符串不能继续进入
+    // Math.max/toLocaleString，否则一个 NaN 会把整块批次建议全部污染。
+    const numberValue = (value, fallback = 0) => {
+      const normalized = typeof value === "string" ? value.replaceAll(",", "").trim() : value;
+      const parsed = Number(normalized);
+      return Number.isFinite(parsed) ? parsed : fallback;
+    };
     const statusText = (rows) => {
       const statuses = new Set((rows || []).map((row) => row.status));
       // 原型导航的待确认计数只识别 pending；后端 MATERIAL_WAIT 对应这个业务状态。
@@ -485,6 +504,13 @@
 
     const backendOrders = contexts.filter(Boolean).map((context, index) => {
       const order = context.production_order || {};
+      const productionOrderNo = String(
+        context.production_order_no
+          || order.production_order_no
+          || order.order_no
+          || context.order_no
+          || "",
+      ).trim();
       const sales = context.sales_order || {};
       const customer = context.customer || {};
       const product = context.product || {};
@@ -668,7 +694,7 @@
 
       return {
         id: `DB-${order.id || context.production_order_id || index + 1}`,
-        order: String(context.production_order_no || order.production_order_no || ""),
+        order: productionOrderNo,
         sales: String(sales.sales_order_no || ""),
         customer: String(customer.customer_name || customer.customer_code || ""),
         product: String(product.product_name || product.product_code || ""),
@@ -786,11 +812,10 @@
       order.batchConfirmed = activeBatches.length > 0 && activeBatches.every(
         (batch) => ["SCHEDULED", "COMPLETED"].includes(String(batch.status || "").toUpperCase()),
       );
-      order.splitMergeConfirmed = order.schemeHistory.length > 0
-        && activeBatches.length > 0
-        && activeBatches.every(
-        (batch) => ["MATERIAL_WAIT", "READY", "SCHEDULED", "COMPLETED"].includes(String(batch.status || "").toUpperCase()),
-      );
+      // 方案确认后尾量进入未排数时，尾量批次可能已经被后端撤销，
+      // 当前活动批次里只剩 P01。确认状态必须依据有效方案历史判断，
+      // 不能因为尾量批次被撤销就退回“确认方案并生成排产链路”。
+      order.splitMergeConfirmed = order.schemeHistory.length > 0;
       order.batchDecision = tt(order);
       if (order.batchDecision?.recalculatedFromCapacity) order.splitMergeConfirmed = false;
       dt(order);
@@ -914,27 +939,16 @@
   }).finally(() => {
     window.dispatchEvent(new CustomEvent("xinlan:initial-data-ready", { detail: { source: "production" } }));
   });
-  // 首屏为待确认且有尾量的订单补齐合缸候选。不阻塞页面初始化：后台跑完再刷新一次，
-  // 每个「订单@容量」组合只会尝试一次，避免无候选时反复请求。
-  void (async () => {
-    let generated = false;
-    for (const order of O) {
-      if (order.batchConfirmed) continue;
-      generated = (await xinlanEnsureMergeProposals(order)) || generated;
-    }
-    if (generated) {
-      await xinlanLoadBackendProductionOrders();
-      ce();
-    }
-  })().catch((error) => {
-    console.warn("首屏合缸候选自动补齐失败", error);
-  });
+  // 首屏只读取数据库现状，不在后台自动生成合缸候选。
+  // 旧逻辑会在首屏绘制后写入候选方案，再重新读取订单并重绘一次，
+  // 导致用户看到“刚进入页面一版、随后自动变成另一版”。
+  // 合缸候选改由用户明确执行“重新计算方案”时生成，避免进入总览产生隐式写入。
   // 同步弹窗与生产批次列表使用同一份后端订单，未接入外部系统时不伪造变更和跳过记录。
   B = O.map((order) => ({
     order: order.order,
     product: order.product,
     qty: order.qty,
-    due: order.due || "数据库交期未提供",
+    due: order.due || "交期待同步",
     route: order.route.join("→"),
     status: order.status === "pending" ? "待建链" : "已存在",
   }));
@@ -1242,7 +1256,7 @@
   }
   // 演示期遗留的"机台号→轴型"硬编码表已废弃：真实机台是数字编码，那张表永不命中，
   // 命中不了又会退化成按工序/数量编一个 JZ-2xx 出来，导致轴型显示、一致性提示和台账空轴候选全部失真。
-  const xinlanBeamTypeMissing = "数据库未提供轴型";
+  const xinlanBeamTypeMissing = "轴型待维护";
   function xinlanRealBeamValue(e) {
     const t = String(e ?? "").trim();
     return !t || /待分配|待预占|待生成|待维护|未提供|不适用|^—+$/.test(t) ? "" : t;
@@ -1301,9 +1315,9 @@
           ? Math.round(Number(item.coverage_rate ?? Math.min(100, (net / required) * 100)))
           : 0;
         return {
-          code: item.material_code || "数据库物料编码未提供",
-          name: item.material_name || "数据库物料名称未提供",
-          spec: item.specification || item.roles?.join("、") || "数据库规格未提供",
+          code: item.material_code || "物料编码待同步",
+          name: item.material_name || "物料名称待同步",
+          spec: item.specification || item.roles?.join("、") || "规格待维护",
           source: "订单工艺卡原纱 / WMS 实物库存（入库−出库）",
           required: known ? required : 0,
           requirementKnown: known,
@@ -1318,7 +1332,7 @@
           coverage,
           status: known ? (shortFlag ? "库存不足" : "已齐套") : "需求定额未提供",
           statusClass: known ? (shortFlag ? (coverage >= 80 ? "warn" : "bad") : "ok") : "warn",
-          arrival: item.data_status || "数据库到货时间未提供",
+          arrival: item.data_status || "到货时间待同步",
         };
       });
       const requiredKnown = totals.requirement_known === true;
@@ -1346,7 +1360,7 @@
         lockText: requiredKnown ? (!shortFlag ? "排产供给满足" : "计划缺口已纳入预警") : "缺少逐项需求定额，暂不能判定齐套",
         totalDemand: totalRequired,
         baseDemand: totalRequired,
-        lossRate: "数据库未提供",
+        lossRate: "数据待同步",
       };
     }
     // 后端未提供 dye-resources 齐套明细时输出待维护状态，不再用原型定额兜底。
@@ -2031,15 +2045,15 @@
       return {
         chain: ne(e),
         qty,
-        type: backend.beam_type || "数据库织轴规格未提供",
+        type: backend.beam_type || "织轴规格待维护",
         finish: e.start ? `${K(e).replaceAll("-", "/")} 18:00` : "待排产",
         need: xinlanFormatAuditTimestamp(e.dyeResources?.downstream?.beam_need_at)
           || e.dyeResources?.downstream?.data_status
           || "待织造时窗确认",
         codes: code,
         resultClass: hasBeam ? "ok" : "warn",
-        resultText: hasBeam ? "数据库已配置织轴" : "数据库未提供织轴编号",
-        demand: { historyCount: 0, source: "数据库产品排程参数", formula: "数据库未提供逐根织轴产出定额" },
+        resultText: hasBeam ? "已配置织轴" : "织轴编号待同步",
+        demand: { historyCount: 0, source: "产品排程参数", formula: "逐根织轴产出定额待维护" },
       };
     }
     const t = ne(e),
@@ -4451,8 +4465,16 @@
       });
     // 数据库批次沿用原型的拆合缸状态机，避免真实订单绕过尾量处理界面。
     if (databaseBatches.length) {
+      const historicalLinkedBatchNos = new Set(
+        (e.schemeHistory || []).flatMap((snapshot) =>
+          (snapshot?.batches || [])
+            .filter((batch) => batch?.status === "已生成链路" && batch?.chainId)
+            .map((batch) => String(batch.no || ""))
+        ).filter(Boolean),
+      );
       const openBatches = databaseBatches.filter(
-        (batch) => ["MATERIAL_WAIT", "READY"].includes(String(batch.status || "").toUpperCase()),
+        (batch) => ["MATERIAL_WAIT", "READY"].includes(String(batch.status || "").toUpperCase())
+          && !historicalLinkedBatchNos.has(String(batch.batch_no || "")),
       );
       const sourceBatches = openBatches;
       // 正式排产后批次状态会变为 SCHEDULED/COMPLETED，不能因为它们不再属于
@@ -4464,18 +4486,18 @@
       );
       let batches = displayBatches.map((batch, index) => ({
         no: String(batch.batch_no || "-"),
-        qty: Math.max(0, Number(batch.quantity || 0)),
+        qty: Math.max(0, xinlanFiniteNumber(batch.quantity)),
           // 只有数量小于固定单批容量才是尾量；最后一个完整批次不能被标成尾量。
-          kind: Number(batch.quantity || 0) < Math.max(1, Number(e.techCard.beamCapacity || 0)) ? "tail" : "normal",
+          kind: xinlanFiniteNumber(batch.quantity) < Math.max(1, xinlanFiniteNumber(e.techCard.beamCapacity)) ? "tail" : "normal",
         status: String(batch.status || ""),
         source: "database",
       }));
-      const manualScheduleQty = Number(e.scheduleQtyOverride || 0);
+      const manualScheduleQty = xinlanFiniteNumber(e.scheduleQtyOverride);
       const scheduleQty = Math.max(
         0,
         manualScheduleQty > 0
           ? manualScheduleQty
-          : Number(e.unplannedQty || 0),
+          : xinlanFiniteNumber(e.unplannedQty),
       );
       // 拆分建议独立落库，刷新时优先恢复最新的已生成方案，避免只显示原始批次而误以为方案丢失。
       // 这里只恢复前端审阅草案，不改变批次状态、不锁定数量，也不生成排产链路。
@@ -4492,8 +4514,8 @@
         if (proposalItems.length) {
           batches = proposalItems.map((row, index) => ({
             no: `拟PC-${String(index + 1).padStart(2, "0")}`,
-            qty: Math.max(0, Number(row.quantity || 0)),
-            kind: index === proposalItems.length - 1 && Number(row.quantity || 0) < Number(e.techCard.beamCapacity || 0) ? "tail" : "normal",
+            qty: Math.max(0, xinlanFiniteNumber(row.quantity)),
+            kind: index === proposalItems.length - 1 && xinlanFiniteNumber(row.quantity) < xinlanFiniteNumber(e.techCard.beamCapacity) ? "tail" : "normal",
             status: "DRAFT",
             source: "split-proposal",
             proposalNo: String(latestSplitProposal.proposal_no || ""),
@@ -4501,10 +4523,42 @@
         }
       }
       // 手工修改单批容量后必须以该值为准，不能再被数据库中已有批次数量反向覆盖。
-      const capacityOverride = Number(e.batchCapacityOverride || 0);
+      const capacityOverride = xinlanFiniteNumber(e.batchCapacityOverride);
+      const sourceQuantities = sourceBatches
+        .map((batch) => xinlanFiniteNumber(batch.quantity ?? batch.qty))
+        .filter((quantity) => quantity > 0);
+      const capacityCandidates = [
+        xinlanFiniteNumber(e.techCard.beamCapacity),
+        ...sourceQuantities,
+      ].filter((value) => Number.isFinite(value) && value > 0);
       const capacity = capacityOverride > 0
         ? capacityOverride
-        : Math.max(1, Number(e.techCard.beamCapacity || 0), ...batches.map((batch) => batch.qty));
+        : Math.max(1, ...capacityCandidates);
+      // 上一轮“进入未排数”会撤销尾量批次，数据库中没有 P02 可供前端直接
+      // 展示。此时根据当前真实未排数量生成下一轮草案，批次序号取该订单
+      // 已存在历史批次的最大序号 + 1；草案只用于显示，确认时由后端正式建号。
+      const nextBatchSequence = databaseBatches.reduce((max, batch) => {
+        const match = String(batch?.batch_no || "").match(/-P(\d+)$/i);
+        return match ? Math.max(max, Number(match[1]) || 0) : max;
+      }, 0) + 1;
+      const needsNextRoundDraft = scheduleQty > 0 && sourceBatches.length === 0;
+      if (needsNextRoundDraft) {
+        let remaining = scheduleQty;
+        let sequence = nextBatchSequence;
+        batches = [];
+        while (remaining > 0) {
+          const qty = Math.min(capacity, remaining);
+          batches.push({
+            no: `拟PB-${e.order}-P${String(sequence).padStart(2, "0")}`,
+            qty,
+            kind: qty < capacity ? "tail" : "normal",
+            status: "DRAFT",
+            source: "next-round",
+          });
+          remaining -= qty;
+          sequence += 1;
+        }
+      }
       const calculatedQuantities = [];
       let calculatedRemaining = scheduleQty;
       while (calculatedRemaining > 0) {
@@ -4513,10 +4567,10 @@
         calculatedRemaining -= quantity;
       }
       const sourceMatchesCapacity = calculatedQuantities.length === sourceBatches.length &&
-        calculatedQuantities.every((quantity, index) => quantity === Math.max(0, Number(sourceBatches[index]?.quantity || 0)));
+        calculatedQuantities.every((quantity, index) => quantity === Math.max(0, xinlanFiniteNumber(sourceBatches[index]?.quantity)));
       // 数据库已有批次可能来自旧的默认拆分（例如 900+900），不能覆盖当前固定容量规则。
       // 只有数量和容量规则一致时才沿用真实批次；不一致时仅重建前端建议，不改写数据库。
-      const recalculatedFromCapacity = scheduleQty > 0 && !sourceMatchesCapacity;
+      const recalculatedFromCapacity = scheduleQty > 0 && !sourceMatchesCapacity && !needsNextRoundDraft;
       if (recalculatedFromCapacity) {
         let remaining = scheduleQty;
         let sequence = 1;
@@ -4537,11 +4591,14 @@
       // 已正式排产/已完成批次不参与本轮拆合缸计算，但必须继续显示在方案表中。
       // 否则同一订单已有 P01、待排 P02 时，确认页会误显示成只有一个批次。
       const lockedDisplayBatches = databaseBatches
-        .filter((batch) => ["SCHEDULED", "COMPLETED"].includes(String(batch?.status || "").toUpperCase()))
+        .filter((batch) =>
+          ["SCHEDULED", "COMPLETED"].includes(String(batch?.status || "").toUpperCase())
+          || historicalLinkedBatchNos.has(String(batch?.batch_no || "")),
+        )
         .filter((batch) => !batches.some((item) => String(item.no) === String(batch.batch_no)))
         .map((batch) => ({
           no: String(batch.batch_no || "-"),
-          qty: Math.max(0, Number(batch.quantity || 0)),
+          qty: Math.max(0, xinlanFiniteNumber(batch.quantity)),
           kind: "locked",
           status: String(batch.status || ""),
           source: "database",
@@ -4556,7 +4613,7 @@
           const memberBatch = String(proposal.member_batch_no || "").trim();
           // 没有真实成员订单或批次号时不展示候选，禁止用占位文本伪造可用批次。
           if (!memberOrder || !memberBatch || memberOrder === e.order || proposal.member_has_pending_batch !== true) return items;
-          const qty = Math.max(0, Number(proposal.member_quantity || proposal.quantity || 0));
+          const qty = Math.max(0, xinlanFiniteNumber(proposal.member_quantity ?? proposal.quantity));
           if (!qty) return items;
           // 超出固定容量的组合不是候选方案，不应以“备选”形式继续展示。
           if (tail && tail.qty + qty > capacity) return items;
@@ -5354,6 +5411,7 @@
       reserved: "已预占",
       merged: "已合缸",
       independent: "独立生产",
+      unplanned: "进入未排数",
       completed: "已完成",
       void: "已作废",
     };
@@ -5362,7 +5420,7 @@
       .reverse()
       .map(
         (e) =>
-          `<article class="tail-record-card"><div class="tail-record-head"><div><div class="tail-record-title">${xinlanBatchDisplay(e.no, !0)} · ${e.qty.toLocaleString()}米</div><div class="continue-round-note">来源：第 ${e.round} 轮确认方案 · ${e.enteredAt || e.confirmedAt || "—"}</div></div><span class="tail-status ${e.status}">${a[e.status] || e.status}</span></div><div class="tail-record-body"><div class="tail-record-grid"><div class="tail-field"><span>批次属性</span><b>正式尾量批次</b></div><div class="tail-field"><span>当前归属</span><b>${"waiting" === e.status || "reserved" === e.status ? "合缸候选池" : "merged" === e.status ? "已确认合缸" : "独立排产链路"}</b></div><div class="tail-field"><span>关联对象</span><b>${F(e.mergedWith || xinlanBatchLiveChainId(xinlanTailRecordOrder, e.no) || e.chainId || "等待相容订单")}</b></div><div class="tail-field"><span>数量口径</span><b>${"waiting" === e.status || "reserved" === e.status ? "候选池数量" : "已锁数量"}</b></div></div>${e.mergeTotal ? `<div class="history-event">合缸单 ${e.mergeId || "—"}：本批 ${e.qty.toLocaleString()}米，合缸总量 ${e.mergeTotal.toLocaleString()}米；原批次记录持续保留，不并入无批次号未排数。</div>` : ""}</div></article>`,
+          `<article class="tail-record-card"><div class="tail-record-head"><div><div class="tail-record-title">${xinlanBatchDisplay(e.no, !0)} · ${e.qty.toLocaleString()}米</div><div class="continue-round-note">来源：第 ${e.round} 轮确认方案 · ${e.enteredAt || e.confirmedAt || "—"}</div></div><span class="tail-status ${e.status}">${a[e.status] || e.status}</span></div><div class="tail-record-body"><div class="tail-record-grid"><div class="tail-field"><span>批次属性</span><b>${"unplanned" === e.status ? "未排数量记录" : "正式尾量批次"}</b></div><div class="tail-field"><span>当前归属</span><b>${"unplanned" === e.status ? "无批次号未排" : "waiting" === e.status || "reserved" === e.status ? "合缸候选池" : "merged" === e.status ? "已确认合缸" : "独立排产链路"}</b></div><div class="tail-field"><span>关联对象</span><b>${F(e.mergedWith || xinlanBatchLiveChainId(xinlanTailRecordOrder, e.no) || e.chainId || "等待相容订单")}</b></div><div class="tail-field"><span>数量口径</span><b>${"unplanned" === e.status ? "未排数量" : "waiting" === e.status || "reserved" === e.status ? "候选池数量" : "已锁数量"}</b></div></div>${e.mergeTotal ? `<div class="history-event">合缸单 ${e.mergeId || "—"}：本批 ${e.qty.toLocaleString()}米，合缸总量 ${e.mergeTotal.toLocaleString()}米；原批次记录持续保留，不并入无批次号未排数。</div>` : ""}</div></article>`,
       )
       .join("")}</div>`;
   }
@@ -5885,6 +5943,10 @@
               !e ||
               e.unplannedQty <= 0 ||
               ((e.batchConfirmed = !1),
+              // 继续排单开启新一轮方案编辑。保留 schemeHistory 供历史页展示，
+              // 但必须清除当前轮的确认态，否则详情区仍走“已确认”分支，
+              // 按钮不会切回“确认方案并生成排产链路”。
+              (e.splitMergeConfirmed = !1),
               (e.tailConfirmed = !1),
               (e.batchConfirmedBy = ""),
               (e.batchConfirmedAt = ""),
@@ -5894,6 +5956,9 @@
               (e.qty = e.unplannedQty),
               (e.batchDecision = tt(e, O.indexOf(e))),
               dt(e),
+              // pt() 只重绘左侧订单列表；详情区必须显式重绘，
+              // 否则用户看不到新一轮批次、尾量选项和确认按钮。
+              bt(),
               pt(),
               he(
                 `${e.order} 已进入第 ${e.batchDecision.round} 轮排单，本轮最多可排 ${e.unplannedQty.toLocaleString()} 米`,
@@ -5965,10 +6030,19 @@
                     ? "none"
                     : n.batchDecision?.selectedOption || null,
                   Number(n.batchDecision?.capacity || 0) || undefined,
-                  Number(n.batchDecision?.scheduleQty || 0) || undefined,
+                  // 数据库订单的“本次排单数量”必须以服务端刚读取的
+                  // SCHEDULED/COMPLETED 批次为准。页面上的 scheduleQty
+                  // 可能来自上一轮缓存；第二轮继续排单时把它回传，会与
+                  // 后端实时 open_quantity 不一致而被接口拒绝。
+                  n.batchDecision?.databaseBacked
+                    ? undefined
+                    : Number(n.batchDecision?.scheduleQty || 0) || undefined,
                 );
               // 数据库批次不在浏览器内伪造确认结果，确认与建链成功后重新读取后端最新状态。
               await xinlanReloadProductionOrdersKeepSelection(selectedOrderNo);
+              // reload 会更新订单数组和总览，但不会替换当前详情 DOM；
+              // 立即按最新后端状态重绘，确保首轮确认后按钮和提示同步切换。
+              bt();
               // 总览刷新不应阻塞当前订单恢复；后台完成后会更新总览计数和任务。
               void Promise.resolve(window.XinlanScheduleApi?.sync?.(true)).catch((error) => {
                 console.warn("联动排产总览刷新失败", error);
@@ -6837,6 +6911,17 @@
     return score;
   }
   function xinlanCandidateMachines(e) {
+    const cacheSignature = [
+      e?.id || "",
+      e?.process || "",
+      e?.deviceMode || "",
+      e?.machine || "",
+      e?.suggestedMachine || "",
+      Array.isArray(e?.candidateMachineIds) ? e.candidateMachineIds.join(",") : "",
+      window.XinlanMasterData?.getMappedMachineId?.(e) || "",
+    ].join("|");
+    const cached = e && xinlanCandidateCache.get(e);
+    if (cached?.signature === cacheSignature) return cached.candidates;
     const mappedMachineId = window.XinlanMasterData?.getMappedMachineId?.(e) || "",
       mappedMachine = mappedMachineId ? me(mappedMachineId) : null;
     // V3.2.85：统一固定工艺口径。统一主数据中存在已发布固定映射时，
@@ -6849,10 +6934,15 @@
       e.candidateMachineIds = [mappedMachine.id];
       e.deviceConfirmed = true;
       e.deviceSource = "统一主数据固定工艺映射";
-      return [mappedMachine];
+      const fixedCandidates = [mappedMachine];
+      xinlanCandidateCache.set(e, { signature: cacheSignature, candidates: fixedCandidates });
+      return fixedCandidates;
     }
-    if ("fixed" === e.deviceMode)
-      return e.machine && me(e.machine) ? [me(e.machine)] : [];
+    if ("fixed" === e.deviceMode) {
+      const fixedCandidates = e.machine && me(e.machine) ? [me(e.machine)] : [];
+      xinlanCandidateCache.set(e, { signature: cacheSignature, candidates: fixedCandidates });
+      return fixedCandidates;
+    }
     const explicit = [...(Array.isArray(e.candidateMachineIds) ? e.candidateMachineIds : [])
       .map((id) => me(id))]
       .filter(Boolean),
@@ -6865,6 +6955,7 @@
       rank: index + 1,
       ...window.XinlanAPSPolicy?.explainMachine(e, machine, candidates),
     }));
+    xinlanCandidateCache.set(e, { signature: cacheSignature, candidates });
     return candidates;
   }
   function xinlanCandidateAvailabilityRows(plan, candidates, fromValue, ignoreIds = new Set()) {
@@ -8995,6 +9086,7 @@
     );
   }
   function Pt() {
+    xinlanInvalidateCandidateCache();
     if ("overview" === d) {
       we();
       ce();
@@ -9124,7 +9216,7 @@
       let syncResult;
       const selectedOrderNo = O.find((order) => order.id === l)?.order || "";
       try {
-        // 当前没有 ERP/PLM 接口资料，先读取后端开发数据库的真实订单和批次数量。
+        // 当前订单和批次数量由系统订单数据加载。
         syncResult = await window.XinlanBackend?.productionBatches?.sync();
         // 同步接口当前执行本地数据库重载，成功后立即刷新页面订单，避免继续显示旧原型数据。
         await xinlanReloadProductionOrdersKeepSelection(selectedOrderNo);
@@ -9137,7 +9229,7 @@
           const a = O.find((t) => t.order === e.order),
             s = a?.techCard;
           return `<tr><td>${t + 1}</td><td><b style="color:#2f7bff">${e.order}</b></td><td>${F(e.product)}</td><td style="text-align:right">${e.qty.toLocaleString()} 米</td><td>${e.due}</td><td>${e.route}</td><td>${s ? `<div class="sync-tech-card">${s.cardNo}</div><div class="sync-tech-sub">${s.version} · ${s.processName} · ${s.isFixedProcess ? "固定工艺" : "非固定工艺"}</div>` : '<span style="color:#f56c6c">未绑定</span>'}</td><td><span class="sync-review-state">待批次处理</span></td><td>${a ? `<button class="sync-review-btn" data-sync-review-id="${a.id}">查看订单与工艺</button>` : "进入批次处理区"}</td></tr>`;
-        }).join("") || '<tr><td colspan="9" class="sync-empty">暂无数据库生产订单</td></tr>',
+        }).join("") || '<tr><td colspan="9" class="sync-empty">暂无生产订单</td></tr>',
         a = T.map(
           (e, t) =>
             `<tr><td>${t + 1}</td><td><b>${e.order}</b></td><td>${e.field}</td><td><span class="sync-change-old">${e.old}</span></td><td><span class="sync-change-new">${e.next}</span></td><td class="sync-impact">${e.impact}</td></tr>`,
@@ -9148,7 +9240,7 @@
         ).join("");
       (Je(
         "生产订单同步结果",
-        `<div class="sync-summary-grid"><div class="sync-summary-card"><div class="sync-summary-label">本次读取生产订单</div><div class="sync-summary-value blue">${B.length}</div></div><div class="sync-summary-card"><div class="sync-summary-label">新增待批次处理订单</div><div class="sync-summary-value green">${B.filter((order) => order.status === "待建链").length}</div></div><div class="sync-summary-card"><div class="sync-summary-label">更新已有订单</div><div class="sync-summary-value orange">${T.length}</div></div><div class="sync-summary-card"><div class="sync-summary-label">无需更新</div><div class="sync-summary-value gray">0</div></div><div class="sync-summary-card"><div class="sync-summary-label">业务规则跳过</div><div class="sync-summary-value red">${N.length}</div></div></div><div class="sync-info-strip"><span><b>同步结果：</b>当前展示的是开发数据库中的生产订单；ERP/PLM 尚未接入，因此没有外部变更和跳过记录。</span><span>完成时间：${P}</span></div><div class="sync-tabs"><button class="sync-tab active" data-sync-tab="new">数据库订单 ${B.length}</button><button class="sync-tab" data-sync-tab="updated">外部变更 ${T.length}</button><button class="sync-tab" data-sync-tab="skipped">规则跳过 ${N.length}</button></div><div class="sync-pane active" data-sync-pane="new"><div class="sync-table-wrap"><table class="sync-table" style="min-width:1120px"><thead><tr><th style="width:4%">序号</th><th style="width:11%">生产订单</th><th style="width:15%">产品</th><th style="width:10%">剩余未排</th><th style="width:10%">交期</th><th style="width:11%">工艺路线</th><th style="width:18%">技术部绑定工艺卡</th><th style="width:11%">处理状态</th><th>操作</th></tr></thead><tbody>${t}</tbody></table></div></div><div class="sync-pane" data-sync-pane="updated"><div class="sync-table-wrap"><table class="sync-table"><thead><tr><th style="width:6%">序号</th><th style="width:14%">生产订单</th><th style="width:14%">变更字段</th><th style="width:17%">原值</th><th style="width:17%">新值</th><th>对排产影响</th></tr></thead><tbody>${a || '<tr><td colspan="6" class="sync-empty">暂无 ERP/PLM 变更记录</td></tr>'}</tbody></table></div></div><div class="sync-pane" data-sync-pane="skipped"><div class="sync-table-wrap"><table class="sync-table"><thead><tr><th style="width:8%">序号</th><th style="width:20%">生产订单</th><th style="width:25%">跳过原因</th><th>处理结果</th></tr></thead><tbody>${s || '<tr><td colspan="4" class="sync-empty">暂无外部同步跳过记录</td></tr>'}</tbody></table></div></div>`,
+        `<div class="sync-summary-grid"><div class="sync-summary-card"><div class="sync-summary-label">本次读取生产订单</div><div class="sync-summary-value blue">${B.length}</div></div><div class="sync-summary-card"><div class="sync-summary-label">新增待批次处理订单</div><div class="sync-summary-value green">${B.filter((order) => order.status === "待建链").length}</div></div><div class="sync-summary-card"><div class="sync-summary-label">更新已有订单</div><div class="sync-summary-value orange">${T.length}</div></div><div class="sync-summary-card"><div class="sync-summary-label">无需更新</div><div class="sync-summary-value gray">0</div></div><div class="sync-summary-card"><div class="sync-summary-label">业务规则跳过</div><div class="sync-summary-value red">${N.length}</div></div></div><div class="sync-info-strip"><span><b>同步结果：</b>当前展示的是已同步生产订单；暂无外部变更和跳过记录。</span><span>完成时间：${P}</span></div><div class="sync-tabs"><button class="sync-tab active" data-sync-tab="new">已同步订单 ${B.length}</button><button class="sync-tab" data-sync-tab="updated">外部变更 ${T.length}</button><button class="sync-tab" data-sync-tab="skipped">规则跳过 ${N.length}</button></div><div class="sync-pane active" data-sync-pane="new"><div class="sync-table-wrap"><table class="sync-table" style="min-width:1120px"><thead><tr><th style="width:4%">序号</th><th style="width:11%">生产订单</th><th style="width:15%">产品</th><th style="width:10%">剩余未排</th><th style="width:10%">交期</th><th style="width:11%">工艺路线</th><th style="width:18%">技术部绑定工艺卡</th><th style="width:11%">处理状态</th><th>操作</th></tr></thead><tbody>${t}</tbody></table></div></div><div class="sync-pane" data-sync-pane="updated"><div class="sync-table-wrap"><table class="sync-table"><thead><tr><th style="width:6%">序号</th><th style="width:14%">生产订单</th><th style="width:14%">变更字段</th><th style="width:17%">原值</th><th style="width:17%">新值</th><th>对排产影响</th></tr></thead><tbody>${a || '<tr><td colspan="6" class="sync-empty">暂无 ERP/PLM 变更记录</td></tr>'}</tbody></table></div></div><div class="sync-pane" data-sync-pane="skipped"><div class="sync-table-wrap"><table class="sync-table"><thead><tr><th style="width:8%">序号</th><th style="width:20%">生产订单</th><th style="width:25%">跳过原因</th><th>处理结果</th></tr></thead><tbody>${s || '<tr><td colspan="4" class="sync-empty">暂无外部同步跳过记录</td></tr>'}</tbody></table></div></div>`,
         () => !0,
         "关闭",
       ),
@@ -9258,7 +9350,7 @@
   (e("helpBtn").addEventListener("click", function () {
     (Je(
       "染织联动计划排产操作帮助",
-      '<div class="help-tabs"><button class="help-tab active" data-help-tab="operation">操作帮助</button><button class="help-tab" data-help-tab="scheduleStep">排产结论 STEP</button><button class="help-tab" data-help-tab="batchRule">排单、尾量与历史规则</button><button class="help-tab" data-help-tab="scheduleLogic">排产逻辑</button></div>\n<div class="help-pane active" data-help-pane="operation"><div class="help-list">\n  <div class="help-item"><b>1. 同步订单与确认方案</b><p>同步订单后核对 ERP 数量、交期及技术工艺卡。在拆合缸方案页确认后，系统直接生成染色任务、织轴需求单和织造任务，无需再次点击生成链路。</p></div>\n  <div class="help-item"><b>2. 固定容量拆批</b><p>单批容量是固定值，不是范围值。正常批次必须等于固定容量，本次排单数量除以固定容量后的余数识别为尾量，不进行均衡拆批。方案确认前可删除不需要生产的建议批次；删除后，相应数量移回未排范围，系统重新合计本次排单数量、连续生成批次号，并刷新尾量与合缸推荐。删除后可使用标题栏“撤销上次删除”；“恢复初始方案”可恢复进入本轮时的排单数量和单批容量，再按当前候选池重新计算。尾量处理区固定保留5个选项；无尾量时自动选择“无尾量，按当前批次生产”，其余选项置灰。</p></div>\n  <div class="help-item"><b>3. 批量联动排产</b><p>计划员勾选原纱预校验通过的链路后点击“联动排产”，系统按批次计算，并将成功结果同步写入染色与织造甘特图。</p></div>\n  <div class="help-item"><b>4. 继续排单</b><p>一轮方案确认后，如果仍有无批次号未排数，订单显示“继续排单”。下一轮只能使用无批次号未排数，不能重复使用候选池尾量。</p></div>\n  <div class="help-item"><b>5. 车间甘特人工调整</b><p>染色与织造车间页默认处于浏览模式。计划员点击“调整计划”后，可按30分钟粒度移动任务、拉伸时长或更换兼容设备；可连续调整多条任务，并使用撤销、重做和恢复原计划。点击“确认调整”后统一执行整条生产批次的设备、纱线、织轴、钢筘、工序衔接和交期校验，硬约束冲突时整批不提交，风险约束可提示后确认。MES已下发任务需有权限人员填写原因后解锁；生产中、已完成任务完全只读。已确认人工计划成为新的正式计划，历史版本仅在调整记录中追溯。</p></div>\n</div></div>\n<div class="help-pane" data-help-pane="scheduleStep"><div class="help-rule-grid"><div class="help-rule-card"><span>完整流程</span><b>STEP 1 → STEP 7</b></div><div class="help-rule-card"><span>正式排产前</span><b>检查并确认可排产条件</b></div><div class="help-rule-card"><span>正式排产后</span><b>锁定资源并进入MES执行</b></div></div><div class="help-list">\n  <div class="help-item"><b>STEP 1｜待检查</b><p>尚未生成可检查的生产批次或排产链路。需要先完成拆合缸方案确认并生成染色、织轴和织造任务链路。</p></div>\n  <div class="help-item"><b>STEP 2｜前置检查</b><p>检查工艺、任务、原纱、设备、织轴、钢筘、任务时窗和资源占用。硬约束未满足时显示“不可排产”；仅存在可确认风险时，进入下一步风险确认。</p></div>\n  <div class="help-item"><b>STEP 3｜排产准备</b><p>根据前置检查结果显示“可排产”“有风险可排产／风险确认”或“部分可排产”。计划员只可选择满足正式排产条件的链路执行排产。</p></div>\n  <div class="help-item"><b>STEP 4｜正式排产</b><p>系统计算染色、织轴交接和织造时窗，并对机台、织轴等资源形成硬锁定，钢筘按规格数量形成穿综＋织造＋周转时窗硬预占。可能显示“已排产”“部分已排产”或“已排产异常”。</p></div>\n  <div class="help-item"><b>STEP 5｜MES下发</b><p>正式排产完成后进入MES下发与回执阶段。可能显示“待下发MES”“MES下发中”“已下发MES”“MES部分失败”“MES下发失败”或“MES已撤回”。</p></div>\n  <div class="help-item"><b>STEP 6｜生产中</b><p>MES已返回开工或报工记录，当前方案进入生产执行。生产中链路不再重复执行正式排产前置检查，只监控设备、物料、进度和MES执行异常。</p></div>\n  <div class="help-item"><b>STEP 7｜已完成</b><p>当前方案内全部生产任务均已完成，可查看实际完工、资源释放和执行记录。</p></div>\n  <div class="help-item"><b>流程说明</b><p>正常顺序为：待检查 → 前置检查 → 可排产／风险确认 → 已排产 → MES下发 → 生产中 → 已完成。若某一步出现硬阻断，系统停留在对应阶段并展示具体原因，处理后再重新执行。</p></div>\n</div></div>\n<div class="help-pane" data-help-pane="batchRule"><div class="help-rule-grid"><div class="help-rule-card"><span>数量守恒</span><b>订单量 = 已锁 + 未排 + 候选池</b></div><div class="help-rule-card"><span>下一轮可排</span><b>仅无批次号未排数</b></div><div class="help-rule-card"><span>确认结果</span><b>自动建链并写历史</b></div></div><div class="help-list">\n  <div class="help-item"><b>1. 尾量处理选项始终可见</b><p>尾量可与候选批次合缸、独立生产、进入合缸候选池或进入未排数。“进入未排数”固定显示但只允许计划员人工选择，系统永不将其作为推荐项；本轮无尾量时保持禁用并提示无需处理。</p></div>\n  <div class="help-item"><b>2. 合缸优先推荐</b><p>无论是否部分先排，系统都先搜索满足规格、颜色、工艺、交期与容量条件的合缸候选；存在候选时优先推荐合缸。没有候选时，才根据' + xinlanSmallQtyThreshold().toLocaleString() + '米规划阈值和交期紧迫度推荐进入候选池或独立生产。</p></div>\n  <div class="help-item"><b>3. 全局候选匹配、拟方案与交期优先</b><p>系统同时遍历已确认候选池尾量和其他订单未确认方案中的拟尾量，按规格、颜色、染色工艺、' + xinlanMergeDueWindowDays() + '天交期差和固定容量筛选。系统可随状态变化重新判断最佳推荐，但页面候选方案首次生成后固定使用方案A、B、C等编号，并始终按字母顺序展示，不因预确认或推荐变化上下移动。默认展示前三个方案，其余方案通过“更多方案”展开；当前选择、预确认就绪或系统推荐位于方案D以后时自动展开，确保关键方案不被隐藏。选中“拟PC-XX / 预选方案”后，可在右侧抽屉预确认来源方案；预确认只保存一条单向占用关系，不生成链路、不增加已锁数量、不写有效历史。来源订单会优先自动选中包含当前订单的对应合缸方案；双方固定容量差超过20%且超过1,500米、合缸超容量或工艺条件不满足时，自动回退“进入合缸候选池”。该自动选择不是反向预占，撤销预确认后恢复来源订单原选择。切换或浏览其他方案不会自动撤销已建预方案；最终采用时一次性转为正式并生成双方链路，最终未采用时必须明确撤销后才能确认其他方案。</p></div>\n  <div class="help-item"><b>4. 批次号规则</b><p>确认前为拟批次号。正常生产、独立生产、合缸或进入候选池后正式占号；进入未排数则撤销拟号。下一轮从当前最大正式批次号加一开始。</p></div>\n  <div class="help-item"><b>5. 多轮方案</b><p>每次确认形成独立轮次。确认前未排、本次申请排单、实际建链、确认后未排、尾量去向及链路编号均保存为不可覆盖的方案快照。</p></div>\n  <div class="help-item"><b>6. 尾量长期显示</b><p>进入候选池的正式尾量批次在“尾量批次”页签长期保留。被其他订单合缸后只更新为“已合缸”并补充合缸对象、合缸单和链路，不从记录中删除。</p></div>\n  <div class="help-item"><b>7. 订单链路历史</b><p>“订单链路历史”按轮次展示有效确认方案。后续预占、合缸、转独立生产和作废作为事件追加，不覆盖原始确认快照；作废记录保留以便审计。</p></div>\n  <div class="help-item"><b>8. 事务校验</b><p>批次正式化、任务建链、三类数量更新和历史写入必须同时成功。任一步失败整轮回滚，禁止出现数量已扣但链路未生成的情况。</p></div>\n</div></div>\n<div class="help-pane" data-help-pane="scheduleLogic"><article class="help-logic-doc">\n  <p class="help-logic-lead">收到，<strong>总体方向是对的，但不是先判断交期、再依次挑资源，而是把订单、时间窗口和资源放在一起做全局联动优化。</strong></p>\n  <h3>正确的排产逻辑</h3>\n  <p>当存在多条待排订单或链路时，系统应一次性纳入本轮计算，综合考虑：</p>\n  <ul>\n    <li>客户交期、优先级、订单数量；</li>\n    <li>已锁计划和冷冻期；</li>\n    <li>工艺卡及固定生产线路；</li>\n    <li>原纱现货、采购保障量及最迟到仓时间；</li>\n    <li>染色设备能力和可用日历；</li>\n    <li>织轴编号、轴型、绑定车间、目标织机兼容、未来释放和交接周期；</li>\n    <li>钢筘工艺规格、库存数量及占用时窗；</li>\n    <li>织机能力、门幅、设备日历；</li>\n    <li>染色、织轴交接、织造的前后衔接；</li>\n    <li>同订单多批次连续性；</li>\n    <li>同色连续生产和换线、改机成本。</li>\n  </ul>\n  <p>然后<strong>同时确定</strong>：</p>\n  <pre>哪些订单先排\n每个订单分配到哪些批次\n使用哪条染色线\n染色安排在哪个时窗\n使用哪些具体织轴编号\n使用哪种钢筘规格及其时窗容量\n使用哪台织机\n织造安排在哪个时窗</pre>\n  <p>不能先把订单逐条排完，再看剩余资源，否则容易出现前面的订单占用了关键窗口，导致后面多个订单逾期。</p>\n\n  <h3>优化目标的优先顺序</h3>\n  <p>建议采用分层目标，而不是把所有目标简单相加。</p>\n\n  <h4>第一层：硬约束必须满足</h4>\n  <p>包括：</p>\n  <ul>\n    <li>工序顺序正确；</li>\n    <li>工艺与设备匹配；</li>\n    <li>固定线路不得自动变更；</li>\n    <li>原纱编码、需求与供给数据必须完整；已知数量缺口形成最迟到仓风险，生产开工前必须实际齐套；</li>\n    <li>织轴按具体编号从染色开始预占，不能重复占用，执行延期时保留原计划并形成红色资源冲突；钢筘按产品绑定规格，以同时织机数计算需求，并校验穿综＋织造＋下机周转时窗内的数量容量；</li>\n    <li>设备时间不能冲突；</li>\n    <li>正式排产但未下发MES的计划可在车间甘特“调整模式”中受控修改；MES已下发任务需有权限人员填写原因解锁后调整；生产中、已完成任务不可移动；</li>\n    <li>染色完成后才能交接织轴；</li>\n    <li>织轴必须完成染色成为满轴，并进入上织机流程后才能开始织造；了机后经过周转缓冲才重新成为空轴。</li>\n  </ul>\n  <p>违反硬约束的方案直接淘汰。</p>\n\n  <h4>第二层：尽最大可能满足交期</h4>\n  <p>核心目标不是只满足“订单条数”，而是综合考虑：</p>\n  <pre>最大化按期完成的订单数量\n最大化按期完成的生产数量\n最大化高优先级订单的按期完成率\n最小化总逾期时间\n最小化最大单笔逾期时间</pre>\n  <p>例如，一个低优先级订单提前两天，与三个急单全部逾期相比，系统应允许适当后移低优先级订单，从而保障更多急单按期完成。</p>\n  <p>但这种调整必须在允许的优先级规则和人工权限范围内进行。</p>\n\n  <h4>第三层：在交期尽量满足的前提下选择更优资源</h4>\n  <p>这时再比较资源方案：</p>\n  <ul>\n    <li>更合适的染色线；</li>\n    <li>更连续的染色窗口；</li>\n    <li>更少等待的织轴交接；</li>\n    <li>目标织造时窗内钢筘规格数量可用；</li>\n    <li>更早可用且效率更高的织机；</li>\n    <li>更少换色和改机；</li>\n    <li>更少中间等待；</li>\n    <li>更均衡的设备负荷。</li>\n  </ul>\n  <p>因此“最优资源”不是单独看设备效率最高，而是看它对<strong>整个订单集合</strong>的影响。</p>\n  <p>例如：</p>\n  <pre>织机A效率更高，但要等4天；\n织机B效率略低，但明天可以开机。</pre>\n  <p>若使用织机B可以保证订单交期，织机B才是当前全局方案中的最优选择。</p>\n\n  <h3>固定工艺和非固定工艺要区别处理</h3>\n  <h4>固定工艺</h4>\n  <p>工艺卡指定：</p>\n  <ul>\n    <li>染色线；</li>\n    <li>织机；</li>\n    <li>织轴类型；</li>\n    <li>钢筘规格。</li>\n  </ul>\n  <p>系统不能重新选择设备，只能优化：</p>\n  <ul>\n    <li>批次顺序；</li>\n    <li>染色时窗；</li>\n    <li>织轴交接；</li>\n    <li>织造时窗。</li>\n  </ul>\n  <p>固定设备没有可行窗口时，系统应提示：</p>\n  <blockquote>固定线路下无可行排产方案。</blockquote>\n  <p>需要在系统设置修改固定工艺映射并发布新规则版本，排产页面不能临时越过。</p>\n\n  <h4>非固定工艺</h4>\n  <p>系统先形成符合工艺能力的候选资源池，然后在全局排产中选择：</p>\n  <ul>\n    <li>最优染色设备和时窗；</li>\n    <li>目标织机兼容且目标时窗可用的具体织轴编号；</li>\n    <li>满足工艺要求且目标时窗数量可用的钢筘规格；</li>\n    <li>最优织机和时窗。</li>\n  </ul>\n\n  <h3>推荐的完整计算流程</h3>\n  <pre>读取本轮全部待排链路\n        ↓\n冻结已锁定计划和资源\n        ↓\n检查工艺卡、物料与资源基础数据\n        ↓\n为每个批次生成合法候选资源池\n        ↓\n按照交期倒推可行时间范围\n        ↓\n订单、批次、设备、时窗联合优化\n        ↓\n优先最大化整体按期完成率\n        ↓\n优化连续生产、资源切换和等待时间\n        ↓\n生成方案级排产结果\n        ↓\n按实际染色时窗进行原纱二次校验\n        ↓\n校验具体织轴编号、设备兼容、未来释放、钢筘规格数量及时窗与设备最终占用\n        ↓\n染色与织造任务同时保存并锁定</pre>\n\n  <h3>对当前原型逻辑的确认</h3>\n  <p>当前已经确定的“同一订单多个批次整体排程”是正确的一步，但最终正式排产引擎还应再提升一层：</p>\n  <blockquote><strong>不是只对某一个订单的几个批次整体优化，而是把本轮选中的所有待排方案放在一起进行全局优化。</strong></blockquote>\n  <p>页面上的选择框应决定本轮参与优化的方案范围。用户选择多条方案并点击“联动排产”后，系统对这些方案共同计算，而不是按勾选顺序逐条执行。</p>\n  <p>最终结论应分别提供：</p>\n  <ul>\n    <li>本轮整体按期完成率；</li>\n    <li>各生产订单结论；</li>\n    <li>各方案结论；</li>\n    <li>各批次资源与时窗；</li>\n    <li>未能按期完成的原因；</li>\n    <li>为了整体最优而发生的资源取舍；</li>\n    <li>可供计划员选择的替代方案。</li>\n  </ul>\n  <p>所以，更准确的业务表述是：</p>\n  <blockquote><strong>系统在满足工艺、物料、设备、织轴、钢筘规格数量与使用时窗、日历及锁定计划等约束的基础上，对本轮所有待排方案进行联合排程，优先最大化高优先级订单和生产数量的按期完成率，再优化染色窗口、织轴交接、钢筘规格数量及时窗、织机选择、同色连续性和设备负荷，最终形成整体最优或近似最优的联动排产方案。</strong></blockquote>\n</article></div>',
+      '<div class="help-tabs"><button class="help-tab active" data-help-tab="operation">操作帮助</button><button class="help-tab" data-help-tab="scheduleStep">排产结论 STEP</button><button class="help-tab" data-help-tab="batchRule">排单、尾量与历史规则</button><button class="help-tab" data-help-tab="scheduleLogic">排产逻辑</button></div>\n<div class="help-pane active" data-help-pane="operation"><div class="help-list">\n  <div class="help-item"><b>1. 同步订单与确认方案</b><p>同步订单后核对 ERP 数量、交期及技术工艺卡。在拆合缸方案页确认后，系统直接生成染色任务、织轴需求单和织造任务，无需再次点击生成链路。</p></div>\n  <div class="help-item"><b>2. 固定容量拆批</b><p>单批容量是固定值，不是范围值。正常批次必须等于固定容量，本次排单数量除以固定容量后的余数识别为尾量，不进行均衡拆批。方案确认前可删除不需要生产的建议批次；删除后，相应数量移回未排范围，系统重新合计本次排单数量、连续生成批次号，并刷新尾量与合缸推荐。删除后可使用标题栏“撤销上次删除”；“恢复初始方案”可恢复进入本轮时的排单数量和单批容量，再按当前候选池重新计算。尾量处理区固定保留5个选项；无尾量时自动选择“无尾量，按当前批次生产”，其余选项置灰。</p></div>\n  <div class="help-item"><b>3. 批量联动排产</b><p>计划员勾选原纱预校验通过的链路后点击“联动排产”，系统按批次计算，并将成功结果同步写入染色与织造甘特图。</p></div>\n  <div class="help-item"><b>4. 继续排单</b><p>一轮方案确认后，如果仍有无批次号未排数，订单显示“继续排单”。下一轮只能使用无批次号未排数，不能重复使用候选池尾量。</p></div>\n  <div class="help-item"><b>5. 车间甘特人工调整</b><p>染色与织造车间页默认处于浏览模式。计划员点击“调整计划”后，可按30分钟粒度移动任务、拉伸时长或更换兼容设备；可连续调整多条任务，并使用撤销、重做和恢复原计划。点击“确认调整”后统一执行整条生产批次的设备、纱线、织轴、钢筘、工序衔接和交期校验，硬约束冲突时整批不提交，风险约束可提示后确认。MES已下发任务需有权限人员填写原因后解锁；生产中、已完成任务完全只读。已确认人工计划成为新的正式计划，历史版本仅在调整记录中追溯。</p></div>\n</div></div>\n<div class="help-pane" data-help-pane="scheduleStep"><div class="help-rule-grid"><div class="help-rule-card"><span>完整流程</span><b>STEP 1 → STEP 7</b></div><div class="help-rule-card"><span>正式排产前</span><b>检查并确认可排产条件</b></div><div class="help-rule-card"><span>正式排产后</span><b>锁定资源并进入MES执行</b></div></div><div class="help-list">\n  <div class="help-item"><b>STEP 1｜待检查</b><p>尚未生成可检查的生产批次或排产链路。需要先完成拆合缸方案确认并生成染色、织轴和织造任务链路。</p></div>\n  <div class="help-item"><b>STEP 2｜前置检查</b><p>检查工艺、任务、原纱、设备、织轴、钢筘、任务时窗和资源占用。硬约束未满足时显示“不可排产”；仅存在可确认风险时，进入下一步风险确认。</p></div>\n  <div class="help-item"><b>STEP 3｜排产准备</b><p>根据前置检查结果显示“可排产”“有风险可排产／风险确认”或“部分可排产”。计划员只可选择满足正式排产条件的链路执行排产。</p></div>\n  <div class="help-item"><b>STEP 4｜正式排产</b><p>系统计算染色、织轴交接和织造时窗，并对机台、织轴等资源形成硬锁定，钢筘按规格数量形成穿综＋织造＋周转时窗硬预占。可能显示“已排产”“部分已排产”或“已排产异常”。</p></div>\n  <div class="help-item"><b>STEP 5｜MES下发</b><p>正式排产完成后进入MES下发与回执阶段。可能显示“待下发MES”“MES下发中”“已下发MES”“MES部分失败”“MES下发失败”或“MES已撤回”。</p></div>\n  <div class="help-item"><b>STEP 6｜生产中</b><p>MES已返回开工或报工记录，当前方案进入生产执行。生产中链路不再重复执行正式排产前置检查，只监控设备、物料、进度和MES执行异常。</p></div>\n  <div class="help-item"><b>STEP 7｜已完成</b><p>当前方案内全部生产任务均已完成，可查看实际完工、资源释放和执行记录。</p></div>\n  <div class="help-item"><b>流程说明</b><p>正常顺序为：待检查 → 前置检查 → 可排产／风险确认 → 已排产 → MES下发 → 生产中 → 已完成。若某一步出现硬阻断，系统停留在对应阶段并展示具体原因，处理后再重新执行。</p></div>\n</div></div>\n<div class="help-pane" data-help-pane="batchRule"><div class="help-rule-grid"><div class="help-rule-card"><span>数量守恒</span><b>订单量 = 已锁 + 未排 + 候选池</b></div><div class="help-rule-card"><span>下一轮可排</span><b>仅无批次号未排数</b></div><div class="help-rule-card"><span>确认结果</span><b>自动建链并写历史</b></div></div><div class="help-list">\n  <div class="help-item"><b>1. 尾量处理选项始终可见</b><p>尾量可与候选批次合缸、独立生产、进入合缸候选池或进入未排数。“进入未排数”固定显示但只允许计划员人工选择，系统永不将其作为推荐项；本轮无尾量时保持禁用并提示无需处理。</p></div>\n  <div class="help-item"><b>2. 合缸优先推荐</b><p>无论是否部分先排，系统都先搜索满足规格、颜色、工艺、交期与容量条件的合缸候选；存在候选时优先推荐合缸。没有候选时，才根据' + xinlanSmallQtyThreshold().toLocaleString() + '米规划阈值和交期紧迫度推荐进入候选池或独立生产。</p></div>\n  <div class="help-item"><b>3. 全局候选匹配、拟方案与交期优先</b><p>系统同时遍历已确认候选池尾量和其他订单未确认方案中的拟尾量，按规格、颜色、染色工艺、' + xinlanMergeDueWindowDays() + '天交期差和固定容量筛选。系统可随状态变化重新判断最佳推荐，但页面候选方案首次生成后固定使用方案A、B、C等编号，并始终按字母顺序展示，不因预确认或推荐变化上下移动。默认展示前三个方案，其余方案通过“更多方案”展开；当前选择、预确认就绪或系统推荐位于方案D以后时自动展开，确保关键方案不被隐藏。选中“拟PC-XX / 预选方案”后，可在右侧抽屉预确认来源方案；预确认只保存一条单向占用关系，不生成链路、不增加已锁数量、不写有效历史。来源订单会优先自动选中包含当前订单的对应合缸方案；双方固定容量差超过20%且超过1,500米、合缸超容量或工艺条件不满足时，自动回退“进入合缸候选池”。该自动选择不是反向预占，撤销预确认后恢复来源订单原选择。切换或浏览其他方案不会自动撤销已建预方案；最终采用时一次性转为正式并生成双方链路，最终未采用时必须明确撤销后才能确认其他方案。</p></div>\n  <div class="help-item"><b>4. 批次号规则</b><p>确认前为拟批次号。正常生产、独立生产、合缸或进入候选池后正式占号；进入未排数则撤销拟号。下一轮从当前最大正式批次号加一开始。</p></div>\n  <div class="help-item"><b>5. 多轮方案</b><p>每次确认形成独立轮次。确认前未排、本次申请排单、实际建链、确认后未排、尾量去向及链路编号均保存为不可覆盖的方案快照。</p></div>\n  <div class="help-item"><b>6. 尾量长期显示</b><p>进入候选池的正式尾量批次在“尾量批次”页签长期保留。被其他订单合缸后只更新为“已合缸”并补充合缸对象、合缸单和链路，不从记录中删除。</p></div>\n  <div class="help-item"><b>7. 订单链路历史</b><p>“订单链路历史”按轮次展示有效确认方案。后续预占、合缸、转独立生产和作废作为事件追加，不覆盖原始确认快照；作废记录保留以便审计。</p></div>\n  <div class="help-item"><b>8. 事务校验</b><p>批次正式化、任务建链、三类数量更新和历史写入必须同时成功。任一步失败整轮回滚，禁止出现数量已扣但链路未生成的情况。</p></div>\n</div></div>\n<div class="help-pane" data-help-pane="scheduleLogic"><article class="help-logic-doc">\n  <p class="help-logic-lead"><strong>系统将订单、时间窗口和资源放在一起进行全局联动优化。</strong></p>\n  <h3>正确的排产逻辑</h3>\n  <p>当存在多条待排订单或链路时，系统应一次性纳入本轮计算，综合考虑：</p>\n  <ul>\n    <li>客户交期、优先级、订单数量；</li>\n    <li>已锁计划和冷冻期；</li>\n    <li>工艺卡及固定生产线路；</li>\n    <li>原纱现货、采购保障量及最迟到仓时间；</li>\n    <li>染色设备能力和可用日历；</li>\n    <li>织轴编号、轴型、绑定车间、目标织机兼容、未来释放和交接周期；</li>\n    <li>钢筘工艺规格、库存数量及占用时窗；</li>\n    <li>织机能力、门幅、设备日历；</li>\n    <li>染色、织轴交接、织造的前后衔接；</li>\n    <li>同订单多批次连续性；</li>\n    <li>同色连续生产和换线、改机成本。</li>\n  </ul>\n  <p>然后<strong>同时确定</strong>：</p>\n  <pre>哪些订单先排\n每个订单分配到哪些批次\n使用哪条染色线\n染色安排在哪个时窗\n使用哪些具体织轴编号\n使用哪种钢筘规格及其时窗容量\n使用哪台织机\n织造安排在哪个时窗</pre>\n  <p>不能先把订单逐条排完，再看剩余资源，否则容易出现前面的订单占用了关键窗口，导致后面多个订单逾期。</p>\n\n  <h3>优化目标的优先顺序</h3>\n  <p>建议采用分层目标，而不是把所有目标简单相加。</p>\n\n  <h4>第一层：硬约束必须满足</h4>\n  <p>包括：</p>\n  <ul>\n    <li>工序顺序正确；</li>\n    <li>工艺与设备匹配；</li>\n    <li>固定线路不得自动变更；</li>\n    <li>原纱编码、需求与供给数据必须完整；已知数量缺口形成最迟到仓风险，生产开工前必须实际齐套；</li>\n    <li>织轴按具体编号从染色开始预占，不能重复占用，执行延期时保留原计划并形成红色资源冲突；钢筘按产品绑定规格，以同时织机数计算需求，并校验穿综＋织造＋下机周转时窗内的数量容量；</li>\n    <li>设备时间不能冲突；</li>\n    <li>正式排产但未下发MES的计划可在车间甘特“调整模式”中受控修改；MES已下发任务需有权限人员填写原因解锁后调整；生产中、已完成任务不可移动；</li>\n    <li>染色完成后才能交接织轴；</li>\n    <li>织轴必须完成染色成为满轴，并进入上织机流程后才能开始织造；了机后经过周转缓冲才重新成为空轴。</li>\n  </ul>\n  <p>违反硬约束的方案直接淘汰。</p>\n\n  <h4>第二层：尽最大可能满足交期</h4>\n  <p>核心目标不是只满足“订单条数”，而是综合考虑：</p>\n  <pre>最大化按期完成的订单数量\n最大化按期完成的生产数量\n最大化高优先级订单的按期完成率\n最小化总逾期时间\n最小化最大单笔逾期时间</pre>\n  <p>例如，一个低优先级订单提前两天，与三个急单全部逾期相比，系统应允许适当后移低优先级订单，从而保障更多急单按期完成。</p>\n  <p>但这种调整必须在允许的优先级规则和人工权限范围内进行。</p>\n\n  <h4>第三层：在交期尽量满足的前提下选择更优资源</h4>\n  <p>这时再比较资源方案：</p>\n  <ul>\n    <li>更合适的染色线；</li>\n    <li>更连续的染色窗口；</li>\n    <li>更少等待的织轴交接；</li>\n    <li>目标织造时窗内钢筘规格数量可用；</li>\n    <li>更早可用且效率更高的织机；</li>\n    <li>更少换色和改机；</li>\n    <li>更少中间等待；</li>\n    <li>更均衡的设备负荷。</li>\n  </ul>\n  <p>因此“最优资源”不是单独看设备效率最高，而是看它对<strong>整个订单集合</strong>的影响。</p>\n  <p>例如：</p>\n  <pre>织机A效率更高，但要等4天；\n织机B效率略低，但明天可以开机。</pre>\n  <p>若使用织机B可以保证订单交期，织机B才是当前全局方案中的最优选择。</p>\n\n  <h3>固定工艺和非固定工艺要区别处理</h3>\n  <h4>固定工艺</h4>\n  <p>工艺卡指定：</p>\n  <ul>\n    <li>染色线；</li>\n    <li>织机；</li>\n    <li>织轴类型；</li>\n    <li>钢筘规格。</li>\n  </ul>\n  <p>系统不能重新选择设备，只能优化：</p>\n  <ul>\n    <li>批次顺序；</li>\n    <li>染色时窗；</li>\n    <li>织轴交接；</li>\n    <li>织造时窗。</li>\n  </ul>\n  <p>固定设备没有可行窗口时，系统应提示：</p>\n  <blockquote>固定线路下无可行排产方案。</blockquote>\n  <p>需要在系统设置修改固定工艺映射并发布新规则版本，排产页面不能临时越过。</p>\n\n  <h4>非固定工艺</h4>\n  <p>系统先形成符合工艺能力的候选资源池，然后在全局排产中选择：</p>\n  <ul>\n    <li>最优染色设备和时窗；</li>\n    <li>目标织机兼容且目标时窗可用的具体织轴编号；</li>\n    <li>满足工艺要求且目标时窗数量可用的钢筘规格；</li>\n    <li>最优织机和时窗。</li>\n  </ul>\n\n  <h3>推荐的完整计算流程</h3>\n  <pre>读取本轮全部待排链路\n        ↓\n冻结已锁定计划和资源\n        ↓\n检查工艺卡、物料与资源基础数据\n        ↓\n为每个批次生成合法候选资源池\n        ↓\n按照交期倒推可行时间范围\n        ↓\n订单、批次、设备、时窗联合优化\n        ↓\n优先最大化整体按期完成率\n        ↓\n优化连续生产、资源切换和等待时间\n        ↓\n生成方案级排产结果\n        ↓\n按实际染色时窗进行原纱二次校验\n        ↓\n校验具体织轴编号、设备兼容、未来释放、钢筘规格数量及时窗与设备最终占用\n        ↓\n染色与织造任务同时保存并锁定</pre>\n\n  <h3>对排产逻辑说明</h3>\n  <p>当前已经确定的“同一订单多个批次整体排程”是正确的一步，但最终正式排产引擎还应再提升一层：</p>\n  <blockquote><strong>不是只对某一个订单的几个批次整体优化，而是把本轮选中的所有待排方案放在一起进行全局优化。</strong></blockquote>\n  <p>页面上的选择框应决定本轮参与优化的方案范围。用户选择多条方案并点击“联动排产”后，系统对这些方案共同计算，而不是按勾选顺序逐条执行。</p>\n  <p>最终结论应分别提供：</p>\n  <ul>\n    <li>本轮整体按期完成率；</li>\n    <li>各生产订单结论；</li>\n    <li>各方案结论；</li>\n    <li>各批次资源与时窗；</li>\n    <li>未能按期完成的原因；</li>\n    <li>为了整体最优而发生的资源取舍；</li>\n    <li>可供计划员选择的替代方案。</li>\n  </ul>\n  <p>所以，更准确的业务表述是：</p>\n  <blockquote><strong>系统在满足工艺、物料、设备、织轴、钢筘规格数量与使用时窗、日历及锁定计划等约束的基础上，对本轮所有待排方案进行联合排程，优先最大化高优先级订单和生产数量的按期完成率，再优化染色窗口、织轴交接、钢筘规格数量及时窗、织机选择、同色连续性和设备负荷，最终形成整体最优或近似最优的联动排产方案。</strong></blockquote>\n</article></div>',
       () => !0,
       "我知道了",
     ),
@@ -11392,12 +11484,20 @@
     xinlanOverviewSyncExpected = new Set(expectedWorkshops);
     xinlanOverviewSyncReadinessDone = false;
     xinlanOverviewSyncRepainted = false;
+    // 后端总览、两车间任务和就绪性结论是异步返回的。同步期间清掉旧链路，
+    // 用统一加载态占位，避免用户先看到旧/空结果，再误以为页面自动刷新成另一版。
+    const list = e("linkageList");
+    if (list) {
+      list.setAttribute("aria-busy", "true");
+      list.innerHTML = '<div class="linkage-empty">正在同步排产数据，请稍候…</div>';
+    }
   }
   function xinlanFinishOverviewSyncIfReady() {
     if (!xinlanOverviewSyncActive || xinlanOverviewSyncRepainted) return;
     if (xinlanOverviewSyncWorkshops.size < xinlanOverviewSyncExpected.size || !xinlanOverviewSyncReadinessDone) return;
     xinlanOverviewSyncRepainted = true;
     xinlanOverviewSyncActive = false;
+    e("linkageList")?.removeAttribute("aria-busy");
     try {
       Pt();
     } catch (error) {
@@ -13170,6 +13270,22 @@
     if (precheck?.blockers?.length) return "blocked";
     return "pending";
   }
+  // 未排阶段筛选与生产状态分开计算：阶段表示当前链路需要处理的前置环节，
+  // 生产状态仍表示未排/已排以及正式排产阻断。这样“缺料”可以进入“备纱”
+  // 筛选，但卡片仍显示“缺料”，不会被伪造成实际“备纱中”。
+  function xinlanSchemePendingStage(scheme) {
+    const productionStatus = xinlanSchemeProductionStatus(scheme);
+    if (!["pending", "blocked", "yarn", "warping"].includes(productionStatus)) return "";
+    const yarn = zt(scheme),
+      yarnStatus = String(yarn?.displayStatus || yarn?.status || ""),
+      dye = xinlanOverviewDyeCard(scheme, yarn),
+      warpStatus = String(dye?.warp?.status || "");
+    if (/备纱中|待备纱|缺料|采购延期|供应待落实|物料/.test(yarnStatus)) return "yarn";
+    if (/备纱完成/.test(yarnStatus) || /整经|待整经/.test(warpStatus)) return "warping";
+    // 已齐套但尚未形成整经执行反馈的未排链路，仍归入整经阶段，
+    // 与高保真页面“备纱完成后进入整经”的显示口径一致。
+    return "warping";
+  }
   function xinlanRiskTypeFromCheck(item) {
     const key = String(item?.key || ""), label = String(item?.label || ""), text = `${key} ${label}`;
     if (key === "due" || /交期/.test(text)) return "due";
@@ -13292,7 +13408,7 @@
         pendingStageMatched = options.ignorePendingStage ||
           c !== "pending" ||
           overviewPendingStage === "all" ||
-          productionStatus === overviewPendingStage,
+          xinlanSchemePendingStage(scheme) === overviewPendingStage,
         riskProfile = xinlanSchemeRiskProfile(scheme),
         typeMatched = !selectedRiskTypes.length || selectedRiskTypes.some((type) => riskProfile.types.includes(type)),
         levelMatched = !selectedRiskLevels.length || selectedRiskLevels.some((level) => riskProfile.levels.includes(level)),
@@ -13342,7 +13458,8 @@
       if (["pending", "blocked", "yarn", "warping"].includes(state)) {
         statusCounts.pending += 1;
         pendingStageCounts.all += 1;
-        if (Object.prototype.hasOwnProperty.call(pendingStageCounts, state)) pendingStageCounts[state] += 1;
+        const stage = xinlanSchemePendingStage(scheme);
+        if (Object.prototype.hasOwnProperty.call(pendingStageCounts, stage)) pendingStageCounts[stage] += 1;
       } else if (["formal", "running", "completed"].includes(state)) {
         statusCounts.formal += 1;
       }
@@ -15037,7 +15154,7 @@
         } catch (error) {
           // 方案已是确认态时后端拒绝重复确认，这属于已达目标，不算失败。
           if (String(error?.message || "").includes("不能重复确认")) continue;
-          backendFailures.push(error?.message || "后端确认失败");
+          backendFailures.push(error?.message || "正式排产确认失败");
         }
       }
       if (backendFailures.length) {
@@ -15057,9 +15174,12 @@
     const mainReceiptNo = version.lockReceiptNo || `LCK-${xinlanExecutionCompactDate()}-${String(apsPlanVersions.length).padStart(3, "0")}`;
     const aggregateReceipt = version.resourceReceipt || { receiptNo: mainReceiptNo, versionNo: version.versionNo, lockedAt: formalAt, operator: xinlanCurrentGanttUser(), chains: [] };
 
-    pendingIds.forEach((chainId, chainIndex) => {
+    for (const [chainIndex, chainId] of pendingIds.entries()) {
+      // 正式排产会在每条链路上重新搜索设备、织轴、钢筘和时窗。
+      // 让出一次事件循环，避免多条链路连续执行时浏览器被长任务锁死。
+      await xinlanYieldToBrowser();
       const chain = E.find((row) => row.id === chainId);
-      if (!chain) return;
+      if (!chain) continue;
       // 本次正式排产开始后即消费“重试”授权；若仍失败，将写入新的阻断结论并再次保持不可选。
       delete chain.formalRetryRequested;
       const chainVersion = {
@@ -15084,11 +15204,11 @@
           [
             ...readinessIssues,
             {
-              title: "后端正式排产闸门",
-              detail: `${(ownLines.length ? ownLines : backendBlockLines).join("；")}（后端按数据库真实资源占用复核，未通过即不锁资源）`,
+              title: "正式排产校验",
+              detail: `${(ownLines.length ? ownLines : backendBlockLines).join("；")}（按实时资源占用复核，未通过即不锁定资源）`,
             },
           ],
-          "后端正式排产未通过",
+          "正式排产校验未通过",
         );
         blocked.push(chainId);
         return;
@@ -15158,7 +15278,7 @@
         chain.formalScheduleException = issueRecord(chain, [{ title: "正式排产执行失败", detail: error?.message || "资源锁定异常" }], "正式排产失败");
         failed.push(chainId);
       }
-    });
+    }
 
     version.lockReceiptNo = mainReceiptNo;
     version.lockedBy = xinlanCurrentGanttUser();
@@ -15307,6 +15427,9 @@
       ...(version?.formalFailedChainIds || []),
     ])].filter((chainId) => E.some((chain) => chain.id === chainId && !chain.linkedScheduled));
   }
+  function xinlanYieldToBrowser() {
+    return new Promise((resolve) => setTimeout(resolve, 0));
+  }
   function xinlanRetryFailedVersion() {
     const version = apsCurrentVersion;
     const retryableIds = xinlanRetryableFailedChainIds(version);
@@ -15403,11 +15526,17 @@
         previous?.classList.add("done");
         previous && (previous.querySelector("i").textContent = "✓", previous.querySelector("span").textContent = "完成");
       }
-      const percent = Math.round((index / stages.length) * 100);
+      // 第 6 步结束后还要执行真正的候选资源搜索和锁定，不能提前显示 100%。
+      const percent = index === stages.length ? 95 : Math.round((index / stages.length) * 100);
       e("apsProgressBar") && (e("apsProgressBar").style.width = `${percent}%`);
       e("apsProgressPercent") && (e("apsProgressPercent").textContent = `${percent}%`);
       if (index === stages.length) {
         try {
+          // 进度动画结束后才进入真正的计算阶段；先把状态更新画出来，
+          // 再开始后端请求和前端时窗计算，避免用户看到 100% 后页面假死。
+          e("apsProgressTitle") && (e("apsProgressTitle").textContent = "正在执行实际排产计算");
+          e("apsProgressText") && (e("apsProgressText").textContent = `正在处理${runBatchIds.length}个生产批次，页面仍可响应，请稍候。`);
+          await xinlanYieldToBrowser();
           xinlanBackendSchedulePlans = [];
           if (window.XinlanBackend?.schedule?.generate && selectedOrders.length) {
             try {
@@ -15436,10 +15565,10 @@
               );
             }
             if (xinlanBackendSchedulePlans.length) {
-              he(`后端 CP-SAT 已完成 ${xinlanBackendSchedulePlans.length} 个联合方案计算，正在转入资源硬锁定`, "success");
+              he(`排产计算已完成 ${xinlanBackendSchedulePlans.length} 个联合方案计算，正在转入资源硬锁定`, "success");
             }
           }
-          const result = Dt(mode, scope, { trialMode: true, planVersionNo: versionNo, snapshotId: snapshot.id });
+          const result = await Dt(mode, scope, { trialMode: true, planVersionNo: versionNo, snapshotId: snapshot.id });
           const version = xinlanBuildPlanVersion(result, snapshot, beforeSchedule, versionNo);
           version.backendPlans = xinlanBackendSchedulePlans;
           // 后端确认必须沿用本轮勾选的批次范围；传空数组会被后端解释为整方案确认。
@@ -15479,6 +15608,8 @@
             ce();
             Pt();
             const failed = result.exceptions.length, blockedCount = result.blocked.length;
+            e("apsProgressBar") && (e("apsProgressBar").style.width = "100%");
+            e("apsProgressPercent") && (e("apsProgressPercent").textContent = "100%");
             he(confirmed
               ? `正式排产完成：${result.planned} 批次已锁定资源${failed || blockedCount ? `，另有 ${failed} 批次失败、${blockedCount} 批次前置阻断` : ""}`
               : "正式排产未通过，详见「失败计算过程与处理建议」",
@@ -15551,7 +15682,7 @@
       })
       .filter((row) => row.targets.length || row.blocked.length);
   }
-  function xinlanScheduleScheme(scheme, targets, runId, blocked = [], executionOptions = {}) {
+  async function xinlanScheduleScheme(scheme, targets, runId, blocked = [], executionOptions = {}) {
     const due = j(scheme.due),
       dyeWork = targets.reduce((sum, chain) => {
         const rows = chain.dyeIds.map((id) => A.find((plan) => plan.id === id)).filter(Boolean);
@@ -15585,7 +15716,8 @@
       };
     });
     const rows = [];
-    targets.forEach((chain) => {
+    for (const chain of targets) {
+      await xinlanYieldToBrowser();
       const result = qt(chain, {
         groupMode: true,
         forceReplan: true,
@@ -15611,7 +15743,7 @@
       }
       rows.push({ chain, result });
       wt.delete(chain.id);
-    });
+    }
     const linkedQty = scheme.chains
         .filter((chain) => xinlanChainPlanned(chain))
         .reduce((sum, chain) => sum + xinlanOrderContributionQty(chain), 0),
@@ -15648,7 +15780,7 @@
     };
   }
   let xinlanLastRunParticipantIds = [];
-  function Dt(mode = "all", scope = "scheme", executionOptions = {}) {
+  async function Dt(mode = "all", scope = "scheme", executionOptions = {}) {
     const selectedGroups = xinlanSchemesForRun(mode, scope),
       runId = `RUN-${xinlanExecutionCompactDate()}-${String(kt++).padStart(2, "0")}`,
       overviewSchemes = Gt(),
@@ -15699,19 +15831,19 @@
       reasons: row.trace.reasons,
       weighted: row.trace.weighted,
     }));
-    groups
+    const orderedGroups = groups
       .sort((x, y) => {
         const left = rankMap.get(x.scheme.id), right = rankMap.get(y.scheme.id);
         return (left?.rank || 999) - (right?.rank || 999) || Number(!x.targets.length) - Number(!y.targets.length) || x.scheme.due.localeCompare(y.scheme.due);
-      })
-      .forEach(({ scheme, targets, blocked }) => {
-        const schemeResult = xinlanScheduleScheme(scheme, targets, runId, blocked, executionOptions);
+      });
+    for (const { scheme, targets, blocked } of orderedGroups) {
+        const schemeResult = await xinlanScheduleScheme(scheme, targets, runId, blocked, executionOptions);
         result.schemes.push(schemeResult);
         result.locked += schemeResult.locked;
         result.planned += schemeResult.planned || schemeResult.locked;
         result.adjusted += schemeResult.adjusted;
         result.exceptions.push(...schemeResult.exceptions);
-      });
+    }
     result.executionMode = executionOptions.trialMode === false ? "LOCK" : "TRIAL";
     result.planVersionNo = executionOptions.planVersionNo || "";
     result.snapshotId = executionOptions.snapshotId || "";
@@ -15934,7 +16066,7 @@
         return {
           id: `DB-TASK-${task.id}`,
           backendTaskId: task.id,
-          backendTaskNo: task.task_no || "数据库任务号未提供",
+          backendTaskNo: task.task_no || "任务号待同步",
           backendPlanId: task.plan_id,
           // 方案状态决定页面措辞：TRIAL 是"生成链路"的未锁定结果，CONFIRMED 才是正式排产。
           backendPlanStatus: task.plan_status || "",
@@ -15944,16 +16076,16 @@
           workshopKind: task.workshop_kind || (isWeaving ? "weaving" : "dye"),
           dyeResources: task.dye_resources || null,
           dyeResourcesError: task.dye_resources_error || "",
-          order: task.production_order_no || task.task_no || "数据库生产订单号未提供",
-          sales: task.sales_order_no || "数据库销售订单号未提供",
-          customer: task.customer_name || "数据库客户未提供",
-          product: task.product_name || "数据库产品未提供",
-          spec: task.specification || "数据库规格未提供",
-          color: task.color_code || "数据库颜色未提供",
+          order: task.production_order_no || "订单号待同步",
+          sales: task.sales_order_no || "销售订单号待同步",
+          customer: task.customer_name || "客户信息待同步",
+          product: task.product_name || task.product_code || "产品信息待同步",
+          spec: task.specification || "规格待维护",
+          color: task.color_code || task.product_default_color || "颜色信息待同步",
           qty: quantity,
-          due: task.promised_date ? String(task.promised_date).slice(0, 10) : "数据库交期未提供",
+          due: task.promised_date ? String(task.promised_date).slice(0, 10) : "交期待同步",
           workshop: task.workshop_name || (isWeaving ? "织造车间" : "染色车间"),
-          machine: task.machine_code || "数据库设备未分配",
+          machine: task.machine_code || "设备未分配",
           ganttStartAt: task.start_at || "",
           ganttEndAt: task.end_at || "",
           ganttDurationHours: exactHours,
@@ -15972,8 +16104,8 @@
           // 直接与 100 比较会把已齐套误判成缺料，风险统计与锁定校验都会误报。
           material: materialKnown ? Math.round(Number(coverageRate) * 100) / 100 : 0,
           materialKnown,
-          beam: isWeaving ? (task.parameter_beam_code || "数据库织轴信息未提供") : "数据库织轴信息不适用",
-          reed: isWeaving ? (task.parameter_comb_specification || "数据库钢筘信息未提供") : "数据库钢筘信息不适用",
+          beam: isWeaving ? (task.parameter_beam_code || "织轴信息待维护") : "不涉及织轴",
+          reed: isWeaving ? (task.parameter_comb_specification || "钢筘信息待维护") : "不涉及钢筘",
           // 正式排产现在按台账口径一次锁定多根织轴：有 beam_ids 就以锁定根数为准，
           // 旧数据（无 beam_ids）退回单轴口径，避免需求根数被算成 0 而误判齐套。
           beamQty: isWeaving
@@ -15992,8 +16124,8 @@
           conflict: false,
           // 车间由后端 workshop_kind 确认，避免错误的工序名把染色任务显示成织造。
           process: isWeaving ? "织造" : "染色",
-          split: task.batch_no || "数据库批次未提供",
-          batchNo: task.batch_no || "数据库批次未提供",
+          split: task.batch_no || "批次号待同步",
+          batchNo: task.batch_no || "批次号待同步",
           // 合缸共享任务（后端 merge_members）覆盖多个生产批次，任务自身的 batch_no
           // 只是主批次。链路骨架必须按覆盖批次扇出，否则其余批次会误报“任务链不完整、
           // 数量不闭合、主纱挂接缺失”。
@@ -16006,10 +16138,10 @@
                 }))
                 .filter((member) => member.order && member.batchNo)
             : [],
-          routeCode: task.route_code || "数据库工艺路线未提供",
+          routeCode: task.route_code || "工艺路线待维护",
           routeVersion: task.route_version || "V1.0",
-          operation: task.operation_name || "数据库工序未提供",
-          notes: task.warning_text || "数据库备注未提供",
+          operation: task.operation_name || "工序待维护",
+          notes: task.warning_text || "暂无备注",
         };
       }
 
@@ -16020,28 +16152,32 @@
         rebuildBackendMachines(tasks);
         alignGanttWindowToBackendTasks(mapped);
         const groups = new Map();
-        const ensureChain = (order, batchNo) => {
+        const isPendingDisplayValue = (value) => {
+          const text = String(value || "").trim();
+          return !text || /待同步|待维护|待生成|待计算|未分配/.test(text);
+        };
+        const ensureChain = (order, batchNo, sourcePlan = null) => {
           const key = `${order}::${batchNo}`;
           let chain = groups.get(key);
           if (!chain) {
             chain = {
               id: `DB-LINK-${order}-${batchNo}`,
               source: "backend",
-              order,
-              sales: "数据库销售订单号未提供",
-              customer: "数据库客户未提供",
-              product: "数据库产品未提供",
-              color: "数据库颜色未提供",
-              spec: "数据库规格未提供",
-              qty: 0,
-              due: "数据库交期未提供",
-              batchNo,
+              order: sourcePlan?.order || order || "",
+              sales: sourcePlan?.sales || "",
+              customer: sourcePlan?.customer || "",
+              product: sourcePlan?.product || "",
+              color: sourcePlan?.color || "",
+              spec: sourcePlan?.spec || "",
+              qty: Number(sourcePlan?.qty || 0),
+              due: sourcePlan?.due || "",
+              batchNo: sourcePlan?.batchNo || batchNo || "",
               dyeIds: [],
               weaveIds: [],
-              beamDemandId: "数据库织轴需求未提供",
+               beamDemandId: "织轴需求待生成",
               beamQty: 0,
-              beamNeedAt: "数据库到位时间未提供",
-              handover: "数据库交接时间未提供",
+               beamNeedAt: "到位时间待计算",
+               handover: "交接时间待计算",
               status: "normal",
               buffer: null,
               techCardBound: true,
@@ -16059,7 +16195,7 @@
           if (plan.risk) chain.status = "risk";
         };
         mapped.forEach((plan) => {
-          const chain = ensureChain(plan.order, plan.batchNo);
+          const chain = ensureChain(plan.order, plan.batchNo, plan);
           // 后端任务中的工艺路线就是该生产批次已绑定的技术工艺卡。
           // 总览链路必须保留这组字段，否则前置检查会把真实已绑定路线误报为“技术工艺卡未绑定”。
           if (!chain.techCardNo && plan.routeCode && !String(plan.routeCode).startsWith("数据库")) {
@@ -16074,7 +16210,7 @@
           if (plan.reed && !String(plan.reed).startsWith("数据库")) chain.reed = plan.reed;
           // 订单级字段取该批次自己任务的值；已有值时不再覆盖（合缸任务带的是主批次口径）。
           ["sales", "customer", "product", "color", "spec", "due"].forEach((field) => {
-            if (String(chain[field] || "").startsWith("数据库") && !String(plan[field] || "").startsWith("数据库")) chain[field] = plan[field];
+            if (isPendingDisplayValue(chain[field]) && !isPendingDisplayValue(plan[field])) chain[field] = plan[field];
           });
           chain.qty = Math.max(Number(chain.qty) || 0, Number(plan.qty) || 0);
           if (plan.process === "织造") chain.weaveIds.push(plan.id);
@@ -16149,7 +16285,7 @@
         xinlanOverviewSyncReadinessDone = true;
         xinlanOverviewSyncActive = true;
         try { xinlanFinishOverviewSyncIfReady(); } catch (_) {}
-        he("后端排产数据加载失败，页面已清空。请检查登录状态后刷新。", "error");
+        he("排产数据加载失败，页面已清空。请检查登录状态后刷新。", "error");
       });
 
       function applyWorkshopTasks(workshop, tasks) {
@@ -16218,13 +16354,13 @@
         Gt().filter(_t).forEach((scheme) => Yt(scheme).forEach((chain) => wt.add(chain.id)));
         return wt.size;
       },
-      runSelected: (scope = "scheme") => {
+      runSelected: async (scope = "scheme") => {
         const snapshot = xinlanCaptureDataSnapshot(), before = xinlanCaptureScheduleSnapshot(), versionNo = `PLAN-${xinlanExecutionCompactDate()}-V${String(apsVersionSeq++).padStart(2, "0")}`;
-        return xinlanBuildPlanVersion(Dt("all", scope, { trialMode: true, planVersionNo: versionNo, snapshotId: snapshot.id }), snapshot, before, versionNo);
+        return xinlanBuildPlanVersion(await Dt("all", scope, { trialMode: true, planVersionNo: versionNo, snapshotId: snapshot.id }), snapshot, before, versionNo);
       },
-      runExceptions: (scope = "scheme") => {
+      runExceptions: async (scope = "scheme") => {
         const snapshot = xinlanCaptureDataSnapshot(), before = xinlanCaptureScheduleSnapshot(), versionNo = `PLAN-${xinlanExecutionCompactDate()}-V${String(apsVersionSeq++).padStart(2, "0")}`;
-        return xinlanBuildPlanVersion(Dt("exceptions", scope, { trialMode: true, planVersionNo: versionNo, snapshotId: snapshot.id }), snapshot, before, versionNo);
+        return xinlanBuildPlanVersion(await Dt("exceptions", scope, { trialMode: true, planVersionNo: versionNo, snapshotId: snapshot.id }), snapshot, before, versionNo);
       },
       openWorkshop: (mode = "overview", order = "", schemeId = "") => le(mode, order, schemeId),
       execution: {

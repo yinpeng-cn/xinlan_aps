@@ -111,6 +111,9 @@
     "module_xinlan:customer:update":"维护客户排产参数",
     "module_xinlan:reed:update":"维护钢筘",
     "module_xinlan:sync:query":"执行数据同步",
+    "module_system:role:create":"新增角色",
+    "module_system:role:update":"修改角色",
+    "module_system:role:permission":"配置角色权限",
     "module_system:log:query":"查看审计日志",
     "module_system:log:export":"导出审计日志"
   };
@@ -207,6 +210,42 @@
   }
   const hidePermPager=root=>{const bar=root.getElementById("permissionPager");if(bar)bar.style.display="none"};
 
+  function bindRoleCreate(root){
+    const mask=root.getElementById("roleCreateMask"),open=root.getElementById("permissionAddRoleBtn");
+    if(!mask||!open||mask.__bound)return;
+    mask.__bound=true;
+    const close=()=>{mask.classList.remove("open")};
+    const reset=()=>{
+      ["roleCreateName","roleCreateCode","roleCreateDescription"].forEach(id=>{const node=root.getElementById(id);if(node)node.value=""});
+      const order=root.getElementById("roleCreateOrder");if(order)order.value="10";
+      const scope=root.getElementById("roleCreateScope");if(scope)scope.value="1";
+    };
+    open.addEventListener("click",()=>{
+      if(!canEditPermissions()||!Permissions.has("module_system:role:create")){
+        alert(`当前角色“${Permissions.roleLabel()}”没有新增角色权限。`);return;
+      }
+      reset();mask.classList.add("open");root.getElementById("roleCreateName")?.focus();
+    });
+    root.getElementById("roleCreateClose")?.addEventListener("click",close);
+    root.getElementById("roleCreateCancel")?.addEventListener("click",close);
+    mask.addEventListener("click",event=>{if(event.target===mask)close()});
+    root.getElementById("roleCreateSubmit")?.addEventListener("click",async()=>{
+      const name=String(root.getElementById("roleCreateName")?.value||"").trim();
+      const code=String(root.getElementById("roleCreateCode")?.value||"").trim().toUpperCase();
+      const order=Math.max(1,Number(root.getElementById("roleCreateOrder")?.value||10));
+      const data_scope=Number(root.getElementById("roleCreateScope")?.value||1);
+      const description=String(root.getElementById("roleCreateDescription")?.value||"").trim();
+      if(!name||!code){alert("请填写角色名称和角色编码。");return}
+      const submit=root.getElementById("roleCreateSubmit");if(submit)submit.disabled=true;
+      try{
+        await resourceApi("/system/role/create",{method:"POST",body:JSON.stringify({name,code,order,data_scope,status:"0",description})});
+        close();await loadRbac();
+        summary(root,`角色“${name}”已创建，请在权限矩阵中配置权限。`);
+      }catch(error){summary(root,`新增角色失败：${error?.message||error}`,true);alert(error?.message||"新增角色失败")}
+      finally{if(submit)submit.disabled=false}
+    });
+  }
+
   const permissionTableHtml=(menus,grouped,editable,allMenus=menus)=>{
     let group="",rows="";
     menus.forEach(menu=>{
@@ -255,6 +294,7 @@
     const root=window.XinlanModuleRegistry?.getHost("system-settings")?.shadowRoot;
     const panel=root?.getElementById("panel-permission"),box=root?.getElementById("permissionMatrix");
     if(!panel||!box)return;
+    bindRoleCreate(root);
     if(!panel.__permBound){
       panel.__permBound=true;
       box.addEventListener("change",event=>handlePermissionChange(root,event));
@@ -449,11 +489,11 @@
       root.querySelectorAll("[data-reed-tab]").forEach(btn=>btn.addEventListener("click",()=>{root.querySelectorAll("[data-reed-tab]").forEach(x=>x.classList.toggle("active",x===btn));root.querySelectorAll("[data-reed-pane]").forEach(x=>x.classList.toggle("active",x.dataset.reedPane===btn.dataset.reedTab))}));
       root.getElementById("reedSearch")?.addEventListener("input",()=>{reedPagerFor(root).reset();renderReeds()});
       const syncBtn=root.getElementById("reedSyncBtn"),exportBtn=root.getElementById("reedExportBtn");
-      if(syncBtn)syncBtn.onclick=async()=>{try{await loadApiReeds();const rows=reedRows(),count=rows.length,total=rows.reduce((sum,row)=>sum+Math.max(0,Number(row.inventoryQty||0)),0);Audit.log("同步钢筘规格库存","钢筘库存/设备数采",{module:"钢筘管理",detail:`从 PostgreSQL 同步${count}个规格、${total}把库存并刷新当前在机把数`});reedToast(`已从后端同步 ${count} 个规格 / ${total} 把库存`);}catch(error){reedToast(`同步失败：${error.message}`)}};
+      if(syncBtn)syncBtn.onclick=async()=>{try{await loadApiReeds();const rows=reedRows(),count=rows.length,total=rows.reduce((sum,row)=>sum+Math.max(0,Number(row.inventoryQty||0)),0);Audit.log("同步钢筘规格库存","钢筘库存/设备数采",{module:"钢筘管理",detail:`从 PostgreSQL 同步${count}个规格、${total}把库存并刷新当前在机把数`});reedToast(`已同步 ${count} 个规格 / ${total} 把库存`);}catch(error){reedToast(`同步失败：${error.message}`)}};
       if(exportBtn)exportBtn.onclick=()=>{const out=reedStats();download(`钢筘规格库存_${new Date().toISOString().slice(0,10)}.csv`,["钢筘规格,台账原始规格,库存总量,当前在机(排产预占),当前空闲,正式计划预占,最近释放",...out.map(x=>[x.label,x.spec,x.total,x.inMachine,x.currentFree,x.lockedCount,x.nextRelease?reedFormatDate(x.nextRelease):"—"].map(v=>`"${String(v||"").replaceAll('"','""')}"`).join(","))].join("\n"));Audit.log("导出钢筘规格库存",`${out.length}个规格`,{module:"钢筘管理"})};
     }
     renderReeds();
-    loadApiReeds().catch(error=>reedToast(`后端钢筘数据加载失败：${error.message}`));
+    loadApiReeds().catch(error=>reedToast(`钢筘数据加载失败：${error.message}`));
   }
   window.addEventListener("xinlan:master:reeds",renderReeds);
   window.addEventListener("xinlan:master:plan",renderReeds);

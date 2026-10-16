@@ -322,5 +322,10 @@ class InitializeData:
             async with session.begin():
                 await self.__init_data(session)
                 await self.__cleanup_removed_business_menus(session)
+                # 代码维护的鑫兰 RBAC 词汇和默认授权：幂等补齐迁移库，
+                # 不删除已有账号、角色授权或业务数据。
+                from app.scripts.xinlan_rbac_seed import ensure_xinlan_rbac
+
+                await ensure_xinlan_rbac(session)
                 # 确保提交事务
                 await session.commit()
