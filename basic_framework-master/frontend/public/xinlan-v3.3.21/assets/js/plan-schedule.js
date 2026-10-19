@@ -6095,6 +6095,12 @@
             Ze(n);
           } catch (error) {
             he(error instanceof Error ? error.message : "生产批次确认失败", "error");
+            // 确认事务失败会回滚数据库；重新读取上下文后不能把用户本轮
+            // 手工选择的尾量去向丢掉并回退到系统推荐（例如 pool 被改回
+            // independent）。保留本轮选择，待用户修复问题后继续确认。
+            const failedTailOption = n.batchDecision?.selectionSource === "manual"
+              ? n.batchDecision.selectedOption
+              : null;
             // 后端可能在确认事务中发现真实缺料。重新读取上下文，
             // 让按钮切换为与当前数据库状态一致的禁用提示，避免
             // 在旧按钮上继续重复点击。
@@ -6102,6 +6108,14 @@
               await xinlanReloadProductionOrdersKeepSelection(selectedOrderNo).catch((reloadError) => {
                 console.warn("确认失败后的生产订单状态刷新失败", reloadError);
               });
+            }
+            if (failedTailOption && ["merge", "independent", "pool", "unplanned"].includes(failedTailOption)) {
+              const refreshed = O.find((order) => order.order === selectedOrderNo);
+              if (refreshed?.batchDecision && !refreshed.batchDecision.confirmed) {
+                refreshed.batchDecision.selectedOption = failedTailOption;
+                refreshed.batchDecision.selectionSource = "manual";
+                bt();
+              }
             }
           } finally {
             if (confirmButton) confirmButton.disabled = false;
@@ -6711,7 +6725,7 @@
               v = lifecycleText.detail,
               e.linkedScheduleException && lifecycle === "pending" &&
                 ((p = "待排产·存在阻断"), (v = e.linkedScheduleException.reason)),
-              e.formalScheduleException && lifecycle === "trial" &&
+              e.formalScheduleException && ["pending", "trial"].includes(lifecycle) &&
                 ((p = e.formalScheduleException.category || "正式排产阻断"), (v = e.formalScheduleException.reason)));
             const h = t.map((e) => e.id).join("、") || "任务待生成",
               m = i
@@ -13307,6 +13321,9 @@
       tasks = chains.flatMap((chain) => Ct(chain)).filter(Boolean),
       allCompleted = tasks.length > 0 && tasks.every((plan) => plan?.status === "completed"),
       anyRunning = tasks.some((plan) => plan?.status === "running");
+    // 正式排产失败是本轮真实执行结论，必须优先于任务生命周期和旧的
+    // completed/running 状态；否则 toast 会显示失败，但总览仍显示已排产。
+    if (chains.some((chain) => chain?.formalScheduleException)) return "blocked";
     if (allCompleted) return "completed";
     if (anyRunning) return "running";
     const allFormal = chains.length > 0 && chains.every((chain) => {

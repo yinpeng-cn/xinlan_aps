@@ -1,7 +1,7 @@
 from datetime import datetime
 from decimal import Decimal
 
-from sqlalchemy import JSON, BigInteger, DateTime, Integer, Numeric, String, Text
+from sqlalchemy import JSON, BigInteger, DateTime, Integer, Numeric, String, Text, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.base_model import MappedBase
@@ -70,7 +70,7 @@ class SchedulePlanMetricModel(MappedBase):
 
 
 class ScheduleResourceReservationModel(MappedBase):
-    """排产任务占用的设备、织轴等资源时窗。"""
+    """排产任务占用的设备、织轴和钢筘规格时窗。"""
 
     __tablename__ = "xinlan_resource_reservation"
     __table_args__ = {"schema": "public"}
@@ -80,6 +80,12 @@ class ScheduleResourceReservationModel(MappedBase):
     task_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
     resource_type: Mapped[str] = mapped_column(String(32), nullable=False)
     resource_code: Mapped[str] = mapped_column(String(64), nullable=False)
+    # 钢筘按规格数量预占。resource_code 对 COMB 仍保留为规范化规格，
+    # 方便兼容旧查询；具体钢筘编号不再作为排程互斥键。
+    resource_specification: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    reserved_qty: Mapped[Decimal] = mapped_column(
+        Numeric(18, 3), nullable=False, server_default=text("1")
+    )
     reserved_from: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     reserved_to: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     status: Mapped[str] = mapped_column(String(20), nullable=False)

@@ -22,11 +22,11 @@ from .schema import (
     CalendarCreate,
     CalendarQuery,
     CalendarUpdate,
-    ShiftTemplateCreate,
-    ShiftTemplateUpdate,
     CombCreate,
     CombUpdate,
     ResourceQuery,
+    ShiftTemplateCreate,
+    ShiftTemplateUpdate,
 )
 
 # 钢筘规格的三段式口径是「幅宽(米) · 筘号# · 穿入数」。
@@ -790,7 +790,7 @@ class ResourceService:
             await session.execute(
                 text(
                     """
-                    SELECT r.resource_code,
+                    SELECT COALESCE(r.resource_specification, r.resource_code),
                            r.reserved_from,
                            r.reserved_to,
                            b.beam_type,
@@ -992,7 +992,15 @@ class ResourceService:
         rows = (await session.execute(statement.order_by(CombModel.comb_code))).all()
         dents = await cls._comb_ends_per_dent(session, tenant_id)
         mounted = await cls._comb_mounted_qty(session, tenant_id)
-        return [cls._comb_out(row, workshop, dents.get(_comb_no_key(row.comb_no), []), mounted.get(row.comb_code, 0.0)) for row, workshop in rows]
+        return [
+            cls._comb_out(
+                row,
+                workshop,
+                dents.get(_comb_no_key(row.comb_no), []),
+                mounted.get(" ".join((row.specification or "").replace("/", "·").split()).replace(" ", ""), 0.0),
+            )
+            for row, workshop in rows
+        ]
 
     @classmethod
     async def save_comb(cls, session: AsyncSession, tenant_id: str, data: CombCreate | CombUpdate, row_id: int | None = None) -> dict | None:
@@ -1028,7 +1036,8 @@ class ResourceService:
         await session.flush()
         workshop = await session.scalar(select(WorkshopModel).where(WorkshopModel.id == row.workshop_id, WorkshopModel.tenant_id == tenant_id)) if row.workshop_id else None
         mounted = await cls._comb_mounted_qty(session, tenant_id)
-        return cls._comb_out(row, workshop, mounted_qty=mounted.get(row.comb_code, 0.0))
+        spec_key = " ".join((row.specification or "").replace("/", "·").split()).replace(" ", "")
+        return cls._comb_out(row, workshop, mounted_qty=mounted.get(spec_key, 0.0))
 
     @staticmethod
     async def delete_comb(session: AsyncSession, tenant_id: str, row_id: int) -> bool:

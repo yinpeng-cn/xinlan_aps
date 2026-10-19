@@ -46,6 +46,8 @@ def comb_row_is_available(row: dict) -> bool:
         return Decimal(str(row.get("in_machine_qty") or 0)) < Decimal(str(row.get("inventory_qty") or 0))
     except (InvalidOperation, ValueError):
         return False
+
+
 # 库存“合格在库”口径（与 _task_support_resources 的库存子查询一致）
 QUALIFIED_STOCK_SQL = (
     "COALESCE(i.quality_status, 'QUALIFIED') IN ('QUALIFIED', '合格') "
@@ -734,6 +736,7 @@ class ReadinessService:
                     """
                     SELECT pb.id AS batch_id,
                            p.beam_id, p.comb_id, p.beam_type,
+                           p.reed_specification, p.required_reed_qty,
                            p.warp_material_id, p.weft_material_id,
                            beam.beam_code, beam.status AS beam_status,
                            beam.specification AS preferred_beam_specification,
@@ -813,16 +816,9 @@ class ReadinessService:
             await session.execute(
                 text(
                     """
-                    SELECT id, comb_code, status, inventory_qty, in_machine_qty
+                    SELECT id, comb_code, specification, status, inventory_qty, in_machine_qty
                     FROM public.xinlan_comb
                     WHERE tenant_id = :tenant_id
-                      AND (
-                          status = ANY(:statuses)
-                          OR (
-                              status = 'MOUNTING'
-                              AND COALESCE(in_machine_qty, 0) < COALESCE(inventory_qty, 0)
-                          )
-                      )
                     ORDER BY id
                     """
                 ),
@@ -833,7 +829,8 @@ class ReadinessService:
             await session.execute(
                 text(
                     """
-                    SELECT task_id, resource_type, resource_code, reserved_from, reserved_to
+                    SELECT task_id, resource_type, resource_code, resource_specification,
+                           COALESCE(reserved_qty, 1) AS reserved_qty, reserved_from, reserved_to
                     FROM public.xinlan_resource_reservation
                     WHERE tenant_id = :tenant_id
                       AND status = 'HELD'
@@ -987,7 +984,7 @@ class ReadinessService:
 
     @classmethod
     async def _check_reed(cls, session: AsyncSession, row: dict, task: dict | None, context: dict) -> dict:
-        """钢筘：工艺参数必须有 comb_id，且当前时窗能选出可用编号。"""
+        """钢筘：按规格总量、在机数量和目标时窗预占数量校验。"""
         if task is None:
             return cls._check(
                 "reed",
@@ -998,57 +995,63 @@ class ReadinessService:
                 "本方案内没有覆盖该批次的织造任务，无法校验钢筘排产参数。",
             )
         param = row.get("param") or {}
-        if param.get("comb_id") is None:
+        specification = " ".join(
+            (str(param.get("reed_specification") or "")).replace("/", "·").split()
+        )
+        if not specification:
             return cls._check(
                 "reed",
                 "钢筘资源",
                 "hard",
                 "bad",
-                "缺少织轴或钢筘排产参数",
+                "缺少钢筘规格",
                 f"任务 {task['task_no']} 对应批次的 ACTIVE 排产参数"
-                "（product_id + batch.route_id）缺少织轴或钢筘排产参数（comb_id 为空）。",
+                "（product_id + batch.route_id）没有 reed_specification，无法按规格核算钢筘。",
             )
-        comb_id, comb_code = await cls._choose_resource(context, task, "COMB", param.get("comb_code"))
-        if not comb_code:
-            held_codes = sorted(
-                {
-                    item["resource_code"]
-                    for item in context["held_reservations"]
-                    if item["resource_type"] == "COMB"
-                    and item["task_id"] != task.get("task_id")
-                    and task.get("start_at") is not None
-                    and task.get("end_at") is not None
+        normalized = specification.replace(" ", "")
+        ledger = [
+            item for item in context["combs"]
+            if " ".join(str(item.get("specification") or "").replace("/", "·").split()).replace(" ", "")
+            == normalized
+        ]
+        inventory_qty = sum((cls._num(item.get("inventory_qty")) or Decimal("0") for item in ledger), Decimal("0"))
+        in_machine_qty = sum((cls._num(item.get("in_machine_qty")) or Decimal("0") for item in ledger), Decimal("0"))
+        held_qty = Decimal("0")
+        if task.get("start_at") is not None and task.get("end_at") is not None:
+            for item in context["held_reservations"]:
+                item_spec = " ".join(
+                    str(item.get("resource_specification") or item.get("resource_code") or "")
+                    .replace("/", "·").split()
+                ).replace(" ", "")
+                if (
+                    item.get("resource_type") == "COMB"
+                    and item_spec == normalized
+                    and item.get("task_id") != task.get("task_id")
                     and task["start_at"] < item["reserved_to"]
                     and task["end_at"] > item["reserved_from"]
-                }
-            )
-            detail = (
-                f"任务 {task['task_no']}（{task.get('start_at')} ~ {task.get('end_at')}）在"
-                "AVAILABLE/READY/空闲/可用 的钢筘台账中找不到未被 HELD 预占冲突的编号"
-            )
-            if held_codes:
-                detail += f"；时间窗内已占用编号：{'、'.join(held_codes)}"
-            detail += "。"
-            return cls._check("reed", "钢筘资源", "hard", "bad", "钢筘在当前时窗无可用编号", detail)
-        context["selected"].append(
-            ("COMB", comb_code, task.get("start_at"), task.get("end_at"))
-        )
-        if param.get("comb_code") == comb_code:
-            preferred_note = f"（首选参数钢筘 {param.get('comb_code')}）"
-        else:
-            preferred_note = (
-                f"（首选参数钢筘 {param.get('comb_code')} 已被占用或与同方案其他任务重复，"
-                "已按 id 升序改选）"
+                ):
+                    held_qty += cls._num(item.get("reserved_qty")) or Decimal("1")
+        required = cls._num(param.get("required_reed_qty")) or Decimal("1")
+        required = max(Decimal("1"), required)
+        idle_qty = max(Decimal("0"), inventory_qty - in_machine_qty)
+        available_qty = max(Decimal("0"), idle_qty - held_qty)
+        gap = max(Decimal("0"), required - available_qty)
+        if gap > 0:
+            return cls._check(
+                "reed", "钢筘资源", "hard", "bad", "钢筘规格时窗不足",
+                f"任务 {task['task_no']} 规格 {specification}：库存 {cls._fmt(inventory_qty)} 把，"
+                f"在机 {cls._fmt(in_machine_qty)} 把，时窗预占 {cls._fmt(held_qty)} 把，"
+                f"可用 {cls._fmt(available_qty)} 把，需求 {cls._fmt(required)} 把，缺口 {cls._fmt(gap)} 把。",
             )
         return cls._check(
             "reed",
             "钢筘资源",
             "hard",
             "ok",
-            comb_code,
-            f"任务 {task['task_no']} 选定钢筘 {comb_code}（id={comb_id}）{preferred_note}；"
-            f"排产参数钢筘记录号 comb_id={param['comb_id']}，"
-            f"钢筘状态为 {param.get('comb_status') or '台账未登记'}，时间窗内无 HELD 预占冲突。",
+            specification,
+            f"任务 {task['task_no']} 规格 {specification}：库存 {cls._fmt(inventory_qty)} 把，"
+            f"在机 {cls._fmt(in_machine_qty)} 把，时窗预占 {cls._fmt(held_qty)} 把，"
+            f"可用 {cls._fmt(available_qty)} 把，需求 {cls._fmt(required)} 把，满足规格级时窗约束。",
         )
 
     # ------------------------------------------------------------------
