@@ -170,7 +170,7 @@
       maps.capacityMatrix.set(id,normalized);
     });
     state.capacityMatrix=[...maps.capacityMatrix.values()];
-    state.machines.forEach(machine=>{machine.productCapacity=machine.productCapacity||{};state.capacityMatrix.filter(row=>row.active&&row.machineId===machine.id&&row.actualCapacity>0).forEach(row=>{machine.productCapacity[row.product]=Math.max(1,Math.round(row.actualCapacity*row.efficiency/100));});});
+    state.machines.forEach(machine=>{machine.productCapacity=machine.productCapacity||{};state.capacityMatrix.filter(row=>row.active&&row.machineId===machine.id&&row.effectiveCapacity>0).forEach(row=>{machine.productCapacity[row.product]=Math.max(1,Number(row.effectiveCapacity));});});
     emit("master:capacity-matrix",{rows:state.capacityMatrix});return state.capacityMatrix;
   }
   function upsertCapacityRow(row){const rows=state.capacityMatrix.filter(item=>item.id!==row.id);rows.push(row);registerCapacityMatrix(rows);return maps.capacityMatrix.get(row.id)||state.capacityMatrix.at(-1)||null;}
@@ -178,10 +178,10 @@
   function getCapacityForPlan(plan,machineOrId){
     const machine=typeof machineOrId==="string"?getMachine(machineOrId):machineOrId;if(!machine)return 0;
     const product=String(plan?.product||"").trim(),process=String(plan?.process||"").trim();
-    const row=state.capacityMatrix.filter(item=>item.active&&item.machineId===machine.id&&(!item.process||item.process===process)&&(!item.product||item.product===product||product.includes(item.product)||item.product.includes(product))).sort((a,b)=>String(b.effectiveFrom).localeCompare(String(a.effectiveFrom)))[0];
+    const row=state.capacityMatrix.filter(item=>item.active&&item.machineId===machine.id&&(!item.process||item.process===process)&&(!item.product||item.product===product||item.productCodes?.includes(product)||product.includes(item.product)||item.product.includes(product))).sort((a,b)=>String(b.effectiveFrom).localeCompare(String(a.effectiveFrom)))[0];
     // 排程时间统一使用产品×设备矩阵的最小连续量（米/日），
     // 不再使用实际日产能作为任务时长除数。
-    return row&&row.minRunQty>0?Math.max(1,Number(row.minRunQty)):Number(machine.productCapacity?.[product]||machine.capacity||0);
+    return row&&row.minRunQty>0?Math.max(1,Number(row.minRunQty)):Number(row?.effectiveCapacity||machine.productCapacity?.[product]||machine.capacity||0);
   }
   function registerShiftTemplates(rows){
     maps.shiftTemplates.clear();(rows||[]).forEach((row,index)=>{if(!row)return;const id=row.id||`SHIFT-${String(index+1).padStart(2,"0")}`;const shifts=(row.shifts||[]).map((item,seq)=>({...item,seq:seq+1,name:item.name||`第${seq+1}班`,start:item.start||"08:00",end:item.end||"16:00",breakMinutes:Number(item.breakMinutes||0)}));const normalized={...row,id,name:row.name||id,shifts,active:row.active!==false};maps.shiftTemplates.set(id,normalized)});state.shiftTemplates=[...maps.shiftTemplates.values()];emit("master:shift-templates",{rows:state.shiftTemplates});return state.shiftTemplates;

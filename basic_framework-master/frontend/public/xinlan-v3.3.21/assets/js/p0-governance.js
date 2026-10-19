@@ -13,6 +13,9 @@
     return {activeVersion:active.version,draft:null,versions:[{version:active.version,status:"PUBLISHED",publishedAt:active.savedAt||now(),publishedBy:"系统初始化",source:"基线规则",config:clone(active),trial:null}],seq:1};
   }
   let state=loadState();
+  // 页面首次打开时不使用浏览器缓存中的旧草稿决定按钮状态，
+  // 必须等后端 draft/published 状态读取完成后再开放试算和发布。
+  let backendReady=false;
   function authToken(){
     for(const storage of [window.localStorage,window.sessionStorage]){const raw=storage.getItem("access_token");if(!raw)continue;try{const value=JSON.parse(raw);return typeof value==="string"?value:(value?.access_token||raw)}catch(_){return raw}}
     return "";
@@ -25,9 +28,21 @@
     if(!row?.config_value)return null;
     return {row,rules:JSON.parse(row.config_value)};
   }
-  async function persistBackendPolicy(config){
+  const publishedDoc=(rules)=>rules?.published&&typeof rules.published==="object"?rules.published:(rules||{});
+  async function persistBackendPolicy(config,settingsPayload=null){
     const current=await readBackendRules();
-    const rules={...(current?.rules||{}),policy:clone(config)};
+    const currentRules=current?.rules||{};
+    const draftPayload=settingsPayload||{};
+    const published={...publishedDoc(currentRules),...draftPayload,policy:clone(config)};
+    // 系统设置表单使用驼峰字段，后端运行规则使用下划线字段；发布时统一转换，
+    // 防止草稿能在页面显示但固定映射、客户等级等没有进入 published。
+    if(Array.isArray(draftPayload.fixedMappings))published.fixed_mappings=clone(draftPayload.fixedMappings);
+    if(Array.isArray(draftPayload.customerRegions))published.customer_regions=clone(draftPayload.customerRegions);
+    if(Array.isArray(draftPayload.customerLevels))published.customer_levels=clone(draftPayload.customerLevels);
+    ["batch","lock","resource"].forEach(section=>{if(draftPayload[section])published[section]=clone(draftPayload[section]);});
+    const rules={...currentRules,published};
+    delete rules.draft;
+    delete rules.policy;
     const headers={"Content-Type":"application/json"},token=authToken();if(token)headers.Authorization=`Bearer ${token}`;
     const payload={config_name:"鑫兰排产运行规则",config_key:"xinlan_operational_rules",config_value:JSON.stringify(rules),config_type:false,status:"0",description:"系统设置中的拆并缸、计划锁定和资源预警规则"};
     const response=await fetch(current?.row?.id?`/api/v1/system/param/update/${current.row.id}`:"/api/v1/system/param/create",{method:current?.row?.id?"PUT":"POST",headers,credentials:"include",body:JSON.stringify(payload)});
@@ -35,14 +50,20 @@
   }
   async function loadBackendState(){
     try{
-      const result=await readBackendRules(),config=result?.rules?.policy;
-      if(!config)return;
-      const active=window.XinlanAPSPolicy.persist(config,{commit:false,silent:true});
+      const result=await readBackendRules(),raw=result?.rules||{},active=publishedDoc(raw),config=active.policy;
+      backendReady=true;
+      if(!config){state.draft=null;render();return;}
+      const activeConfig=window.XinlanAPSPolicy.persist(config,{commit:false,silent:true});
       state.versions.forEach(row=>{if(row.status==="PUBLISHED")row.status="RETIRED"});
-      const existing=state.versions.find(row=>row.version===active.version);
-      if(existing){existing.status="PUBLISHED";existing.config=clone(active);existing.publishedAt=active.savedAt?new Date(active.savedAt).toLocaleString("zh-CN",{hour12:false}):now();existing.publishedBy="系统设置";}
-      else state.versions.unshift({version:active.version,status:"PUBLISHED",publishedAt:active.savedAt?new Date(active.savedAt).toLocaleString("zh-CN",{hour12:false}):now(),publishedBy:"系统设置",source:"后端已保存策略",config:clone(active),trial:null});
-      state.activeVersion=active.version;save();window.XinlanAPSPolicy.applyToSettings(root);
+      const existing=state.versions.find(row=>row.version===activeConfig.version);
+      if(existing){existing.status="PUBLISHED";existing.config=clone(activeConfig);existing.publishedAt=activeConfig.savedAt?new Date(activeConfig.savedAt).toLocaleString("zh-CN",{hour12:false}):now();existing.publishedBy="系统设置";}
+      else state.versions.unshift({version:activeConfig.version,status:"PUBLISHED",publishedAt:activeConfig.savedAt?new Date(activeConfig.savedAt).toLocaleString("zh-CN",{hour12:false}):now(),publishedBy:"系统设置",source:"后端已发布策略",config:clone(activeConfig),trial:null});
+      if(raw.draft?.policy){
+        state.draft={...(raw.draft||{}),config:clone(raw.draft.policy),status:raw.draft.status||"DRAFT"};
+        state.seq=Math.max(Number(state.seq||1),Number(String(state.draft.draftNo||"").split("-").pop()||0)+1);
+      }else state.draft=null;
+      state.activeVersion=activeConfig.version;save();window.XinlanAPSPolicy.applyToSettings(root);
+      if(state.draft?.config)applyDraftToForm(state.draft.config);
     }catch(error){console.warn("[XinlanRuleGovernance] 后端策略读取失败",error)}
   }
   let lockPolicy=(()=>{try{return {...{approvalEnabled:true,approverRole:"计划主管",requestExpiryHours:24,resourceRelease:true,reasonRequired:true},...JSON.parse(safeStorage.getItem(LOCK_KEY)||"{}")}}catch(_){return {approvalEnabled:true,approverRole:"计划主管",requestExpiryHours:24,resourceRelease:true,reasonRequired:true}}})();
@@ -56,6 +77,7 @@
     window.dispatchEvent(new CustomEvent("xinlan:rule-draft-saved",{detail:clone(record)}));
     return clone(record);
   }
+  function discardDraft(){state.draft=null;save();}
   function trialData(){
     // 规则试算只接受已经从后端排产总览映射的链路，避免把页面演示骨架当成生产数据。
     const schemes=(window.XinlanDebug?.schemes?.()||[]).filter(row=>row.source==="backend"&&(row.chains||[]).length).slice(0,12);
@@ -85,7 +107,7 @@
     if(state.draft.status!=="TESTED")return dialog("发布前校验","<div class='gov-warning'>规则草稿尚未完成试算。请先执行规则试算，确认排序和设备策略影响后再发布。</div>");
     const previous=window.XinlanAPSPolicy.getConfig();
     const config=window.XinlanAPSPolicy.persist(state.draft.config,{commit:true});
-    try{await persistBackendPolicy(config)}catch(error){window.XinlanAPSPolicy.persist(previous,{commit:false,silent:true});window.XinlanAPSPolicy.applyToSettings(root);dialog("规则发布失败",`<div class='gov-warning'>${esc(error.message||"服务器保存失败")}，草稿仍保留。</div>`);return;}
+    try{await persistBackendPolicy(config,state.draft.settingsPayload)}catch(error){window.XinlanAPSPolicy.persist(previous,{commit:false,silent:true});window.XinlanAPSPolicy.applyToSettings(root);dialog("规则发布失败",`<div class='gov-warning'>${esc(error.message||"服务器保存失败")}，草稿仍保留。</div>`);return;}
     state.versions.forEach(row=>{if(row.status==="PUBLISHED")row.status="RETIRED"});
     const record={version:config.version,status:"PUBLISHED",publishedAt:now(),publishedBy:"系统管理员 admin",source:`由${state.draft.draftNo}发布`,baseVersion:state.draft.baseVersion,config:clone(config),trial:clone(state.draft.trial)};
     state.versions.unshift(record);state.activeVersion=config.version;state.draft=null;save();
@@ -125,7 +147,7 @@
   }
   function collectLockPolicy(){
     const switchOn=id=>root.getElementById(id)?.classList.contains("on");
-    lockPolicy={approvalEnabled:switchOn("govUnlockApprovalSwitch"),approverRole:root.getElementById("govUnlockApproverRole")?.value||"计划主管",requestExpiryHours:Number(root.getElementById("govUnlockExpiry")?.value||24),resourceRelease:switchOn("govResourceReleaseSwitch"),reasonRequired:true};save();return lockPolicy;
+    lockPolicy={approvalEnabled:switchOn("govUnlockApprovalSwitch"),approverRole:root.getElementById("govUnlockApproverRole")?.value||"计划主管",requestExpiryHours:Number(root.getElementById("govUnlockExpiry")?.value||24),resourceRelease:switchOn("govResourceReleaseSwitch"),reasonRequired:true};save();window.dispatchEvent(new CustomEvent("xinlan:settings-dirty"));return lockPolicy;
   }
   function inject(){
     const actions=root.getElementById("systemSettingsActions"),saveBtn=root.getElementById("saveBtn");
@@ -160,10 +182,30 @@
     if(active)active.textContent=state.activeVersion||"未发布";
     if(draft)draft.textContent=state.draft?.draftNo||"无";
     if(draftState)draftState.textContent=state.draft?(state.draft.status==="TESTED"?`已试算 · ${state.draft.trial?.testedAt||""}`:`${state.draft.savedAt} · 待试算`):"当前没有待发布修改";
-    const publish=root.getElementById("govRulePublishBtn");if(publish)publish.disabled=!state.draft;
-    const trial=root.getElementById("govRuleTrialBtn");if(trial)trial.disabled=!state.draft;
+    const publish=root.getElementById("govRulePublishBtn");if(publish)publish.disabled=!(state.draft&&state.draft.status==="TESTED");
+    const trial=root.getElementById("govRuleTrialBtn");if(trial)trial.disabled=!(state.draft&&["DRAFT","TESTED"].includes(state.draft.status));
+    syncActionButtons();
   }
-  window.XinlanRuleGovernance={saveDraft,runTrial,publishDraft,showHistory,getState:()=>clone(state),getLockPolicy:()=>clone(lockPolicy),rollback};
+  function syncActionButtons(dirty){
+    const saveBtn=root.getElementById("saveBtn");
+    const trial=root.getElementById("govRuleTrialBtn");
+    const publish=root.getElementById("govRulePublishBtn");
+    // 按高保真页面规则，“保存草稿”始终可以点击，保存时再执行校验。
+    if(saveBtn)saveBtn.disabled=false;
+    if(dirty===true){
+      if(trial)trial.disabled=true;
+      if(publish)publish.disabled=true;
+      return;
+    }
+    if(!backendReady){
+      if(trial)trial.disabled=true;
+      if(publish)publish.disabled=true;
+      return;
+    }
+    if(trial)trial.disabled=!(state.draft&&["DRAFT","TESTED"].includes(state.draft.status));
+    if(publish)publish.disabled=!(state.draft&&state.draft.status==="TESTED");
+  }
+  window.XinlanRuleGovernance={saveDraft,discardDraft,runTrial,publishDraft,showHistory,getState:()=>clone(state),getLockPolicy:()=>clone(lockPolicy),rollback,syncActionButtons};
   inject();
   loadBackendState();
 })();

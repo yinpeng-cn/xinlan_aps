@@ -781,14 +781,15 @@ class ScheduleService:
                             msg=f"任务 {task.task_no} 的纱线 {yarn['material_code']} 缺少有效 BOM 定额，不能锁定",
                             status_code=400,
                         )
-                    if yarn.get("has_shortage"):
+                    if not yarn.get("inventory_data_synced", False):
                         raise CustomException(
                             msg=(
-                                f"任务 {task.task_no} 的纱线 {yarn['material_code']} 缺口 "
-                                f"{yarn['shortage_qty']}{yarn['quantity_unit']}，不能锁定"
+                                f"任务 {task.task_no} 的纱线 {yarn['material_code']} "
+                                "原纱供给数据未同步，不能锁定"
                             ),
                             status_code=400,
                         )
+                    # 已知数量缺口属于最晚备齐风险，不是锁定前的硬阻断。
                     dye_resources.append(("MATERIAL", yarn["material_code"]))
                 if not dye_resources:
                     raise CustomException(msg=f"任务 {task.task_no} 未配置染色纱线物料，不能锁定", status_code=400)
@@ -818,6 +819,12 @@ class ScheduleService:
                                  AND COALESCE(i.source_system, 'WMS') <> 'WMS-PICKED'
                            ), 0) AS warp_available_qty,
                            COALESCE((
+                               SELECT COUNT(*)
+                               FROM public.xinlan_inventory_lot i
+                               WHERE i.tenant_id = p.tenant_id
+                                 AND i.material_id = p.warp_material_id
+                           ), 0) AS warp_inventory_row_count,
+                           COALESCE((
                                SELECT SUM(i.on_hand_qty)
                                FROM public.xinlan_inventory_lot i
                                WHERE i.tenant_id = p.tenant_id
@@ -825,7 +832,13 @@ class ScheduleService:
                                  AND COALESCE(i.quality_status, 'QUALIFIED') IN ('QUALIFIED', '合格')
                                  AND COALESCE(i.status, 'AVAILABLE') IN ('AVAILABLE', 'ACTIVE', '可用', '在库')
                                  AND COALESCE(i.source_system, 'WMS') <> 'WMS-PICKED'
-                           ), 0) AS weft_available_qty
+                           ), 0) AS weft_available_qty,
+                           COALESCE((
+                               SELECT COUNT(*)
+                               FROM public.xinlan_inventory_lot i
+                               WHERE i.tenant_id = p.tenant_id
+                                 AND i.material_id = p.weft_material_id
+                           ), 0) AS weft_inventory_row_count
                     FROM public.xinlan_schedule_task task
                     JOIN public.xinlan_production_batch batch
                       ON batch.tenant_id = task.tenant_id AND batch.id = task.batch_id
@@ -1058,8 +1071,13 @@ class ScheduleService:
         ):
             if code is None:
                 raise CustomException(msg=f"任务 {task.task_no} 缺少经纬纱线物料，不能锁定", status_code=400)
-            if Decimal(str(available_qty or 0)) <= 0:
-                raise CustomException(msg=f"任务 {task.task_no} 的纱线 {code} 没有合格库存，不能锁定", status_code=400)
+            row_count_key = "warp_inventory_row_count" if code == row["warp_code"] else "weft_inventory_row_count"
+            if int(row.get(row_count_key) or 0) <= 0:
+                raise CustomException(
+                    msg=f"任务 {task.task_no} 的纱线 {code} 原纱供给数据未同步，不能锁定",
+                    status_code=400,
+                )
+            # 有同步记录但数量不足时继续锁定，缺口由就绪性结果作为最晚备齐风险展示。
             resources.append(("MATERIAL", code))
         return resources
 
@@ -2587,9 +2605,15 @@ class ScheduleService:
         # 其余库存口径与单任务实现完全一致。
         material_by_id: dict[int, dict] = {}
         stock_by_material: dict[int, Decimal] = {}
+        inventory_rows_by_material: dict[int, int] = {}
         leftover_by_material: dict[int, Decimal] = {}
         inbound_rows_by_material: dict[int, list[dict]] = {}
         reserved_rows_by_material: dict[int, list[dict]] = {}
+        resource_rules = (
+            await get_json_param("xinlan_operational_rules", session, tenant_id=tenant_id)
+        ).get("resource") or {}
+        leftover_usable = rule_flag(resource_rules.get("leftover_usable", True))
+        purchase_inbound_usable = rule_flag(resource_rules.get("purchase_inbound_usable", True))
         if needed_material_ids:
             material_params = {"tenant_id": tenant_id, "material_ids": sorted(needed_material_ids)}
             material_by_id = {
@@ -2614,12 +2638,31 @@ class ScheduleService:
                     await session.execute(
                         text(
                             """
-                            SELECT material_id, COALESCE(SUM(on_hand_qty), 0) AS quantity
+                            SELECT material_id,
+                                   COALESCE(SUM(
+                                       CASE WHEN COALESCE(quality_status, 'QUALIFIED') IN ('QUALIFIED', '合格')
+                                               AND COALESCE(status, 'AVAILABLE') IN ('AVAILABLE', 'ACTIVE', '可用', '在库')
+                                               AND COALESCE(source_system, 'WMS') <> 'WMS-PICKED'
+                                            THEN on_hand_qty ELSE 0 END
+                                   ), 0) AS quantity
                             FROM public.xinlan_inventory_lot
                             WHERE tenant_id = :tenant_id AND material_id = ANY(:material_ids)
-                              AND COALESCE(quality_status, 'QUALIFIED') IN ('QUALIFIED', '合格')
-                              AND COALESCE(status, 'AVAILABLE') IN ('AVAILABLE', 'ACTIVE', '可用', '在库')
-                              AND COALESCE(source_system, 'WMS') <> 'WMS-PICKED'
+                            GROUP BY material_id
+                            """
+                        ),
+                        material_params,
+                    )
+                ).mappings().all()
+            }
+            inventory_rows_by_material = {
+                int(row["material_id"]): int(row["row_count"] or 0)
+                for row in (
+                    await session.execute(
+                        text(
+                            """
+                            SELECT material_id, COUNT(*) AS row_count
+                            FROM public.xinlan_inventory_lot
+                            WHERE tenant_id = :tenant_id AND material_id = ANY(:material_ids)
                             GROUP BY material_id
                             """
                         ),
@@ -2645,6 +2688,8 @@ class ScheduleService:
                     )
                 ).mappings().all()
             }
+            if not leftover_usable:
+                leftover_by_material = {}
             for row in (
                 await session.execute(
                     text(
@@ -2660,7 +2705,8 @@ class ScheduleService:
                     material_params,
                 )
             ).mappings().all():
-                inbound_rows_by_material.setdefault(int(row["material_id"]), []).append(dict(row))
+                if purchase_inbound_usable:
+                    inbound_rows_by_material.setdefault(int(row["material_id"]), []).append(dict(row))
             # 预占口径与总览链路一致：已拆合缸建链的批次（含试排/未排）都占住现货，
             # 历史演示台账和采购需求不属于预占。
             reserved_rows_by_material = await YarnCRUD.scheme_reservations_by_material(
@@ -2783,6 +2829,7 @@ class ScheduleService:
                     material_ids=material_ids_by_task[task_id],
                     material_by_id=material_by_id,
                     stock_by_material=stock_by_material,
+                    inventory_rows_by_material=inventory_rows_by_material,
                     leftover_by_material=leftover_by_material,
                     inbound_rows_by_material=inbound_rows_by_material,
                     inbound_pledges=inbound_pledges,
@@ -2915,6 +2962,7 @@ class ScheduleService:
         material_ids: list[int],
         material_by_id: dict[int, dict],
         stock_by_material: dict[int, Decimal],
+        inventory_rows_by_material: dict[int, int],
         leftover_by_material: dict[int, Decimal],
         inbound_rows_by_material: dict[int, list[dict]],
         inbound_pledges: dict[tuple[int, str], Decimal],
@@ -3010,6 +3058,7 @@ class ScheduleService:
                     "required_qty": required_qty,
                     "requirement_known": required_qty is not None,
                     "stock_qty": stock or 0,
+                    "inventory_data_synced": inventory_rows_by_material.get(material_id, 0) > 0,
                     "leftover_qty": leftover or 0,
                     "inbound_qty": inbound or 0,
                     "inbound_pool_qty": inbound_pool or 0,
@@ -4886,7 +4935,17 @@ class ScheduleService:
         # 惰性导入：readiness 依赖本模块的 get_dye_resources，模块级导入会成环。
         from app.plugin.module_xinlan.readiness.service import ReadinessService
 
-        readiness = await ReadinessService.plan_readiness(session, tenant_id, plan_id)
+        lock_rules = (
+            await get_json_param("xinlan_operational_rules", session, tenant_id=tenant_id)
+        ).get("lock", {})
+        strict_readiness = rule_flag(lock_rules.get("strict_readiness", True))
+        # 系统设置关闭时只跳过聚合就绪性报告；_task_support_resources 仍会
+        # 阻断机台、织轴、钢筘时窗和原纱供给数据未同步等核心安全约束。
+        readiness = (
+            await ReadinessService.plan_readiness(session, tenant_id, plan_id)
+            if strict_readiness
+            else {"chains": []}
+        )
         blocked_chains = [
             chain for chain in readiness.get("chains", [])
             if not chain.get("ready", True)
@@ -5101,7 +5160,9 @@ class ScheduleService:
                 reservations,
             )
         now = datetime.now(timezone.utc)
-        lock_rules = (await get_json_param("xinlan_operational_rules", session, tenant_id=tenant_id)).get("lock", {})
+        lock_rules = (
+            await get_json_param("xinlan_operational_rules", session, tenant_id=tenant_id)
+        ).get("lock", {})
         manual_confirm_lock = bool(lock_rules.get("manual_confirm", True))
         try:
             freeze_days = max(0, int(float(lock_rules.get("freeze_days", 0))))

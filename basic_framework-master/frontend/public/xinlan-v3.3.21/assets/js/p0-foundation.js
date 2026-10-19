@@ -81,21 +81,25 @@
     const mappingIds=Array.isArray(row.mapping_ids)?row.mapping_ids:[];
     return {
       id:String(row.id??`PG-CAP-${index+1}`),
-      // 品类行背后是一组映射行，没有单条主键；回写走 mappingIds 逐条 PUT。
+      // 页面按产品类别合并；mappingIds/productIds 保留用于逐条回写。
       backendId:mappingIds.length?null:row.id,
       mappingIds,
       productIds:Array.isArray(row.product_ids)?row.product_ids:[],
+      productCodes:Array.isArray(row.product_codes)?row.product_codes:[],
       coverage:Number(row.product_count||0),
       productId:row.product_id,
       operationId:row.operation_id,
       mappingType:row.mapping_type||"ALLOWED",
       product:String(row.product_code||row.product_name||row.product_id||"").trim(),
+      productName:String(row.product_name||"").trim(),
       category:String(row.product_category||"").trim(),
       process:String(row.operation_name||row.operation_code||row.operation_id||"").trim(),
       machineId,
       standardCapacity:Number(row.batch_capacity||0),
-      // 实际产能来自机台实绩（米/日）；无实绩来源的机台留空，不回落到标准产能
+      // 页面显示与正式排程统一：实际产能缺失时使用标准产能作为回退。
       actualCapacity:row.actual_capacity==null||row.actual_capacity===""?null:Number(row.actual_capacity),
+      effectiveCapacity:Number(row.effective_capacity||0),
+      effectiveCapacitySource:String(row.effective_capacity_source||"missing"),
       maxBatchQty:Number(row.max_batch_qty||0),
       efficiency:Math.max(0,Number(row.efficiency_factor??1)*100),
       minRunQty:Number(row.min_batch_qty||0),
@@ -144,8 +148,8 @@
     const issues=[];md.state.processRoutes.forEach(route=>{if(!route.product)issues.push(`${route.id}未指定产品`);if(!route.steps?.length)issues.push(`${route.id}没有工序`);route.steps?.forEach(step=>{if(!step.process)issues.push(`${route.id}存在未命名工序`);});});return issues;
   }
   function capacityIssues(){
-    const issues=[];md.state.capacityMatrix.forEach(row=>{if(!md.getMachine(row.machineId))issues.push(`${row.id}设备${row.machineId}不存在`);if(row.standardCapacity<=0)issues.push(`${row.id}标准产能缺失`);if(row.efficiency<=0||row.efficiency>120)issues.push(`${row.id}效率系数超出合理范围`);});
-    const routePairs=new Set(md.state.processRoutes.flatMap(route=>route.steps.map(step=>`${route.product}@@${step.process}`)));routePairs.forEach(pair=>{if(!md.state.capacityMatrix.some(row=>row.active&&`${row.product}@@${row.process}`===pair))issues.push(`${pair.replace("@@","/")}没有产能记录`);});return issues;
+    const issues=[];md.state.capacityMatrix.forEach(row=>{if(!md.getMachine(row.machineId))issues.push(`${row.id}设备${row.machineId}不存在`);if(row.effectiveCapacity<=0)issues.push(`${row.id}有效产能缺失（实际产能和标准产能均未维护）`);if(row.minRunQty>row.effectiveCapacity)issues.push(`${row.id}最小连续量不能大于有效产能`);if(row.efficiency<=0||row.efficiency>120)issues.push(`${row.id}效率系数超出合理范围`);});
+    const routePairs=new Set(md.state.processRoutes.flatMap(route=>route.steps.map(step=>({product:String(route.product||""),process:String(step.process||"")}))));routePairs.forEach(pair=>{if(!md.state.capacityMatrix.some(row=>row.active&&row.process===pair.process&&(row.product===pair.product||row.productCodes?.includes(pair.product))))issues.push(`${pair.product}/${pair.process}没有产能记录`);});return issues;
   }
   function calendarIssues(){
     const issues=[];md.state.resourceCalendars.forEach(row=>{if(!md.state.shiftTemplates.some(t=>String(t.id)===String(row.shiftTemplateId)))issues.push(`${row.id}引用不存在的班次模板`);if(row.scope==="machine"&&!md.getMachine(row.resourceId))issues.push(`${row.id}设备${row.resourceId}不存在`);});return issues;
@@ -156,9 +160,10 @@
     $("#p0CapacityBody").innerHTML=capacityPagerFor().slice(rows).map(row=>{
       const machine=md.getMachine(row.machineId);
       const standard=Number(row.standardCapacity||0),actual=row.actualCapacity==null?null:Number(row.actualCapacity),efficiency=Number(row.efficiency||0),minRun=Number(row.minRunQty||0);
-      const effective=actual==null?null:Math.round(actual*efficiency/100);
+      const effective=Number(row.effectiveCapacity||0);
       const unit=escapeHtml(row.unit||"米/日");
-      return `<tr><td><b>${escapeHtml(row.category||row.product)}</b></td><td>${escapeHtml(row.process)}</td><td><span class="p0-code">${escapeHtml(row.machineId)}</span><div class="p0-sub">${escapeHtml(machine?.name||row.machineName||"设备缺失")}</div></td><td>${standard.toLocaleString()} ${unit}</td><td>${actual==null?"—":`${actual.toLocaleString()} ${unit}`}</td><td>${efficiency}%</td><td><b>${effective==null?"—":effective.toLocaleString()}</b>${effective==null?"":` ${unit}`}</td><td>${minRun.toLocaleString()}米</td><td>${escapeHtml(row.source||"—")}</td><td><span class="p0-action" data-capacity-edit="${row.id}">编辑</span><span class="p0-action danger" data-capacity-delete="${row.id}">删除</span></td></tr>`;
+      const effectiveSource=row.effectiveCapacitySource==="standard_fallback"?"标准产能回退":row.effectiveCapacitySource==="actual"?"实际产能":"未维护";
+      return `<tr><td><b>${escapeHtml(row.product)}</b></td><td>${escapeHtml(row.process)}</td><td><span class="p0-code">${escapeHtml(row.machineId)}</span><div class="p0-sub">${escapeHtml(machine?.name||row.machineName||"设备缺失")}</div></td><td>${standard.toLocaleString()} ${unit}</td><td>${actual==null?"—":`${actual.toLocaleString()} ${unit}`}</td><td>${efficiency}%</td><td><b>${effective>0?effective.toLocaleString():"—"}</b>${effective>0?` ${unit}`:""}<div class="p0-sub">${effectiveSource}</div></td><td>${minRun.toLocaleString()} ${unit}</td><td>${escapeHtml(row.source||"—")}</td><td><span class="p0-action" data-capacity-edit="${row.id}">编辑</span><span class="p0-action danger" data-capacity-delete="${row.id}">删除</span></td></tr>`;
     }).join("")||'<tr><td colspan="10" class="empty-cell">暂无产能记录</td></tr>';
   }
   const scopeName={factory:"工厂",workshop:"车间",workCenter:"工作中心",machine:"设备"},weekName=["日","一","二","三","四","五","六"];

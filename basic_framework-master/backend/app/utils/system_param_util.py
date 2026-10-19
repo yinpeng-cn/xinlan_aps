@@ -90,4 +90,13 @@ async def get_json_param(
         value = json.loads(raw)
     except (TypeError, ValueError):
         return dict(default or {})
-    return value if isinstance(value, dict) else dict(default or {})
+    if not isinstance(value, dict):
+        return dict(default or {})
+    # 鑫兰运行规则采用 draft/published 双层结构。业务服务只能读取
+    # published，避免“保存草稿”提前影响拆并缸、资源校验和正式排产。
+    # 旧数据没有 published 时继续按旧格式读取，保证平滑迁移。
+    if config_key == "xinlan_operational_rules":
+        published = value.get("published")
+        if isinstance(published, dict):
+            return published
+    return value

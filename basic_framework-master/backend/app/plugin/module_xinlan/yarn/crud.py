@@ -109,6 +109,10 @@ class YarnCRUD:
             .where(
                 LeftoverYarnLotModel.tenant_id == tenant_id,
                 LeftoverYarnLotModel.status == "AVAILABLE",
+                or_(
+                    LeftoverYarnLotModel.quality_level.is_(None),
+                    LeftoverYarnLotModel.quality_level.in_(("QUALIFIED", "合格", "A")),
+                ),
             )
             .group_by(LeftoverYarnLotModel.material_id)
         )

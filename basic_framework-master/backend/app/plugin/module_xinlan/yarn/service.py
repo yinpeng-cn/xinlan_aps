@@ -48,6 +48,28 @@ class YarnService:
             cls._param_number(resource_rules.get("yarn_risk_factor"), cls.SAFETY_RISK_FACTOR),
         )
 
+    @classmethod
+    async def leftover_usable(cls, session: AsyncSession, tenant_id: str) -> bool:
+        """读取「筒脚料可用性」开关；历史配置没有该字段时默认启用。"""
+        resource_rules = (
+            await get_json_param("xinlan_operational_rules", session, tenant_id=tenant_id)
+        ).get("resource") or {}
+        value = resource_rules.get("leftover_usable", True)
+        if isinstance(value, str):
+            return value.strip().lower() not in {"0", "false", "no", "off", "禁用", "停用"}
+        return bool(value)
+
+    @classmethod
+    async def purchase_inbound_usable(cls, session: AsyncSession, tenant_id: str) -> bool:
+        """读取采购计划到货供应保障开关；历史配置没有该字段时默认启用。"""
+        resource_rules = (
+            await get_json_param("xinlan_operational_rules", session, tenant_id=tenant_id)
+        ).get("resource") or {}
+        value = resource_rules.get("purchase_inbound_usable", True)
+        if isinstance(value, str):
+            return value.strip().lower() not in {"0", "false", "no", "off", "禁用", "停用"}
+        return bool(value)
+
     @staticmethod
     def _date(value) -> str:
         return value.date().isoformat() if value else datetime.now(timezone.utc).date().isoformat()
@@ -134,7 +156,11 @@ class YarnService:
         reservations = await YarnCRUD.scheme_reservations_by_material(session, tenant_id)
         stock_sums = await YarnCRUD.stock_sums(session, tenant_id)
         leftover_sums = await YarnCRUD.leftover_sums(session, tenant_id)
+        if not await cls.leftover_usable(session, tenant_id):
+            leftover_sums = {}
         demand_sums = await YarnCRUD.purchase_demand_sums(session, tenant_id)
+        if not await cls.purchase_inbound_usable(session, tenant_id):
+            demand_sums = {}
         safety_days, risk_factor = await cls.safety_rules(session, tenant_id)
         zero = Decimal("0")
         rows: list[dict] = []
@@ -204,14 +230,19 @@ class YarnService:
     @classmethod
     async def leftover_list(cls, session: AsyncSession, tenant_id: str) -> list[dict]:
         rows = await YarnCRUD.leftover_list(session, tenant_id)
+        usable = await cls.leftover_usable(session, tenant_id)
         return [
             LeftoverYarnOutSchema(
                 id=leftover.id,
                 no=leftover.leftover_lot_no,
                 code=material.material_code,
                 qty=leftover.quantity,
-                available=leftover.quantity,
-                result="合格" if (leftover.quality_level or "A").upper() in {"A", "QUALIFIED"} else leftover.quality_level or "待检",
+                available=(
+                    leftover.quantity
+                    if usable and (leftover.quality_level or "A").upper() in {"A", "QUALIFIED", "合格"}
+                    else Decimal("0")
+                ),
+                result="合格" if (leftover.quality_level or "A").upper() in {"A", "QUALIFIED", "合格"} else leftover.quality_level or "待检",
                 snapshotAt=cls._date(leftover.snapshot_at),
                 order=None,
             ).model_dump(mode="json")

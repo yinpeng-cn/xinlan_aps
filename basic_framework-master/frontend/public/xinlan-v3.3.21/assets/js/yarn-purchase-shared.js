@@ -316,6 +316,7 @@ return avg>0?h+Math.max(0,stock)/avg:999;
 // 紧缺/紧张/充足已改为协议 §14.1 的逐日预计库存判定，旧的固定天数阈值（7 / 4-6 / ≤3）按 §3 删除。
 // 这里只保留「充足线」作为逐日推演的最小窗口长度，避免 7 天窗口把撑得更久的物料压成同一档。
 const YARN_SAFETY_DAYS={sufficient:7};
+let purchaseInboundUsable=true;
 async function loadYarnSafetyDays(){
 try{
 const headers={},token=yarnToken();if(token)headers.Authorization=`Bearer ${token}`;
@@ -324,9 +325,11 @@ if(!response.ok)return;
 const body=await response.json();
 const row=((body.data||{}).items||[]).find(item=>item.config_key==='xinlan_operational_rules');
 if(!row||!row.config_value)return;
-const resource=(JSON.parse(row.config_value)||{}).resource||{};
+const rawRules=JSON.parse(row.config_value)||{},published=rawRules.published&&typeof rawRules.published==='object'?rawRules.published:rawRules;
+const resource=published.resource||{};
 const num=Number(resource.yarn_sufficient_days);
 if(Number.isFinite(num)&&num>=0)YARN_SAFETY_DAYS.sufficient=num;
+purchaseInboundUsable=resource.purchase_inbound_usable!==false&&String(resource.purchase_inbound_usable).toLowerCase()!=='false'&&String(resource.purchase_inbound_usable)!=='0';
 }catch(error){console.warn('纱线推演窗口读取失败，按默认 7 天',error)}
 }
 // 协议 §14.1：逐日预计库存任一日 <0 → 紧缺；未断料但曾跌破安全库存 → 紧张；全程不低于安全库存 → 充足。
@@ -338,17 +341,17 @@ if(risk.firstSafety!==null)return 'tight';
 return 'sufficient';
 }
 function demandOf(m,h){return forecastOrderItems(m,Number(h)||currentHorizon()).reduce((sum,item)=>sum+Number(item.task.qty||0),0)}
-function effectiveTransitOf(m,h){return effectiveTransitsOf(m,h).reduce((s,t)=>s+Math.max(0,Number(t.qty||0)-Number(t.received||0)),0)}
+function effectiveTransitOf(m,h){return purchaseInboundUsable?effectiveTransitsOf(m,h).reduce((s,t)=>s+Math.max(0,Number(t.qty||0)-Number(t.received||0)),0):0}
 function purchasePlanDaysTo(plan){const d=parseDateOnly(plan.latestDate);return Math.floor(daySerial(d)-daySerial(todayStart()))}
 function purchasePlanEtaDaysTo(plan){const d=parseDateOnly(plan.latestDate||plan.expectedDate||plan.etaDate);return Math.floor(daySerial(d)-daySerial(todayStart()))}
 function activePurchasePlansOf(m,h,excludePlanNo=''){return plansOfCode(m.code).filter(p=>p.planNo!==excludePlanNo&&p.status!=='received'&&p.status!=='cancelled'&&Math.max(0,Number(p.qty||0)-Number(p.received||0))>0&&p.etaOffset>=0&&p.etaOffset<h)}
-function pendingPurchaseOf(m,h,excludePlanNo=''){return activePurchasePlansOf(m,h,excludePlanNo).reduce((s,p)=>s+Math.max(0,Number(p.qty||0)-Number(p.received||0)),0)}
+function pendingPurchaseOf(m,h,excludePlanNo=''){return purchaseInboundUsable?activePurchasePlansOf(m,h,excludePlanNo).reduce((s,p)=>s+Math.max(0,Number(p.qty||0)-Number(p.received||0)),0):0}
 function inboundOf(m,h,excludePlanNo=''){return effectiveTransitOf(m,h)+pendingPurchaseOf(m,h,excludePlanNo)}
 function gapOf(m,h,excludePlanNo=''){return Math.max(0,demandOf(m,h)+Number(m.safety||0)-initialStockOf(m)-inboundOf(m,h,excludePlanNo))}
 function currentHorizon(){return Number($('horizonFilter').value)}
 let apsPlanFocusContext=null;
 function dailySeries(m,h){const src=Array.isArray(m.history)&&m.history.length?m.history.map(v=>Number(v||0)):[Number(m.daily||0)],arr=Array.from({length:h},(_,i)=>src[i%src.length]);const factor=demandOf(m,h)/arr.reduce((a,b)=>a+b,0);let out=arr.map(v=>Math.max(0,Math.round(v*factor)));const diff=demandOf(m,h)-out.reduce((a,b)=>a+b,0);out[out.length-1]+=diff;return out}
-function arrivals(m,h){const a=Array(h).fill(0);effectiveTransitsOf(m,h).forEach(t=>{a[t.dayOffset]+=Math.max(0,Number(t.qty||0)-Number(t.received||0))});activePurchasePlansOf(m,h).forEach(p=>{a[p.etaOffset]+=Math.max(0,Number(p.qty||0)-Number(p.received||0))});return a}
+function arrivals(m,h){const a=Array(h).fill(0);if(!purchaseInboundUsable)return a;effectiveTransitsOf(m,h).forEach(t=>{a[t.dayOffset]+=Math.max(0,Number(t.qty||0)-Number(t.received||0))});activePurchasePlansOf(m,h).forEach(p=>{a[p.etaOffset]+=Math.max(0,Number(p.qty||0)-Number(p.received||0))});return a}
 function riskOf(m,h){const ds=dailySeries(m,h),as=arrivals(m,h),safety=Number(m.safety||0);let stock=initialStockOf(m),firstSafety=null,firstShort=null;const points=ds.map((d,i)=>{stock+=as[i];stock-=d;if(firstSafety===null&&stock<safety)firstSafety=i;if(firstShort===null&&stock<0)firstShort=i;return {d,arrival:as[i],raw:stock,stock:Math.max(0,stock)}});return {points,firstSafety,firstShort}}
 function purchaseDeadlineOffsetOf(m,h){h=Number(h)||currentHorizon();const r=riskOf(m,h);const buffer=Number(window.purchaseReceiptBufferDays||0);if(r.firstSafety!==null)return Math.max(0,r.firstSafety-buffer);if(r.firstShort!==null)return Math.max(0,r.firstShort-buffer);return Math.max(0,h-1)}function purchaseDeadlineDateOf(m,h){return isoDate(addDays(todayStart(),purchaseDeadlineOffsetOf(m,h)))}
 function purchaseSuggestionDeadlineDateOf(m,h){return purchaseDeadlineDateOf(m,h)}

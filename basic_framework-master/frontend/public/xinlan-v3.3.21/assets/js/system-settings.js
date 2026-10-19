@@ -86,7 +86,9 @@
     dirty=value;
     qs('#dirtyState').classList.toggle('changed',dirty);
     qs('#dirtyText').textContent=dirty?'有未保存的更改':'配置已保存';
+    window.XinlanRuleGovernance?.syncActionButtons?.(dirty);
   }
+  window.addEventListener('xinlan:settings-dirty',()=>setDirty(true));
 
   // 左侧设置导航
   qsa('.setting-nav-item').forEach(item=>item.addEventListener('click',()=>{
@@ -448,12 +450,16 @@
     for(const storage of [window.localStorage,window.sessionStorage]){const raw=storage.getItem('access_token');if(!raw)continue;try{const value=JSON.parse(raw);return typeof value==='string'?value:(value?.access_token||raw)}catch(_){return raw}}
     return '';
   }
-  /* 拆并缸 / 计划锁定 / 资源与预警三块面板的每一项都直连 xinlan_operational_rules：
-     打开页面按库里的值回填，改一项立刻落库，后端排产引擎读的就是这同一份 JSON。
+  /* 拆并缸 / 计划锁定 / 资源与预警三块面板都进入统一规则草稿：
+     页面修改只改变表单，点击“保存草稿”后写入 xinlan_operational_rules.draft；
+     只有“发布规则”才更新 published，后端排产引擎只读取 published。
      已接消费方：后端读 batch.max_batch_qty、lock 的 freeze_days/manual_confirm/
+     strict_readiness（锁定前齐套校验）、
      unlock_role/resource_release、resource 的 beam_turnaround_hours/beam_min_available
      /beam_type_strict_check（轴型与机型强校验，选轴时按台账轴型过滤）；
      织轴管理「需求预测」页读 resource 的 beam_machine_ratio/beam_forecast_days，
+     纱线库存与排产资源核算读 resource 的 purchase_inbound_usable（采购待到仅作为未来供应保障，
+     不计入现货；正式排产后按顺位形成 APS 内部提前预支），
      纱线库存预警页读 resource 的 yarn_safety_days/yarn_risk_factor（协议 §14.1 安全库存
      ＝日均需求量×安全天数×风险修正系数）；旧的 yarn_* 天数档已按技术协议 §3 从设置页
      移除，看板不再读取；其余字段只落库留痕，改它们不影响任何结果。 */
@@ -480,6 +486,8 @@
     {section:'resource',field:'beam_turnaround_hours',panel:'panel-resource',label:'织轴了机周转缓冲',kind:'number'},
     {section:'resource',field:'beam_min_available',panel:'panel-resource',label:'织轴最低可用阈值',kind:'number'},
     {section:'resource',field:'beam_type_strict_check',panel:'panel-resource',label:'轴型与机型强校验',kind:'switch'},
+    {section:'resource',field:'leftover_usable',panel:'panel-resource',label:'筒脚料可用性',kind:'switch'},
+    {section:'resource',field:'purchase_inbound_usable',panel:'panel-resource',label:'采购计划到货参与供应保障',kind:'switch'},
     {section:'resource',field:'yarn_safety_days',id:'yarnSafetyDays',panel:'panel-resource',label:'纱线安全天数',kind:'number'},
     {section:'resource',field:'yarn_risk_factor',id:'yarnRiskFactor',panel:'panel-resource',label:'纱线风险修正系数',kind:'number'}
   ];
@@ -544,37 +552,22 @@
   async function persistOperationalRules(payload){
     const patch=collectRuntimeRules();
     const {row,doc}=await readRuntimeDoc();
-    const rules={...doc,policy:payload.policy||doc.policy||null};
-    if(Array.isArray(payload.fixedMappings))rules.fixed_mappings=payload.fixedMappings;
-    if(Array.isArray(payload.customerRegions))rules.customer_regions=payload.customerRegions;
-    if(Array.isArray(payload.customerLevels))rules.customer_levels=payload.customerLevels;
-    RUNTIME_SECTIONS.forEach(section=>{if(patch[section])rules[section]={...(doc[section]||{}),...patch[section]}});
+    const currentPublished=doc.published&&typeof doc.published==='object'?doc.published:doc;
+    const draft={...payload,policy:payload.policy||currentPublished.policy||null};
+    if(Array.isArray(payload.fixedMappings))draft.fixed_mappings=payload.fixedMappings;
+    if(Array.isArray(payload.customerRegions))draft.customer_regions=payload.customerRegions;
+    if(Array.isArray(payload.customerLevels))draft.customer_levels=payload.customerLevels;
+    RUNTIME_SECTIONS.forEach(section=>{if(patch[section])draft[section]={...(currentPublished[section]||{}),...patch[section]}});
+    const rules={...doc,draft:{draftNo:payload.policyDraftVersion||'',status:'DRAFT',savedAt:payload.savedAt||new Date().toISOString(),policy:draft.policy,settingsPayload:draft}};
     return postRuntimeRules(row,rules);
   }
-  // 输入框改完失焦、开关点一下，合并成一次写库，避免连点产生并发覆盖。
-  let runtimeTimer=0;
-  function queueRuntimeSave(){
-    clearTimeout(runtimeTimer);
-    runtimeTimer=setTimeout(async()=>{
-      try{
-        await writeRuntimeRules(collectRuntimeRules());
-        showToast('已写入排产运行规则，下一次排产计算按新值执行');
-      }catch(error){
-        showToast(error.message||'排产运行规则保存失败','error');
-      }
-    },450);
-  }
-  function runtimePanelOf(target){
-    const panel=target&&target.closest?target.closest('.setting-panel'):null;
-    return panel&&RUNTIME_PANELS.includes(panel.id)?panel:null;
-  }
-  root.addEventListener('change',event=>{if(runtimePanelOf(event.target)&&event.target.matches('.config-input'))queueRuntimeSave()});
-  root.addEventListener('click',event=>{if(runtimePanelOf(event.target)&&event.target.matches('.config-switch'))queueRuntimeSave()});
   async function loadOperationalRules(){
     try{
-      const {doc:rules}=await readRuntimeDoc();
+      const {doc:raw}=await readRuntimeDoc(),rules=raw.published&&typeof raw.published==='object'?raw.published:raw;
       if(rules.policy&&window.XinlanAPSPolicy){window.XinlanAPSPolicy.persist(rules.policy,{commit:false,silent:true});window.XinlanAPSPolicy.applyToSettings(root);}
       if(Array.isArray(rules.fixed_mappings))window.XinlanMasterData?.registerFixedMappings?.(rules.fixed_mappings);
+      const draftPayload=raw.draft?.settingsPayload;
+      if(draftPayload)applyConfig(draftPayload);
       if(Array.isArray(rules.customer_regions)){
         const byRegion=new Map(rules.customer_regions.map(item=>[String(item.region),item]));
         qsa('#customerRegionTable tbody tr').forEach(tr=>{
@@ -597,6 +590,7 @@
         if(delay&&item.delay_days!==undefined&&item.delay_days!==null)delay.value=item.delay_days;
       });
       applyRuntimeRules(rules);
+      if(draftPayload)applyRuntimeRules(draftPayload);
     }catch(_){/* 后端参数不可用时保留本地已加载策略 */}
   }
   // 每次进入系统设置都重读一遍，保证页面显示就是排产引擎实际读取的值。
@@ -627,10 +621,10 @@
     if(deviceTotal!==100){showToast('候选设备权重合计必须为 100%','error');return;}
     const draftConfig=window.XinlanAPSPolicy?.readFromSettings?.(root)||window.XinlanAPSPolicy?.getConfig?.();
     const payload=collectConfig();payload.savedAt=new Date().toISOString();
-    const draft=window.XinlanRuleGovernance?.saveDraft?.(draftConfig,{settingsPayload:payload,root});
+    const draft=window.XinlanRuleGovernance?.saveDraft?.(draftConfig,{settingsPayload:{...payload,...collectRuntimeRules()},root});
     payload.policyVersion=window.XinlanAPSPolicy?.getConfig?.().version||payload.policyVersion;
     payload.policyDraftVersion=draft?.draftNo||'';
-    try{await persistOperationalRules({...payload,policy:draft?.config||window.XinlanAPSPolicy?.getConfig?.()})}catch(error){showToast(error.message||'运行规则保存失败','error');return}
+    try{await persistOperationalRules({...payload,policy:draft?.config||window.XinlanAPSPolicy?.getConfig?.()})}catch(error){window.XinlanRuleGovernance?.discardDraft?.();setDirty(true);showToast(error.message||'运行规则草稿保存失败','error');return}
     safeStorage.setItem(SETTINGS_STORAGE_KEY,JSON.stringify(payload));
     safeStorage.removeItem(LEGACY_SETTINGS_STORAGE_KEY);
     setDirty(false);showToast(draft?`规则草稿 ${draft.draftNo} 已保存，请先试算再发布`:'系统设置草稿已保存');

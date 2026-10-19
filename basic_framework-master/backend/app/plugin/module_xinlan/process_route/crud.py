@@ -861,6 +861,47 @@ class ProductResourceMappingCRUD:
             raise CustomException(msg="工艺字典工序不存在或已停用", status_code=400)
 
     @staticmethod
+    async def _validate_min_continuous_qty(
+        session: AsyncSession,
+        tenant_id: str,
+        resource_type: str,
+        resource_code: str,
+        efficiency_factor: float | None,
+        min_batch_qty: float | None,
+    ) -> None:
+        """校验最小连续量不得超过该产品设备映射的有效产能。"""
+        if resource_type != "MACHINE" or min_batch_qty is None:
+            return
+        try:
+            minimum = float(min_batch_qty)
+            factor = float(efficiency_factor if efficiency_factor is not None else 1)
+        except (TypeError, ValueError):
+            return
+        if minimum <= 0:
+            return
+        machine = await session.execute(
+            select(MachineModel.actual_capacity, MachineModel.batch_capacity).where(
+                MachineModel.tenant_id == tenant_id,
+                MachineModel.machine_code == resource_code,
+            )
+        )
+        row = machine.one_or_none()
+        if row is None:
+            return
+        actual = float(row.actual_capacity or 0)
+        standard = float(row.batch_capacity or 0)
+        base = actual if actual > 0 else standard
+        effective = base * factor
+        if minimum > effective:
+            raise CustomException(
+                msg=(
+                    f"最小连续量 {minimum:g} 不能大于有效产能 {effective:g}；"
+                    "有效产能按实际产能（缺失时回退标准产能）×效率计算"
+                ),
+                status_code=400,
+            )
+
+    @staticmethod
     async def get_list(
         session: AsyncSession,
         tenant_id: str,
@@ -916,6 +957,14 @@ class ProductResourceMappingCRUD:
             and data.max_batch_qty < data.min_batch_qty
         ):
             raise CustomException(msg="最大批量不能小于最小批量", status_code=400)
+        await ProductResourceMappingCRUD._validate_min_continuous_qty(
+            session,
+            tenant_id,
+            data.resource_type,
+            data.resource_code,
+            data.efficiency_factor,
+            data.min_batch_qty,
+        )
 
         duplicate = await session.scalar(
             select(ProductResourceMappingModel.id).where(
@@ -992,6 +1041,14 @@ class ProductResourceMappingCRUD:
             and max_batch_qty < min_batch_qty
         ):
             raise CustomException(msg="最大批量不能小于最小批量", status_code=400)
+        await ProductResourceMappingCRUD._validate_min_continuous_qty(
+            session,
+            tenant_id,
+            data.get("resource_type", model.resource_type),
+            data.get("resource_code", model.resource_code),
+            data.get("efficiency_factor", model.efficiency_factor),
+            min_batch_qty,
+        )
 
         unique_fields = {
             "operation_id": operation_id,
