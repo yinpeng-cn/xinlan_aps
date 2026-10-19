@@ -2672,6 +2672,9 @@ class ProductionBatchService:
         tail_hold_ids, tail_decision_scope_ids = cls._pending_tail_hold_and_release(
             before_context or context, context, data.tail_option, data.batch_capacity,
         )
+        # 本轮实际建链批次必须排除进入合缸候选池/进入未排数的尾量。
+        # 该集合同时用于确认覆盖校验和接口返回，避免尾量被误判为缺失批次。
+        resolved_batch_ids = pending_ready_ids - tail_hold_ids
         # 进入未排数/候选池的尾量不能继续沿用旧 TRIAL 方案中的任务；否则
         # 旧染色、织轴和织造任务会在确认页与总览中“复活”。清理后再做方案复用。
         await cls._remove_excluded_trial_tasks(session, tenant_id, tail_hold_ids)
