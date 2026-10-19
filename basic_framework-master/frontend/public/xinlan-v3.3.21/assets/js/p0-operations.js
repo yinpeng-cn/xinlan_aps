@@ -84,7 +84,7 @@
   function applyPermissions(){
     mapPermissionTargets();
     const roleSelect=document.getElementById("currentRoleSelect");if(roleSelect)roleSelect.value=Rbac.preview;
-    allRoots().forEach(root=>root.querySelectorAll?.("[data-permission]").forEach(el=>{const allowed=Permissions.has(el.dataset.permission);el.classList.toggle("permission-denied",!allowed);el.setAttribute("aria-disabled",String(!allowed));if("disabled" in el){if(!allowed)el.disabled=true;else if(!["apsConfirmTrialBtn","apsDispatchMesBtn"].includes(el.id))el.disabled=false}el.title=allowed?(el.dataset.permissionTitle||""):`当前角色“${Permissions.roleLabel()}”无此权限：${el.dataset.permission}`}));
+    allRoots().forEach(root=>root.querySelectorAll?.("[data-permission]").forEach(el=>{const allowed=Permissions.has(el.dataset.permission);el.classList.toggle("permission-denied",!allowed);el.setAttribute("aria-disabled",String(!allowed));if("disabled" in el){if(!allowed)el.disabled=true;else if(!["apsConfirmTrialBtn","apsDispatchMesBtn","govRuleTrialBtn","govRulePublishBtn"].includes(el.id))el.disabled=false}el.title=allowed?(el.dataset.permissionTitle||""):`当前角色“${Permissions.roleLabel()}”无此权限：${el.dataset.permission}`}));
     renderPermissionMatrix();
     queueMicrotask(()=>{window.XinlanDebug?.execution?.refreshBar?.();window.XinlanP1Execution?.renderDispatchOverview?.()});
   }

@@ -436,13 +436,12 @@ class ProductResourceMappingService:
         session: AsyncSession,
         tenant_id: str,
     ) -> list[dict]:
-        """按系统设置页需要的粒度聚合产品、工序、设备及能力字段。
+        """返回产品类别 × 工序 × 设备能力矩阵。
 
-        产能矩阵按「产品类别 × 工序 × 设备」出数：同一类别下的多个货号共用一张
-        产能表，页面上归并成一行（product_count 记覆盖货号数）。ERP 订单明细里
-        没有 BATCHCODE 的品号拿不到类别，这类品号在页面上没有可展示的布料类型，
-        由 WHERE 直接排除（映射行与工艺路线仍保留，排产按 product_id 取
-        max_batch_qty 的链路不受影响）。工厂后续在 ERP 补齐类别后会自动出现。
+        页面按产品类别合并展示，同一类别下的产品映射保留在 mapping_ids/product_ids
+        中，编辑和停用时逐条回写。正式排产仍按产品级映射读取，不因页面合并改变
+        产品级设备兼容关系。有效产能按类别内产品设备映射的平均有效产能展示：
+        实际产能大于 0 时使用实际产能，否则使用标准产能，再乘效率系数。
         """
         result = await session.execute(
             text(
@@ -450,20 +449,28 @@ class ProductResourceMappingService:
                 SELECT
                     min(mapping.id)                                    AS id,
                     array_agg(mapping.id ORDER BY mapping.id)           AS mapping_ids,
-                    array_agg(DISTINCT mapping.product_id)              AS product_ids,
-                    btrim(product.product_category)                     AS product_code,
-                    btrim(product.product_category)                     AS product_category,
-                    count(DISTINCT mapping.product_id)                  AS product_count,
+                    array_agg(DISTINCT mapping.product_id ORDER BY mapping.product_id)
+                                                                       AS product_ids,
+                    COALESCE(
+                      NULLIF(btrim(product.product_category), ''),
+                      btrim(product.product_code)
+                    )                                                  AS product_code,
+                    array_agg(DISTINCT btrim(product.product_code)
+                              ORDER BY btrim(product.product_code))       AS product_codes,
+                    string_agg(DISTINCT btrim(product.product_name), '、'
+                               ORDER BY btrim(product.product_name))    AS product_name,
+                    NULLIF(btrim(product.product_category), '')        AS product_category,
+                    count(DISTINCT mapping.product_id)                 AS product_count,
                     count(*)                                           AS mapping_count,
-                    min(mapping.operation_id)                           AS operation_id,
-                    min(operation.operation_code)                       AS operation_code,
-                    min(operation.operation_name)                       AS operation_name,
-                    min(mapping.resource_type)                          AS resource_type,
-                    min(mapping.resource_code)                          AS resource_code,
-                    min(mapping.mapping_type)                           AS mapping_type,
-                    max(mapping.efficiency_factor)                      AS efficiency_factor,
-                    min(mapping.min_batch_qty)                          AS min_batch_qty,
-                    min(mapping.max_batch_qty)                          AS max_batch_qty,
+                    min(mapping.operation_id)                          AS operation_id,
+                    min(operation.operation_code)                      AS operation_code,
+                    min(operation.operation_name)                      AS operation_name,
+                    min(mapping.resource_type)                         AS resource_type,
+                    min(mapping.resource_code)                         AS resource_code,
+                    min(mapping.mapping_type)                          AS mapping_type,
+                    avg(mapping.efficiency_factor)                     AS efficiency_factor,
+                    min(mapping.min_batch_qty)                         AS min_batch_qty,
+                    min(mapping.max_batch_qty)                         AS max_batch_qty,
                     max(mapping.source)                                 AS source,
                     min(mapping.effective_from)                         AS effective_from,
                     max(mapping.effective_to)                           AS effective_to,
@@ -478,7 +485,20 @@ class ProductResourceMappingService:
                     machine.priority_no,
                     machine.status                                      AS machine_status,
                     machine.source_system                               AS machine_source_system,
-                    min(workshop.workshop_name)                         AS workshop_name
+                    min(workshop.workshop_name)                         AS workshop_name,
+                    avg(
+                      COALESCE(
+                        NULLIF(machine.actual_capacity, 0),
+                        NULLIF(machine.batch_capacity, 0)
+                      ) * COALESCE(mapping.efficiency_factor, 1)
+                    )                                                   AS effective_capacity,
+                    CASE
+                      WHEN machine.actual_capacity IS NOT NULL AND machine.actual_capacity > 0
+                        THEN 'actual'
+                      WHEN machine.batch_capacity IS NOT NULL AND machine.batch_capacity > 0
+                        THEN 'standard_fallback'
+                      ELSE 'missing'
+                    END                                                  AS effective_capacity_source
                 FROM public.xinlan_product_resource_mapping AS mapping
                 JOIN public.xinlan_product AS product
                   ON product.id = mapping.product_id
@@ -495,10 +515,13 @@ class ProductResourceMappingService:
                  AND workshop.id = machine.workshop_id
                 WHERE mapping.tenant_id = :tenant_id
                   AND mapping.status = 'ACTIVE'
-                  -- 无类别的品号（ERP 订单明细缺 BATCHCODE）不参与矩阵展示
-                  AND NULLIF(btrim(product.product_category), '') IS NOT NULL
+                  AND mapping.resource_type = 'MACHINE'
                 GROUP BY
-                    btrim(product.product_category),
+                    COALESCE(
+                      NULLIF(btrim(product.product_category), ''),
+                      btrim(product.product_code)
+                    ),
+                    NULLIF(btrim(product.product_category), ''),
                     mapping.operation_id,
                     machine.machine_code,
                     machine.machine_name,
@@ -511,7 +534,10 @@ class ProductResourceMappingService:
                     machine.source_system,
                     machine.id
                 ORDER BY
-                    btrim(product.product_category),
+                    COALESCE(
+                      NULLIF(btrim(product.product_category), ''),
+                      btrim(product.product_code)
+                    ),
                     mapping.operation_id,
                     machine.machine_code
                 """
@@ -526,6 +552,7 @@ class ProductResourceMappingService:
             "batch_capacity",
             "actual_capacity",
             "priority_no",
+            "effective_capacity",
         }
         for raw in result.mappings().all():
             row = dict(raw)

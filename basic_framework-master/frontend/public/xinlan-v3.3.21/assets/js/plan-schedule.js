@@ -437,6 +437,7 @@
           doc = {};
         }
       }
+      if (doc.published && typeof doc.published === "object") doc = doc.published;
       xinlanOperationalRules.batch =
         doc.batch && typeof doc.batch === "object" ? doc.batch : {};
     } catch (error) {

@@ -331,18 +331,24 @@ class ReadinessService:
                 # has_shortage 由 _build_dye_resources 统一判定：折单耗按 6 位小数取整
                 # 产生的极小残差（如 0.004KG）不算缺口，否则就绪性页面与锁定校验
                 # 会因一个取整误差把整单判成阻断。
-                if yarn.get("has_shortage"):
+                if not yarn.get("inventory_data_synced", False):
                     return cls._check(
                         "yarn",
                         "原纱供给",
                         "hard",
                         "bad",
-                        f"缺口 {cls._fmt(shortage)}{unit}，不能锁定",
+                        "原纱供给数据未同步",
                         f"任务 {task['task_no']} 的纱线 {code}（{yarn.get('material_name')}）"
-                        f"需求 {cls._fmt(yarn.get('required_qty'))}{unit}，现货可用 "
-                        f"{cls._fmt(yarn.get('net_available_qty'))}{unit}，缺口 "
-                        f"{cls._fmt(shortage)}{unit}，与锁定校验一致判定为阻断。",
+                        "在 xinlan_inventory_lot 中没有同步记录，不能确认当前原纱供给状态。",
                     )
+                if yarn.get("has_shortage"):
+                    parts.append(
+                        f"任务 {task['task_no']}：{code}（{yarn.get('material_name')}）需求 "
+                        f"{cls._fmt(yarn.get('required_qty'))}{unit}，现货可用 "
+                        f"{cls._fmt(yarn.get('net_available_qty'))}{unit}，缺口 "
+                        f"{cls._fmt(shortage)}{unit}；供给数据已同步，按协议仅形成最晚备齐风险"
+                    )
+                    continue
                 parts.append(
                     f"任务 {task['task_no']}：{code}（{yarn.get('material_name')}）需求 "
                     f"{cls._fmt(yarn.get('required_qty'))}{unit}，现货 {cls._fmt(yarn.get('stock_qty'))}"
@@ -350,12 +356,14 @@ class ReadinessService:
                     f"{cls._fmt(yarn.get('reserved_qty'))} = {cls._fmt(yarn.get('net_available_qty'))}{unit}，无缺口"
                 )
 
+        has_shortage_risk = any("最晚备齐风险" in item for item in parts)
         return cls._check(
             "yarn",
             "原纱供给",
-            "hard",
-            "ok",
-            f"{len(dye_tasks)}个染色任务均无缺口",
+            "soft" if has_shortage_risk else "hard",
+            "warn" if has_shortage_risk else "ok",
+            f"{len(dye_tasks)}个染色任务原纱供给已同步"
+            + ("，存在最晚备齐风险" if has_shortage_risk else "且无缺口"),
             "；".join(parts) + "。",
         )
 
@@ -752,13 +760,25 @@ class ReadinessService:
                                  AND COALESCE(i.source_system, 'WMS') <> 'WMS-PICKED'
                            ), 0) AS warp_available_qty,
                            COALESCE((
+                               SELECT COUNT(*)
+                               FROM public.xinlan_inventory_lot i
+                               WHERE i.tenant_id = p.tenant_id
+                                 AND i.material_id = p.warp_material_id
+                           ), 0) AS warp_inventory_row_count,
+                           COALESCE((
                                SELECT SUM(i.on_hand_qty)
                                FROM public.xinlan_inventory_lot i
                                WHERE i.tenant_id = p.tenant_id
                                  AND i.material_id = p.weft_material_id
                                  AND %s
                                  AND COALESCE(i.source_system, 'WMS') <> 'WMS-PICKED'
-                           ), 0) AS weft_available_qty
+                           ), 0) AS weft_available_qty,
+                           COALESCE((
+                               SELECT COUNT(*)
+                               FROM public.xinlan_inventory_lot i
+                               WHERE i.tenant_id = p.tenant_id
+                                 AND i.material_id = p.weft_material_id
+                           ), 0) AS weft_inventory_row_count
                     FROM public.xinlan_production_batch pb
                     JOIN public.xinlan_production_order production_order
                       ON production_order.tenant_id = pb.tenant_id
@@ -1086,16 +1106,25 @@ class ReadinessService:
                     "（warp_material_id / weft_material_id 为空）。",
                 )
             quantity = cls._num(available) or Decimal(0)
-            if quantity <= 0:
+            row_count_key = "warp_inventory_row_count" if label == "经纱" else "weft_inventory_row_count"
+            if int(param.get(row_count_key) or 0) <= 0:
                 return cls._check(
                     "material_weave",
                     "经纬纱库存",
                     "hard",
                     "bad",
-                    f"纱线 {code} 没有合格库存",
-                    f"任务 {task['task_no']} 的{label} {code}（{name}）在 xinlan_inventory_lot 中"
-                    "合格在库量合计为 0（quality_status ∈ QUALIFIED/合格 且 "
-                    "status ∈ AVAILABLE/ACTIVE/可用/在库）。",
+                    "原纱供给数据未同步",
+                    f"任务 {task['task_no']} 的{label} {code}（{name}）在 xinlan_inventory_lot 中没有同步记录。",
+                )
+            if quantity <= 0:
+                return cls._check(
+                    "material_weave",
+                    "经纬纱库存",
+                    "soft",
+                    "warn",
+                    f"纱线 {code} 数量缺口",
+                    f"任务 {task['task_no']} 的{label} {code}（{name}）已有库存同步记录，"
+                    "但当前合格可用量为 0，仅形成最晚备齐风险，不阻断正式排产。",
                 )
             details.append(f"{label} {code}（{name}）合格在库 {cls._fmt(quantity)}")
         return cls._check(
