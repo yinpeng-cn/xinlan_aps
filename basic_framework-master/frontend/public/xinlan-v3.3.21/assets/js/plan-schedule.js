@@ -6728,33 +6728,16 @@
               e.formalScheduleException && ["pending", "trial"].includes(lifecycle) &&
                 ((p = e.formalScheduleException.category || "正式排产阻断"), (v = e.formalScheduleException.reason)));
             const h = t.map((e) => e.id).join("、") || "任务待生成",
-              m = i
-                ? "待正式排产"
-                : r
-                  ? "已排产"
-                  : t.some(be)
-                    ? "有风险"
-                    : "待确认",
-              b = i
-                ? "generated"
-                : r
-                  ? "locked"
-                  : t.some(be)
-                    ? "warn"
-                    : "scheduled",
-              f = i ? "待正式排产" : J(c),
-              g = i
-                ? "generated"
-                : "locked" === c || "running" === c
-                  ? "locked"
-                  : "scheduled" === s
-                    ? "scheduled"
-                    : o,
-              y = ft(e),
               formalIssue = e.formalScheduleException,
+              formalBlocked = Boolean(formalIssue),
+              m = formalBlocked ? "不可排产" : i ? "待正式排产" : r ? "已排产" : t.some(be) ? "有风险" : "待确认",
+              b = formalBlocked ? "risk" : i ? "generated" : r ? "locked" : t.some(be) ? "warn" : "scheduled",
+              f = formalBlocked ? "不可排产" : i ? "待正式排产" : J(c),
+              g = formalBlocked ? "risk" : i ? "generated" : "locked" === c || "running" === c ? "locked" : "scheduled" === s ? "scheduled" : o,
+              y = ft(e),
               finalConclusionClass = formalIssue ? "bad" : y.className,
               finalConclusionText = formalIssue ? (formalIssue.category || "正式排产阻断") : y.conclusion;
-            return `<article class="linkage-row ${i ? "generated" : ""} ${y.lockable ? "" : "risk"} ${$ === e.id ? "new-chain-flash" : ""}" data-chain-row="${e.id}"><div class="linkage-order"><span class="linkage-order-no">${e.order}</span><span class="linkage-order-product">${F(e.product)} · ${F(e.color)}</span><span class="linkage-order-meta">${e.batchNo ? e.batchNo + " · " : ""}${e.qty.toLocaleString()}米 · 交期 ${e.due.replaceAll("-", "/")}</span><div class="chain-maturity-line"><span class="chain-maturity-dot ${s}"></span>${lifecycle === "mes" ? lifecycleText.title : lifecycle === "formal" ? "已排产·资源硬锁定" : lifecycle === "trial" ? "待正式排产" : "任务链已建立·待排产"}</div></div><div class="linkage-stage"><div class="linkage-stage-head"><span class="linkage-stage-title">${h}</span><span class="linkage-status ${b}">${m}</span></div><div class="linkage-stage-main">${i ? "待排染色线" : t.map((e) => me(e.machine)?.name || "待排染色线").join("、")}</div><div class="linkage-stage-sub">${n ? n.replaceAll("-", "/") + " 至 " + d.replaceAll("-", "/") : `建议时窗 ${String(e.suggestedDyeStart || "待测算").replaceAll("-", "/")}`} · ${t.length}个任务</div></div><div class="linkage-stage"><div class="linkage-stage-head"><span class="linkage-stage-title">${e.beamDemandId}</span><span class="linkage-status ${i ? "generated" : o}">${i ? "需求已生成" : "risk" === e.status ? "交接异常" : "已计算"}</span></div><div class="linkage-stage-main">需求 ${e.beamQty}轴 · ${u}</div><div class="linkage-stage-sub">最晚到位 ${e.beamNeedAt.replace("2026-", "").replace("-", "/")}<br/>预计交接 ${i ? "待染色排产后计算" : e.handover}</div></div><div class="linkage-stage"><div class="linkage-stage-head"><span class="linkage-stage-title">${weaves.length > 1 ? `${weaves.length}条独立织造任务` : a?.id || "任务待生成"}</span><span class="linkage-status ${g}">${f}</span></div><div class="linkage-stage-main">${weaves.length > 1 ? weaves.map((plan) => `${plan.order}/${plan.batchNo || "批次"}`).join("、") : a?.machine ? me(a.machine)?.name || a.machine : "待分配织机"}</div><div class="linkage-stage-sub">${weaves.length > 1 ? "共享染色后分别安排织机、织轴和钢筘" : a?.start ? a.start.replaceAll("-", "/") + " 至 " + K(a).replaceAll("-", "/") : `建议时窗 ${String(e.suggestedWeaveStart || "待测算").replaceAll("-", "/")}`}<br/>${weaves.length > 1 ? `${weaves.length}条分支独立报工` : a?.reed || "钢筘要求待工艺卡带入"}</div></div><div class="linkage-due"><div class="readiness-conclusion ${finalConclusionClass}">${F(finalConclusionText)}</div>${formalIssue ? `<div class="formal-block-brief"><span title="${F(formalIssue.reason)}">${F(formalIssue.reason)}</span><button type="button" data-formal-block-chain="${e.id}">查看阻断详情 →</button></div>` : ""}${(function (
+            return `<article class="linkage-row ${i ? "generated" : ""} ${formalBlocked || !y.lockable ? "risk" : ""} ${$ === e.id ? "new-chain-flash" : ""}" data-chain-row="${e.id}"><div class="linkage-order"><span class="linkage-order-no">${e.order}</span><span class="linkage-order-product">${F(e.product)} · ${F(e.color)}</span><span class="linkage-order-meta">${e.batchNo ? e.batchNo + " · " : ""}${e.qty.toLocaleString()}米 · 交期 ${e.due.replaceAll("-", "/")}</span><div class="chain-maturity-line"><span class="chain-maturity-dot ${formalBlocked ? "bad" : s}"></span>${formalBlocked ? "正式排产阻断" : lifecycle === "mes" ? lifecycleText.title : lifecycle === "formal" ? "已排产·资源硬锁定" : lifecycle === "trial" ? "待正式排产" : "任务链已建立·待排产"}</div></div><div class="linkage-stage"><div class="linkage-stage-head"><span class="linkage-stage-title">${h}</span><span class="linkage-status ${b}">${m}</span></div><div class="linkage-stage-main">${i ? "待排染色线" : t.map((e) => me(e.machine)?.name || "待排染色线").join("、")}</div><div class="linkage-stage-sub">${n ? n.replaceAll("-", "/") + " 至 " + d.replaceAll("-", "/") : `建议时窗 ${String(e.suggestedDyeStart || "待测算").replaceAll("-", "/")}`} · ${t.length}个任务</div></div><div class="linkage-stage"><div class="linkage-stage-head"><span class="linkage-stage-title">${e.beamDemandId}</span><span class="linkage-status ${formalBlocked ? "risk" : i ? "generated" : o}">${formalBlocked ? "不可交接" : i ? "需求已生成" : "risk" === e.status ? "交接异常" : "已计算"}</span></div><div class="linkage-stage-main">需求 ${e.beamQty}轴 · ${u}</div><div class="linkage-stage-sub">最晚到位 ${e.beamNeedAt.replace("2026-", "").replace("-", "/")}<br/>预计交接 ${i ? "待染色排产后计算" : e.handover}</div></div><div class="linkage-stage"><div class="linkage-stage-head"><span class="linkage-stage-title">${weaves.length > 1 ? `${weaves.length}条独立织造任务` : a?.id || "任务待生成"}</span><span class="linkage-status ${g}">${f}</span></div><div class="linkage-stage-main">${weaves.length > 1 ? weaves.map((plan) => `${plan.order}/${plan.batchNo || "批次"}`).join("、") : a?.machine ? me(a.machine)?.name || a.machine : "待分配织机"}</div><div class="linkage-stage-sub">${weaves.length > 1 ? "共享染色后分别安排织机、织轴和钢筘" : a?.start ? a.start.replaceAll("-", "/") + " 至 " + K(a).replaceAll("-", "/") : `建议时窗 ${String(e.suggestedWeaveStart || "待测算").replaceAll("-", "/")}`}<br/>${weaves.length > 1 ? `${weaves.length}条分支独立报工` : a?.reed || "钢筘要求待工艺卡带入"}</div></div><div class="linkage-due"><div class="readiness-conclusion ${finalConclusionClass}">${F(finalConclusionText)}</div>${formalIssue ? `<div class="formal-block-brief"><span title="${F(formalIssue.reason)}">${F(formalIssue.reason)}</span><button type="button" data-formal-block-chain="${e.id}">查看阻断详情 →</button></div>` : ""}${(function (
               e,
             ) {
               return `<div class="readiness-mini">${ft(e)
@@ -11976,11 +11959,6 @@
     // beam 分支的按历史倒算都是前端自造的规则，后端从不校验，覆写正是
     // “界面报硬阻断、后端照样排产成功”的最后来源。
     if (base.source === "backend") {
-      // 正式排产失败记录是一次检查快照。后续库存、钢筘时窗或任务状态
-      // 变化后，如果当前权威检查已经通过，不能继续展示旧的阻断摘要。
-      if (chain?.formalScheduleException && base.blockers.length === 0 && base.blockingWarnings.length === 0) {
-        delete chain.formalScheduleException;
-      }
       return base;
     }
     const yarn = base.yarn,
@@ -12059,11 +12037,6 @@
       dyes: base.dyes,
       weave: base.weave,
     };
-    // 本地回退检查也必须清除已经恢复的旧阻断，避免方案结论继续显示
-    // “原纱缺口”或其他过期原因，而当前条件明明已经全部通过。
-    if (chain?.formalScheduleException && result.blockers.length === 0 && result.blockingWarnings.length === 0) {
-      delete chain.formalScheduleException;
-    }
     return result;
   }
   function xinlanSchemeFormalReadinessCheck(scheme) {
@@ -15221,6 +15194,7 @@
         if (chain) chain.formalScheduleException = issueRecord(chain, [{ title, detail }]);
       });
       version.formalBlockedChainIds = [...new Set([...(version.formalBlockedChainIds || []), ...pendingIds])];
+      version.state = version.lockedChainIds?.length ? "LOCKED" : "BLOCKED";
       const affectedSchemeIds = [...new Set(
         pendingIds
           .map((chainId) => E.find((chain) => chain.id === chainId))
@@ -15396,7 +15370,9 @@
       version.confirmedAt = version.confirmedAt || formalAt;
       version.lockedAt = formalAt;
     } else if (version.state !== "LOCKED") {
-      version.state = "TRIAL";
+      // 所有选中链路均未通过正式排产时，版本必须进入阻断态；
+      // 保持 TRIAL 会让执行栏继续显示“计算中”，与链路和方案结论不一致。
+      version.state = blocked.length || failed.length ? "BLOCKED" : "TRIAL";
     }
     version.schedule = xinlanCaptureScheduleSnapshot();
     version.summary = { ...(version.summary || {}), formalLocked: version.lockedChainIds.length, formalBlocked: blocked.length, formalFailed: failed.length };
@@ -15531,6 +15507,9 @@
       ...(version?.failedChainIds || []),
       ...(version?.formalBlockedChainIds || []),
       ...(version?.formalFailedChainIds || []),
+      // 正式排产失败记录属于链路自身的当前状态；即使版本记录被刷新，
+      // 仍应允许“重试失败”找到该链路。
+      ...E.filter((chain) => chain?.formalScheduleException).map((chain) => chain.id),
     ])].filter((chainId) => E.some((chain) => chain.id === chainId && !chain.linkedScheduled));
   }
   function xinlanYieldToBrowser() {
@@ -15558,7 +15537,9 @@
     });
     ce();
     he(`已纳入${runnable.length}个可重试批次，开始重新执行正式排产`, "success");
-    xinlanStartTrialRun("retry", "scheme");
+    // “重试失败”只重算失败/阻断且本次复核已满足前置条件的链路，
+    // 不因它们属于同一方案而把普通待排链路一并带入。
+    xinlanStartTrialRun("selected", "scheme");
   }
   // 上一轮未锁定的计算结果在新一轮开始前清理，避免旧结果残留；已正式锁定的链路不受影响。
   function xinlanResetUnconfirmedTrialChains(chainIds = null) {
@@ -15566,6 +15547,9 @@
     E.forEach((chain) => {
       if (scopedIds && !scopedIds.has(chain.id)) return;
       if (!chain.trialScheduled || chain.linkedScheduled) return;
+      // 正式排产失败记录是上一轮真实执行结果，必须保留到下一次正式排产开始。
+      // 新一轮开始时才清除，避免页面重绘/打开详情时被前置检查误删。
+      delete chain.formalScheduleException;
       chain.trialScheduled = false;
       chain.planConfirmed = false;
       chain.softReserved = false;
