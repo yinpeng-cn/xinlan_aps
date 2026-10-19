@@ -2624,11 +2624,14 @@ class ProductionBatchService:
             user_id,
             before_context=before_context,
         )
+        # 生成阶段会按本轮尾量决策排除“进入合缸候选池/进入未排数”的批次，
+        # 因此确认校验必须使用实际参与建链的 resolved_batch_ids。
+        # 不能继续使用 current_batch_ids，否则候选池尾量会被错误判定为缺失批次。
         await cls._assert_plan_covers_batches(
             session,
             tenant_id,
             int(result["plan"]["id"]),
-            current_batch_ids,
+            result.get("generated_batch_ids") or current_batch_ids,
         )
         return result
 
@@ -2730,6 +2733,7 @@ class ProductionBatchService:
             "production_order_no": production_order_no,
             "plan": plan,
             "reused": reused,
+            "generated_batch_ids": sorted(resolved_batch_ids),
             "scheme_history": snapshot,
             "context": await cls.get_order_context(session, tenant_id, production_order_no),
         }

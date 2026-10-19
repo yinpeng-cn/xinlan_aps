@@ -5,7 +5,7 @@ from math import ceil
 from types import SimpleNamespace
 from uuid import uuid4
 
-from sqlalchemy import and_, case, or_, select, text, delete, update
+from sqlalchemy import and_, case, delete, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 try:
@@ -17,30 +17,30 @@ from app.core.exceptions import CustomException
 from app.plugin.module_xinlan.equipment.model import (
     MachineModel,
     ResourceCalendarModel,
-    ScheduleTaskSegmentModel,
-    ShiftTemplateModel,
     ScheduleTaskBatchModel,
     ScheduleTaskModel,
+    ScheduleTaskSegmentModel,
+    ShiftTemplateModel,
     WorkshopModel,
 )
-from app.plugin.module_xinlan.resource.model import BeamModel, CombModel
-from app.plugin.module_xinlan.resource.service import (
-    BEAM_FREE_STATUS,
-    beam_available_in_window,
-    beam_meters_statistics,
-    beam_machine_compatible,
-    beam_turnover_buffer_minutes,
-    beam_type_compatible,
-    pick_beam_meters,
-    rule_flag,
-)
-from app.plugin.module_xinlan.yarn.crud import YarnCRUD
 from app.plugin.module_xinlan.process_route.model import (
     OperationModel,
     ProcessOperationModel,
     ProcessOperationPrecedenceModel,
     ProductResourceMappingModel,
 )
+from app.plugin.module_xinlan.resource.model import BeamModel, CombModel
+from app.plugin.module_xinlan.resource.service import (
+    BEAM_FREE_STATUS,
+    beam_available_in_window,
+    beam_machine_compatible,
+    beam_meters_statistics,
+    beam_turnover_buffer_minutes,
+    beam_type_compatible,
+    pick_beam_meters,
+    rule_flag,
+)
+from app.plugin.module_xinlan.yarn.crud import YarnCRUD
 from app.utils.system_param_util import as_bool, get_json_param, get_param_value
 
 from .model import (
@@ -139,6 +139,8 @@ class ScheduleService:
             "beam_id": task.beam_id,
             "beam_ids": list(task.beam_ids or []),
             "beam_demand_qty": task.beam_demand_qty,
+            "reed_specification": getattr(task, "reed_specification", None),
+            "reed_required_qty": getattr(task, "reed_required_qty", 1),
             "start_at": task.start_at,
             "end_at": task.end_at,
             "status": task.status,
@@ -434,6 +436,9 @@ class ScheduleService:
         # 当成织轴一样的独占锁，否则同一批库存会导致整张方案无法确认。
         if resource_type == "MATERIAL":
             return False
+        if resource_type == "COMB":
+            # 钢筘是规格数量资源，容量由 _comb_spec_capacity 统一校验。
+            return False
         return any(
             reservation.resource_type == resource_type
             and reservation.resource_code == resource_code
@@ -577,80 +582,19 @@ class ScheduleService:
     async def _mark_combs_in_use(
         cls, session: AsyncSession, tenant_id: str, task_ids: list[int], now: datetime
     ) -> None:
-        """排产锁定后把本次占用的钢筘记为“上织机中”，与织轴同口径。
+        """钢筘是规格数量资源，正式排产只增加规格级 HELD 数量预占。
 
-        任务表没有 comb_id，编号级占用以本次锁定的 HELD 预占（resource_type=COMB）为准。
+        不再把台账行批量改成 MOUNTING；否则会把规格库存误降成编号状态，
+        也会破坏协议要求的「库存总量 − 在机数量 − 时窗预占数量」口径。
         """
-
-        if not task_ids:
-            return
-        await session.execute(
-            text(
-                """
-                UPDATE public.xinlan_comb c
-                SET status = 'MOUNTING',
-                    updated_time = :now,
-                    version = COALESCE(c.version, 0) + 1
-                WHERE c.tenant_id = :tenant_id
-                  AND EXISTS (
-                      SELECT 1 FROM public.xinlan_resource_reservation r
-                      JOIN public.xinlan_schedule_task t
-                        ON t.tenant_id = r.tenant_id AND t.id = r.task_id
-                      WHERE r.tenant_id = :tenant_id
-                        AND r.status = 'HELD'
-                        AND r.resource_type = 'COMB'
-                        AND r.resource_code = c.comb_code
-                        AND t.id = ANY(:task_ids)
-                  )
-                """
-            ),
-            {"tenant_id": tenant_id, "task_ids": task_ids, "now": now},
-        )
+        return
 
     @classmethod
     async def _release_task_combs(
         cls, session: AsyncSession, tenant_id: str, task_ids: list[int], now: datetime
     ) -> None:
-        """解锁/撤销任务后释放钢筘。
-
-        只释放由排产置为 MOUNTING 的筘（人工维护的维修/待检等状态不动），
-        同一名筘仍被其他已锁定任务 HELD 时不释放。
-        """
-
-        if not task_ids:
-            return
-        await session.execute(
-            text(
-                """
-                UPDATE public.xinlan_comb c
-                SET status = 'AVAILABLE',
-                    updated_time = :now,
-                    version = COALESCE(c.version, 0) + 1
-                WHERE c.tenant_id = :tenant_id
-                  AND c.status = 'MOUNTING'
-                  AND EXISTS (
-                      SELECT 1 FROM public.xinlan_resource_reservation r
-                      JOIN public.xinlan_schedule_task t
-                        ON t.tenant_id = r.tenant_id AND t.id = r.task_id
-                      WHERE r.tenant_id = :tenant_id
-                        AND r.resource_type = 'COMB'
-                        AND r.resource_code = c.comb_code
-                        AND t.id = ANY(:task_ids)
-                  )
-                  AND NOT EXISTS (
-                      SELECT 1 FROM public.xinlan_resource_reservation r
-                      JOIN public.xinlan_schedule_task t
-                        ON t.tenant_id = r.tenant_id AND t.id = r.task_id
-                      WHERE r.tenant_id = :tenant_id
-                        AND r.resource_type = 'COMB'
-                        AND r.status = 'HELD'
-                        AND t.lock_state = 'LOCKED'
-                        AND r.resource_code = c.comb_code
-                  )
-                """
-            ),
-            {"tenant_id": tenant_id, "task_ids": task_ids, "now": now},
-        )
+        """释放钢筘只释放规格级 HELD 预占，不改钢筘台账状态。"""
+        return
 
     @classmethod
     async def _release_task_resources(
@@ -672,29 +616,7 @@ class ScheduleService:
         )
         await cls._release_task_beams(session, tenant_id, task_ids, now)
         await cls._release_task_combs(session, tenant_id, task_ids, now)
-        # 兜底收敛死占用：钢筘台账的 MOUNTING 只有排产锁定会写（ERP 迁移只给 AVAILABLE/
-        # OCCUPIED，维修等状态库里没用过），所以「上织机中但已无任何 HELD 预占」必然是
-        # 撤销/重排路径漏释放留下的，不收敛的话这根筘永远进不了编号候选池。
-        await session.execute(
-            text(
-                """
-                UPDATE public.xinlan_comb c
-                SET status = 'AVAILABLE',
-                    updated_time = :now,
-                    version = COALESCE(c.version, 0) + 1
-                WHERE c.tenant_id = :tenant_id
-                  AND c.status = 'MOUNTING'
-                  AND NOT EXISTS (
-                      SELECT 1 FROM public.xinlan_resource_reservation r
-                      WHERE r.tenant_id = :tenant_id
-                        AND r.resource_type = 'COMB'
-                        AND r.status = 'HELD'
-                        AND r.resource_code = c.comb_code
-                  )
-                """
-            ),
-            {"tenant_id": tenant_id, "now": now},
-        )
+        # 钢筘台账状态是 ERP/人工维护的事实，不因规格级预占改写。
 
     @staticmethod
     def _sync_task_reservations(
@@ -721,6 +643,11 @@ class ScheduleService:
 
         for resource_type, resource_code in desired:
             reservation = by_spec.pop((resource_type, resource_code), None)
+            reserved_qty = (
+                Decimal(str(getattr(task, "reed_required_qty", 1) or 1))
+                if resource_type == "COMB"
+                else Decimal("1")
+            )
             if reservation is None:
                 session.add(
                     ScheduleResourceReservationModel(
@@ -728,6 +655,8 @@ class ScheduleService:
                         task_id=task.id,
                         resource_type=resource_type,
                         resource_code=resource_code,
+                        resource_specification=resource_code if resource_type == "COMB" else None,
+                        reserved_qty=reserved_qty,
                         reserved_from=task.start_at,
                         reserved_to=task.end_at,
                         status="HELD",
@@ -736,6 +665,9 @@ class ScheduleService:
             else:
                 reservation.reserved_from = task.start_at
                 reservation.reserved_to = task.end_at
+                if resource_type == "COMB":
+                    reservation.resource_specification = resource_code
+                    reservation.reserved_qty = reserved_qty
 
         for obsolete in by_spec.values():
             obsolete.status = "RELEASED"
@@ -817,6 +749,7 @@ class ScheduleService:
         machine: MachineModel,
         blocked_resource_codes: set[str] | None = None,
         soft: bool = False,
+        extra_reservations: list | None = None,
     ) -> list[tuple[str, str]]:
         """读取任务对应的织轴、钢筘和纱线资源，并校验主数据和库存。
 
@@ -867,6 +800,7 @@ class ScheduleService:
                 text(
                     """
                     SELECT p.beam_id, p.comb_id, p.beam_type,
+                           p.reed_specification, p.required_reed_qty,
                            p.warp_material_id, p.weft_material_id,
                            beam.beam_code, beam.status AS beam_status,
                            beam.specification AS preferred_beam_specification,
@@ -922,7 +856,7 @@ class ScheduleService:
                 {"tenant_id": tenant_id, "task_id": task.id},
             )
         ).mappings().first()
-        if row is None or row["beam_id"] is None or row["comb_id"] is None:
+        if row is None or row["beam_id"] is None:
             if soft:
                 return []
             raise CustomException(msg=f"任务 {task.task_no} 缺少织轴或钢筘排产参数，不能锁定", status_code=400)
@@ -976,18 +910,8 @@ class ScheduleService:
                     availability.append(model.expected_off_machine_at <= release_cutoff)
                 query = query.where(or_(*availability))
             else:
-                # ERP 迁移中部分钢筘状态仍为 MOUNTING，但在机数量为 0、
-                # inventory_qty 仍有余量；与页面库存口径一致，将其作为可选编号，
-                # 再由 HELD 时间窗冲突校验排除实际占用。
-                query = query.where(
-                    or_(
-                        model.status.in_(BEAM_FREE_STATUS),
-                        and_(
-                            model.status == "MOUNTING",
-                            model.in_machine_qty < model.inventory_qty,
-                        ),
-                    )
-                )
+                # 钢筘不再按具体编号选择；规格库存和时窗数量在下方统一核算。
+                pass
             if preferred_code:
                 query = query.order_by(
                     case((code_column == preferred_code, 0), else_=1), model.id
@@ -1072,12 +996,31 @@ class ScheduleService:
         beam_picks = own_beam_picks + new_beam_picks
         # 钢筘同理：本任务已持有的筘不在空闲池里，确认/重复调整必须原号复用，
         # 否则会在不解锁的情况下把筘换成别的编号。
-        own_comb_codes = await cls._reusable_own_combs(session, tenant_id, task)
-        if own_comb_codes:
-            comb_code: str | None = own_comb_codes[0]
-        else:
-            comb_picks = await choose_resources("COMB", row["comb_code"])
-            comb_code = comb_picks[0][1] if comb_picks else None
+        specification = cls._normalize_spec(row["reed_specification"])
+        try:
+            required_reed_qty = Decimal(str(row["required_reed_qty"] or 1))
+        except (TypeError, ValueError):
+            required_reed_qty = Decimal("1")
+        required_reed_qty = max(Decimal("1"), required_reed_qty)
+        task.reed_specification = specification or None
+        task.reed_required_qty = required_reed_qty
+        comb_capacity = (
+            await cls._comb_spec_capacity(
+                session,
+                tenant_id,
+                specification,
+                task.start_at,
+                task.end_at,
+                exclude_task_id=task.id,
+                extra_reservations=extra_reservations,
+            )
+            if specification
+            else {"available_qty": Decimal("0")}
+        )
+        # resource_code 保留规范化规格供旧接口显示；数量互斥使用规格与 reserved_qty。
+        comb_code: str | None = specification if specification and (
+            soft or comb_capacity["available_qty"] >= required_reed_qty
+        ) else None
         if not soft:
             if not beam_picks:
                 raise CustomException(msg=f"任务 {task.task_no} 的织轴在当前时窗无可用编号", status_code=400)
@@ -1092,7 +1035,14 @@ class ScheduleService:
                     status_code=400,
                 )
             if not comb_code:
-                raise CustomException(msg=f"任务 {task.task_no} 的钢筘在当前时窗无可用编号", status_code=400)
+                raise CustomException(
+                    msg=(
+                        f"任务 {task.task_no} 的钢筘规格 {specification or '未配置'} "
+                        f"在当前时窗不足：需求 {required_reed_qty} 把，"
+                        f"可用 {comb_capacity.get('available_qty', 0)} 把"
+                    ),
+                    status_code=400,
+                )
         task.beam_id = beam_picks[0][0] if beam_picks else None
         task.beam_ids = [picked_id for picked_id, _ in beam_picks]
         task.beam_demand_qty = beam_need
@@ -1131,6 +1081,7 @@ class ScheduleService:
         """
         machine_by_id = {machine.id: machine for machine in machines}
         planned_support_codes: set[str] = set()
+        planned_reservations: list[dict] = []
         task_specs: dict[int, list[tuple[str, str]]] = {}
         warnings: list[str] = []
         for task in sorted(tasks, key=lambda item: (item.start_at or now, item.id or 0)):
@@ -1146,6 +1097,7 @@ class ScheduleService:
                 machine,
                 blocked_resource_codes=planned_support_codes,
                 soft=True,
+                extra_reservations=planned_reservations,
             )
             if task.beam_demand_qty and len(task.beam_ids or []) < int(task.beam_demand_qty):
                 warnings.append(
@@ -1155,6 +1107,19 @@ class ScheduleService:
             if support and not any(resource_type == "COMB" for resource_type, _ in support):
                 warnings.append(f"试排预占：任务 {task.task_no} 当前时窗无可用钢筘编号")
             task_specs[int(task.id)] = cls._reservation_specs(machine, support)
+            for resource_type, resource_code in support:
+                if resource_type == "COMB":
+                    planned_reservations.append(
+                        {
+                            "task_id": task.id,
+                            "resource_type": resource_type,
+                            "resource_code": resource_code,
+                            "resource_specification": resource_code,
+                            "reserved_qty": task.reed_required_qty or 1,
+                            "reserved_from": task.start_at,
+                            "reserved_to": task.end_at,
+                        }
+                    )
             planned_support_codes.update(
                 code for resource_type, code in support if resource_type in {"BEAM", "COMB"}
             )
@@ -1233,7 +1198,7 @@ class ScheduleService:
         calendars: list[ResourceCalendarModel],
         exclude_task_id: int | None = None,
     ) -> bool:
-        """统一检查已锁任务、已占用资源和设备停机日历。"""
+        """统一检查设备时间窗和设备停机日历。"""
         for task in task_windows:
             # 试排过程中，新任务尚未 flush 到数据库，id 为 None。只有调用方
             # 明确传入真实任务 id 时，才可以跳过该任务本身的占用窗口。
@@ -1581,7 +1546,7 @@ class ScheduleService:
             print(f"[CP-SAT] 跳过: cp_model={'OK' if cp_model else 'None'}, batch_rows={len(batch_rows)}")
             return None
         epoch = now.replace(second=0, microsecond=0)
-        print(f"[CP-SAT] === V3 policy-driven objective ===", flush=True)
+        print("[CP-SAT] === V3 policy-driven objective ===", flush=True)
         horizon = 365 * 24 * 60
         model = cp_model.CpModel()
         machine_intervals: dict[int, list] = {machine.id: [] for machine in machines}
@@ -1631,7 +1596,7 @@ class ScheduleService:
         # 再注入一次会产生重叠固定区间 → NoOverlap INFEASIBLE。
         # 这里只注入 NON-MACHINE 类型（BEAM/COMB/MATERIAL）——但它们是离散资源，
         # 用 Cumulative 表达更合适，暂不在 CP-SAT 中处理，交给顺序启发式。
-        print(f"[CP-SAT] >>> 预占不注入 CP-SAT（机器锁定已由 task_windows 表达）", flush=True)
+        print("[CP-SAT] >>> 预占不注入 CP-SAT（机器锁定已由 task_windows 表达）", flush=True)
         # 将班次/工作日历解析成每台设备的可生产区间。CP-SAT 只允许候选工序
         # 落在这些区间内；停机、节假日和维修区间会从可生产区间中扣除。
         availability = cls._calendar_availability(machines, calendars, shift_templates or {}, epoch, horizon)
@@ -1934,7 +1899,7 @@ class ScheduleService:
         elapsed = (datetime.now() - t0).total_seconds()
         print(f"[CP-SAT] 求解完成: status={status} (OPTIMAL={cp_model.OPTIMAL}, FEASIBLE={cp_model.FEASIBLE}), 耗时={elapsed:.1f}s, objective={solver.ObjectiveValue() if status in (cp_model.OPTIMAL, cp_model.FEASIBLE) else 'N/A'}")
         if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
-            print(f"[CP-SAT] 放弃: 未找到可行解, 回退顺序启发式")
+            print("[CP-SAT] 放弃: 未找到可行解, 回退顺序启发式")
             return None
         result = {}
         for key, item in variables.items():
@@ -5034,6 +4999,7 @@ class ScheduleService:
             ]
         task_specs: dict[int, list[tuple[str, str]]] = {}
         planned_support_codes: set[str] = set()
+        pending_reservations: list[SimpleNamespace] = []
         for task in tasks:
             if task.start_at is None or task.end_at is None or task.end_at <= task.start_at:
                 raise CustomException(msg=f"任务 {task.task_no} 的时间窗无效，不能确认", status_code=400)
@@ -5059,11 +5025,25 @@ class ScheduleService:
                 task,
                 machine,
                 blocked_resource_codes=planned_support_codes,
+                extra_reservations=pending_reservations,
             )
             task_specs[task.id] = cls._reservation_specs(machine, support_resources)
             planned_support_codes.update(
                 code for resource_type, code in support_resources if resource_type in {"BEAM", "COMB"}
             )
+            for resource_type, resource_code in support_resources:
+                if resource_type == "COMB":
+                    pending_reservations.append(
+                        SimpleNamespace(
+                            task_id=task.id,
+                            resource_type=resource_type,
+                            resource_code=resource_code,
+                            resource_specification=resource_code,
+                            reserved_qty=task.reed_required_qty or 1,
+                            reserved_from=task.start_at,
+                            reserved_to=task.end_at,
+                        )
+                    )
 
         await cls._lock_reservation_resources(
             session,
@@ -5073,7 +5053,6 @@ class ScheduleService:
         reservations = (
             await session.scalars(cls._active_held_reservations(tenant_id))
         ).all()
-        pending_reservations: list[SimpleNamespace] = []
         for task in tasks:
             machine = machines[task.machine_id]
             for resource_type, resource_code in task_specs[task.id]:
@@ -5534,6 +5513,121 @@ class ScheduleService:
         return " ".join((value or "").replace("/", "·").split())
 
     @classmethod
+    async def _comb_spec_capacity(
+        cls,
+        session: AsyncSession,
+        tenant_id: str,
+        specification: str,
+        start_at: datetime | None,
+        end_at: datetime | None,
+        exclude_task_id: int | None = None,
+        extra_reservations: list | None = None,
+    ) -> dict[str, Decimal]:
+        """按协议 §11 计算钢筘规格在目标时窗内的数量。
+
+        钢筘是数量资源，不再把 comb_code 当作互斥资源。库存总量包含台账
+        的全部规格行，在机数量直接扣减，目标时窗重叠的 HELD 规格预占按
+        reserved_qty 扣减。extra_reservations 用于同一确认事务尚未 flush
+        的任务，避免方案内多个任务绕过数量约束。
+        """
+        spec = cls._normalize_spec(specification)
+        sql_spec = spec.replace(" ", "")
+        row = (
+            await session.execute(
+                text(
+                    """
+                    SELECT COALESCE(SUM(COALESCE(inventory_qty, 0)), 0) AS inventory_qty,
+                           COALESCE(SUM(COALESCE(in_machine_qty, 0)), 0) AS in_machine_qty
+                    FROM public.xinlan_comb
+                    WHERE tenant_id = :tenant_id
+                      AND replace(replace(COALESCE(specification, ''), '/', '·'), ' ', '') = :spec
+                    """
+                ),
+                {"tenant_id": tenant_id, "spec": sql_spec},
+            )
+        ).mappings().one()
+        held_qty = Decimal("0")
+        if start_at is not None and end_at is not None:
+            held = (
+                await session.execute(
+                    text(
+                        """
+                        SELECT r.task_id, r.resource_code, r.resource_specification,
+                               COALESCE(r.reserved_qty, 1) AS reserved_qty,
+                               r.reserved_from, r.reserved_to
+                        FROM public.xinlan_resource_reservation r
+                        LEFT JOIN public.xinlan_comb c
+                          ON c.tenant_id = r.tenant_id AND c.comb_code = r.resource_code
+                        JOIN public.xinlan_schedule_task t
+                          ON t.tenant_id = r.tenant_id AND t.id = r.task_id
+                        JOIN public.xinlan_schedule_plan p
+                          ON p.tenant_id = t.tenant_id AND p.id = t.plan_id
+                        WHERE r.tenant_id = :tenant_id
+                          AND r.resource_type = 'COMB'
+                          AND r.status = 'HELD'
+                          AND t.status NOT IN ('CANCELLED', 'CANCELED')
+                          AND p.status NOT IN ('CANCELLED', 'CANCELED')
+                          AND (replace(replace(COALESCE(r.resource_specification, ''), '/', '·'), ' ', '') = :spec
+                               OR (r.resource_specification IS NULL
+                                   AND replace(replace(COALESCE(c.specification, ''), '/', '·'), ' ', '') = :spec))
+                          AND r.reserved_from < :end_at
+                          AND r.reserved_to > :start_at
+                        """
+                    ),
+                    {
+                        "tenant_id": tenant_id,
+                        "spec": sql_spec,
+                        "start_at": start_at,
+                        "end_at": end_at,
+                    },
+                )
+            ).mappings().all()
+            held_qty = sum(
+                (
+                    Decimal(str(item["reserved_qty"] or 1))
+                    for item in held
+                    if exclude_task_id is None or int(item["task_id"]) != int(exclude_task_id)
+                ),
+                Decimal("0"),
+            )
+        for item in extra_reservations or []:
+            if isinstance(item, dict):
+                resource_type = item.get("resource_type")
+                item_specification = item.get("resource_specification")
+                item_code = item.get("resource_code")
+                item_task_id = item.get("task_id")
+                item_from = item.get("reserved_from")
+                item_to = item.get("reserved_to")
+                item_qty = item.get("reserved_qty")
+            else:
+                resource_type = getattr(item, "resource_type", None)
+                item_specification = getattr(item, "resource_specification", None)
+                item_code = getattr(item, "resource_code", None)
+                item_task_id = getattr(item, "task_id", None)
+                item_from = getattr(item, "reserved_from", None)
+                item_to = getattr(item, "reserved_to", None)
+                item_qty = getattr(item, "reserved_qty", None)
+            if resource_type != "COMB":
+                continue
+            item_spec = cls._normalize_spec(item_specification or item_code)
+            if item_spec != spec or start_at is None or end_at is None:
+                continue
+            if item_task_id == exclude_task_id:
+                continue
+            if cls._overlaps(start_at, end_at, item_from, item_to):
+                held_qty += Decimal(str(item_qty or 1))
+        inventory_qty = Decimal(str(row["inventory_qty"] or 0))
+        in_machine_qty = Decimal(str(row["in_machine_qty"] or 0))
+        idle_qty = max(Decimal("0"), inventory_qty - in_machine_qty)
+        return {
+            "inventory_qty": inventory_qty,
+            "in_machine_qty": in_machine_qty,
+            "idle_qty": idle_qty,
+            "held_qty": held_qty,
+            "available_qty": max(Decimal("0"), idle_qty - held_qty),
+        }
+
+    @classmethod
     def _simulate_pushback(
         cls,
         insert_windows: list[tuple[int, datetime, datetime]],
@@ -5818,33 +5912,18 @@ class ScheduleService:
                         {"tenant_id": tenant_id, "specification": specification.replace(" ", "")},
                     )
                 ).mappings().all()
-                spec_codes = {row["comb_code"] for row in ledger}
-                # §11.2：当前空闲量 = 空闲状态台账行的库存 − 数采在机；再扣除时窗内已预占把数。
-                # 上织机中（MOUNTING）的行不能计空闲：编号选择那一步本来就按状态过滤，
-                # 把它们算进可用量会让页面显示「可用 N 把」而闸门判「无可用编号」。
-                free_rows = [
-                    row
-                    for row in ledger
-                    if (
-                        str(row["status"] or "").strip().upper() in BEAM_FREE_STATUS
-                        or (
-                            str(row["status"] or "").strip().upper() == "MOUNTING"
-                            and Decimal(str(row["in_machine_qty"] or 0))
-                            < Decimal(str(row["inventory_qty"] or 0))
-                        )
-                    )
-                ]
                 total_qty = sum((Decimal(str(row["inventory_qty"])) for row in ledger), Decimal("0"))
-                free_total_qty = sum((Decimal(str(row["inventory_qty"])) for row in free_rows), Decimal("0"))
                 in_machine_qty = sum((Decimal(str(row["in_machine_qty"])) for row in ledger), Decimal("0"))
                 held_count = sum(
-                    1
+                    Decimal(str(item.reserved_qty or 1))
                     for item in reservations
                     if item.resource_type == "COMB"
-                    and item.resource_code in spec_codes
+                    and cls._normalize_spec(
+                        getattr(item, "resource_specification", None) or item.resource_code
+                    ) == specification
                     and cls._overlaps(reed_span[0], reed_span[1], item.reserved_from, item.reserved_to)
                 )
-                idle_qty = max(Decimal("0"), free_total_qty - in_machine_qty)
+                idle_qty = max(Decimal("0"), total_qty - in_machine_qty)
                 available_qty = max(Decimal("0"), idle_qty - Decimal(held_count))
                 gap = max(Decimal("0"), required - available_qty)
                 blocked = required > 0 and gap > 0

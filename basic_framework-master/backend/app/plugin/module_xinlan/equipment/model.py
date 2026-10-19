@@ -1,7 +1,18 @@
 from datetime import datetime
 from decimal import Decimal
 
-from sqlalchemy import JSON, BigInteger, Boolean, DateTime, Integer, Numeric, String, Text, UniqueConstraint, text
+from sqlalchemy import (
+    JSON,
+    BigInteger,
+    Boolean,
+    DateTime,
+    Integer,
+    Numeric,
+    String,
+    Text,
+    UniqueConstraint,
+    text,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -118,6 +129,11 @@ class ScheduleTaskModel(MappedBase):
     # 按台账口径倒算的织轴需求根数，以及本次实际锁定的全部织轴 id（第一根同时写 beam_id）。
     beam_demand_qty: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
     beam_ids: Mapped[list] = mapped_column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))
+    # 钢筘按规格数量管理；保留在任务上用于页面、重算和审计回显。
+    reed_specification: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    reed_required_qty: Mapped[Decimal] = mapped_column(
+        Numeric(18, 3), nullable=False, server_default=text("1")
+    )
     start_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     end_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     status: Mapped[str] = mapped_column(String(32), nullable=False)
