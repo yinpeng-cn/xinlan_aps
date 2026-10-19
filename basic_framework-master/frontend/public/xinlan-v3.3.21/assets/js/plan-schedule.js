@@ -15314,25 +15314,25 @@
           "正式排产校验未通过",
         );
         blocked.push(chainId);
-        return;
+        continue;
       }
       if (!readiness.runnable) {
         chain.formalScheduleException = issueRecord(chain, readinessIssues.length ? readinessIssues : [{ title: "正式排产前置条件未满足", detail: "当前链路存在硬阻断，未参与本次正式排产。" }]);
         blocked.push(chainId);
-        return;
+        continue;
       }
       const lifecycleCheck = window.XinlanAPSClosedLoop?.validateLifecycle?.(chainVersion, "lock");
       if (lifecycleCheck && !lifecycleCheck.ok) {
         chain.formalScheduleException = issueRecord(chain, lifecycleCheck.issues);
         blocked.push(chainId);
-        return;
+        continue;
       }
 
       const finalWindowIssues = Ct(chain).filter((plan) => !plan.machine || !plan.start).map((plan) => `${plan.id}缺少最终设备或时窗`);
       if (finalWindowIssues.length) {
         chain.formalScheduleException = issueRecord(chain, [{ title: "最终时窗未形成", detail: finalWindowIssues.join("；") }]);
         blocked.push(chainId);
-        return;
+        continue;
       }
       const chainBackup = clone(chain);
       const planBackups = new Map(Ct(chain).map((plan) => [plan.id, clone(plan)]));

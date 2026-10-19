@@ -919,6 +919,34 @@ class ProductionBatchService:
             if task.get("batch_id") is not None
             and int(task["batch_id"]) not in excluded_tail_ids
         }
+        # 合缸共享任务的成员关系必须进入当前订单的审计快照，供尾量页和订单
+        # 链路历史展示关联订单、合缸单和合缸总量。
+        merge_by_batch: dict[tuple[str, str], dict] = {}
+        for group in ((plan.get("summary") or {}).get("merge_groups") or []):
+            members = [member for member in (group.get("members") or []) if isinstance(member, dict)]
+            for member in members:
+                key = (
+                    str(member.get("production_order_no") or "").strip(),
+                    str(member.get("batch_no") or "").strip(),
+                )
+                if not key[0] or not key[1]:
+                    continue
+                merge_by_batch[key] = {
+                    "mergeId": group.get("proposal_no") or group.get("task_no"),
+                    "mergeTotal": group.get("total_quantity"),
+                    "mergedWith": [
+                        {
+                            "order": str(other.get("production_order_no") or "").strip(),
+                            "batch": str(other.get("batch_no") or "").strip(),
+                            "qty": other.get("quantity"),
+                        }
+                        for other in members
+                        if (
+                            str(other.get("production_order_no") or "").strip(),
+                            str(other.get("batch_no") or "").strip(),
+                        ) != key
+                    ],
+                }
         # 历史快照只记录本轮确认的批次。已在前序轮次建链的批次继续
         # 留在前序快照和总览中，但不能被复制到本轮，否则第 2 轮会看起来
         # 又重新确认了 P01，并把旧批次误算进当前轮次。
@@ -927,6 +955,10 @@ class ProductionBatchService:
             quantity = Decimal(str(row.get("quantity") or 0))
             is_tail = bool(batch_capacity and quantity < batch_capacity)
             chain_id = f"DB-LINK-{plan.get('id')}-{row.get('id') or row.get('batch_no')}"
+            merge_info = merge_by_batch.get((
+                str(order_no).strip(),
+                str(row.get("batch_no") or "").strip(),
+            ))
             batch_rows.append({
                 "no": row.get("batch_no"),
                 "qty": float(quantity),
@@ -934,21 +966,31 @@ class ProductionBatchService:
                 "status": (
                     "进入未排数" if option == "unplanned" and int(row["id"]) in excluded_tail_ids
                     else "待合缸" if option == "pool" and int(row["id"]) in excluded_tail_ids
+                    else "已合缸" if merge_info
                     else "已生成链路" if int(row["id"]) in linked_batch_ids
                     else "待生成链路"
                 ),
                 "chainId": "" if int(row["id"]) in excluded_tail_ids else chain_id,
+                **(merge_info or {}),
             })
         tail_batches = [] if option == "unplanned" else [
             {
                 "no": row.get("batch_no"),
                 "qty": float(Decimal(str(row.get("quantity") or 0))),
-                "status": "waiting" if option == "pool" else "unplanned" if option == "unplanned" else "independent",
+                "status": (
+                    "waiting" if option == "pool" else
+                    "merged" if merge_by_batch.get((
+                        str(order_no).strip(), str(row.get("batch_no") or "").strip()
+                    )) else "independent"
+                ),
                 "round": current_round,
                 "enteredAt": operated_at.isoformat(),
                 "confirmedAt": operated_at.isoformat(),
                 "source": "确认方案并生成排产链路",
                 "chainId": "" if option in ("pool", "unplanned") else f"DB-LINK-{plan.get('id')}-{row.get('id') or row.get('batch_no')}",
+                **(merge_by_batch.get((
+                    str(order_no).strip(), str(row.get("batch_no") or "").strip()
+                )) or {}),
             }
             for row in tail_rows
         ]
