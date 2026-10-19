@@ -3500,12 +3500,19 @@ class ScheduleService:
         for row in batch_rows:
             rows_by_order.setdefault(int(row["production_order_id"]), []).append(row)
 
-        # 只让「与本轮排产范围有交集」的合缸方案参与本次生成。原来把所有 ACCEPTED
-        # 方案都拉进来，导致给任意一个订单建链都会把全租户其它订单的合缸组一起排产。
+        # 只让「与本轮排产范围有交集」的合缸方案参与本次生成。判断交集时必须
+        # 保留整条提案的全部成员：当前订单只是触发本轮排产的入口，另一个订单
+        # 的成员仍需要参与合缸匹配；不能先按成员订单过滤，否则 2 个成员的提案
+        # 会被截成 1 个成员，随后被错误判定为无有效合缸组。
         scope_order_ids = set(rows_by_order.keys())
+        scope_proposal_ids = {
+            int(row["proposal_id"])
+            for row in proposal_rows
+            if int(row["production_order_id"]) in scope_order_ids
+        }
         proposal_rows = [
             row for row in proposal_rows
-            if int(row["production_order_id"]) in scope_order_ids
+            if int(row["proposal_id"]) in scope_proposal_ids
         ]
         if not proposal_rows:
             return batch_rows, [], {}
