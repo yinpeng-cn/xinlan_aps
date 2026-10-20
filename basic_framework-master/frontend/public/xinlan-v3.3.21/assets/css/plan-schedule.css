@@ -2893,9 +2893,14 @@ body[data-plan-mode="dye"] .module-head {
   font-size: 11px;
   color: #909399;
   margin-top: 4px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  /* 车间卡片需要完整展示需求量、最晚到位时间、交接缓冲和交期。
+     单行省略会把真实字段误显示成“信息不完整”。 */
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  line-height: 16px;
 }
 .linked-chain-task-list {
   margin-top: 4px;

@@ -3112,15 +3112,34 @@ class ScheduleService:
         weave_rows = [row for row in downstream if row["start_at"] is not None]
         earliest_weave = min(weave_rows, key=lambda row: row["start_at"], default=None)
         weave_start_at = earliest_weave["start_at"] if earliest_weave else None
-        preparation_minutes = int(context["preparation_minutes"] or 0)
+        # 交接时间必须区分“明确配置为 0”和“没有配置”。没有配置时使用
+        # 系统默认值，避免把缺失参数静默当成 0 而提前织造。前端同时展示
+        # 参数来源，便于计划员区分数据库配置与系统默认值。
+        default_preparation_minutes = 8 * 60
+        default_transfer_minutes = 4 * 60
+
+        def _configured_minutes(raw_value, default_value):
+            if raw_value is None or (isinstance(raw_value, str) and not raw_value.strip()):
+                return default_value, "系统默认值"
+            try:
+                return int(raw_value), "配置值（产品排程参数）"
+            except (TypeError, ValueError):
+                return default_value, "系统默认值（配置无效）"
+
+        preparation_minutes, preparation_source = _configured_minutes(
+            context.get("preparation_minutes"), default_preparation_minutes
+        )
         # 交接缓冲与求解器、前端闸门同源：取织造这一步的 min_transfer_minutes。
         # 求解器用它约束「染色完工 → 织造开工」的最小间隔（service.py:1509
         # start >= previous_end + min_transfer_minutes），前端闸门读的也是同一字段
         # （process-data.js 映射成 waitAfterHours）。原先这里硬编码 60 分钟，比求解器
         # 多扣一小时，会把求解器自己排出的合法零缓冲时窗判成「风险齐套 / 不允许锁定」。
-        handover_buffer_minutes = (
-            int(earliest_weave["min_transfer_minutes"] or 0) if earliest_weave else 0
+        handover_buffer_minutes, handover_source = _configured_minutes(
+            earliest_weave.get("min_transfer_minutes") if earliest_weave else None,
+            default_transfer_minutes,
         )
+        if handover_source == "配置值（产品排程参数）":
+            handover_source = "配置值（织造工序参数）"
         beam_need_at = (
             weave_start_at - timedelta(minutes=preparation_minutes + handover_buffer_minutes)
             if weave_start_at is not None
@@ -3138,6 +3157,8 @@ class ScheduleService:
                 "route_version": context["route_version"],
                 "dye_mode": context["dye_mode"],
                 "preparation_minutes": context["preparation_minutes"],
+                "preparation_effective_minutes": preparation_minutes,
+                "preparation_source": preparation_source,
                 "quality_requirement": context["quality_requirement"],
             },
             "yarns": yarns,
@@ -3169,7 +3190,9 @@ class ScheduleService:
                 "count": len(downstream),
                 "weave_start_at": weave_start_at,
                 "preparation_minutes": preparation_minutes,
+                "preparation_source": preparation_source,
                 "handover_buffer_minutes": handover_buffer_minutes,
+                "handover_buffer_source": handover_source,
                 "beam_need_at": beam_need_at,
                 "data_status": "已按下游织造开工时间倒算" if beam_need_at else "待织造时窗确认",
             },
