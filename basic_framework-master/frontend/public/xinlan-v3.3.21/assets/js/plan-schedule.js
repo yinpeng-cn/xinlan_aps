@@ -1474,6 +1474,37 @@
       turnaroundHours: read("reedTurnaroundHours", 2),
     };
   }
+  // 交接参数优先使用后端返回的有效值。后端区分明确配置 0 与缺失配置，
+  // 缺失时使用系统默认 8/4 小时；前端保留同一兜底，兼容旧接口数据。
+  function xinlanHandoverPolicy(plan) {
+    const downstream = plan?.dyeResources?.downstream || {},
+      process = plan?.dyeResources?.process || {},
+      defaultPreparationMinutes = 8 * 60,
+      defaultTransferMinutes = 4 * 60,
+      rawPreparation = downstream.preparation_minutes ?? process.preparation_effective_minutes ?? process.preparation_minutes,
+      rawTransfer = downstream.handover_buffer_minutes ?? downstream.min_transfer_minutes,
+      preparationNumber = Number(rawPreparation),
+      transferNumber = Number(rawTransfer),
+      preparationConfigured = Number.isFinite(preparationNumber) && preparationNumber >= 0,
+      transferConfigured = Number.isFinite(transferNumber) && transferNumber >= 0,
+      preparationMinutes = preparationConfigured ? preparationNumber : defaultPreparationMinutes,
+      transferMinutes = transferConfigured ? transferNumber : defaultTransferMinutes;
+    return {
+      preparationMinutes,
+      transferMinutes,
+      preparationSource: downstream.preparation_source || process.preparation_source || (preparationConfigured ? "配置值" : "系统默认值"),
+      transferSource: downstream.handover_buffer_source || (transferConfigured ? "配置值" : "系统默认值"),
+      totalMinutes: preparationMinutes + transferMinutes,
+    };
+  }
+  function xinlanMinutesText(minutes) {
+    if (!Number.isFinite(Number(minutes))) return "待维护";
+    const value = Number(minutes);
+    return value % 60 === 0 ? `${value / 60} 小时` : `${value} 分钟`;
+  }
+  function xinlanHandoverText(minutes, source) {
+    return `${xinlanMinutesText(minutes)} · ${source || "参数来源待确认"}`;
+  }
   function xinlanReedDateTime(value, fallbackTime = "08:00") {
     if (!value) return null;
     if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : new Date(value);
@@ -1498,9 +1529,9 @@
   function xinlanReedOccupationWindow(plan) {
     if (!plan?.start || xinlanIsOutsourceWeave(plan)) return { known: false, external: xinlanIsOutsourceWeave(plan) };
     const policy = xinlanReedPolicy(),
-      weaveStart = xinlanReedDateTime(plan.start, "08:00"),
+      weaveStart = xinlanGanttStartDate(plan) || xinlanReedDateTime(plan.start, "08:00"),
       threadingStart = weaveStart ? new Date(weaveStart.getTime() - policy.threadingLeadHours * 3600e3) : null,
-      plannedFinish = xinlanReedDateTime(K(plan), "18:00"),
+      plannedFinish = xinlanGanttEndDate(plan) || xinlanReedDateTime(K(plan), "18:00"),
       actualDownText = plan.actualOffMachineAt || plan.actualDownMachineAt || plan.downMachineAt || plan.actualMachineOffAt || plan.reedReleaseAt || "",
       actualDown = actualDownText ? xinlanReedDateTime(actualDownText, "18:00") : null,
       releaseBase = actualDown || plannedFinish,
@@ -2077,7 +2108,9 @@
         chain: ne(e),
         qty,
         type: backend.beam_type || "织轴规格待维护",
-        finish: e.start ? `${K(e).replaceAll("-", "/")} 18:00` : "待排产",
+        finish: e.start
+          ? xinlanFormatGanttDateTime(xinlanGanttEndDate(e))
+          : "待排产",
         need: xinlanFormatAuditTimestamp(e.dyeResources?.downstream?.beam_need_at)
           || e.dyeResources?.downstream?.data_status
           || "待织造时窗确认",
@@ -2091,7 +2124,9 @@
       demand = xinlanBeamDemandFromHistory({ order: e.order, product: e.product, spec: e.spec, qty: e.qty }),
       a = xinlanIsExecutionFactPlan(e) && Number(e.beamOutputQty) > 0 ? Number(e.beamOutputQty) : demand.ready ? Number(demand.qty || 0) : 0,
       s = G(e),
-      i = e.start ? `${K(e).replaceAll("-", "/")} 18:00` : "待排产",
+      i = e.start
+        ? xinlanFormatGanttDateTime(xinlanGanttEndDate(e))
+        : "待排产",
       n = t?.beamNeedAt || e.beamNeedAt || "待下游计划确定",
       explicitCodes = e.beam && "待分配" !== e.beam ? String(e.beam).split(/[\/、,，]/).map((code) => code.trim()).filter(Boolean) : [],
       allocation = t ? window.XinlanAPSClosedLoop?.resourceCandidates?.(t) : null,
@@ -2113,8 +2148,8 @@
     };
   }
   function pe(e) {
-    const t = ue(e);
-    return `<div class="resource-explain"><div class="resource-explain-head"><div><div class="resource-explain-title">织轴产出与交接说明</div><div class="resource-explain-sub">本页说明染色任务需要预占哪些具体空轴编号，并跟踪这些织轴从染色、满轴、上织机、使用中直至了机周转后的完整状态。</div></div><span class="resource-result-tag ${t.resultClass}">${t.resultText}</span></div><div class="resource-step-grid"><div class="resource-step"><div class="resource-step-head"><span class="resource-step-no">1</span>下游需求</div><div class="resource-kv"><span>织轴需求单</span><b>${t.chain?.beamDemandId || e.beamDemandId || "待生成"}</b><span>来源织造任务</span><b>${t.chain ? xinlanChainWeaveIds(t.chain).join("、") : (Array.isArray(e.downstreamIds) ? e.downstreamIds.join("、") : e.downstreamId) || "待关联"}</b><span>需求数量</span><b>${t.qty} 轴</b><span>台账样本</span><b>${t.demand?.historyCount || 0} 根 · ${F(t.demand?.source || "—")}</b><span>最晚到位</span><b>${t.need}</b></div></div><div class="resource-step"><div class="resource-step-head"><span class="resource-step-no">2</span>产出方案</div><div class="resource-kv"><span>轴型</span><b>${V(t.type)}</b><span>批次数量</span><b>${e.qty.toLocaleString()} 米</b><span>台账单轴中位</span><b>${t.demand?.metersPerBeam ? Math.round(t.demand.metersPerBeam).toLocaleString() + " 米/轴" : "待维护"}</b><span>预计完工</span><b>${t.finish}</b></div></div><div class="resource-step"><div class="resource-step-head"><span class="resource-step-no">3</span>交接结论</div><div class="resource-kv"><span>空轴准备</span><b class="${"待分配" === e.beam ? "warn" : "ok"}">${"待分配" === e.beam ? "待确认" : "已预匹配"}</b><span>质检缓冲</span><b>8 小时</b><span>转运缓冲</span><b>4 小时</b><span>当前结论</span><b class="${t.resultClass}">${t.resultText}</b></div></div></div><div class="resource-table-wrap"><div class="resource-table-title">织轴编号预占与交接清单 <span class="resource-table-note">每根织轴均绑定来源染色批次和目标织造任务</span></div><table class="resource-detail-table"><thead><tr><th>序号</th><th>织轴编号</th><th>轴型</th><th>计划米数</th><th>预计完成</th><th>目标织造任务</th><th>交接状态</th></tr></thead><tbody>${t.codes.map((a, s) => `<tr><td>${s + 1}</td><td><span class="resource-code">${F(a)}</span></td><td>${V(t.type)}</td><td>${Math.ceil(e.qty / Math.max(1, t.qty)).toLocaleString()} 米</td><td>${t.finish}</td><td>${t.chain ? xinlanChainWeaveIds(t.chain).join("、") : (Array.isArray(e.downstreamIds) ? e.downstreamIds.join("、") : e.downstreamId) || "待关联"}</td><td><span class="resource-candidate-status ${t.resultClass}">${"locked" === e.status ? "编号已锁定" : "计划预占"}</span></td></tr>`).join("")}</tbody></table></div><div class="resource-rule"><b>需求计算：</b>${F(t.demand?.formula || "织轴台账无对应样本")}。单轴米数取织轴台账逐轴米数的中位数，按「同轴类 + 同规格 → 同轴类 → 全厂」三级择优；本次轴数 = 本次需要米数 ÷ 单轴米数，向上取整，最少 1 轴。<br/><b>锁定规则：</b>正式排产前必须明确具体厂内空轴编号；外协染色、外协织造同样占用厂内织轴。外协织造按预计返厂时间持续占用，实际返厂后纠偏释放；外协染色后继续外协织造时沿用同一批织轴，不先释放重分配。</div></div>`;
+    const t = ue(e), handover = xinlanHandoverPolicy(e);
+    return `<div class="resource-explain"><div class="resource-explain-head"><div><div class="resource-explain-title">织轴产出与交接说明</div><div class="resource-explain-sub">本页说明染色任务需要预占哪些具体空轴编号，并跟踪这些织轴从染色、满轴、上织机、使用中直至了机周转后的完整状态。</div></div><span class="resource-result-tag ${t.resultClass}">${t.resultText}</span></div><div class="resource-step-grid"><div class="resource-step"><div class="resource-step-head"><span class="resource-step-no">1</span>下游需求</div><div class="resource-kv"><span>织轴需求单</span><b>${t.chain?.beamDemandId || e.beamDemandId || "待生成"}</b><span>来源织造任务</span><b>${t.chain ? xinlanChainWeaveIds(t.chain).join("、") : (Array.isArray(e.downstreamIds) ? e.downstreamIds.join("、") : e.downstreamId) || "待关联"}</b><span>需求数量</span><b>${t.qty} 轴</b><span>台账样本</span><b>${t.demand?.historyCount || 0} 根 · ${F(t.demand?.source || "—")}</b><span>最晚到位</span><b>${t.need}</b></div></div><div class="resource-step"><div class="resource-step-head"><span class="resource-step-no">2</span>产出方案</div><div class="resource-kv"><span>轴型</span><b>${V(t.type)}</b><span>批次数量</span><b>${e.qty.toLocaleString()} 米</b><span>台账单轴中位</span><b>${t.demand?.metersPerBeam ? Math.round(t.demand.metersPerBeam).toLocaleString() + " 米/轴" : "待维护"}</b><span>预计完工</span><b>${t.finish}</b></div></div><div class="resource-step"><div class="resource-step-head"><span class="resource-step-no">3</span>交接结论</div><div class="resource-kv"><span>空轴准备</span><b class="${"待分配" === e.beam ? "warn" : "ok"}">${"待分配" === e.beam ? "待确认" : "已预匹配"}</b><span>回轴与质检</span><b>${xinlanHandoverText(handover.preparationMinutes, handover.preparationSource)}</b><span>转运与上轴准备</span><b>${xinlanHandoverText(handover.transferMinutes, handover.transferSource)}</b><span>当前结论</span><b class="${t.resultClass}">${t.resultText}</b></div></div></div><div class="resource-table-wrap"><div class="resource-table-title">织轴编号预占与交接清单 <span class="resource-table-note">每根织轴均绑定来源染色批次和目标织造任务</span></div><table class="resource-detail-table"><thead><tr><th>序号</th><th>织轴编号</th><th>轴型</th><th>计划米数</th><th>预计完成</th><th>目标织造任务</th><th>交接状态</th></tr></thead><tbody>${t.codes.map((a, s) => `<tr><td>${s + 1}</td><td><span class="resource-code">${F(a)}</span></td><td>${V(t.type)}</td><td>${Math.ceil(e.qty / Math.max(1, t.qty)).toLocaleString()} 米</td><td>${t.finish}</td><td>${t.chain ? xinlanChainWeaveIds(t.chain).join("、") : (Array.isArray(e.downstreamIds) ? e.downstreamIds.join("、") : e.downstreamId) || "待关联"}</td><td><span class="resource-candidate-status ${t.resultClass}">${"locked" === e.status ? "编号已锁定" : "计划预占"}</span></td></tr>`).join("")}</tbody></table></div><div class="resource-rule"><b>需求计算：</b>${F(t.demand?.formula || "织轴台账无对应样本")}。单轴米数取织轴台账逐轴米数的中位数，按「同轴类 + 同规格 → 同轴类 → 全厂」三级择优；本次轴数 = 本次需要米数 ÷ 单轴米数，向上取整，最少 1 轴。<br/><b>锁定规则：</b>正式排产前必须明确具体厂内空轴编号；外协染色、外协织造同样占用厂内织轴。外协织造按预计返厂时间持续占用，实际返厂后纠偏释放；外协染色后继续外协织造时沿用同一批织轴，不先释放重分配。</div></div>`;
   }
   // V3.2.89：织轴齐套只依据织轴本身的需求、轴型、数量、排产与交接时间判断。
   // 原纱库存/WMS待同步属于原纱供给口径，不得再传导成“织轴风险”。
@@ -3111,14 +3146,15 @@
         dyeChanged = dyes.some((plan) => changedIds.has(plan.id)), weaveChanged = weaves.some((plan) => changedIds.has(plan.id));
       const latestDyeEnd = dyes.map(xinlanGanttEndDate).filter(Boolean).sort((x, y) => y - x)[0];
       if (dyeChanged && latestDyeEnd) {
+        const handoverMinutes = Math.max(0, ...dyes.map((plan) => xinlanHandoverPolicy(plan).totalMinutes).filter((value) => Number.isFinite(value)));
         let impacted = 0;
         weaves.forEach((weave) => {
           const ws = xinlanGanttStartDate(weave); if (!ws) return;
-          const required = new Date(latestDyeEnd.getTime() + 12 * 36e5);
+          const required = new Date(latestDyeEnd.getTime() + handoverMinutes * 6e4);
           if (ws < required) {
             impacted++;
             if (xinlanGanttPlanReadOnly(weave)) notes.push(`${chain.order} 后续织造 ${weave.id} 已生产/完成，不能联动调整；当前染色草稿需继续修改`);
-            else suggestions.push({ id: `SUG-${chain.id}-${weave.id}`, chainId: chain.id, taskId: weave.id, type: "shift-weave", checked: true, targetStart: required, label: `${weave.order}/${weave.id} 建议顺延至 ${xinlanFormatGanttDateTime(required)}，保持染色后12小时交接缓冲` });
+            else suggestions.push({ id: `SUG-${chain.id}-${weave.id}`, chainId: chain.id, taskId: weave.id, type: "shift-weave", checked: true, targetStart: required, label: `${weave.order}/${weave.id} 建议顺延至 ${xinlanFormatGanttDateTime(required)}，保持配置的染色后交接时间` });
           }
         });
         if (!impacted) notes.push(`${chain.order}：本次染色调整不影响后续织造任务`);
@@ -3166,7 +3202,8 @@
     const latestDyeEnd = dyes.map(xinlanGanttEndDate).filter(Boolean).sort((x,y) => y-x)[0], earliestDyeStart = dyes.map(xinlanGanttStartDate).filter(Boolean).sort((x,y) => x-y)[0],
       earliestWeaveStart = weaves.map(xinlanGanttStartDate).filter(Boolean).sort((x,y) => x-y)[0], latestWeaveFinish = weaves.map(xinlanGanttEndDate).filter(Boolean).sort((x,y) => y-x)[0];
     if (!latestDyeEnd || !earliestDyeStart || !earliestWeaveStart || !latestWeaveFinish) return;
-    const beamNeedMoment = new Date(earliestWeaveStart.getTime() - 12 * 36e5), yarnLatestMoment = new Date(earliestDyeStart.getTime() - 24 * 36e5),
+    const handoverMinutes = Math.max(0, ...dyes.map((plan) => xinlanHandoverPolicy(plan).totalMinutes).filter((value) => Number.isFinite(value))),
+      beamNeedMoment = new Date(earliestWeaveStart.getTime() - handoverMinutes * 6e4), yarnLatestMoment = new Date(earliestDyeStart.getTime() - 24 * 36e5),
       buffer = Math.round((beamNeedMoment - latestDyeEnd) / 36e5);
     chain.beamNeedAt = xinlanFormatGanttDateTime(beamNeedMoment).replaceAll("/", "-");
     chain.handover = xinlanFormatGanttDateTime(latestDyeEnd).replaceAll("/", "-");
@@ -3444,10 +3481,14 @@
         const sourceBadge = plan.ganttDraft ? '<span class="task-draft-badge">待确认</span>' : plan.manualAdjusted ? `<span class="task-manual-badge">${F(plan.manualAdjustmentLabel || "人工调整")}</span>` : "";
         const lockBadge = lockText ? `<span class="task-lock" title="${F(lockText)}">🔒</span>` : "";
         const handles = ganttEditMode && xinlanGanttBaseAdjustable(plan) && !xinlanGanttPlanNeedsUnlock(plan) ? '<span class="task-resize left" data-resize="left"></span><span class="task-resize right" data-resize="right"></span>' : "";
-        const gapSpans = xinlanGanttGapSpans(plan, left, barWidth);
+        // 任务条的 left 包含视觉内边距（scale.pad），但片段坐标按时间轴原点计算。
+        // 直接把 left 传入会重复扣除这 4px，短任务的首段可能因此小于 3px
+        // 而被 xinlanGanttClipSpans 过滤，最终只剩空白任务框。
+        const spanOriginLeft = left - scale.pad;
+        const gapSpans = xinlanGanttGapSpans(plan, spanOriginLeft, barWidth);
         // 生产片段与非生产空档各自成块，块之间留 2px 缝，鼠标点击也能区分。
         const spanStyle = (span) => `left:${Math.round(span.left) + 1}px;width:${Math.max(2, Math.round(span.right - span.left) - 2)}px`;
-        const segmentHtml = xinlanGanttClipSpans(plan, xinlanGanttNormalizedSegments(plan), left, barWidth)
+        const segmentHtml = xinlanGanttClipSpans(plan, xinlanGanttNormalizedSegments(plan), spanOriginLeft, barWidth)
           .map((span) => `<span class="task-seg" style="${spanStyle(span)}" title="生产时段 ${F(xinlanFormatGanttDateTime(span.start))} → ${F(xinlanFormatGanttDateTime(span.end))}｜点击查看任务详情"></span>`)
           .join("");
         const gapHtml = gapSpans
@@ -3571,6 +3612,9 @@
         ? 100 === s.material && "待分配" !== s.beam && d
         : ve(s).lockable && U(s).ready && d,
       c = ne(s),
+      downstreamPlan = c
+        ? xinlanChainPrimaryWeave(c)
+        : A.find((plan) => plan.id === s.downstreamId),
       dyeTaskRows = c
         ? c.dyeIds.map((id) => A.find((plan) => plan.id === id)).filter(Boolean).map((plan) => {
             const start = xinlanGanttStartDate(plan), end = xinlanGanttEndDate(plan);
@@ -3581,7 +3625,7 @@
          ? `<div class="linked-chain-box"><div class="linked-chain-flow"><div class="linked-chain-node"><b>染色任务（${c.dyeIds.length}项）</b><div class="linked-chain-task-list">${dyeTaskRows || '<span class="linked-chain-task-row"><small>染色任务待生成</small></span>'}</div></div><div class="linked-chain-arrow">→</div><div class="linked-chain-node"><b>织轴交接</b><span>${c.beamDemandId} · 需求 ${c.beamQty} 轴，最晚 ${c.beamNeedAt}</span><span>${re(c)}</span></div><div class="linked-chain-arrow">→</div><div class="linked-chain-node"><b>织造任务</b><span>${xinlanChainWeaveIds(c).join("、")}</span><span>成品交期 ${c.due.replaceAll("-", "/")}</span></div></div></div>`
         : "",
       l = n
-        ? `<div class="check-card ${X(s).resultClass} active" role="tab" tabindex="0" aria-selected="true" data-resource-tab="material"><span class="tab-hint">点击查看</span><div class="label">纱线齐套</div><div class="value">${X(s).totals.required ? X(s).calculatedRate + "%" : "待维护"}</div><div class="value-sub">${X(s).totals.required ? (X(s).totals.shortage ? `缺口 ${X(s).totals.shortage.toLocaleString()} kg` : "关键纱线均已覆盖需求") : "需求定额待维护"}</div></div><div class="check-card ${te(s).resultClass}" role="tab" tabindex="-1" aria-selected="false" data-resource-tab="machine"><span class="tab-hint">点击查看</span><div class="label">染色线与工艺</div><div class="value">${te(s).resultText}</div><div class="value-sub">${te(s).current ? F(te(s).current.name) : "尚未分配染色线"}</div></div><div class="check-card ${ue(s).resultClass}" role="tab" tabindex="-1" aria-selected="false" data-resource-tab="output"><span class="tab-hint">点击查看</span><div class="label">织轴产出</div><div class="value">${ue(s).qty} 轴</div><div class="value-sub">${F(V(ue(s).type))} · ${ue(s).resultText}</div></div><div class="check-card ${c ? de(c) : "warn"}" role="tab" tabindex="-1" aria-selected="false" data-resource-tab="downstream"><span class="tab-hint">点击查看</span><div class="label">下游时间约束</div><div class="value">${c ? re(c, !0) : "待关联"}</div><div class="value-sub">${c ? c.beamDemandId : "织造任务尚未生成"}</div></div>`
+        ? `<div class="check-card ${X(s).resultClass} active" role="tab" tabindex="0" aria-selected="true" data-resource-tab="material"><span class="tab-hint">点击查看</span><div class="label">纱线齐套</div><div class="value">${X(s).totals.required ? X(s).calculatedRate + "%" : "待维护"}</div><div class="value-sub">${X(s).totals.required ? (X(s).totals.shortage ? `缺口 ${X(s).totals.shortage.toLocaleString()} kg` : "关键纱线均已覆盖需求") : "需求定额待维护"}</div></div><div class="check-card ${te(s).resultClass}" role="tab" tabindex="-1" aria-selected="false" data-resource-tab="machine"><span class="tab-hint">点击查看</span><div class="label">染色线与工艺</div><div class="value">${te(s).resultText}</div><div class="value-sub">${te(s).current ? F(te(s).current.name) : "尚未分配染色线"}</div></div><div class="check-card ${ue(s).resultClass}" role="tab" tabindex="-1" aria-selected="false" data-resource-tab="output"><span class="tab-hint">点击查看</span><div class="label">织轴产出</div><div class="value">${ue(s).qty} 轴</div><div class="value-sub">${F(V(ue(s).type))} · ${ue(s).resultText}</div></div><div class="check-card ${c ? de(c) : downstreamPlan ? "warn" : "warn"}" role="tab" tabindex="-1" aria-selected="false" data-resource-tab="downstream"><span class="tab-hint">点击查看</span><div class="label">下游时间约束</div><div class="value">${c ? re(c, !0) : downstreamPlan ? "待计算衔接" : "待关联"}</div><div class="value-sub">${c ? c.beamDemandId : downstreamPlan ? `织造任务 ${downstreamPlan.id} 已关联` : "织造任务尚未生成"}</div></div>`
         : `<div class="check-card ${ve(s).resultClass} active" role="tab" tabindex="0" aria-selected="true" data-resource-tab="beamReady"><span class="tab-hint">点击查看</span><div class="label">织轴齐套</div><div class="value">${ve(s).resultText}</div><div class="value-sub">${ve(s).qty} 轴 · ${ve(s).need}</div></div><div class="check-card ${U(s).resultClass}" role="tab" tabindex="-1" aria-selected="false" data-resource-tab="reed"><span class="tab-hint">点击查看</span><div class="label">钢筘资源</div><div class="value">${U(s).resultText}</div><div class="value-sub">${F(U(s).spec)} · 需求 ${U(s).requiredQty}把 / 时窗可用 ${U(s).windowAvailable}把${U(s).shortage ? ` · 缺${U(s).shortage}把` : ""}</div></div><div class="check-card ${te(s).resultClass}" role="tab" tabindex="-1" aria-selected="false" data-resource-tab="machine"><span class="tab-hint">点击查看</span><div class="label">织机资源</div><div class="value">${te(s).resultText}</div><div class="value-sub">${te(s).current ? F(te(s).current.name) : "尚未分配织机"}</div></div><div class="check-card ${s.start && j(K(s)) <= W(j(s.due), -2) ? "ok" : "warn"}" role="tab" tabindex="-1" aria-selected="false" data-resource-tab="time"><span class="tab-hint">点击查看</span><div class="label">时间与交期</div><div class="value">${s.start ? K(s).replaceAll("-", "/") : "待排产"}</div><div class="value-sub">成品交期 ${s.due.replaceAll("-", "/")}</div></div>`,
       u = n
         ? `<div class="resource-detail-pane active" role="tabpanel" data-resource-pane="material">${z(s)}</div><div class="resource-detail-pane" role="tabpanel" data-resource-pane="machine">${ae(s)}</div><div class="resource-detail-pane" role="tabpanel" data-resource-pane="output">${pe(s)}</div><div class="resource-detail-pane" role="tabpanel" data-resource-pane="downstream">${(function (
@@ -3591,11 +3635,24 @@
               a = t
                 ? xinlanChainPrimaryWeave(t)
                 : A.find((t) => t.id === e.downstreamId),
+              hasDownstream = Boolean(t || a),
               s = t?.beamNeedAt || e.beamNeedAt || "待确定",
-              i = e.start ? `${K(e).replaceAll("-", "/")} 18:00` : "未排产",
-              n = t?.buffer ?? null,
+              handover = xinlanHandoverPolicy(e),
+              // 技术协议要求正式排产保留可追溯的实际时间窗口。
+              // 使用任务真实结束时刻，不能按计划日期硬编码 18:00，
+              // 否则会与甘特图、任务卡和后端 end_at 产生不同口径。
+              dyeEnd = e.start ? xinlanGanttEndDate(e) : null,
+              i = dyeEnd ? xinlanFormatGanttDateTime(dyeEnd) : "未排产",
+              weaveStart = a ? xinlanGanttStartDate(a) : null,
+              beamNeedMoment = xinlanParseGanttDateTime(s),
+              dyeLatestFinish = beamNeedMoment && handover.totalMinutes !== null
+                ? new Date(beamNeedMoment.getTime() - handover.totalMinutes * 6e4)
+                : null,
+              n = t?.buffer ?? (dyeLatestFinish && dyeEnd
+                ? Math.round((dyeLatestFinish.getTime() - dyeEnd.getTime()) / 36e5)
+                : null),
               d = null === n ? "warn" : n < 0 ? "bad" : n < 12 ? "warn" : "ok";
-            return `<div class="resource-explain"><div class="resource-explain-head"><div><div class="resource-explain-title">下游织造时间约束</div><div class="resource-explain-sub">从织造开工时间向前扣除回轴、质检、转运和上轴准备时间，得到染色任务的最晚完工时间。</div></div><span class="resource-result-tag ${d}">${null === n ? "待建立关联" : n < 0 ? "无法按时交轴" : n < 12 ? "交接缓冲偏紧" : "衔接正常"}</span></div><div class="resource-step-grid"><div class="resource-step"><div class="resource-step-head"><span class="resource-step-no">1</span>织造计划锚点</div><div class="resource-kv"><span>织造任务</span><b>${a?.id || "待生成"}</b><span>目标织机</span><b>${a?.machine ? me(a.machine)?.name || a.machine : "待分配"}</b><span>织造开工</span><b>${a?.start ? a.start.replaceAll("-", "/") + " 08:00" : "待排产"}</b><span>成品交期</span><b>${e.due.replaceAll("-", "/")}</b></div></div><div class="resource-step"><div class="resource-step-head"><span class="resource-step-no">2</span>倒推交轴时限</div><div class="resource-kv"><span>织轴最晚到位</span><b>${s}</b><span>回轴与质检</span><b>8 小时</b><span>转运与上轴准备</span><b>4 小时</b><span>染色最晚完工</span><b>${"待确定" === s ? "待确定" : s.replace("20:00", "08:00")}</b></div></div><div class="resource-step"><div class="resource-step-head"><span class="resource-step-no">3</span>当前衔接判断</div><div class="resource-kv"><span>染色预计完工</span><b>${i}</b><span>交接缓冲</span><b class="${d}">${null === n ? "待计算" : n < 0 ? `晚到 ${Math.abs(n)} 小时` : `${n} 小时`}</b><span>联动结果</span><b class="${d}">${null === n ? "等待织造排产" : n < 0 ? "织造任务必须顺延或染色提前" : n < 12 ? "需重点关注交接" : "可按当前计划执行"}</b><span>锁定影响</span><b>${"locked" === a?.status ? "下游已锁定，染色不得晚于时限" : "可联动调整未锁定织造任务"}</b></div></div></div><div class="resource-rule ${"bad" === d ? "danger" : "info"}"><b>联动规则：</b>织造任务调整后自动重算本页时限；染色任务延迟后自动标记受影响织机。染色与织造车间的正式计划可通过“调整模式”受控修改；MES已下发任务须先填写原因解锁，生产中或已完成任务不得反向调整。</div></div>`;
+            return `<div class="resource-explain"><div class="resource-explain-head"><div><div class="resource-explain-title">下游织造时间约束</div><div class="resource-explain-sub">从织造开工时间向前扣除回轴、质检、转运和上轴准备时间，得到染色任务的最晚完工时间。</div></div><span class="resource-result-tag ${d}">${!hasDownstream ? "待建立关联" : null === n ? "待计算衔接" : n < 0 ? "无法按时交轴" : n < 12 ? "交接缓冲偏紧" : "衔接正常"}</span></div><div class="resource-step-grid"><div class="resource-step"><div class="resource-step-head"><span class="resource-step-no">1</span>织造计划锚点</div><div class="resource-kv"><span>织造任务</span><b>${a?.id || "待生成"}</b><span>目标织机</span><b>${a?.machine ? me(a.machine)?.name || a.machine : "待分配"}</b><span>织造开工</span><b>${a ? (weaveStart ? xinlanFormatGanttDateTime(weaveStart) : "待排产") : "待生成"}</b><span>成品交期</span><b>${e.due.replaceAll("-", "/")}</b></div></div><div class="resource-step"><div class="resource-step-head"><span class="resource-step-no">2</span>倒推交轴时限</div><div class="resource-kv"><span>织轴最晚到位</span><b>${s}</b><span>回轴与质检</span><b>${xinlanHandoverText(handover.preparationMinutes, handover.preparationSource)}</b><span>转运与上轴准备</span><b>${xinlanHandoverText(handover.transferMinutes, handover.transferSource)}</b><span>染色最晚完工</span><b>${dyeLatestFinish ? xinlanFormatGanttDateTime(dyeLatestFinish) : "待确定"}</b></div></div><div class="resource-step"><div class="resource-step-head"><span class="resource-step-no">3</span>当前衔接判断</div><div class="resource-kv"><span>染色预计完工</span><b>${i}</b><span>交接缓冲</span><b class="${d}">${null === n ? "待计算" : n < 0 ? `晚到 ${Math.abs(n)} 小时` : `${n} 小时`}</b><span>联动结果</span><b class="${d}">${!hasDownstream ? "等待织造任务关联" : null === n ? "等待时间窗口计算" : n < 0 ? "织造任务必须顺延或染色提前" : n < 12 ? "需重点关注交接" : "可按当前计划执行"}</b><span>锁定影响</span><b>${"locked" === a?.status ? "下游已锁定，染色不得晚于时限" : "可联动调整未锁定织造任务"}</b></div></div></div><div class="resource-rule ${"bad" === d ? "danger" : "info"}"><b>联动规则：</b>织造任务调整后自动重算本页时限；染色任务延迟后自动标记受影响织机。染色与织造车间的正式计划可通过“调整模式”受控修改；MES已下发任务须先填写原因解锁，生产中或已完成任务不得反向调整。</div></div>`;
           })(s)}</div>`
         : `<div class="resource-detail-pane active" role="tabpanel" data-resource-pane="beamReady">${(function (
             e,
@@ -3631,11 +3688,15 @@
             e,
           ) {
             const a = ve(e),
-              s = e.start ? j(K(e)) : null,
-              i = W(j(e.due), -2),
-              n = s ? Math.round((i - s) / t) : null,
-              d = null === n ? "warn" : n < 0 ? "bad" : n <= 1 ? "warn" : "ok";
-            return `<div class="resource-explain"><div class="resource-explain-head"><div><div class="resource-explain-title">织造时间与成品交期校验</div><div class="resource-explain-sub">从成品交期扣除坯检、后整理和成品检验预留时间，判断当前织造时窗以及织轴、钢筘的最晚准备时间。</div></div><span class="resource-result-tag ${d}">${null === n ? "待排产" : n < 0 ? "交期风险" : n <= 1 ? "交期余量偏紧" : "交期可满足"}</span></div><div class="resource-step-grid"><div class="resource-step"><div class="resource-step-head"><span class="resource-step-no">1</span>成品交期倒推</div><div class="resource-kv"><span>客户交期</span><b>${e.due.replaceAll("-", "/")}</b><span>后续预留</span><b>2 天</b><span>织造最晚完工</span><b>${R(i, !0)}</b><span>织造最晚开工</span><b>${R(W(i, 1 - e.duration), !0)}</b></div></div><div class="resource-step"><div class="resource-step-head"><span class="resource-step-no">2</span>当前织造计划</div><div class="resource-kv"><span>计划织机</span><b>${e.machine ? me(e.machine)?.name || e.machine : "待分配"}</b><span>计划开工</span><b>${e.start ? e.start.replaceAll("-", "/") : "待排产"}</b><span>计划完工</span><b>${e.start ? K(e).replaceAll("-", "/") : "待排产"}</b><span>交期余量</span><b class="${d}">${null === n ? "待计算" : n < 0 ? `逾期 ${Math.abs(n)} 天` : `${n} 天`}</b></div></div><div class="resource-step"><div class="resource-step-head"><span class="resource-step-no">3</span>资源最晚准备</div><div class="resource-kv"><span>织轴最晚到位</span><b>${a.need}</b><span>钢筘最晚到位</span><b>${e.start ? e.start.replaceAll("-", "/") + " 06:00" : "待排产"}</b><span>上轴与穿综</span><b>2 小时</b><span>锁定结论</span><b class="${d}">${"bad" === d ? "记录交期风险并给出最早可执行方案" : "warn" === d ? "允许锁定但列入重点跟踪" : "满足时间约束"}</b></div></div></div><div class="resource-rule ${"bad" === d ? "danger" : "info"}"><b>联动规则：</b>织造任务拖动后，系统自动更新织轴需求时间并推送至染色车间；若上游染色任务已生产中或已完成，不允许反向调整染色；织造任务可顺延、更换兼容织机或采纳系统建议的可行时窗。</div></div>`;
+              plannedEnd = e.start ? xinlanGanttEndDate(e) : null,
+              dueAt = e.due ? xinlanParseGanttDateTime(e.due, 23) : null,
+              latestFinish = dueAt ? new Date(dueAt.getFullYear(), dueAt.getMonth(), dueAt.getDate(), 23, 59, 0, 0) : null,
+              durationHours = xinlanGanttDurationHours(e),
+              latestStart = latestFinish ? new Date(latestFinish.getTime() - durationHours * 36e5) : null,
+              n = plannedEnd && latestFinish ? Math.round((latestFinish - plannedEnd) / 36e5) : null,
+              reedWindow = xinlanReedOccupationWindow(e),
+              d = null === n ? "warn" : n < 0 ? "bad" : n <= 24 ? "warn" : "ok";
+            return `<div class="resource-explain"><div class="resource-explain-head"><div><div class="resource-explain-title">织造时间与成品交期校验</div><div class="resource-explain-sub">以客户交期日结束时刻为织造完成边界；后道预留须由工艺/系统参数提供，未配置时不虚构固定天数。</div></div><span class="resource-result-tag ${d}">${null === n ? "待排产" : n < 0 ? "交期风险" : n <= 24 ? "交期余量偏紧" : "交期可满足"}</span></div><div class="resource-step-grid"><div class="resource-step"><div class="resource-step-head"><span class="resource-step-no">1</span>成品交期倒推</div><div class="resource-kv"><span>客户交期</span><b>${e.due.replaceAll("-", "/")}</b><span>后道预留</span><b>未配置，按交期日结束</b><span>织造最晚完工</span><b>${latestFinish ? xinlanFormatGanttDateTime(latestFinish) : "待计算"}</b><span>织造最晚开工</span><b>${latestStart ? xinlanFormatGanttDateTime(latestStart) : "待计算"}</b></div></div><div class="resource-step"><div class="resource-step-head"><span class="resource-step-no">2</span>当前织造计划</div><div class="resource-kv"><span>计划织机</span><b>${e.machine ? me(e.machine)?.name || e.machine : "待分配"}</b><span>计划开工</span><b>${e.start ? (xinlanGanttStartDate(e) ? xinlanFormatGanttDateTime(xinlanGanttStartDate(e)) : "待排产") : "待排产"}</b><span>计划完工</span><b>${plannedEnd ? xinlanFormatGanttDateTime(plannedEnd) : "待排产"}</b><span>交期余量</span><b class="${d}">${null === n ? "待计算" : n < 0 ? `逾期 ${Math.abs(n)} 小时` : `${n} 小时`}</b></div></div><div class="resource-step"><div class="resource-step-head"><span class="resource-step-no">3</span>资源最晚准备</div><div class="resource-kv"><span>织轴最晚到位</span><b>${a.need}</b><span>钢筘占用窗口</span><b>${reedWindow.known ? `${reedWindow.startText} 至 ${reedWindow.releaseText}` : "待计算"}</b><span>钢筘准备 / 周转</span><b>${xinlanMinutesText(reedWindow.policy?.threadingLeadHours * 60)} / ${xinlanMinutesText(reedWindow.policy?.turnaroundHours * 60)}</b><span>锁定结论</span><b class="${d}">${"bad" === d ? "记录交期风险并给出最早可执行方案" : "warn" === d ? "允许锁定但列入重点跟踪" : "满足时间约束"}</b></div></div></div><div class="resource-rule ${"bad" === d ? "danger" : "info"}"><b>联动规则：</b>织造任务拖动后，系统自动更新织轴需求时间并推送至染色车间；若上游染色任务已生产中或已完成，不允许反向调整染色；织造任务可顺延、更换兼容织机或采纳系统建议的可行时窗。</div></div>`;
           })(s)}</div>`;
     ((e("drawerBody").innerHTML =
       `${o}<div class="detail-grid"><div class="detail-label">产品名称</div><div class="detail-value">${F(s.product)}</div><div class="detail-label">颜色</div><div class="detail-value">${F(s.color)}</div><div class="detail-label">批次数量</div><div class="detail-value">${s.qty.toLocaleString()} 米</div><div class="detail-label">订单交期</div><div class="detail-value">${s.due.replaceAll("-", "/")}</div><div class="detail-label">车间类型</div><div class="detail-value">${n ? "染色车间" : "织造车间"}</div><div class="detail-label">优先级</div><div class="detail-value">P${s.priority}</div><div class="detail-label">计划车间</div><div class="detail-value">${s.workshop || "未分配"}</div><div class="detail-label">计划设备</div><div class="detail-value">${i ? i.name : "未分配"}</div><div class="detail-label">计划状态</div><div class="detail-value">${xinlanStatusPill(s)}</div><div class="detail-label">计划开工</div><div class="detail-value">${s.start ? s.start.replaceAll("-", "/") : "未排产"}</div><div class="detail-label">计划完工</div><div class="detail-value">${s.start ? K(s).replaceAll("-", "/") : "未排产"}</div><div class="detail-label">标准周期</div><div class="detail-value">${s.duration} 天</div></div><div class="section-title">锁定前资源校验</div><div class="resource-check-grid" role="tablist" aria-label="锁定前资源校验页签">${l}</div><div class="resource-detail-panels">${u}</div><div class="section-title">工序衔接与资源占用</div><table class="mini-table"><thead><tr><th>环节</th><th>计划时间</th><th>资源</th><th>状态</th></tr></thead><tbody>${n ? `<tr><td>纱线备料</td><td>${s.start ? R(W(j(s.start), -1), !0) : "待排产"}</td><td>原纱、筒脚料</td><td>${100 === s.material ? "已满足" : "待补齐"}</td></tr><tr><td>${s.process}</td><td>${s.start ? s.start.replaceAll("-", "/") + " 至 " + K(s).replaceAll("-", "/") : "待排产"}</td><td>${i ? i.name : "待分配染色线"}</td><td>${J(s)}</td></tr><tr><td>织轴交接</td><td>${c?.beamNeedAt || "待下游确定"}</td><td>${c?.beamDemandId || "织轴需求单待生成"}</td><td>${"risk" === c?.status ? "预计晚到" : "tight" === c?.status ? "缓冲偏紧" : "可衔接"}</td></tr>` : `<tr><td>织轴到位</td><td>${ve(s).need}</td><td>${s.beam}</td><td>${ve(s).resultText}</td></tr><tr><td>钢筘与上机</td><td>${U(s).usageWindow?.known ? `${F(U(s).usageWindow.startText)} 至 ${F(U(s).usageWindow.releaseText)}` : s.start ? s.start.replaceAll("-", "/") : "待排产"}</td><td>${F(U(s).spec)} · 需求${U(s).requiredQty}把 / 时窗可用${U(s).windowAvailable}把 / ${i ? i.name : "待分配织机"}</td><td>${U(s).ready ? "规格数量与时窗满足" : `${U(s).resultText}${U(s).shortage ? ` · 缺${U(s).shortage}把` : ""}`}</td></tr><tr><td>织造完成</td><td>${s.start ? K(s).replaceAll("-", "/") : "待排产"}</td><td>成品布 ${s.qty.toLocaleString()} 米</td><td>${be(s) ? "需关注" : "可衔接后道"}</td></tr>`}</tbody></table><div class="section-title">排产依据与备注</div><div style="padding:11px 13px;border:1px solid #ebeef5;border-radius:7px;background:#fafbfc;line-height:20px;color:#606266">${F(s.notes)}<br/>${n ? "染色建议以织轴需求时间为约束，综合纱线齐套、颜色连续性、染色线能力和空轴准备生成。" : "织造建议综合成品交期、织轴到位、钢筘规格、织机能力及后道预留时间生成。"}</div>`),
@@ -8933,31 +8994,32 @@
       });
       const latestDyeEnd = dyes.map((dye) => W(j(dye.start), dye.duration)).sort((x, y) => y - x)[0],
         earliestWeave = weaves.map((plan) => j(plan.start)).sort((x, y) => x - y)[0],
-        beamNeedMoment = W(earliestWeave, -1),
+        handoverMinutes = Math.max(0, ...dyes.map((dye) => xinlanHandoverPolicy(dye).totalMinutes).filter((value) => Number.isFinite(value))),
+        beamNeedMoment = new Date(earliestWeave.getTime() - handoverMinutes * 6e4),
         earliestDyeStart = dyes.map((dye) => j(dye.start)).sort((x, y) => x - y)[0],
         supplyLead = xinlanYarnSupplyLeadConfig(),
         yarnLatestMoment = W(earliestDyeStart, -(supplyLead.prepDays + supplyLead.warpingDays)),
         weaveFinish = weaves.map((plan) => K(plan)).sort().at(-1);
-      e.beamNeedAt = `${R(beamNeedMoment, true)} 20:00`;
-      e.handover = `${R(latestDyeEnd, true)} 18:00`;
-      e.buffer = Math.round((beamNeedMoment - latestDyeEnd) / 36e5) + 2;
+      e.beamNeedAt = xinlanFormatGanttDateTime(beamNeedMoment).replaceAll("/", "-");
+      e.handover = xinlanFormatGanttDateTime(latestDyeEnd).replaceAll("/", "-");
+      e.buffer = Math.round((beamNeedMoment - latestDyeEnd) / 36e5);
       e.status = e.buffer >= 0 && !trace.dueRisk ? "normal" : "risk";
       e.stage = "scheduled";
-      e.yarnLatestAt = `${R(yarnLatestMoment, true)} 18:00`;
+      e.yarnLatestAt = xinlanFormatGanttDateTime(yarnLatestMoment).replaceAll("/", "-");
       trace.beamNeedAt = e.beamNeedAt;
       trace.handover = e.handover;
       trace.bufferHours = e.buffer;
       trace.due = e.due;
       trace.weaveFinish = weaveFinish;
-      trace.latestDyeFinishAt = `${R(latestDyeEnd, true)} 18:00`;
-      trace.dyeDisplayRule = "任务时窗按占用自然日显示，计算完工节点为最后占用日次日并叠加交接时刻";
-      trace.weaveStartAt = `${R(earliestWeave, true)} 08:00`;
-      trace.weaveFinishAt = `${R(j(weaveFinish), true)} 18:00`;
-      trace.beamReverseHours = 12;
-      const processEarliestWeave = W(latestDyeEnd, 1);
-      trace.processEarliestWeaveAt = `${R(processEarliestWeave, true)} 08:00`;
+      trace.latestDyeFinishAt = e.handover;
+      trace.dyeDisplayRule = "任务时窗使用实际开始与结束时间，交接时间读取工艺参数和织造工序配置";
+      trace.weaveStartAt = xinlanFormatGanttDateTime(earliestWeave);
+      trace.weaveFinishAt = xinlanFormatGanttDateTime(j(weaveFinish));
+      trace.beamReverseHours = handoverMinutes / 60;
+      const processEarliestWeave = new Date(latestDyeEnd.getTime() + handoverMinutes * 6e4);
+      trace.processEarliestWeaveAt = xinlanFormatGanttDateTime(processEarliestWeave);
       trace.weaveQueueHours = Math.max(0, Math.round((earliestWeave - processEarliestWeave) / 36e5));
-      trace.dyeToBeamHours = Math.max(0, Math.round((beamNeedMoment - latestDyeEnd) / 36e5) + 2);
+      trace.dyeToBeamHours = Math.max(0, Math.round((beamNeedMoment - latestDyeEnd) / 36e5));
       trace.candidateAvailability = xinlanCandidateAvailabilityRows(
         weave,
         xinlanCandidateMachines(weave),
@@ -16327,7 +16389,7 @@
           chain.stage = "linkedScheduled";
         });
         // 正式排产后的交接时间必须用后端任务时间算，骨架里的「数据库…未提供」占位只在排产前成立：
-        // 交接＝最晚染色完成，最晚到位＝后端按准备+交接缓冲倒算的 beam_need_at（缺失时按织造开工前 12 小时兜底）。
+        // 交接＝最晚染色完成，最晚到位＝后端按准备+交接缓冲倒算的 beam_need_at。
         groups.forEach((chain) => {
           if (!chain.linkedScheduled) return;
           const dyes = (chain.dyeIds || []).map((id) => mappedById.get(id)).filter(Boolean),
@@ -16336,7 +16398,8 @@
           const latestDyeEnd = dyes.map(xinlanGanttEndDate).filter(Boolean).sort((left, right) => right - left)[0],
             earliestWeaveStart = weaves.map(xinlanGanttStartDate).filter(Boolean).sort((left, right) => left - right)[0],
             backendNeedAt = dyes.map((plan) => plan.dyeResources?.downstream?.beam_need_at).filter(Boolean).sort()[0],
-            needDate = xinlanParseGanttDateTime(backendNeedAt, 8) || (earliestWeaveStart ? new Date(earliestWeaveStart.getTime() - 12 * 36e5) : null);
+            handoverMinutes = Math.max(0, ...dyes.map((plan) => xinlanHandoverPolicy(plan).totalMinutes).filter((value) => Number.isFinite(value))),
+            needDate = xinlanParseGanttDateTime(backendNeedAt, 8) || (earliestWeaveStart ? new Date(earliestWeaveStart.getTime() - handoverMinutes * 6e4) : null);
           if (latestDyeEnd) chain.handover = xinlanFormatGanttDateTime(latestDyeEnd).replaceAll("/", "-");
           if (needDate) chain.beamNeedAt = xinlanFormatGanttDateTime(needDate).replaceAll("/", "-");
         });
