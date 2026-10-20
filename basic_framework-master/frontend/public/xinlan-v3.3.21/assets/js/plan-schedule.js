@@ -948,6 +948,12 @@
   await xinlanLoadBackendProductionOrders().catch((error) => {
     console.warn("生产批次页面加载数据库数据失败，当前无可展示的数据库订单", error);
   }).finally(() => {
+    // 首屏懒加载完数据库订单后，侧栏角标仍停留在静态 HTML 的 0，
+    // 与列表里的订单数不一致；这里按刚拉取的订单数补一次角标。
+    const pendingTabCount = document.getElementById("pendingTabCount");
+    if (pendingTabCount && xinlanBackendBatchCount !== null) {
+      pendingTabCount.textContent = xinlanBackendBatchCount;
+    }
     window.dispatchEvent(new CustomEvent("xinlan:initial-data-ready", { detail: { source: "production" } }));
   });
   // 首屏只读取数据库现状，不在后台自动生成合缸候选。
