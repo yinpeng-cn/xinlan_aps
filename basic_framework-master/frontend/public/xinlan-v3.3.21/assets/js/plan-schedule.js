@@ -287,20 +287,10 @@
   function xinlanBindOverviewVirtualScroll(list) {
     if (!list || list.dataset.overviewVirtualBound === "1") return;
     list.dataset.overviewVirtualBound = "1";
-    list.addEventListener(
-      "scroll",
-      () => {
-        if (overviewVirtualRenderQueued) return;
-        overviewVirtualRenderQueued = !0;
-        setTimeout(() => {
-          requestAnimationFrame(() => {
-            overviewVirtualRenderQueued = !1;
-            "overview" === d && ce();
-          });
-        }, 80);
-      },
-      { passive: !0 },
-    );
+    // 当前总览按分页完整绘制当前页链路，滚动只交给浏览器处理。
+    // 这里暂不绑定 scroll -> ce()，否则每次滚动结束都会销毁并重建整页 DOM，
+    // 导致滚动位置轻微跳动。链路数量真正超过分页可承载范围后，再在这里
+    // 按可视窗口启用虚拟滚动，而不是提前用“整页重绘”模拟虚拟滚动。
   }
   function xinlanBindOverviewLinkageActions(list) {
     if (!list || list.dataset.overviewActionsBound === "1") return;
@@ -1964,9 +1954,10 @@
         se("linkage"),
         (e("pageTitle").textContent = "联动排产总览"),
         (e("pageSubtitle").textContent = ""),
+        // 总览由 schedule-api 的同步完成闸门统一首绘一次。
+        // 不在 sync() 的 Promise 回调中再次 ce()/we()，避免接口事件和回调
+        // 各自重绘，造成进入页面时的短暂跳变与点击延迟。
         void Promise.resolve(window.XinlanScheduleApi?.sync?.(true))
-          .then(() => { ce(); we(); })
-          .catch(() => { ce(); we(); })
       );
     if (t === "weaving" || t === "dye") {
       // 页面切换是一次明确的用户操作；重新读取后端，避免正式排产后仍显示旧缓存。
