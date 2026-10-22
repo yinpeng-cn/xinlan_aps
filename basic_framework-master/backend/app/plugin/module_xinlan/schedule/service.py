@@ -154,11 +154,14 @@ class ScheduleService:
         cls,
         session: AsyncSession,
         task_rows: list[dict],
+        tenant_id: str,
     ) -> list[dict]:
         """为任务输出补充任务-批次 M:N 信息。
 
         * batch_ids：该任务服务的全部批次（普通任务 1 个，合缸共享染色任务多个）；
-        * merge_members：多批次时返回各成员批次/订单明细，供前端做链路扇出与合缸展示。
+        * merge_members：多批次时返回各成员批次/订单明细，供前端做链路扇出与合缸展示；
+        * merge_proposal_no：合缸共享任务回填真实合缸提案单号，前端「合缸共享执行关系」
+          卡片据此显示，不能用批次号拼一个假编号。
         """
         task_ids = [int(row["id"]) for row in task_rows if row.get("id") is not None]
         links_by_task: dict[int, list[dict]] = {}
@@ -169,6 +172,7 @@ class ScheduleService:
                         """
                         SELECT tb.task_id, tb.batch_id, tb.quantity AS share_quantity,
                                pb.batch_no, pb.quantity AS batch_quantity,
+                               pord.id AS production_order_id,
                                pord.production_order_no,
                                so.sales_order_no, so.promised_date,
                                c.customer_name,
@@ -203,6 +207,7 @@ class ScheduleService:
                     "batch_no": link["batch_no"],
                     "share_quantity": float(link["share_quantity"] or 0),
                     "batch_quantity": float(link["batch_quantity"] or 0),
+                    "production_order_id": int(link["production_order_id"]),
                     "production_order_no": link["production_order_no"],
                     "sales_order_no": link["sales_order_no"],
                     "promised_date": link["promised_date"].isoformat() if link["promised_date"] else None,
@@ -214,6 +219,82 @@ class ScheduleService:
                     "route_code": link["route_code"],
                     "route_version": link["route_version"],
                 })
+        # 合缸提案单号：按「同一工序 + 成员订单集合完全一致」匹配已确认提案，与
+        # _resolve_merge_groups 的选组口径一致；多条命中时取最早创建的提案。
+        proposal_no_by_task: dict[int, str] = {}
+        merged_rows = [
+            row
+            for row in task_rows
+            if row.get("id") is not None
+            and len(links_by_task.get(int(row["id"]), [])) > 1
+        ]
+        if merged_rows:
+            process_ids = sorted({
+                int(row["process_operation_id"])
+                for row in merged_rows
+                if row.get("process_operation_id") is not None
+            })
+            operation_id_by_process: dict[int, int] = {}
+            if process_ids:
+                for record in (
+                    await session.execute(
+                        text(
+                            """
+                            SELECT id, operation_id
+                            FROM public.xinlan_process_operation
+                            WHERE id = ANY(:ids) AND tenant_id = :tenant_id
+                            """
+                        ),
+                        {"ids": process_ids, "tenant_id": tenant_id},
+                    )
+                ).mappings().all():
+                    if record["operation_id"] is not None:
+                        operation_id_by_process[int(record["id"])] = int(record["operation_id"])
+            proposals: dict[int, list] = {}
+            for record in (
+                await session.execute(
+                    text(
+                        """
+                        SELECT p.id AS proposal_id, p.proposal_no, p.operation_id,
+                               i.production_order_id
+                        FROM public.xinlan_merge_proposal p
+                        JOIN public.xinlan_merge_proposal_item i
+                          ON i.merge_proposal_id = p.id AND i.tenant_id = p.tenant_id
+                        WHERE p.tenant_id = :tenant_id
+                          AND p.status IN ('ACCEPTED', 'CONFIRMED')
+                        ORDER BY p.id, i.id
+                        """
+                    ),
+                    {"tenant_id": tenant_id},
+                )
+            ).mappings().all():
+                entry = proposals.setdefault(
+                    int(record["proposal_id"]),
+                    [str(record["proposal_no"]), int(record["operation_id"]), set()],
+                )
+                entry[2].add(int(record["production_order_id"]))
+            proposals_by_operation: dict[int, list[tuple]] = {}
+            for proposal_id, (proposal_no, operation_id, order_ids) in proposals.items():
+                proposals_by_operation.setdefault(operation_id, []).append(
+                    (proposal_id, proposal_no, frozenset(order_ids))
+                )
+            for row in merged_rows:
+                operation_id = operation_id_by_process.get(
+                    int(row.get("process_operation_id") or 0)
+                )
+                if not operation_id:
+                    continue
+                member_orders = frozenset(
+                    int(link["production_order_id"])
+                    for link in links_by_task[int(row["id"])]
+                )
+                matched = [
+                    item
+                    for item in proposals_by_operation.get(operation_id, [])
+                    if item[2] == member_orders
+                ]
+                if matched:
+                    proposal_no_by_task[int(row["id"])] = min(matched)[1]
         for row in task_rows:
             members = links_by_task.get(int(row["id"])) if row.get("id") is not None else None
             if members:
@@ -229,9 +310,11 @@ class ScheduleService:
                     row[key] = primary.get(key)
                 row["batch_ids"] = [member["batch_id"] for member in members]
                 row["merge_members"] = members if len(members) > 1 else None
+                row["merge_proposal_no"] = proposal_no_by_task.get(int(row["id"])) if len(members) > 1 else None
             else:
                 row["batch_ids"] = [int(row["batch_id"])] if row.get("batch_id") is not None else []
                 row["merge_members"] = None
+                row["merge_proposal_no"] = None
         return task_rows
 
     @classmethod
@@ -2284,7 +2367,7 @@ class ScheduleService:
             ]
             task_rows_by_plan[plan.id] = rows
             all_task_rows.extend(rows)
-        await cls._attach_task_links(session, all_task_rows)
+        await cls._attach_task_links(session, all_task_rows, tenant_id)
         await cls._attach_task_segments(session, all_task_rows, tenant_id)
         return [
             {
@@ -2390,7 +2473,7 @@ class ScheduleService:
                 )
                 for task in tasks
             ]
-            await cls._attach_task_links(session, task_rows)
+            await cls._attach_task_links(session, task_rows, tenant_id)
             await cls._attach_task_segments(session, task_rows, tenant_id)
             return task_rows
 
@@ -2532,7 +2615,7 @@ class ScheduleService:
             row["beam_ids"] = (
                 [int(value) for value in beam_ids] if isinstance(beam_ids, list) else []
             )
-        await cls._attach_task_links(session, workshop_rows)
+        await cls._attach_task_links(session, workshop_rows, tenant_id)
         # 车间页的甘特图要按生产片段绘制才能看出跨假期的空档，这条查询路径同样要挂 segments。
         await cls._attach_task_segments(session, workshop_rows, tenant_id)
         if include in {"dye_resources", "dye_summary"} and workshop_rows:

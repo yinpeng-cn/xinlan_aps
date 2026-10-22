@@ -26,7 +26,10 @@
   // 12,000（原纱需求量与染色量两处已改成按批次计一次，见 plan-schedule.js）。链路某一段的
   // 数量闭合同样只能按批次计一次；合缸共享任务仍按链级份额（mergedTaskShares）计入。
   const batchQtyKey=plan=>{const text=String(plan?.batchNo||plan?.split||'').trim();return !text||text.startsWith('数据库')?`#${plan?.id??''}`:text};
-  const legQty=(chain,rows)=>{const seen=new Set();let sum=0;(rows||[]).forEach(plan=>{const key=batchQtyKey(plan);if(seen.has(key))return;seen.add(key);sum+=chainPlanQty(chain,plan)});return sum};
+  // 合缸共享任务的 batchNo 是主批次号，但在本链路里它服务的是本链路的批次；
+  // 去重键必须换成本链路批次号，否则同一段会被算成「本批任务 + 共享任务」两次量，
+  // 625 米的尾量批次会报出「染色1250米 数量不闭合」并挡住正式排产。
+  const legQty=(chain,rows)=>{const seen=new Set();let sum=0,chainBatch=String(chain?.batchNo||'').trim();(rows||[]).forEach(plan=>{const key=chainBatch&&Number.isFinite(mergedTaskShare(chain,plan))?chainBatch:batchQtyKey(plan);if(seen.has(key))return;seen.add(key);sum+=chainPlanQty(chain,plan)});return sum};
   const chainWeave=c=>chainWeaves(c)[0]||null;
   // 工序先后必须以工艺路线的 seq 为准：覆盖层原先写死“染色先于织造”，但路线可能是
   // 织造→片染→预缩，此时织造本就在前。先按 routeCode 命中路线，再依次用 operation
