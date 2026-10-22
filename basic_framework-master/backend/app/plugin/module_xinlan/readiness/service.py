@@ -10,6 +10,7 @@
 所有输入都来自数据库，不依赖前端状态，同一个 plan 反复查询结果完全一致。
 """
 
+import re
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from types import SimpleNamespace
@@ -196,8 +197,97 @@ class ReadinessService:
     # ------------------------------------------------------------------
     # 检查 2：任务完整性
     # ------------------------------------------------------------------
+    @staticmethod
+    def _calendar_root_cause(plan_summary: dict | None, batch_no: str | None) -> str:
+        """从方案生成告警里提炼“任务为什么没生成”的一句话原因。
+
+        生成端在排不下时会写入形如「批次 X 的工序 6 没有可用设备时间窗（3009
+        班次内剩余可生产时长 380 分钟，不足本工序所需的 853 分钟，工作日历仅
+        维护至 2026-10-24；等 12 台候选设备）」的告警。整段告警会重复每台设备
+        的日历截止日期，这里只保留需求时长、最长剩余时长和日历截止日。
+        """
+        warnings = (plan_summary or {}).get("warnings") or []
+        prefix = f"批次 {batch_no} 的工序 "
+        candidates = [
+            str(item)
+            for item in warnings
+            if str(item).startswith(prefix) and "没有可用设备时间窗" in str(item)
+        ]
+        if not candidates:
+            return ""
+        # 工序链按顺序排产，越靠后的告警越接近“缺织造任务”的直接原因。
+        text_value = candidates[-1]
+        seq = re.search(r"的工序\s*(\d+)", text_value)
+        required = re.search(r"所需的\s*(\d+)\s*分钟", text_value)
+        remaining = [int(value) for value in re.findall(r"剩余可生产时长\s*(\d+)\s*分钟", text_value)]
+        calendar_end = re.findall(r"工作日历仅维护至\s*(\d{4}-\d{2}-\d{2})", text_value)
+        parts: list[str] = []
+        if seq:
+            parts.append(f"工序 {seq.group(1)}")
+        if required:
+            parts.append(f"需 {required.group(1)} 分钟")
+        if remaining:
+            parts.append(f"候选设备班次内最多剩余 {max(remaining)} 分钟")
+        if calendar_end:
+            parts.append(f"工作日历仅维护至 {min(calendar_end)}")
+        if not parts:
+            return ""
+        return "，".join(parts)
+
+    @staticmethod
+    def _calendar_root_cause_live(root_cause: str, machine_end, workshop_end) -> str:
+        """方案存档告警里的「日历仅维护至 X」会过期：用户延长日历后，旧方案生成的
+        告警还在反复让人去延长日历。这里拿当前设备级/车间级日历覆盖重新判定，
+        把下一步动作换成「重新生成方案」或「先同步到排产引擎」。
+
+        口径与排产引擎一致：只认 resource_type=MACHINE、calendar_type=WORK、
+        status=ACTIVE 的行（schedule/service.py 的 _calendar_coverage）。
+        """
+        if not root_cause or "工作日历仅维护至" not in root_cause:
+            return root_cause
+        stored_match = re.search(r"工作日历仅维护至\s*(\d{4}-\d{2}-\d{2})", root_cause)
+        if not stored_match:
+            return root_cause
+        try:
+            stored_date = datetime.strptime(stored_match.group(1), "%Y-%m-%d").date()
+        except ValueError:
+            return root_cause
+        seq = re.search(r"工序\s*(\d+)", root_cause)
+        required = re.search(r"需\s*(\d+)\s*分钟", root_cause)
+        prefix = "，".join(
+            part
+            for part in (
+                f"工序 {seq.group(1)}" if seq else "",
+                f"需 {required.group(1)} 分钟" if required else "",
+            )
+            if part
+        )
+        machine_date = machine_end.date() if isinstance(machine_end, datetime) else None
+        workshop_date = workshop_end.date() if isinstance(workshop_end, datetime) else None
+        if machine_date is not None and machine_date > stored_date:
+            return (
+                f"{prefix}，工作日历现已维护至 {machine_date:%Y-%m-%d}，"
+                "方案生成于日历延长前，请重新生成方案以补出织造任务"
+            )
+        if (
+            workshop_date is not None
+            and machine_date is not None
+            and workshop_date > machine_date
+        ):
+            return (
+                f"{prefix}，车间日历已设置至 {workshop_date:%Y-%m-%d} 但未同步到排产引擎"
+                f"（设备级日历仅维护至 {machine_date:%Y-%m-%d}），请先同步再重新生成方案"
+            )
+        return root_cause
+
     @classmethod
-    async def _check_task(cls, row: dict, relations: list[dict]) -> dict:
+    def _check_task(
+        cls,
+        row: dict,
+        relations: list[dict],
+        plan_summary: dict | None = None,
+        calendar_hint: tuple | None = None,
+    ) -> dict:
         """本方案内该批次必须同时存在非取消的染色任务和织造任务。"""
         dye_tasks = [t for t in relations if t["kind"] == "dye"]
         weave_tasks = [t for t in relations if t["kind"] == "weave"]
@@ -206,6 +296,13 @@ class ReadinessService:
         own_dye = [t for t in dye_tasks if t["serves_batch_count"] <= 1]
         shared_weave = [t for t in weave_tasks if t["serves_batch_count"] > 1]
         own_weave = [t for t in weave_tasks if t["serves_batch_count"] <= 1]
+        root_cause = cls._calendar_root_cause(plan_summary, row.get("batch_no"))
+        if calendar_hint and not weave_tasks:
+            root_cause = cls._calendar_root_cause_live(
+                root_cause, calendar_hint[0], calendar_hint[1]
+            )
+        cause_text = f"根因：{root_cause}。" if root_cause else ""
+        counts = f"（染色任务 {len(dye_tasks)} 个、织造任务 {len(weave_tasks)} 个）"
         detail = (
             f"染色任务 {len(dye_tasks)} 个、织造任务 {len(weave_tasks)} 个（本方案内非取消任务）；"
             f"其中本批次专属染色任务 {len(own_dye)} 个、合缸共享染色任务 {len(shared_dye)} 个"
@@ -219,7 +316,7 @@ class ReadinessService:
                 "hard",
                 "bad",
                 "染色与织造任务均缺失",
-                "本方案内既找不到染色任务也找不到织造任务；" + detail,
+                f"本方案内既没有覆盖该批次的非取消染色任务，也没有织造任务{counts}。{cause_text}",
             )
         if not dye_tasks:
             return cls._check(
@@ -228,7 +325,7 @@ class ReadinessService:
                 "hard",
                 "bad",
                 "缺少染色任务",
-                "本方案内没有覆盖该批次的非取消染色任务（operation_name 含“染”）；" + detail,
+                f"本方案内没有覆盖该批次的非取消染色任务{counts}。{cause_text}",
             )
         if not weave_tasks:
             return cls._check(
@@ -237,7 +334,7 @@ class ReadinessService:
                 "hard",
                 "bad",
                 "缺少织造任务",
-                "本方案内没有覆盖该批次的非取消织造任务（operation_name 含“织”）；" + detail,
+                f"本方案内没有覆盖该批次的非取消织造任务{counts}。{cause_text}",
             )
         return cls._check(
             "task",
@@ -1555,6 +1652,54 @@ class ReadinessService:
     # 对外入口
     # ------------------------------------------------------------------
     @classmethod
+    async def _live_weave_calendar_hint(cls, session: AsyncSession, tenant_id: str) -> tuple:
+        """织造机台的当前日历覆盖：设备级（排产引擎实际读取的）与车间级（界面维护的）。
+
+        排产引擎只读设备级 WORK/ACTIVE 行（schedule/service.py 的 _calendar_coverage），
+        车间级行必须经「同步到排产引擎」展开成设备级行才生效。
+        """
+        machine_end = (
+            await session.execute(
+                text(
+                    """
+                    SELECT max(rc.end_at)
+                    FROM public.xinlan_resource_calendar rc
+                    JOIN public.xinlan_machine m
+                      ON m.machine_code = rc.resource_code AND m.tenant_id = rc.tenant_id
+                    WHERE rc.tenant_id = :tenant_id
+                      AND rc.resource_type = 'MACHINE'
+                      AND upper(rc.calendar_type) = 'WORK'
+                      AND upper(coalesce(rc.status, 'ACTIVE')) = 'ACTIVE'
+                      AND m.machine_type = 'WEAVING'
+                    """
+                ),
+                {"tenant_id": tenant_id},
+            )
+        ).scalar()
+        workshop_end = (
+            await session.execute(
+                text(
+                    """
+                    SELECT max(rc.end_at)
+                    FROM public.xinlan_resource_calendar rc
+                    JOIN public.xinlan_workshop w
+                      ON (w.workshop_code = rc.resource_code OR w.workshop_name = rc.resource_code)
+                     AND w.tenant_id = rc.tenant_id
+                    JOIN public.xinlan_machine m
+                      ON m.workshop_id = w.id AND m.tenant_id = w.tenant_id
+                    WHERE rc.tenant_id = :tenant_id
+                      AND rc.resource_type = 'WORKSHOP'
+                      AND upper(rc.calendar_type) = 'WORK'
+                      AND upper(coalesce(rc.status, 'ACTIVE')) = 'ACTIVE'
+                      AND m.machine_type = 'WEAVING'
+                    """
+                ),
+                {"tenant_id": tenant_id},
+            )
+        ).scalar()
+        return machine_end, workshop_end
+
+    @classmethod
     async def plan_readiness(cls, session: AsyncSession, tenant_id: str, plan_id: int) -> dict:
         """对指定排产方案下的每个生产批次给出就绪性判定。
 
@@ -1565,7 +1710,7 @@ class ReadinessService:
             await session.execute(
                 text(
                     """
-                    SELECT id, plan_no, plan_name, status, source_type
+                    SELECT id, plan_no, plan_name, status, source_type, summary
                     FROM public.xinlan_schedule_plan
                     WHERE tenant_id = :tenant_id AND id = :plan_id
                     LIMIT 1
@@ -1575,6 +1720,7 @@ class ReadinessService:
             )
         ).mappings().first()
 
+        plan_summary = (plan or {}).get("summary") or {}
         batches = await cls._load_batches(session, tenant_id, plan_id)
         relations = await cls._load_task_relations(session, tenant_id, plan_id)
         param_map = await cls._load_param_map(session, tenant_id, [int(row["batch_id"]) for row in batches])
@@ -1600,9 +1746,14 @@ class ReadinessService:
         )
 
         chains: list[dict] = []
+        calendar_hint: tuple | None = None
         for row in batches:
             row["param"] = param_map.get(int(row["batch_id"]), {})
             batch_relations = relations.get(int(row["batch_id"]), [])
+            if calendar_hint is None and not any(
+                item["kind"] == "weave" for item in batch_relations
+            ):
+                calendar_hint = await cls._live_weave_calendar_hint(session, tenant_id)
             weave_task = next((item for item in batch_relations if item["kind"] == "weave"), None)
             if weave_task is not None and not weave_task["is_weaving_machine"]:
                 # 织造任务没有落在织造类设备上时，织造专有资源（织轴/钢筘/经纬纱）
@@ -1610,7 +1761,7 @@ class ReadinessService:
                 weave_task = None
             checks = [
                 await cls._check_tech(session, tenant_id, row),
-                await cls._check_task(row, batch_relations),
+                cls._check_task(row, batch_relations, plan_summary, calendar_hint),
                 await cls._check_yarn(
                     session,
                     tenant_id,
@@ -1629,8 +1780,24 @@ class ReadinessService:
                 ),
                 await cls._check_due(session, tenant_id, row),
             ]
+            # 任务链缺失时，织轴/钢筘/经纬纱/织造资源只是“无织造任务可校验”，
+            # 不是独立的硬阻断。把这类下游检查标成 cascade，只让任务完整性作为
+            # 首要阻断进入 blocked_by；否则界面会一次列出 5 条同源问题，看不出根因。
+            missing_dye = not any(item["kind"] == "dye" for item in batch_relations)
+            missing_weave = not any(item["kind"] == "weave" for item in batch_relations)
+            if any(item["key"] == "task" and item["state"] == "bad" for item in checks):
+                cascade_keys: set[str] = set()
+                if missing_dye:
+                    cascade_keys.update({"yarn", "dye_machine"})
+                if missing_weave:
+                    cascade_keys.update({"beam", "reed", "material_weave", "weave_machine"})
+                for item in checks:
+                    if item["key"] in cascade_keys and item["state"] == "bad":
+                        item["cascade"] = True
             blocked_by = [
-                item["key"] for item in checks if item["level"] == "hard" and item["state"] == "bad"
+                item["key"]
+                for item in checks
+                if item["level"] == "hard" and item["state"] == "bad" and not item.get("cascade")
             ]
             chains.append(
                 {
@@ -1681,7 +1848,7 @@ class ReadinessService:
         """
         blocked = set(chain.get("blocked_by") or [])
         details = [
-            str(item.get("detail") or "").strip().replace("；", "，")
+            str(item.get("detail") or "").strip().replace(STANDARD_NOTE, "").replace("；", "，")
             for item in chain.get("checks") or []
             if item.get("key") in blocked and item.get("detail")
         ]

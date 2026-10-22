@@ -105,12 +105,7 @@ async def delete_calendar(row_id: int, db: Annotated[AsyncSession, Depends(db_ge
 
 @ResourceRouter.post("/workshop-calendars/sync", summary="同步车间日历")
 async def sync_calendars(db: Annotated[AsyncSession, Depends(db_getter)], auth: Annotated[AuthSchema, Depends(AuthPermission(["module_xinlan:calendar:query"]))]) -> ResponseSchema[dict]:
-    rows = await ResourceService.calendars(
-        db,
-        auth.tenant_id,
-        CalendarQuery(resource_code=None, start_at=None, end_at=None, calendar_type=None),
-    )
-    return ResponseSchema(data={"mode": "LOCAL_DATABASE", "count": len(rows)}, msg="车间日历同步成功")
+    return ResponseSchema(data=await ResourceService.sync_workshop_calendars(db, auth.tenant_id), msg="车间日历同步成功")
 
 
 @ResourceRouter.get("/beams", summary="查询织轴台账")

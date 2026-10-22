@@ -171,7 +171,17 @@
     return {type:'unknown',label:'',shifts:[],remark:''};
   }
   function setPanel(name){state.panel=name;document.querySelectorAll('.xlwc-tabs button').forEach(x=>x.classList.toggle('active',x.dataset.panel===name));document.querySelectorAll('.xlwc-panel').forEach(x=>x.classList.toggle('active',x.dataset.panel===name));renderCurrent();}
-  function updateSelectedText(){const el=$('selectedDateCount');if(el)el.textContent=state.selected.size?`已选择 ${state.selected.size} 个日期`:'未选择日期';}
+  // 只算当前月份里未被搜索/状态筛选隐藏的格子：整月批量设置是这个按钮的唯一用途，
+  // 把筛掉的日期一起选中会让用户看不到自己改了什么。
+  function visibleDayCells(){return [...document.querySelectorAll('#calendarGrid .xlwc-day[data-date]')].filter(day=>!day.classList.contains('filtered'));}
+  function updateSelectedText(){
+    const el=$('selectedDateCount');if(el)el.textContent=state.selected.size?`已选择 ${state.selected.size} 个日期`:'未选择日期';
+    const button=$('selectMonthBtn');
+    if(button){
+      const days=visibleDayCells();
+      button.textContent=days.length&&days.every(day=>state.selected.has(day.dataset.date))?'取消全选':'全选本月';
+    }
+  }
   function renderCalendar(){
     const y=state.month.getFullYear(),m=state.month.getMonth();$('calendarMonthTitle').textContent=`${y}年${m+1}月`;
     const first=new Date(y,m,1),mondayIndex=(first.getDay()+6)%7,start=new Date(y,m,1-mondayIndex);let html='',visible=0;
@@ -216,6 +226,15 @@
   $('calendarSearchInput').addEventListener('input',e=>{state.query=e.target.value.trim();renderCurrent();});$('calendarClearSearch').addEventListener('click',()=>{$('calendarSearchInput').value='';state.query='';renderCurrent();});
   $('calendarWorkshopFilter').addEventListener('change',e=>{state.workshop=e.target.value;state.selected.clear();renderCurrent();});$('calendarStatusFilter').addEventListener('change',e=>{state.status=e.target.value;renderCurrent();});
   $('prevMonthBtn').addEventListener('click',()=>{state.month.setMonth(state.month.getMonth()-1);state.selected.clear();renderCalendar();});$('nextMonthBtn').addEventListener('click',()=>{state.month.setMonth(state.month.getMonth()+1);state.selected.clear();renderCalendar();});$('todayMonthBtn').addEventListener('click',()=>{state.month=monthStart();state.selected.clear();renderCalendar();});
+  // 一个按钮两态：本月还有未选中的日期就全选，已全部选中再点即取消全选。
+  $('selectMonthBtn').addEventListener('click',()=>{
+    const days=visibleDayCells();
+    if(!days.length){toast('当前月份没有可选择的日期','warn');return;}
+    const allSelected=days.every(day=>state.selected.has(day.dataset.date));
+    days.forEach(day=>allSelected?state.selected.delete(day.dataset.date):state.selected.add(day.dataset.date));
+    renderCalendar();
+    toast(allSelected?`已取消 ${days.length} 个日期的选择`:`已选择 ${state.workshop} 的 ${days.length} 个日期`);
+  });
   let selectingDates=false,dragSelectValue=true,ignoreCalendarClickUntil=0;
   const dragVisitedDates=new Set();
   function toggleDaySelection(day,selected){

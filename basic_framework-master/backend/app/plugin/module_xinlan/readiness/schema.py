@@ -36,6 +36,10 @@ class ReadinessCheck(BaseModel):
     state: CheckState = Field(description="ok 通过、warn 警告、bad 阻断")
     status: str = Field(description="一句话结论，如 ROUTE-013 / V1")
     detail: str = Field(description="可读的计算说明或缺口原因")
+    cascade: bool = Field(
+        default=False,
+        description="下游连带项：仅因任务链缺失而无法核算，不算独立阻断",
+    )
 
 
 class ReadinessChain(BaseModel):
