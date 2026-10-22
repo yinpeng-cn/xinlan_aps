@@ -334,6 +334,41 @@ class ResourceService:
         return len(machines)
 
     @classmethod
+    async def sync_workshop_calendars(cls, session: AsyncSession, tenant_id: str) -> dict:
+        """把全部车间日历重新展开为设备级日历，供排产引擎读取。"""
+        rows = list((
+            await session.scalars(
+                select(ResourceCalendarModel)
+                .where(
+                    ResourceCalendarModel.tenant_id == tenant_id,
+                    ResourceCalendarModel.resource_type == "WORKSHOP",
+                )
+                .order_by(ResourceCalendarModel.id)
+            )
+        ).all())
+        # 全量重建：先清掉所有旧展开行，避免已删除/改类型的车间日历残留成
+        # 设备级幽灵班次（排产只认 MACHINE 行）。
+        await session.execute(
+            text(
+                "DELETE FROM public.xinlan_resource_calendar "
+                "WHERE tenant_id = :tenant_id AND source_system = 'WORKSHOP_FANOUT'"
+            ),
+            {"tenant_id": tenant_id},
+        )
+        await session.flush()
+        machine_row_count = 0
+        for row in rows:
+            if str(row.calendar_type or "").upper() not in cls.WORKSHOP_CALENDAR_TYPES:
+                continue
+            machine_row_count += await cls._sync_workshop_fanout(session, tenant_id, row)
+        return {
+            "mode": "WORKSHOP_FANOUT",
+            "count": machine_row_count,
+            "workshop_calendar_count": len(rows),
+            "machine_calendar_count": machine_row_count,
+        }
+
+    @classmethod
     async def update_calendar(cls, session: AsyncSession, tenant_id: str, row_id: int, data: CalendarUpdate) -> dict | None:
         row = await session.scalar(select(ResourceCalendarModel).where(ResourceCalendarModel.id == row_id, ResourceCalendarModel.tenant_id == tenant_id))
         if row is None:

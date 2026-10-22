@@ -76,6 +76,10 @@ _MERGE_DUE_WINDOW_DAYS = 7
 # 按合缸总量从大到小取前三个（数量最多的三个），避免候选列表被小组合淹没。
 _MERGE_MAX_CANDIDATES = 3
 
+# 超出固定单批容量的相容来源仍以「超上限备选」展示，供计划员比较后调整容量；
+# 这类方案只读展示，确认与排产都不会采用。
+_MERGE_MAX_OVER_CAPACITY_CANDIDATES = 3
+
 
 async def _read_batch_rules(session: AsyncSession, tenant_id: str) -> dict:
     """读取系统设置里的拆并缸规则（xinlan_operational_rules 的 batch 段）。
@@ -1517,8 +1521,12 @@ class ProductionBatchService:
                 """
                 WITH candidate AS (
                     SELECT p.id, p.proposal_no, p.total_quantity, p.score, p.risk_level, p.status,
+                           CASE WHEN p.risk_level = 'HIGH' THEN 1 ELSE 0 END AS risk_class,
                            row_number() OVER (
-                               -- 已确认的方案永远优先展示，其余按合缸总量从大到小。
+                               -- 有效候选与超上限备选分别排名、分别限量，保证容量内的
+                               -- 候选先占满展示位；同组内已确认方案优先，其余按合缸
+                               -- 总量从大到小。
+                               PARTITION BY CASE WHEN p.risk_level = 'HIGH' THEN 1 ELSE 0 END
                                ORDER BY CASE WHEN p.status IN
                                    ('ACCEPTED', 'CONFIRMED', 'PRECONFIRMED') THEN 0 ELSE 1 END,
                                    p.total_quantity DESC NULLS LAST, p.id
@@ -1588,18 +1596,22 @@ class ProductionBatchService:
                     ORDER BY a.operated_at DESC, a.id DESC
                     LIMIT 1
                 ) member_scheme ON TRUE
-                -- 一个订单最多展示合缸总量最大的前几条方案，避免作为来源被反复
-                -- 引用时堆出一长串候选。
-                WHERE p.rank_no <= :max_candidates
+                -- 一个订单最多展示合缸总量最大的前几条有效方案，以及额外几条
+                -- 超上限备选，避免作为来源被反复引用时堆出一长串候选。
+                WHERE (
+                    (p.risk_class = 0 AND p.rank_no <= :max_candidates)
+                    OR (p.risk_class = 1 AND p.rank_no <= :max_over_capacity_candidates)
+                  )
                   AND pending_member_batch.id IS NOT NULL
                   AND i.production_order_id <> :order_id
-                ORDER BY p.rank_no, i.production_order_id
+                ORDER BY p.risk_class, p.rank_no, i.production_order_id
                 """
             ),
             {
                 "tenant_id": tenant_id,
                 "order_id": order_id,
                 "max_candidates": _MERGE_MAX_CANDIDATES,
+                "max_over_capacity_candidates": _MERGE_MAX_OVER_CAPACITY_CANDIDATES,
             },
         )
         merge_rows = [_as_dict(row) for row in merge_result.mappings().all()]
@@ -1966,7 +1978,10 @@ class ProductionBatchService:
         batch_capacity: Decimal | None = None,
         batch_rules: dict | None = None,
     ) -> int:
-        """按已入池的相容尾量，为该生产订单重建合缸候选，返回有效候选提案数。
+        """按已入池的相容尾量，为该生产订单重建合缸候选，返回生成的提案数。
+
+        容量内的组合是有效候选；装不下的单来源组合也落库，作为页面只读的
+        「超上限备选」，便于计划员比较后调整单批容量。
 
         幂等：同一 (本单, 来源单) 组合只保留一条 PROPOSED 提案；不再成立的旧
         草案转为 REJECTED 作审计，已 ACCEPTED/CONFIRMED 的提案不会被改写。
@@ -2043,10 +2058,33 @@ class ProductionBatchService:
             ranked.append(group)
             if len(ranked) >= _MERGE_MAX_CANDIDATES:
                 break
-        planned = {
-            f"MERGE-{production_order_no}-G{index}": group
+        planned: dict[str, dict] = {
+            f"MERGE-{production_order_no}-G{index}": {
+                "group": group,
+                "risk_level": "LOW",
+            }
             for index, group in enumerate(ranked, start=1)
         }
+        # 装不下整缸的相容来源仍按高保真口径生成一条单来源方案，页面以
+        # 「超上限备选」只读展示，让计划员看到差多少米后自行调整单批容量。
+        # 与有效方案一样按 proposal_no 锚定并走 PROPOSED，但 risk_level 标 HIGH，
+        # 确认时按容量排除，不会被排产合缸逻辑采用。
+        covered_order_ids = {
+            item["member_order_id"] for group in ranked for item in group
+        }
+        over_capacity_sources = [
+            source
+            for source in compatible
+            if source["member_order_id"] not in covered_order_ids
+            and tail_quantity + source["member_batch_qty"] > capacity
+        ]
+        next_index = len(planned) + 1
+        for source in over_capacity_sources[:_MERGE_MAX_OVER_CAPACITY_CANDIDATES]:
+            planned[f"MERGE-{production_order_no}-G{next_index}"] = {
+                "group": [source],
+                "risk_level": "HIGH",
+            }
+            next_index += 1
 
         # 方案按 proposal_no 前缀锚定：只有 MERGE-{本单}- 开头的记录才是“本单的
         # 合缸方案”。别的订单锚定的方案里虽然也包含本单（本单是它的来源），但那
@@ -2101,7 +2139,8 @@ class ProductionBatchService:
                 {"tenant_id": tenant_id, "ids": stale_ids},
             )
 
-        # 没有装得下的来源时本单不成缸；上面已把不再成立的旧方案判废。
+        # 既没有装得下的来源、也没有超上限相容来源时本单不成缸；
+        # 上面已把不再成立的旧方案判废。
         if not planned:
             await session.flush()
             return 0
@@ -2136,10 +2175,12 @@ class ProductionBatchService:
         if dye_operation_id is None or not process_fingerprint.strip("|"):
             await session.flush()
             return 0
-        for proposal_no, group in planned.items():
+        for proposal_no, plan in planned.items():
             if proposal_no in locked_nos:
                 # 已确认的方案保持原状，仍算作本单的有效候选。
                 continue
+            group = plan["group"]
+            risk_level = plan["risk_level"]
             # 本单是锚点，其余是一起装进这一缸的来源单。
             member_rows = [(order_id, tail_quantity)] + [
                 (item["member_order_id"], item["member_batch_qty"]) for item in group
@@ -2155,6 +2196,7 @@ class ProductionBatchService:
                         UPDATE public.xinlan_merge_proposal
                         SET status = 'PROPOSED',
                             total_quantity = :total_quantity,
+                            risk_level = :risk_level,
                             operation_id = :operation_id,
                             process_fingerprint = :process_fingerprint,
                             confirmed_reason = NULL
@@ -2165,6 +2207,7 @@ class ProductionBatchService:
                         "tenant_id": tenant_id,
                         "proposal_id": proposal_id,
                         "total_quantity": group_total,
+                        "risk_level": risk_level,
                         "operation_id": dye_operation_id,
                         "process_fingerprint": process_fingerprint,
                     },
@@ -2188,7 +2231,7 @@ class ProductionBatchService:
                             color_match_type, total_quantity, score, risk_level, status, created_id
                         ) VALUES (
                             :tenant_id, :tenant_name, :proposal_no, :operation_id, :process_fingerprint,
-                            'SAME', :total_quantity, 100, 'LOW', 'PROPOSED', :created_id
+                            'SAME', :total_quantity, 100, :risk_level, 'PROPOSED', :created_id
                         )
                         RETURNING id
                         """
@@ -2200,6 +2243,7 @@ class ProductionBatchService:
                         "operation_id": dye_operation_id,
                         "process_fingerprint": process_fingerprint,
                         "total_quantity": group_total,
+                        "risk_level": risk_level,
                         "created_id": user_id,
                     },
                 )
@@ -2574,15 +2618,23 @@ class ProductionBatchService:
                 """
                 UPDATE public.xinlan_merge_proposal
                 -- 合缸方案表的状态约束使用 ACCEPTED 表示业务确认。
+                -- 超出本单固定单批容量的方案只是只读比较项，不能被确认，
+                -- 否则排产会把它当成正式合缸组使用。
                 SET status = 'ACCEPTED', confirmed_reason = :reason
                 WHERE tenant_id = :tenant_id AND id IN (
                     SELECT DISTINCT merge_proposal_id
                     FROM public.xinlan_merge_proposal_item
                     WHERE tenant_id = :tenant_id AND production_order_id = :order_id
                 ) AND status IN ('PROPOSED', 'DRAFT')
+                  AND total_quantity <= :capacity
                 """
             ),
-            {"tenant_id": tenant_id, "order_id": context["production_order_id"], "reason": data.reason},
+            {
+                "tenant_id": tenant_id,
+                "order_id": context["production_order_id"],
+                "reason": data.reason,
+                "capacity": effective_capacity,
+            },
         )
         await session.execute(
             text(

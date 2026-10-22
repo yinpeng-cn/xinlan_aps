@@ -6580,3 +6580,8 @@ body[data-plan-mode="weaving"] .pool-panel .panel-head .pool-status-pills{
   text-overflow:clip !important;
   white-space:normal !important;
 }
+
+/* 方案级结论：任务链缺失时，下游检查只是无法核算，视觉上弱于真实硬阻断。 */
+.conclusion-check-row.cascade td{background:#fafafa;color:#909399;}
+.conclusion-check-row.cascade td:nth-child(2) b{color:#606266;font-weight:600;}
+.constraint-kind.cascade{background:#f4f4f5;color:#909399;}
