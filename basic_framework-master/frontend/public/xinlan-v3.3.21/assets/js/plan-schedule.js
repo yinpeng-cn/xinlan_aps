@@ -7706,6 +7706,10 @@
       demandKg,
       availableStockKg,
       rawStockKg: availableStockKg,
+      grossStockKg: backendYarn
+        ? Math.max(0, Math.round(backendYarn.stock + backendYarn.leftover))
+        : availableStockKg,
+      reservedKg: backendYarn ? Math.max(0, Math.round(backendYarn.reserved)) : 0,
       spec: backendYarn
         ? `${backendYarn.name || backendYarn.code} / ${backendYarn.spec || "原纱"}`
         : material
@@ -7866,6 +7870,11 @@
         ),
       ),
       rawStockKg: Math.max(0, Math.round(Number(row.stock) || 0)),
+      // 池起点必须是**毛现货**：availableStockKg 已经扣过一轮「他人预占」，
+      // 拿它当共享池再让同一条链路来领自己的量，等于同一笔纱被扣两次、
+      // 报出根本不存在的缺口（10-22 MW262011 缸 328/180kg 假缺口的根因）。
+      grossStockKg: Math.max(0, Math.round((Number(row.stock) || 0) + (Number(row.leftover) || 0))),
+      reservedKg: Math.max(0, Math.round(Number(row.reserved) || 0)),
     }));
   }
   // 链路级汇总：各物料分别建池分配后，链路看「全部原纱加起来够不够」。
@@ -7961,8 +7970,8 @@
             key: materialBase.key,
             spec: materialBase.spec,
             supplier: materialBase.supplier,
-            initialStockKg: materialBase.availableStockKg,
-            remainingKg: materialBase.availableStockKg,
+            initialStockKg: materialBase.grossStockKg ?? materialBase.availableStockKg,
+            remainingKg: materialBase.grossStockKg ?? materialBase.availableStockKg,
             initialTransitKg: 0,
             remainingTransitKg: 0,
             transitLots: [],
@@ -7973,6 +7982,31 @@
         pool.items.push({ chain, base: materialBase, orderIndex, schemeId: Ft(chain) });
         if (!chainAllocationRows.has(chain.id)) chainAllocationRows.set(chain.id, []);
       });
+    });
+    // 共享池起点＝毛现货 − 池外预占。
+    // 每条链路自带的 availableStockKg 已经扣过「除本单外的他人预占」，直接拿它当池，
+    // 再让同一条链路按需求来领，同一笔纱就被扣两次；本缸三批合计 1,404.29kg 对
+    // 毛现货 1,760kg 明明够，却会报出 328kg 缺口。池外预占＝某链路视角下的他人预占
+    // 减去池内其他链路的合计需求。同组链路报出的「他人预占」并不一致（共享染色任务只被记到
+    // 其中一条头上），取最大值＝报得最全的那条，避免漏扣池外占用。
+    pools.forEach((pool) => {
+      const grossKg = pool.items.length
+        ? (pool.items[0].base.grossStockKg ?? pool.items[0].base.availableStockKg)
+        : pool.initialStockKg;
+      const totalDemandKg = pool.items.reduce((sum, item) => sum + item.base.demandKg, 0);
+      const externalReservedKg = pool.items.length
+        ? Math.max(
+            0,
+            ...pool.items.map(
+              (item) =>
+                grossKg -
+                item.base.availableStockKg -
+                Math.max(0, totalDemandKg - item.base.demandKg),
+            ),
+          )
+        : 0;
+      pool.initialStockKg = Math.max(0, grossKg - externalReservedKg);
+      pool.remainingKg = pool.initialStockKg;
     });
     pools.forEach((pool) => {
       pool.transitLots = transitLots
@@ -7999,13 +8033,15 @@
             !(xinlanYarnFormalChain(item.chain)),
         )
         .sort(sortRows);
-      // formal 链：独立判断现货够不够（不消耗共享池）。
-      // 理由：CP-SAT 正式排产时已为每条 formal 链锁定了资源口径，
-      // 前端 allocation 不应再模拟 formal 链之间的现货竞争。
-      let formalStockReservedKg = 0;
+      // formal 链：按顺位真实消耗共享池。此前每条 formal 链都拿整池判断「够不够」，
+      // 于是 495+515+394=1,404kg 全从 1,076kg 的池里领也各自显示 0 缺口、
+      // 分配后现货恒等于池初始量——超领在页面上完全看不见。
+      let formalStockReservedKg = 0,
+        formalStockRemaining = Math.max(0, pool.initialStockKg);
       [...formalRows].forEach((item, index) => {
-        const stockBeforeKg = pool.initialStockKg;
-        const stockAllocatedKg = Math.min(item.base.demandKg, Math.max(0, pool.initialStockKg));
+        const stockBeforeKg = formalStockRemaining;
+        const stockAllocatedKg = Math.min(item.base.demandKg, formalStockRemaining);
+        formalStockRemaining = Math.max(0, formalStockRemaining - stockAllocatedKg);
         formalStockReservedKg += stockAllocatedKg;
         let pendingKg = Math.max(0, item.base.demandKg - stockAllocatedKg);
         const estimatedUseAt = xinlanEstimatedYarnNeedAt(item.chain);
@@ -8121,9 +8157,9 @@
           demandKg: item.base.demandKg,
           poolStockKg: pool.initialStockKg,
           poolTransitKg: pool.initialTransitKg,
-          stockBeforeKg: pool.initialStockKg,
+          stockBeforeKg,
           stockAllocatedKg,
-          stockAfterKg: pool.initialStockKg,
+          stockAfterKg: formalStockRemaining,
           transitAllocatedKg,
           transitAllocations,
           transitEtaAt: latestTransitAt,
@@ -8138,7 +8174,7 @@
           timeOnlyShortage:
             shortageKg > 0 && quantityShortageKg === 0 && lateTransitAvailableKg > 0,
           allocatedKg,
-          afterKg: pool.initialStockKg,
+          afterKg: formalStockRemaining,
           shortageKg,
           rank: index + 1,
           formal,
@@ -11473,7 +11509,19 @@
       if (!batch || groups.has(batch)) return;
       groups.set(batch, tasks);
     });
-    return [...groups.entries()]
+    const rows = [...groups.entries()];
+    // 合缸的准入条件就是同规格·同色·同染色工艺，缸内各批次的备纱/整经本来就是同一件事，
+    // 按缸并成一组（数量相加），任务号取主批次；批次归属只进组标签。
+    if (rows.length > 1 && (scheme?.chains || []).some((chain) => (Array.isArray(chain.mergeMembers) ? chain.mergeMembers.length : 0) > 1)) {
+      const numeric = (value) => Number(String(value ?? "").replace(/[^\d.]/g, "")) || 0,
+        merged = (field, unit) => ({
+          ...rows[0][1][field],
+          quantity: `${rows.reduce((sum, [, tasks]) => sum + numeric(tasks[field]?.quantity), 0).toLocaleString()}${unit}`,
+        }),
+        batchLabel = `本缸${rows.length}批 ${rows.map(([batch]) => batch).join("、")}`;
+      return `<div class="overview-preparation-group" title="${F(`${batchLabel} · ${rows[0][1].yarn?.prerequisite || ""}`)}">${xinlanOverviewTaskLine(merged("yarn", "kg"))}${xinlanOverviewTaskLine(merged("warping", "轴"))}<span class="overview-preparation-batch">${F(batchLabel)}</span></div>`;
+    }
+    return rows
       .map(([batch, tasks]) => `<div class="overview-preparation-group" title="${F(`${batch} · ${tasks.yarn?.prerequisite || ""}`)}">${xinlanOverviewTaskLine(tasks.yarn)}${xinlanOverviewTaskLine(tasks.warping)}<span class="overview-preparation-batch">${F(`${batch} 批次`)}</span></div>`)
       .join("");
   }
@@ -12954,11 +13002,15 @@
       qty = (() => {
         const seen = new Set();
         return plans.reduce((sum, plan) => {
-          const batchText = String(plan?.batchNo || plan?.split || '').trim();
-          const batchKey = !batchText || batchText.startsWith('数据库') ? `#${plan?.id ?? ''}` : batchText;
+          // 合缸共享任务的 batchNo 是主批次号，直接按它去重会让本链路「自己批次一次、
+          // 共享任务又一次」，别单的缸量被累加进来；改按本链路自己的批次号计一次。
+          const mergedChain = (scheme?.chains || []).find((chain) => chain?.mergedTaskShares?.[plan?.id] != null),
+            share = Number(mergedChain?.mergedTaskShares?.[plan?.id] || 0),
+            batchText = String((mergedChain ? mergedChain.batchNo : plan?.batchNo || plan?.split) || "").trim(),
+            batchKey = !batchText || batchText.startsWith("数据库") ? `#${plan?.id ?? ""}` : batchText;
           if (seen.has(batchKey)) return sum;
           seen.add(batchKey);
-          return sum + Math.max(0, Number(plan.qty || 0));
+          return sum + Math.max(0, Number(share || plan.qty || 0));
         }, 0);
       })(),
       orderNos = new Set(plans.map((plan) => String(plan.order || '').trim()).filter(Boolean));
@@ -13121,6 +13173,7 @@
       mergedOrders = new Set(chains.flatMap((chain) => (Array.isArray(chain?.mergeMembers) ? chain.mergeMembers : []).map((row) => String(row?.order || "").trim()).filter(Boolean))),
       isMergedOrder = mergedOrders.size > 1 || chains.some((chain) => (Array.isArray(chain?.mergeMembers) ? chain.mergeMembers.length : 0) > 1),
       beamLedgerById = new Map((window.XinlanMasterData?.getBeams?.() || []).map((row) => [Number(row?.id), row])),
+      splitByBatch = chains.length > 1,
       groupMap = new Map();
     chains.forEach((chain) => {
       const branchMap = new Map((Array.isArray(chain?.weaveBranches) ? chain.weaveBranches : []).map((row) => [row.weaveId, row])),
@@ -13152,7 +13205,11 @@
           reed = xinlanReedHandoverInfo(plan, chain, scheme || (Array.isArray(source?.chains) ? source : null)),
           reedSpec = String(reed.requiredSpec || "钢筘规格待工艺卡").trim(),
           reedCode = String(reed.assignedCode && reed.assignedCode !== "—" ? reed.assignedCode : reed.recommendedCode || "").trim(),
-          key = `${machineId || machineName}|${beamType}|${reedSpec}|${beamSourceText}|${reedSourceText}`,
+          // 一行=一口缸时，缸内各批次仍各自上机、各占一轴一筘；同机同规格也不能并成
+          // 「×2」一组，否则看不到本缸到底是哪几根轴。按批次拆开（与高保真一致）。
+          key = splitByBatch
+            ? `${machineId || machineName}|${beamType}|${reedSpec}|${beamSourceText}|${reedSourceText}|${orderNo}|${String(plan.batchNo || xinlanChainBatchNo(chain) || "")}`
+            : `${machineId || machineName}|${beamType}|${reedSpec}|${beamSourceText}|${reedSourceText}`,
           batchNo = String(plan.batchNo || xinlanChainBatchNo(chain) || "批次待生成"),
           batchLabel = `${orderNo || chain?.order || "生产订单"}/${batchNo}`,
           planned = xinlanChainPlanned(chain),
@@ -13388,7 +13445,9 @@
         beamWindowMetric = beamAllocatedQty
           ? `<div class="scheme-resource-metric"><i>织轴预占</i><b class="ok">已预占${beamAllocatedQty}轴</b></div>`
           : `<div class="scheme-resource-metric"><i>目标时窗可用</i><b class="${Number(group.beamShortage || 0) ? "bad" : "ok"}">${Number(group.beamWindowAvailable || 0)}轴${Number(group.beamShortage || 0) ? ` · 缺${Number(group.beamShortage)}轴` : ""}</b></div>`,
-        singleGroup = rows.length === 1,
+        // 只有一组、且这组只覆盖一个批次时才算「单组」；同缸两批同机同规格会并成一组，
+        // 此时必须露出「覆盖生产订单 / 批次」行，否则「需求 2 轴」会被读成「本行要 2 轴」。
+        singleGroup = rows.length === 1 && (group.batches?.length || 0) < 2,
         mergedFlat = Boolean(group.isMergedOrder),
         groupHead = singleGroup || mergedFlat || tabbed ? "" : `<div class="scheme-resource-group-head"><div><b>资源组 ${index + 1}</b><span>${F(group.batchText || "生产批次待关联")}</span></div><em class="${group.className}">${F(group.statusText)}</em></div>`,
         multiOnly = singleGroup ? "" : `<div class="scheme-resource-metric wide"><i>覆盖生产订单 / 批次</i><b>${F(group.batchText || "待关联")}</b></div>`,
@@ -13782,17 +13841,22 @@
 
     // 状态数量跟随当前搜索、组合筛选和风险筛选，但不受当前状态按钮本身影响。
     const statusScope = xinlanOverviewFilteredSchemes(Gt(), { ignoreStatus: true, ignorePendingStage: true });
-    const statusCounts = { all: statusScope.length, pending: 0, formal: 0 };
+    // 页签计数按**链路条数**（与左侧「联动排产总览」徽标同口径）：合缸把多条链路并成
+    // 一行展示，按行数计会看着比链路少一条。
+    const schemeChainCount = (scheme) => Math.max(1, (scheme?.chains || []).length);
+    const statusCounts = { all: 0, pending: 0, formal: 0 };
     const pendingStageCounts = { all: 0, yarn: 0, warping: 0 };
     statusScope.forEach((scheme) => {
+      const chains = schemeChainCount(scheme);
       const state = xinlanSchemeProductionStatus(scheme);
+      statusCounts.all += chains;
       if (["pending", "blocked", "yarn", "warping"].includes(state)) {
-        statusCounts.pending += 1;
-        pendingStageCounts.all += 1;
+        statusCounts.pending += chains;
+        pendingStageCounts.all += chains;
         const stage = xinlanSchemePendingStage(scheme);
-        if (Object.prototype.hasOwnProperty.call(pendingStageCounts, stage)) pendingStageCounts[stage] += 1;
+        if (Object.prototype.hasOwnProperty.call(pendingStageCounts, stage)) pendingStageCounts[stage] += chains;
       } else if (["formal", "running", "completed"].includes(state)) {
-        statusCounts.formal += 1;
+        statusCounts.formal += chains;
       }
     });
     Object.entries(statusCounts).forEach(([key, value]) => {
@@ -14062,11 +14126,17 @@
                   ? `<span><i>需求</i><b title="${yarnDemandTitle}">${yarnDemandText}</b></span><span><i>现货</i><b>${a.known ? `${a.stockAllocatedKg.toLocaleString()}kg` : "待同步"}</b></span><span><i>最迟到仓</i><b>${F(yarnLatestAt)}</b></span><span><i>现货覆盖</i><b>${a.known ? `${a.rate}%` : "—"}</b></span>`
                   : `<span><i>需求</i><b title="${yarnDemandTitle}">${yarnDemandText}</b></span><span><i>现货</i><b>${a.known ? `${a.stockAllocatedKg.toLocaleString()}kg` : "待同步"}</b></span><span><i>采购保障量</i><b>${a.known ? `${a.inTransitKg.toLocaleString()}kg` : "待同步"}</b></span><span class="${a.shortage ? "bad" : "ok"}"><i>即时现货缺口</i><b>${a.known ? `${Number(a.shortage || 0).toLocaleString()}kg` : "—"}</b></span><span><i>净缺口</i><b>${a.known ? `${Number(a.supplyShortage || 0).toLocaleString()}kg` : "—"}</b></span><span><i>最迟到仓</i><b>${F(yarnLatestAt)}</b></span><span><i>现货覆盖</i><b>${a.known ? `${a.rate}%` : "—"}</b></span>`,
               mergedOrderMembers = (() => {
-                const memberMap = new Map();
+                const memberMap = new Map(),
+                  counted = new Set();
                 e.chains.forEach((chain) => {
                   (Array.isArray(chain.mergeMembers) ? chain.mergeMembers : []).forEach((row) => {
                     const orderNo = String(row?.order || "").trim();
                     if (!orderNo) return;
+                    // 缸内每条链路都带同一份成员清单；并成一行后同一条 (订单,批次)
+                    // 会到达两次，不去重就把本缸量算成 2 倍。
+                    const memberKey = `${orderNo}|${String(row?.batch || "").trim()}`;
+                    if (counted.has(memberKey)) return;
+                    counted.add(memberKey);
                     const current = memberMap.get(orderNo) || {
                       order: orderNo,
                       qty: 0,
@@ -14991,10 +15061,20 @@
           return `<article class="schedule-exception-detail readable formal-only" id="formal-exception-${F(chain.id)}" data-formal-exception-card="${F(chain.id)}"><div class="schedule-exception-head"><div><b>${F(xinlanChainBatchNo(chain))} · ${F(issue.category || "正式排产阻断")}</b><span>${F(issue.reason ? xinlanFormalBlockDigest(issue.reason) : "正式排产前置条件未满足")}</span></div><em>${F(issue.runId || "当前检查")}</em></div><div class="schedule-exception-summary"><div><span>触发阶段</span><b>正式排产前置条件检查</b></div><div><span>异常分类</span><b>${F(issue.category || "正式排产阻断")}</b></div><div><span>处理状态</span><b>待处理</b></div></div>${issueRows ? `<section class="exception-readable-section formal-detail-section"><div class="exception-section-head"><div><b>阻断明细</b><span>逐项展示阻断证据、资源占用对象和预计释放时间</span></div></div><ul class="formal-exception-items">${issueRows}</ul></section>` : ""}<div class="exception-root-cause"><span>处理建议</span><b>${F(issue.suggestion || "补齐阻断条件后重新正式排产")}</b></div></article>`;
         })
         .join("");
-      const mergeCards = s.chains
-        .filter((chain) => Array.isArray(chain.mergeMembers) && chain.mergeMembers.length > 1)
-        .map((chain) => `<div class="merge-execution-card"><div><b>${F(xinlanChainBatchNo(chain))} · 共享执行批次</b><span>合缸单 ${F(chain.mergeId || "—")}</span></div><strong>${xinlanExecutionQty(chain).toLocaleString()}米</strong><p>${chain.mergeMembers.map((row) => `${F(row.order)}·${F(row.batch)} ${Number(row.qty || 0).toLocaleString()}米`).join(" + ")}</p></div>`)
-        .join("");
+      const mergeCards = (() => {
+        // 一口缸现在挂在同方案的每条链路上，成员清单相同，只渲染一张卡。
+        const seen = new Set();
+        return s.chains
+          .filter((chain) => Array.isArray(chain.mergeMembers) && chain.mergeMembers.length > 1)
+          .filter((chain) => {
+            const key = chain.mergeId || chain.mergeMembers.map((row) => `${row.order}-${row.batch}`).sort().join("+");
+            if (seen.has(key)) return false;
+            seen.add(key);
+            return true;
+          })
+          .map((chain) => `<div class="merge-execution-card"><div><b>共享染色缸 · ${chain.mergeMembers.length}个批次</b><span>合缸单 ${F(chain.mergeId || "—")}</span></div><strong>${chain.mergeMembers.reduce((sum, row) => sum + (Number(row.qty) || 0), 0).toLocaleString()}米</strong><p>${chain.mergeMembers.map((row) => `${F(row.order)}·${F(row.batch)} ${Number(row.qty || 0).toLocaleString()}米`).join(" + ")}</p></div>`)
+          .join("");
+      })();
       d = `<div class="conclusion-detail-layout"><div class="conclusion-scroll-content"><div class="scheme-conclusion-banner ${statusClass}"><div><span>方案级排产结论</span><b>${F(statusText)}</b><small>${F(conclusion.sub)}</small></div><strong>${linkedCount}/${s.chains.length}</strong></div>
       <div class="scheme-conclusion-metrics"><div><span>方案数量</span><b>${schemeQty.toLocaleString()}米</b></div>${linkedQty ? `<div class="ok"><span>已联动排产</span><b>${linkedQty.toLocaleString()}米</b></div>` : ""}${pendingQty ? `<div class="warn"><span>待排产</span><b>${pendingQty.toLocaleString()}米</b></div>` : ""}${allLinked ? `<div class="${dueBuffer >= 0 ? "ok" : "bad"}"><span>整单预计完工</span><b>${F(wholeFinish).replaceAll("-", "/")}</b></div>` : `<div><span>已排部分最晚完工</span><b>${F(partialFinish).replaceAll("-", "/")}</b></div><div class="warn"><span>整单预计完工</span><b>${F(wholeFinish).replaceAll("-", "/")}</b></div>`}<div class="${allLinked ? (dueBuffer >= 0 ? "ok" : "bad") : "warn"}"><span>整单交期结论</span><b>${allLinked ? (dueBuffer >= 0 ? `满足 · 缓冲${dueBuffer}天` : `延期${Math.abs(dueBuffer)}天`) : "尚未确认"}</b></div></div>
       ${s.apsPriorityTrace ? `<div class="aps-conclusion-trace"><div class="aps-priority-head"><div><span>本次优化排序依据</span><b>第${s.apsPriorityTrace.rank}位 · 综合分 ${s.apsPriorityTrace.score}</b></div><em>${F(window.XinlanAPSPolicy?.getConfig()?.version || "默认规则")}</em></div><div class="aps-score-grid">${Object.entries(s.apsPriorityTrace.weighted || {}).map(([key,value]) => `<div><span>${({due:"交期",color:"同色",customer:"客户",continuity:"跨工序等待"})[key] || key}</span><b>${value}</b></div>`).join("")}</div><p>${(s.apsPriorityTrace.reasons || []).map(F).join("；")}</p></div>` : `<div class="aps-conclusion-trace pending"><b>尚未执行规则排序</b><span>执行正式排产后，系统将记录综合评分、排序名次和设备选择依据。</span></div>`}
@@ -16580,6 +16660,7 @@
                 }))
                 .filter((member) => member.order && member.batchNo)
             : [],
+          mergeProposalNo: String(task.merge_proposal_no || "").trim(),
           routeCode: task.route_code || "工艺路线待维护",
           routeVersion: task.route_version || "V1.0",
           operation: task.operation_name || "工序待维护",
@@ -16663,10 +16744,28 @@
         // 但它同时服务 PB-MO-DEMO-2102-P02；按 merge_members 把它挂到每条覆盖链路上。
         mapped.forEach((plan) => {
           if (plan.mergeMembers.length < 2) return;
+          // 总览「关联生产订单」卡、织造资源合并、合缸共享执行关系都读链级
+          // chain.mergeMembers（{order,batch,qty,role}）；此前这里只写 mergedTaskShares，
+          // 卡片条件 length>1 永不成立，同缸伙伴订单就完全显示不出来。
+          const members = plan.mergeMembers.map((member) => ({
+            order: member.order,
+            batch: member.batchNo,
+            qty: member.shareQuantity,
+            role: member.order === plan.order ? "本订单" : "合缸订单",
+          }));
           plan.mergeMembers.forEach((member) => {
             const chain = ensureChain(member.order, member.batchNo);
             if (!chain.mergedTaskShares) chain.mergedTaskShares = {};
             chain.mergedTaskShares[plan.id] = member.shareQuantity;
+            chain.mergeMembers = members;
+            if (plan.mergeProposalNo) chain.mergeId = plan.mergeProposalNo;
+            // 一行＝一口缸：缸内批次共用方案分组键，Gt() 会把它们并成同一条链路行。
+            // 链路对象本身仍逐批次（id、readiness、解锁、甘特、MES 都按 chain.id 走），
+            // 勾选这条行＝整缸一起正式排产——合缸共享任务在库里本来就整条锁定。
+            chain.schemeGroupId = plan.mergeProposalNo
+              ? `MERGE-${plan.mergeProposalNo.replace(/^MERGE-/, "")}`
+              : `MERGE-${members.map((row) => `${row.order}-${row.batch}`).sort().join("+")}`;
+            chain.schemeGroupNo = plan.mergeProposalNo ? `合缸 ${plan.mergeProposalNo}` : "合缸共享染色";
             attachMergedTask(chain, plan, member.shareQuantity);
           });
         });
