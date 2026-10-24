@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.module_system.menu.model import MenuModel
 from app.api.v1.module_system.role.model import RoleMenusModel, RoleModel
+from app.api.v1.module_system.user.model import UserModel, UserRolesModel
 from app.core.logger import log
 
 
@@ -35,19 +36,24 @@ PERMISSION_DEFINITIONS = (
     ("module_xinlan:schedule:unlock", "提交/审批解锁", 3397),
     ("module_xinlan:customer:query", "查看客户主数据", 3398),
     ("module_xinlan:customer:update", "维护客户排产参数", 3399),
-    ("module_xinlan:reed:update", "维护钢筘", 3400),
-    ("module_xinlan:sync:query", "执行数据同步", 3401),
-    ("module_xinlan:process_route:update", "修改固定工艺映射", 3402),
-    ("module_xinlan:process_route:create", "导入工艺路线", 3403),
-    ("module_system:param:update", "修改系统设置", 3404),
-    ("module_system:log:query", "查看审计日志", 3405),
-    ("module_system:log:export", "导出审计日志", 3406),
-    ("module_system:role:query", "查看角色", 3407),
-    ("module_system:role:detail", "查看角色权限", 3408),
-    ("module_system:role:create", "新增角色", 3409),
-    ("module_system:role:update", "修改角色", 3410),
-    ("module_system:role:delete", "删除角色", 3411),
-    ("module_system:role:permission", "配置角色权限", 3412),
+    # 钢筘页面首先调用 query；新增、修改、删除分别由对应接口校验。
+    # 四项必须全部登记，否则页面能显示但打开或保存时会返回 403。
+    ("module_xinlan:reed:query", "查询钢筘", 3400),
+    ("module_xinlan:reed:create", "新增钢筘", 3401),
+    ("module_xinlan:reed:update", "修改钢筘", 3402),
+    ("module_xinlan:reed:delete", "删除钢筘", 3403),
+    ("module_xinlan:sync:query", "执行数据同步", 3404),
+    ("module_xinlan:process_route:update", "修改固定工艺映射", 3405),
+    ("module_xinlan:process_route:create", "导入工艺路线", 3406),
+    ("module_system:param:update", "修改系统设置", 3407),
+    ("module_system:log:query", "查看审计日志", 3408),
+    ("module_system:log:export", "导出审计日志", 3409),
+    ("module_system:role:query", "查看角色", 3410),
+    ("module_system:role:detail", "查看角色权限", 3411),
+    ("module_system:role:create", "新增角色", 3412),
+    ("module_system:role:update", "修改角色", 3413),
+    ("module_system:role:delete", "删除角色", 3414),
+    ("module_system:role:permission", "配置角色权限", 3415),
 )
 
 ROLE_GRANTS = {
@@ -75,6 +81,168 @@ ROLE_GRANTS = {
     "WORKSHOP": {"module_xinlan:schedule:query", "module_xinlan:schedule:load"},
     "MAINTENANCE": {"module_xinlan:schedule:load"},
 }
+
+# 权限完整性清单。
+#
+# 这些权限来自后端 AuthPermission 装饰器以及前端实际调用的资源接口。
+# 只在 sys_menu 中登记权限并不会自动给普通角色授权；ADMIN 会在下面统一获得
+# 全部启用的按钮权限。把清单放在代码中，是为了让服务器部署时能够自动发现并
+# 补齐“代码有接口、数据库没有权限菜单”的迁移缺口。
+CODE_REQUIRED_PERMISSION_CODES = frozenset(
+    {
+        # system module
+        "module_system:dept:create",
+        "module_system:dept:delete",
+        "module_system:dept:detail",
+        "module_system:dept:patch",
+        "module_system:dept:query",
+        "module_system:dept:update",
+        "module_system:dict_data:create",
+        "module_system:dict_data:delete",
+        "module_system:dict_data:detail",
+        "module_system:dict_data:export",
+        "module_system:dict_data:patch",
+        "module_system:dict_data:query",
+        "module_system:dict_data:update",
+        "module_system:dict_type:create",
+        "module_system:dict_type:delete",
+        "module_system:dict_type:detail",
+        "module_system:dict_type:export",
+        "module_system:dict_type:patch",
+        "module_system:dict_type:query",
+        "module_system:dict_type:update",
+        "module_system:log:delete",
+        "module_system:log:detail",
+        "module_system:log:export",
+        "module_system:log:query",
+        "module_system:menu:create",
+        "module_system:menu:delete",
+        "module_system:menu:detail",
+        "module_system:menu:patch",
+        "module_system:menu:update",
+        "module_system:notice:create",
+        "module_system:notice:delete",
+        "module_system:notice:detail",
+        "module_system:notice:export",
+        "module_system:notice:patch",
+        "module_system:notice:query",
+        "module_system:notice:update",
+        "module_system:notice_template:create",
+        "module_system:notice_template:delete",
+        "module_system:notice_template:detail",
+        "module_system:notice_template:patch",
+        "module_system:notice_template:query",
+        "module_system:notice_template:update",
+        "module_system:oauth:create",
+        "module_system:oauth:delete",
+        "module_system:oauth:detail",
+        "module_system:oauth:patch",
+        "module_system:oauth:query",
+        "module_system:oauth:update",
+        "module_system:param:create",
+        "module_system:param:delete",
+        "module_system:param:detail",
+        "module_system:param:export",
+        "module_system:param:query",
+        "module_system:param:update",
+        "module_system:param:upload",
+        "module_system:position:create",
+        "module_system:position:delete",
+        "module_system:position:detail",
+        "module_system:position:export",
+        "module_system:position:patch",
+        "module_system:position:query",
+        "module_system:position:update",
+        "module_system:role:create",
+        "module_system:role:delete",
+        "module_system:role:detail",
+        "module_system:role:export",
+        "module_system:role:patch",
+        "module_system:role:permission",
+        "module_system:role:query",
+        "module_system:role:update",
+        "module_system:task:query",
+        "module_system:tenant:create",
+        "module_system:tenant:delete",
+        "module_system:tenant:detail",
+        "module_system:tenant:patch",
+        "module_system:tenant:query",
+        "module_system:tenant:update",
+        "module_system:user:create",
+        "module_system:user:delete",
+        "module_system:user:detail",
+        "module_system:user:download",
+        "module_system:user:export",
+        "module_system:user:import",
+        "module_system:user:patch",
+        "module_system:user:query",
+        "module_system:user:update",
+        # Xinlan module
+        "module_xinlan:backup:create",
+        "module_xinlan:backup:download",
+        "module_xinlan:backup:query",
+        "module_xinlan:backup:verify",
+        "module_xinlan:beam:create",
+        "module_xinlan:beam:delete",
+        "module_xinlan:beam:query",
+        "module_xinlan:beam:update",
+        "module_xinlan:calendar:create",
+        "module_xinlan:calendar:delete",
+        "module_xinlan:calendar:query",
+        "module_xinlan:calendar:update",
+        "module_xinlan:customer:create",
+        "module_xinlan:customer:delete",
+        "module_xinlan:customer:query",
+        "module_xinlan:customer:update",
+        "module_xinlan:equipment_fault:query",
+        "module_xinlan:operation:create",
+        "module_xinlan:operation:delete",
+        "module_xinlan:operation:query",
+        "module_xinlan:operation:update",
+        "module_xinlan:order:create",
+        "module_xinlan:order:delete",
+        "module_xinlan:order:query",
+        "module_xinlan:order:update",
+        "module_xinlan:process_operation:create",
+        "module_xinlan:process_operation:delete",
+        "module_xinlan:process_operation:query",
+        "module_xinlan:process_operation:update",
+        "module_xinlan:process_precedence:create",
+        "module_xinlan:process_precedence:delete",
+        "module_xinlan:process_precedence:query",
+        "module_xinlan:process_precedence:update",
+        "module_xinlan:process_route:create",
+        "module_xinlan:process_route:delete",
+        "module_xinlan:process_route:query",
+        "module_xinlan:process_route:update",
+        "module_xinlan:reed:create",
+        "module_xinlan:reed:delete",
+        "module_xinlan:reed:query",
+        "module_xinlan:reed:update",
+        "module_xinlan:resource_mapping:create",
+        "module_xinlan:resource_mapping:delete",
+        "module_xinlan:resource_mapping:query",
+        "module_xinlan:resource_mapping:update",
+        "module_xinlan:yarn:create",
+        "module_xinlan:yarn:query",
+        "module_xinlan:yarn:update",
+    }
+)
+
+
+def _permission_definitions_with_integrity_manifest() -> tuple[tuple[str, str, int], ...]:
+    """合并高保真页面定义与后端接口清单，且保持顺序稳定。"""
+    definitions = {permission: (permission, title, order) for permission, title, order in PERMISSION_DEFINITIONS}
+    next_order = max(order for _, _, order in PERMISSION_DEFINITIONS) + 1
+    for permission in sorted(CODE_REQUIRED_PERMISSION_CODES):
+        if permission not in definitions:
+            definitions[permission] = (
+                permission,
+                f"权限：{permission}",
+                next_order,
+            )
+            next_order += 1
+    return tuple(definitions.values())
 
 
 async def ensure_xinlan_rbac(db: AsyncSession) -> None:
@@ -109,7 +277,8 @@ async def ensure_xinlan_rbac(db: AsyncSession) -> None:
         roles[code] = role
 
     menus: dict[str, MenuModel] = {}
-    for permission, title, order in PERMISSION_DEFINITIONS:
+    permission_definitions = _permission_definitions_with_integrity_manifest()
+    for permission, title, order in permission_definitions:
         result = await db.execute(
             select(MenuModel)
             .where(
@@ -175,5 +344,77 @@ async def ensure_xinlan_rbac(db: AsyncSession) -> None:
             for menu_id in sorted(menu_ids - existing)
         )
 
+    # 迁移旧库时可能只保留了用户和角色，却丢失 sys_user_roles。
+    # 仅针对默认管理员账号补回 ADMIN 绑定；不改变密码、不覆盖其他用户角色。
+    admin_role = roles["ADMIN"]
+    admin_result = await db.execute(
+        select(UserModel).where(
+            UserModel.tenant_id == TENANT_ID,
+            UserModel.username == "admin",
+        )
+    )
+    admin_user = admin_result.scalars().first()
+    if admin_user is not None:
+        # 默认管理员必须保持超级管理员身份；不修改密码及其他用户。
+        admin_user.is_superuser = True
+        role_result = await db.execute(
+            select(UserRolesModel.role_id).where(
+                UserRolesModel.tenant_id == TENANT_ID,
+                UserRolesModel.user_id == admin_user.id,
+            )
+        )
+        user_role_ids = set(role_result.scalars().all())
+        if admin_role.id not in user_role_ids:
+            db.add(
+                UserRolesModel(
+                    tenant_id=TENANT_ID,
+                    user_id=admin_user.id,
+                    role_id=admin_role.id,
+                )
+            )
+
     await db.flush()
-    log.info("✅ 鑫兰角色与权限菜单已按代码幂等同步")
+
+    # 启动时做一次完整性审计。由于上面的补齐在同一事务中执行，正常情况下
+    # 这里应全部为 0；如果以后有人新增接口权限却忘记更新菜单模型，日志会直接
+    # 暴露缺失项，而不是等用户点击页面后才遇到 403。
+    required_permissions = {permission for permission, _, _ in permission_definitions}
+    menu_result = await db.execute(
+        select(MenuModel.permission).where(
+            MenuModel.tenant_id == TENANT_ID,
+            MenuModel.permission.in_(required_permissions),
+            MenuModel.status == "0",
+        )
+    )
+    registered_permissions = {permission for permission in menu_result.scalars().all() if permission}
+    missing_menu_permissions = sorted(required_permissions - registered_permissions)
+
+    admin_grant_result = await db.execute(
+        select(MenuModel.permission)
+        .join(
+            RoleMenusModel,
+            (RoleMenusModel.menu_id == MenuModel.id)
+            & (RoleMenusModel.tenant_id == TENANT_ID)
+            & (RoleMenusModel.role_id == roles["ADMIN"].id),
+        )
+        .where(
+            MenuModel.tenant_id == TENANT_ID,
+            MenuModel.permission.in_(required_permissions),
+            MenuModel.status == "0",
+        )
+    )
+    admin_permissions = {permission for permission in admin_grant_result.scalars().all() if permission}
+    missing_admin_permissions = sorted(required_permissions - admin_permissions)
+
+    if missing_menu_permissions or missing_admin_permissions:
+        log.error(
+            "❌ 鑫兰 RBAC 完整性检查失败: missing_menu=%s missing_admin=%s",
+            missing_menu_permissions,
+            missing_admin_permissions,
+        )
+    else:
+        log.info(
+            "✅ 鑫兰 RBAC 已同步并通过完整性检查: required=%d admin_grants=%d",
+            len(required_permissions),
+            len(admin_permissions),
+        )
