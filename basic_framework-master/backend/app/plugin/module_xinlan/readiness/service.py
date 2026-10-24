@@ -984,16 +984,9 @@ class ReadinessService:
                 "本方案内没有覆盖该批次的织造任务，无法校验织轴排产参数。",
             )
         param = row.get("param") or {}
-        if param.get("beam_id") is None:
-            return cls._check(
-                "beam",
-                "织轴需求",
-                "hard",
-                "bad",
-                "缺少织轴或钢筘排产参数",
-                f"任务 {task['task_no']} 对应批次的 ACTIVE 排产参数"
-                "（product_id + batch.route_id）缺少织轴或钢筘排产参数（beam_id 为空）。",
-            )
+        # beam_id/beam_code 是首选织轴，不是唯一候选。指定织轴缺失、已占用或
+        # 不在台账时，继续由 _choose_resources 从 public.xinlan_beam 选择其他
+        # 当前可用织轴；只有候选池不足时才在下面返回硬阻断。
         # 需求根数与 _task_support_resources 同一口径：本次米数 ÷ 台账单轴米数中位数向上取整，
         # 最少 1 根。台账无样本时不按「1 米/轴」放大需求量（V3.3.50-5），只按每任务最少 1 根
         # 占位并在结论里提示「历史数据待导入/待校验」。直接复用 schedule 的算法，不重写第三份真值。
@@ -1074,11 +1067,13 @@ class ReadinessService:
         codes = owned_codes[:owned_qty] + pick_codes
         if pick_codes and param.get("beam_code") == pick_codes[0]:
             preferred_note = f"（首选参数织轴 {param.get('beam_code')}）"
-        elif pick_codes:
+        elif pick_codes and param.get("beam_code"):
             preferred_note = (
                 f"（首选参数织轴 {param.get('beam_code')} 已被占用或与同方案其他任务重复，"
                 "已按 id 升序改选）"
             )
+        elif pick_codes:
+            preferred_note = "（未登记可用首选织轴，已按当前可用织轴回退）"
         else:
             preferred_note = "（全部由本任务已持有的织轴满足，不再新占空闲轴）"
         owned_note = (
@@ -1095,7 +1090,7 @@ class ReadinessService:
             f"任务 {task['task_no']}{demand_desc}，选定织轴 {'、'.join(codes)}"
             f"（{owned_note}新选 id={'、'.join(str(picked_id) for picked_id, _ in picks) or '无'}）"
             f"{preferred_note}；"
-            f"排产参数织轴记录号 beam_id={param['beam_id']}，"
+            f"排产参数织轴记录号 beam_id={param.get('beam_id') or '未配置'}，"
             f"织轴状态为 {param.get('beam_status') or '台账未登记'}，时间窗内无 HELD 预占冲突。",
         )
 

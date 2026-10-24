@@ -984,10 +984,12 @@ class ScheduleService:
                 {"tenant_id": tenant_id, "task_id": task.id},
             )
         ).mappings().first()
-        if row is None or row["beam_id"] is None:
+        if row is None:
             if soft:
                 return []
             raise CustomException(msg=f"任务 {task.task_no} 缺少织轴或钢筘排产参数，不能锁定", status_code=400)
+        # beam_id/beam_code 是首选织轴；为空或关联台账缺失时，允许后面的候选
+        # 选择逻辑从 public.xinlan_beam 回退到其他当前可用织轴。
 
         # 原型数据通常只有一条“推荐织轴/钢筘”参数，但一个方案可能包含多个
         # 同时段织造任务。确认模拟方案时，从可用台账中选择未被本次方案占用的
