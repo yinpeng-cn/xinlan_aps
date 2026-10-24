@@ -1233,6 +1233,18 @@ class ProductionBatchService:
 
         before_payload = audit["before_json"] if isinstance(audit["before_json"], dict) else {}
         now = datetime.now(timezone.utc)
+        task_id_result = await session.execute(
+            text(
+                """
+                SELECT id
+                FROM public.xinlan_schedule_task
+                WHERE tenant_id = :tenant_id
+                  AND plan_id = :plan_id
+                """
+            ),
+            {"tenant_id": tenant_id, "plan_id": int(audit["plan_id"])},
+        )
+        rollback_task_ids = [int(task_id) for (task_id,) in task_id_result.all()]
         await session.execute(
             text(
                 """
@@ -1249,6 +1261,11 @@ class ProductionBatchService:
                 "now": now,
                 "user_id": user_id,
             },
+        )
+        # 回滚试排链路必须释放设备、织轴、钢筘和物料预占。
+        # 旧流程只取消 task/plan，留下 HELD 资源，会继续阻断其他链路。
+        await ScheduleService._release_task_resources(
+            session, tenant_id, rollback_task_ids, now
         )
         await session.execute(
             text(
