@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.module_system.menu.model import MenuModel
 from app.api.v1.module_system.role.model import RoleMenusModel, RoleModel
+from app.api.v1.module_system.tenant.model import TenantModel
 from app.api.v1.module_system.user.model import UserModel, UserRolesModel
 from app.core.logger import log
 
@@ -247,6 +248,32 @@ def _permission_definitions_with_integrity_manifest() -> tuple[tuple[str, str, i
 
 async def ensure_xinlan_rbac(db: AsyncSession) -> None:
     """Create/update the code-owned RBAC vocabulary without clearing grants."""
+    # 迁移库可能只有业务表，sys_tenant 却为空。所有登录、角色和菜单查询都
+    # 依赖这个基础租户，因此不能只依赖一次性的 postgres_init.sql。
+    tenant_result = await db.execute(
+        select(TenantModel).where(TenantModel.tenant_id == TENANT_ID)
+    )
+    tenant = tenant_result.scalars().first()
+    if tenant is None:
+        tenant = TenantModel(
+            id=1,
+            tenant_id=TENANT_ID,
+            status="0",
+            description="默认租户",
+            name="玖蕴智能",
+            code="JIUYUN",
+            order=1,
+            contact_name="管理员",
+            contact_phone="1582112620",
+            email="admin@example.com",
+            address="默认地址",
+        )
+        db.add(tenant)
+        await db.flush()
+        log.warning("⚠️ sys_tenant 缺失，已自动恢复默认租户 tenant_id=%s", TENANT_ID)
+    elif tenant.status != "0":
+        tenant.status = "0"
+
     roles: dict[str, RoleModel] = {}
     for code, name, order, data_scope, description in ROLE_DEFINITIONS:
         result = await db.execute(
