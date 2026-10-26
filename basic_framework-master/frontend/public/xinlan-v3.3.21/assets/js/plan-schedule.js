@@ -15259,10 +15259,29 @@
         });
       });
       document.querySelector("[data-conclusion-rerun]")?.addEventListener("click", () => {
+        // 整个方案已经正式排产时，按钮的语义是“申请解锁后重新排产”。
+        // 这条路径不能走待排链路筛选：linkedScheduled 链路会被刻意排除，
+        // 旧逻辑因此把已排产方案误判为“没有可重排链路”，点击后无法生成解锁申请。
+        // 先把当前方案的已锁定任务放入解锁范围，由审批流程释放资源；批准后
+        // 再恢复为待排状态，计划员即可重新生成方案。
+        if (allLinked) {
+          const schemeTaskIds = new Set(s.chains.flatMap((chain) => xinlanChainTaskIds(chain)));
+          const lockedTasks = A.filter((plan) => schemeTaskIds.has(plan.id) && plan.status === "locked");
+          if (!lockedTasks.length) {
+            he("当前方案没有可提交解锁的已锁定任务，请先刷新排产任务状态", "error");
+            return;
+          }
+          M.clear();
+          lockedTasks.forEach((plan) => M.add(plan.id));
+          e("drawerMask").classList.remove("open");
+          Ge();
+          return;
+        }
         const rerunnable = s.chains.filter((chain) => !chain.linkedScheduled && "locked" !== gt(chain));
-        // 勾选集合只会收下「可选链路」，硬阻断链路加进去也会被过滤掉；不加这段就直接跑 Et，
-        // 用户点自己这条链路重试却被告知"请先勾选链路"，与事实相反。这里当场给出阻断原因。
-        if (!rerunnable.some((chain) => xinlanChainFormalSelectable(chain) || xinlanChainTaskRegenerable(chain))) {
+        // 这是失败方案的显式重试入口。即使当前仍有钢筘、设备或物料硬阻断，
+        // 也要允许它重新执行完整生成流程，由最终后端硬校验返回最新原因；
+        // 只有当前方案没有任何待排链路时才提示无法重排。
+        if (!rerunnable.length) {
           const blockedChain = rerunnable[0] || s.chains[0],
             blocker = xinlanChainPreScheduleCheck(blockedChain)?.blockers?.[0];
           he(`${xinlanChainBatchNo(blockedChain)} 当前不可正式排产：${
@@ -15272,7 +15291,10 @@
         }
         wt.clear();
         rerunnable.forEach((chain) => {
-          if (chain.formalScheduleException) chain.formalRetryRequested = true;
+          // 该按钮就是用户对当前方案明确发起的重试；即使后端只返回了
+          // readiness 阻断而没有写入旧的 exception，也必须进入一次完整重算，
+          // 再由最终硬校验给出当前真实阻断原因。
+          chain.formalRetryRequested = true;
           wt.add(chain.id);
         });
         ce();
@@ -16248,7 +16270,15 @@
         // 一并重算，保证方案内顺序、共享设备和工序衔接重新统一计算。
         // 方案外链路不进入本轮。
         let targets = pending
-          .filter((chain) => xinlanChainPreScheduleCheck(chain).runnable || xinlanChainTaskRegenerable(chain));
+          .filter((chain) => {
+            // 失败详情中的“重新正式排产当前方案”代表重新执行一次完整计算，
+            // 不能再次被上一次失败留下的 reed/yarn/machine 前置结论挡在入口外。
+            // 这里仅放行用户明确点击重试的链路；最终后端生成与确认仍执行全部
+            // 硬约束校验，钢筘不足时必须继续返回阻断，不能借重试绕过校验。
+            return xinlanChainPreScheduleCheck(chain).runnable
+              || xinlanChainTaskRegenerable(chain)
+              || chain.formalRetryRequested === true;
+          });
         if (scope === "failure") targets = targets.filter((chain) => chain.linkedScheduleException);
         // selected 模式只允许本轮勾选的链路参与计算；旧逻辑只在 all
         // 模式过滤，导致选中一条链路时把同方案其余待排链路也一起重排。
