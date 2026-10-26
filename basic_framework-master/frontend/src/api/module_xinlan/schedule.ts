@@ -9,7 +9,24 @@ export interface ScheduleGenerateResult {
   solver_status?: string | null;
   generated_at?: string | null;
   summary?: Record<string, unknown>;
-  tasks?: Array<Record<string, unknown>>;
+  tasks?: Array<{
+    id: number;
+    task_no?: string | null;
+    machine_code?: string | null;
+    beam_id?: number | null;
+    beam_ids?: number[];
+    beam_codes?: string[];
+    beam_count?: number;
+    beam_workshops?: Array<{
+      beam_code?: string | null;
+      workshop_id?: number | null;
+      workshop_code?: string | null;
+      workshop_name?: string | null;
+      is_universal?: boolean;
+    }>;
+    beam_demand_qty?: number | null;
+    [key: string]: unknown;
+  }>;
 }
 
 export const XinlanScheduleAPI = {

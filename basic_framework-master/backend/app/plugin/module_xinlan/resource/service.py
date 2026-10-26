@@ -825,7 +825,7 @@ class ResourceService:
             await session.execute(
                 text(
                     """
-                    SELECT COALESCE(r.resource_specification, r.resource_code),
+                    SELECT COALESCE(r.resource_specification, r.resource_code) AS resource_code,
                            r.reserved_from,
                            r.reserved_to,
                            b.beam_type,

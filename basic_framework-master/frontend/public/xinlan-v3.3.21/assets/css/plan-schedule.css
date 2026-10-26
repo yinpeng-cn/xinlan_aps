@@ -8643,6 +8643,30 @@ button.scheme-batch-more {
   scrollbar-width: thin;
   scrollbar-color: rgba(255,255,255,.34) rgba(255,255,255,.06);
 }
+.candidate-inline-panel.candidate-floating-panel {
+  position: fixed !important;
+  left: 0;
+  top: 0;
+  right: auto;
+  bottom: auto;
+  z-index: 200000 !important;
+  display: block !important;
+  width: min(360px, calc(100vw - 16px));
+  max-width: calc(100vw - 16px);
+  max-height: min(360px, calc(100vh - 16px));
+  pointer-events: auto;
+}
+.candidate-inline-panel.candidate-floating-panel::after {
+  left: var(--candidate-arrow-left, 12px);
+  right: auto;
+  top: auto;
+  bottom: -5px;
+}
+.candidate-inline-panel.candidate-floating-panel.is-below::after {
+  top: -5px;
+  bottom: auto;
+  transform: rotate(225deg);
+}
 .candidate-inline-panel::-webkit-scrollbar {
   width: 7px;
   height: 7px;
@@ -9417,6 +9441,10 @@ button.scheme-batch-more {
 .batch-resource-block.single-order-resource .single-resource-handover,
 .batch-resource-block.single-order-resource .single-resource-handover>b{font-size:10px}
 .batch-resource-block.single-order-resource .resource-source-tag{font-size:9px}
+
+/* 只为织轴轴型留出页面要求的左侧间距，其他资源布局保持原样。 */
+.single-resource-section.beam .single-resource-primary .resource-spec-text,
+.weaving-resource-item:first-child .resource-spec-text{margin-left:20px}
 
 /* ===== V3.2.12 方案级排产结论：织造资源完整信息重排 ===== */
 .batch-result-stage.beam .batch-result-stage-body.resource-pair.resource-group-pair{
