@@ -6585,3 +6585,89 @@ body[data-plan-mode="weaving"] .pool-panel .panel-head .pool-status-pills{
 .conclusion-check-row.cascade td{background:#fafafa;color:#909399;}
 .conclusion-check-row.cascade td:nth-child(2) b{color:#606266;font-weight:600;}
 .constraint-kind.cascade{background:#f4f4f5;color:#909399;}
+
+/* ===== 联动排产总览 · 高保真操作列（三入口） =====
+   方案级链路包含：调整链路、织造、染色三个入口。
+   仅对含 data-scheme-adjust 的方案行启用三等分卡片；不改变入口行为。 */
+.linkage-panel.readable .linkage-row > .linkage-actions:has(> .linkage-action[data-scheme-adjust]){
+  align-self:center !important;
+  display:grid !important;
+  grid-template-rows:50px 50px 50px !important;
+  gap:0 !important;
+  width:110px !important;
+  min-width:110px !important;
+  max-width:110px !important;
+  height:150px !important;
+  min-height:150px !important;
+  max-height:150px !important;
+  margin:0 !important;
+  padding:0 !important;
+  overflow:hidden !important;
+  border:1px solid #d8dfed !important;
+  border-radius:12px !important;
+  background:#fff !important;
+  box-shadow:0 2px 7px rgba(35,52,82,.08) !important;
+}
+.linkage-panel.readable .linkage-row > .linkage-actions:has(> .linkage-action[data-scheme-adjust]) > .linkage-action{
+  display:flex !important;
+  align-items:center !important;
+  justify-content:center !important;
+  width:100% !important;
+  height:50px !important;
+  min-height:50px !important;
+  max-height:50px !important;
+  box-sizing:border-box !important;
+  margin:0 !important;
+  padding:0 8px !important;
+  border:0 !important;
+  border-radius:0 !important;
+  outline:0 !important;
+  background:#fff !important;
+  background-image:none !important;
+  box-shadow:none !important;
+  transform:none !important;
+  color:#a7b0bd !important;
+  font-size:15px !important;
+  font-weight:700 !important;
+  letter-spacing:.01em !important;
+  line-height:1 !important;
+  text-align:center !important;
+  transition:background-color .16s ease,color .16s ease !important;
+}
+.linkage-panel.readable .linkage-row > .linkage-actions:has(> .linkage-action[data-scheme-adjust]) > .linkage-action::before,
+.linkage-panel.readable .linkage-row > .linkage-actions:has(> .linkage-action[data-scheme-adjust]) > .linkage-action::after{
+  content:none !important;
+  display:none !important;
+}
+.linkage-panel.readable .linkage-row > .linkage-actions:has(> .linkage-action[data-scheme-adjust]) > .linkage-action[data-scheme-adjust]{
+  background:#f2f3ff !important;
+  color:#5067a8 !important;
+}
+.linkage-panel.readable .linkage-row > .linkage-actions:has(> .linkage-action[data-scheme-adjust]) > .linkage-action[data-scheme-go="weaving"],
+.linkage-panel.readable .linkage-row > .linkage-actions:has(> .linkage-action[data-scheme-adjust]) > .linkage-action[data-scheme-go="dye"]{
+  border-top:1px solid #edf0f5 !important;
+}
+.linkage-panel.readable .linkage-row > .linkage-actions:has(> .linkage-action[data-scheme-adjust]) > .linkage-action[data-scheme-adjust]:hover{
+  background:#e9ebff !important;
+  color:#405995 !important;
+}
+.linkage-panel.readable .linkage-row > .linkage-actions:has(> .linkage-action[data-scheme-adjust]) > .linkage-action[data-scheme-go="weaving"]:hover,
+.linkage-panel.readable .linkage-row > .linkage-actions:has(> .linkage-action[data-scheme-adjust]) > .linkage-action[data-scheme-go="dye"]:hover{
+  background:#f7f8fb !important;
+  color:#8994a4 !important;
+}
+.linkage-panel.readable .linkage-row > .linkage-actions:has(> .linkage-action[data-scheme-adjust]) > .linkage-action:focus-visible{
+  outline:2px solid rgba(80,103,168,.3) !important;
+  outline-offset:-3px !important;
+}
+.linkage-panel.readable .linkage-row > .linkage-actions:has(> .linkage-action[data-scheme-adjust]) > .linkage-action:disabled,
+.linkage-panel.readable .linkage-row > .linkage-actions:has(> .linkage-action[data-scheme-adjust]) > .linkage-action:disabled:hover{
+  background:#f7f8fa !important;
+  color:#aeb6c2 !important;
+  opacity:1 !important;
+  cursor:not-allowed !important;
+}
+.linkage-panel.readable .linkage-row > .linkage-actions:has(> .linkage-action[data-scheme-adjust]) > .linkage-action[data-scheme-adjust]:disabled{
+  background:#f2f3ff !important;
+  color:#9da8c3 !important;
+}

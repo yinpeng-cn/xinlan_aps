@@ -1,6 +1,9 @@
 import request from "@/utils/request";
 
 const API_PATH = "/xinlan/production-batches";
+// 拆合缸确认和生产链路生成会执行 CP-SAT、资源预占及候选刷新，
+// 不应受普通查询接口 10 秒超时限制；后端仍保持同订单事务锁，避免重复生成。
+const CHAIN_GENERATION_TIMEOUT_MS = 120_000;
 
 export interface XinlanProductionBatch {
   id: number;
@@ -113,6 +116,7 @@ export const XinlanProductionBatchAPI = {
     return request<ApiResponse<Record<string, unknown>>>({
       url: `${API_PATH}/by-order/${encodeURIComponent(productionOrderNo)}/confirm-and-generate-schedule-chain`,
       method: "post",
+      timeout: CHAIN_GENERATION_TIMEOUT_MS,
       data: { plan_name, reason, tail_option, batch_capacity, schedule_qty },
     });
   },
@@ -138,6 +142,7 @@ export const XinlanProductionBatchAPI = {
     return request<ApiResponse<Record<string, unknown>>>({
       url: `${API_PATH}/by-order/${encodeURIComponent(productionOrderNo)}/generate-schedule-chain`,
       method: "post",
+      timeout: CHAIN_GENERATION_TIMEOUT_MS,
       data: { plan_name, reason },
     });
   },

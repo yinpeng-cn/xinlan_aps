@@ -13121,7 +13121,7 @@
     const text = String(value ?? "").trim();
     return text && !/^(未指定车间|未指定|待维护|未维护|—|-|\/)$/.test(text) ? text : "";
   }
-  function xinlanBeamCandidateRows(requiredType, preferredCodes = [], limit = 3, machineId = "", workshop = "") {
+  function xinlanBeamCandidateRows(requiredType, preferredCodes = [], limit = 50, machineId = "", workshop = "") {
     const type = xinlanBeamLedgerType(requiredType),
       ledger = window.XinlanMasterData?.getBeams?.() || window.XinlanMasterData?.state?.beams || [],
       preferred = new Set((preferredCodes || []).filter(Boolean)),
@@ -13133,14 +13133,20 @@
       };
     // 跨分厂是软约束：本分厂没有空轴时，其他分厂的空轴仍要作为候选出现（硬过滤会让
     // 备选列只剩本分厂的在机轴）。只在状态里标注、排在同分厂之后，是否跨厂由计划员决定。
-    const rows = ledger
+    const matched = ledger
       .filter((row) => xinlanBeamTypeCompatible(row.type, type))
       .filter((row) => !machineId || !Array.isArray(row.compatibleMachines) || !row.compatibleMachines.length || row.compatibleMachines.includes(machineId))
-      .sort((left, right) => Number(!preferred.has(left.code)) - Number(!preferred.has(right.code)) || (statusRank[left.status] ?? 8) - (statusRank[right.status] ?? 8) || Number(crossWorkshop(left)) - Number(crossWorkshop(right)) || String(left.code).localeCompare(String(right.code), "zh-CN"))
+      .sort((left, right) => Number(!preferred.has(left.code)) - Number(!preferred.has(right.code)) || Number(crossWorkshop(left)) - Number(crossWorkshop(right)) || (statusRank[left.status] ?? 8) - (statusRank[right.status] ?? 8) || String(left.code).localeCompare(String(right.code), "zh-CN"));
+    const rows = matched
       .slice(0, Math.max(1, limit))
       .map((row) => ({ code: row.code, spec: row.type || type, status: crossWorkshop(row) ? `${row.status || "候选"}·跨分厂` : row.status, source: "织轴台账" }));
-    if (rows.length) return rows;
-    return (preferredCodes || []).filter(Boolean).slice(0, Math.max(1, limit)).map((code) => ({ code, spec: type, status: "编号已预占", source: "排产计划" }));
+    if (rows.length) {
+      rows.totalCount = matched.length;
+      return rows;
+    }
+    const fallback = (preferredCodes || []).filter(Boolean).slice(0, Math.max(1, limit)).map((code) => ({ code, spec: type, status: "编号已预占", source: "排产计划" }));
+    fallback.totalCount = fallback.length;
+    return fallback;
   }
   function xinlanReedCandidateRows(reed, requiredSpec, machineId = "", limit = 3) {
     const master = window.XinlanMasterData,
@@ -13326,7 +13332,7 @@
             : "交接时窗待正式排产",
           batchText = batches.length <= 2 ? batches.join("、") : `${batches.slice(0, 2).join("、")}等${batches.length}批`,
           rawBeamCodes = [...group.beamCodes],
-          beamCandidates = xinlanBeamCandidateRows(group.beamType, rawBeamCodes, 3, group.machineId, me(group.machineId)?.workshop || ""),
+          beamCandidates = xinlanBeamCandidateRows(group.beamType, rawBeamCodes, 50, group.machineId, me(group.machineId)?.workshop || ""),
           reedSeed = group.reedChecks.find((row) => row?.assignedCode || row?.recommendedCode || row?.candidates?.length) || group.reedChecks[0] || null,
           reedCandidates = xinlanReedCandidateRows(reedSeed, group.reedSpec, group.machineId, 3),
           beamSummary = xinlanResourceCandidateSummary(beamCandidates, rawBeamCodes[0], group.beamType),
@@ -13383,7 +13389,7 @@
           ? `可用${Number(group.beamWindowAvailable || 0)}轴${crossWorkshopText} · 空轴${Number(group.beamImmediateEmpty || 0)} · 预计释放${Number(group.beamFutureRelease || 0)}${Number(group.beamShortage || 0) ? ` · 缺${Number(group.beamShortage)}轴` : ""}`
           : "需求待历史数据导入/校验",
       backupText = backups.length ? backups.map((row) => row.code).join("、") : "无其他可用候选";
-    return `<div class="single-resource-section beam"><div class="single-resource-head"><b>${label}</b><i class="resource-source-tag ${sourceClass}">${F(sourceLabel)}</i></div><div class="single-resource-primary"><em>编号</em><span class="resource-code-text">${F(codeText)}</span><span class="resource-spec-text">${F(group.allocatedSpec || primary?.spec || group.beamType)}</span><strong>需求${qty}轴</strong></div><div class="single-resource-backup"><em>时窗</em><span>${F(windowText)}</span></div>${sourceText === "系统推荐" && !allocatedQty ? `<div class="single-resource-backup"><em>备选</em><span title="${F(backupText)}">${F(backupText)}</span></div>` : ""}</div>`;
+    return `<div class="single-resource-section beam"><div class="single-resource-head"><b>${label}</b><i class="resource-source-tag ${sourceClass}">${F(sourceLabel)}</i></div><div class="single-resource-primary"><em>编号</em><span class="resource-code-text" title="${F(codeText)}">${F(codeText)}</span><span class="resource-spec-text">${F(group.allocatedSpec || primary?.spec || group.beamType)}</span><strong>需求${qty}轴</strong></div><div class="single-resource-backup"><em>时窗</em><span>${F(windowText)}</span></div>${sourceText === "系统推荐" && !allocatedQty ? `<div class="single-resource-backup"><em>备选</em><span title="${F(backupText)}">${F(backupText)}</span></div>` : ""}</div>`;
   }
 
   function xinlanOverviewResourceGroupsHtml(groups, limit = 3) {
@@ -13410,14 +13416,16 @@
       displaySource = (value) => value === "系统推荐" ? "推荐" : value;
     if (!rows.length) return '<div class="scheme-resource-empty"><b>织造任务尚未生成</b><span>织轴型号、钢筘规格数量与目标使用时窗将在正式排产时按工艺卡和资源台账计算。</span></div>';
     const candidateMetric = (label, items, primaryCode) => {
-      const alternatives = (Array.isArray(items) ? items : [])
-        .filter((row) => row?.code && row.code !== primaryCode);
-      if (!alternatives.length) {
+      const source = Array.isArray(items) ? items : [],
+        candidates = source.filter((row) => row?.code);
+      if (!candidates.length) {
         return '<div class="scheme-resource-metric candidate-count-metric empty"><i>候选</i><b>无候选</b></div>';
       }
-      const tooltipRows = alternatives.map((row) => `${row.code} · ${row.spec || "规格待维护"}（${row.status || "可用候选"}）`),
+      const totalCount = Math.max(candidates.length, Number(items?.totalCount || candidates.length)),
+        tooltipRows = candidates.map((row) => `${row.code} · ${row.spec || "规格待维护"}（${row.status || "可用候选"}${row.code === primaryCode ? " · 当前主选" : ""}）`),
         tip = `<span class="candidate-inline-tip" tabindex="0" aria-label="${F(label)}完整列表"><span class="candidate-inline-mark" aria-hidden="true">!</span><span class="candidate-inline-panel"><b>${F(label)}</b>${tooltipRows.map((row, rowIndex) => `<em><i>${rowIndex + 1}</i>${F(row)}</em>`).join("")}</span></span>`;
-      return `<div class="scheme-resource-metric candidate-count-metric"><i>候选</i><b>候选${alternatives.length}台${tip}</b></div>`;
+      const unit = label.includes("织轴") ? "根" : label.includes("钢筘") ? "把" : "台";
+      return `<div class="scheme-resource-metric candidate-count-metric"><i>候选池</i><b>${candidates.length < totalCount ? `前${candidates.length} / ` : ""}共${totalCount}${unit}${tip}</b></div>`;
     };
     const tabLabel = (group, index) => {
       const batches = [...new Set((Array.isArray(group?.batches) ? group.batches : [])
@@ -15797,9 +15805,9 @@
       operator: xinlanCurrentGanttUser(),
       detail: `逐链路执行：成功${locked.length}条，阻断${blocked.length}条，执行失败${failed.length}条；阻断详情已写入失败计算过程与处理建议`,
     });
-    // 正式排产只更新本轮链路所属方案的总览行。不要在这里调用 Pt() 或
-    // ScheduleApi.sync(true)：前者会重绘全部方案，后者会重新读取全部方案、
-    // 两车间任务并触发全量就绪性同步，导致未参与本轮的链路显示跟着变化。
+    // 正式排产只更新本轮链路所属方案的总览行。先局部重绘，再强制同步后端
+    // 织造任务；否则旧试排任务已被取消、新任务已正式锁定，但页面仍可能显示
+    // 旧 task.beam_ids，形成“需求2根、页面显示旧3根”的假象。
     const affectedSchemeIds = [...new Set(
       pendingIds
         .map((chainId) => E.find((chain) => chain.id === chainId))
@@ -15808,6 +15816,13 @@
     )];
     xinlanRenderExecutionBar();
     ce(affectedSchemeIds);
+    if (locked.length && window.XinlanScheduleApi?.sync) {
+      try {
+        await window.XinlanScheduleApi.sync(true, { workshop: "织造" });
+      } catch (error) {
+        console.warn("正式排产后织造任务同步失败，页面可刷新后重试", error);
+      }
+    }
     if (locked.length && !blocked.length && !failed.length) he(`${locked.length}条链路已正式排产并锁定资源`, "success");
     else if (locked.length) he(`正式排产完成：成功${locked.length}条，阻断${blocked.length}条，失败${failed.length}条；详情见“失败计算过程与处理建议”`, "warning");
     else he(`本次没有链路完成正式排产；${blocked.length + failed.length}条详情见“失败计算过程与处理建议”`, "error");
@@ -16585,6 +16600,20 @@
         const coverageRate = task.material_coverage_rate ?? task.dye_resources?.totals?.coverage_rate;
         const materialKnown =
           coverageRate !== undefined && coverageRate !== null && Number.isFinite(Number(coverageRate));
+        const backendBeamCodes = isWeaving && Array.isArray(task.beam_codes)
+          ? task.beam_codes.map((code) => String(code || "").trim()).filter(Boolean)
+          : [];
+        const backendBeamWorkshops = isWeaving && Array.isArray(task.beam_workshops)
+          ? task.beam_workshops
+              .map((item) => ({
+                code: String(item?.beam_code || "").trim(),
+                workshop: String(item?.workshop_name || item?.workshop_code || "").trim(),
+                workshopId: item?.workshop_id == null ? null : Number(item.workshop_id),
+                universal: item?.is_universal === true,
+              }))
+              .filter((item) => item.code)
+          : [];
+        const backendBeamWorkshopText = [...new Set(backendBeamWorkshops.map((item) => item.workshop).filter(Boolean))].join("、");
         return {
           id: `DB-TASK-${task.id}`,
           backendTaskId: task.id,
@@ -16626,14 +16655,22 @@
           // 直接与 100 比较会把已齐套误判成缺料，风险统计与锁定校验都会误报。
           material: materialKnown ? Math.round(Number(coverageRate) * 100) / 100 : 0,
           materialKnown,
-          beam: isWeaving ? (task.parameter_beam_code || "织轴信息待维护") : "不涉及织轴",
+          // 正式排产返回的是实际锁定的全部织轴；页面主行用“、”连接，详情页
+          // 再逐根列出，避免只显示 beam_id 第一根而误以为一单只占一根轴。
+          beam: isWeaving
+            ? (backendBeamCodes.join("、") || task.parameter_beam_code || "织轴信息待维护")
+            : "不涉及织轴",
+          beamCodes: backendBeamCodes,
+          beamWorkshops: backendBeamWorkshops,
+          beamWorkshop: backendBeamWorkshopText,
           reed: isWeaving ? (task.parameter_comb_specification || "钢筘信息待维护") : "不涉及钢筘",
           // 正式排产现在按台账口径一次锁定多根织轴：有 beam_ids 就以锁定根数为准，
           // 旧数据（无 beam_ids）退回单轴口径，避免需求根数被算成 0 而误判齐套。
           beamQty: isWeaving
-            ? (Array.isArray(task.beam_ids) && task.beam_ids.length
+            ? (backendBeamCodes.length || (Array.isArray(task.beam_ids) && task.beam_ids.length
               ? task.beam_ids.length
               : Number(task.beam_demand_qty) || (task.parameter_beam_id ? 1 : 0))
+            )
             : 0,
           // 确认排产锁定的织轴 id（与 parameter_beam_id＝PRM 计划编号是两个来源）。
           // 编号要靠织轴台账把 id 还原，页面才能显示“实际占的是哪一根轴”。
@@ -16664,7 +16701,10 @@
           routeCode: task.route_code || "工艺路线待维护",
           routeVersion: task.route_version || "V1.0",
           operation: task.operation_name || "工序待维护",
-          notes: task.warning_text || "暂无备注",
+          notes: task.warning_text
+            || (backendBeamWorkshopText
+              ? `织轴绑定车间：${backendBeamWorkshopText}${backendBeamWorkshops.some((item) => item.universal) ? "；含通用织轴" : ""}`
+              : "暂无备注"),
         };
       }
 
@@ -17067,12 +17107,12 @@
   };
 
   document.addEventListener('pointerover', (event) => {
-    const tip = event.target.closest?.('.conclusion-detail-drawer .batch-result-task .candidate-inline-tip');
+    const tip = event.target.closest?.('.conclusion-detail-drawer .candidate-inline-tip');
     if (tip) showFloatingPanel(tip);
   });
 
   document.addEventListener('pointerout', (event) => {
-    const tip = event.target.closest?.('.conclusion-detail-drawer .batch-result-task .candidate-inline-tip');
+    const tip = event.target.closest?.('.conclusion-detail-drawer .candidate-inline-tip');
     if (!tip) return;
     const next = event.relatedTarget;
     if (next instanceof Node && (tip.contains(next) || floatingPanel?.contains(next))) return;
@@ -17080,12 +17120,12 @@
   });
 
   document.addEventListener('focusin', (event) => {
-    const tip = event.target.closest?.('.conclusion-detail-drawer .batch-result-task .candidate-inline-tip');
+    const tip = event.target.closest?.('.conclusion-detail-drawer .candidate-inline-tip');
     if (tip) showFloatingPanel(tip);
   });
 
   document.addEventListener('focusout', (event) => {
-    const tip = event.target.closest?.('.conclusion-detail-drawer .batch-result-task .candidate-inline-tip');
+    const tip = event.target.closest?.('.conclusion-detail-drawer .candidate-inline-tip');
     if (!tip) return;
     const next = event.relatedTarget;
     if (next instanceof Node && (tip.contains(next) || floatingPanel?.contains(next))) return;

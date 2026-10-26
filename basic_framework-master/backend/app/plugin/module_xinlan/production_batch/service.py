@@ -2317,12 +2317,21 @@ class ProductionBatchService:
             ),
             {"tenant_id": tenant_id, "exclude_order_no": exclude_order_no},
         )
+        pending_order_nos = [
+            row["production_order_no"]
+            for row in pending_result.mappings().all()
+            if row.get("production_order_no")
+        ]
+        # 当前租户没有其他待确认订单时，不必读取拆合缸规则，也不必进入逐订单重算。
+        # 这是正式生成链路的常见路径，避免一次无意义的全局候选刷新。
+        if not pending_order_nos:
+            return 0
         # 拆并缸规则对所有待确认订单是同一份，读一次传下去，避免逐单重复读参数。
         batch_rules = await _read_batch_rules(session, tenant_id)
         refreshed = 0
-        for row in pending_result.mappings().all():
+        for production_order_no in pending_order_nos:
             refreshed += await cls.refresh_merge_proposals(
-                session, tenant_id, row["production_order_no"], user_id,
+                session, tenant_id, production_order_no, user_id,
                 batch_rules=batch_rules,
             )
         return refreshed

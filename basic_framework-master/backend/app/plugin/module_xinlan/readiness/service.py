@@ -743,6 +743,14 @@ class ReadinessService:
             if not code or code in blocked:
                 continue
             if resource_type == "BEAM" and not (
+                (
+                    bool(candidate.get("is_universal"))
+                    or (
+                        candidate.get("workshop_id") is not None
+                        and candidate.get("workshop_id") == task.get("machine_workshop_id")
+                    )
+                )
+                and
                 beam_available_in_window(
                     candidate.get("status"),
                     candidate.get("expected_off_machine_at"),
@@ -844,6 +852,11 @@ class ReadinessService:
                            p.reed_specification, p.required_reed_qty,
                            p.warp_material_id, p.weft_material_id,
                            beam.beam_code, beam.status AS beam_status,
+                           beam.workshop_id AS parameter_beam_workshop_id,
+                           beam.is_universal AS parameter_beam_is_universal,
+                           tech_beam.beam_code AS tech_card_beam_code,
+                           COALESCE(NULLIF(trim(tech_beam.beam_code), ''), beam.beam_code)
+                               AS preferred_beam_code,
                            beam.specification AS preferred_beam_specification,
                            comb.comb_code, comb.status AS comb_status,
                            warp.material_code AS warp_code, warp.material_name AS warp_name,
@@ -883,6 +896,9 @@ class ReadinessService:
                     JOIN public.xinlan_sales_order_line line
                       ON line.tenant_id = production_order.tenant_id
                      AND line.id = production_order.sales_order_line_id
+                    JOIN public.xinlan_product product
+                      ON product.tenant_id = line.tenant_id
+                     AND product.id = line.product_id
                     LEFT JOIN public.xinlan_product_scheduling_parameter p
                       ON p.tenant_id = pb.tenant_id
                      AND p.product_id = line.product_id
@@ -890,6 +906,22 @@ class ReadinessService:
                      AND p.status = 'ACTIVE'
                     LEFT JOIN public.xinlan_beam beam
                       ON beam.tenant_id = p.tenant_id AND beam.id = p.beam_id
+                    LEFT JOIN LATERAL (
+                        SELECT NULLIF(trim(k.zhizhoutiaomao), '') AS beam_code
+                        FROM stg.stg_raw_x_zhizaozhizhougongyika k
+                        WHERE upper(trim(k.item)) = upper(trim(product.product_code))
+                          AND (
+                              upper(trim(k.po)) = upper(trim(production_order.production_order_no))
+                              OR regexp_replace(upper(trim(k.po)), '-0*([0-9]+)$', '-\\1') =
+                                 regexp_replace(upper(trim(production_order.production_order_no)), '-0*([0-9]+)$', '-\\1')
+                          )
+                          AND NULLIF(trim(k.zhizhoutiaomao), '') IS NOT NULL
+                        ORDER BY
+                            CASE WHEN upper(coalesce(k.status, '')) IN ('已上机', 'ACTIVE', '有效') THEN 0 ELSE 1 END,
+                            k.etl_ts DESC NULLS LAST,
+                            k.id DESC NULLS LAST
+                        LIMIT 1
+                    ) tech_beam ON TRUE
                     LEFT JOIN public.xinlan_comb comb
                       ON comb.tenant_id = p.tenant_id AND comb.id = p.comb_id
                     LEFT JOIN public.xinlan_material warp
@@ -920,6 +952,7 @@ class ReadinessService:
                 text(
                     """
                     SELECT id, beam_code, status, beam_type, compatible_machine_types,
+                           workshop_id, is_universal,
                            expected_off_machine_at, turnover_buffer_minutes
                     FROM public.xinlan_beam
                     WHERE tenant_id = :tenant_id
@@ -1019,7 +1052,7 @@ class ReadinessService:
                 context,
                 task,
                 "BEAM",
-                param.get("beam_code"),
+                param.get("preferred_beam_code") or param.get("beam_code"),
                 need_more,
                 reserved_codes=set(owned_codes[:owned_qty]),
                 required_beam_type=param.get("beam_type"),
@@ -1065,11 +1098,13 @@ class ReadinessService:
             for _, code in picks
         )
         codes = owned_codes[:owned_qty] + pick_codes
-        if pick_codes and param.get("beam_code") == pick_codes[0]:
-            preferred_note = f"（首选参数织轴 {param.get('beam_code')}）"
-        elif pick_codes and param.get("beam_code"):
+        preferred_code = param.get("preferred_beam_code") or param.get("beam_code")
+        preferred_label = "订单工艺卡" if param.get("tech_card_beam_code") else "排产参数"
+        if pick_codes and preferred_code == pick_codes[0]:
+            preferred_note = f"（首选{preferred_label}织轴 {preferred_code}）"
+        elif pick_codes and preferred_code:
             preferred_note = (
-                f"（首选参数织轴 {param.get('beam_code')} 已被占用或与同方案其他任务重复，"
+                f"（首选{preferred_label}织轴 {preferred_code} 已被占用或与同方案其他任务重复，"
                 "已按 id 升序改选）"
             )
         elif pick_codes:
@@ -1090,7 +1125,7 @@ class ReadinessService:
             f"任务 {task['task_no']}{demand_desc}，选定织轴 {'、'.join(codes)}"
             f"（{owned_note}新选 id={'、'.join(str(picked_id) for picked_id, _ in picks) or '无'}）"
             f"{preferred_note}；"
-            f"排产参数织轴记录号 beam_id={param.get('beam_id') or '未配置'}，"
+            f"首选来源={preferred_label}，织轴记录号 beam_id={param.get('beam_id') or '未配置'}，"
             f"织轴状态为 {param.get('beam_status') or '台账未登记'}，时间窗内无 HELD 预占冲突。",
         )
 
@@ -1553,6 +1588,7 @@ class ReadinessService:
                                po.resource_type AS operation_resource_type,
                                o.operation_name,
                                m.machine_code, m.machine_name, m.machine_type, m.machine_model,
+                               m.workshop_id AS machine_workshop_id,
                                m.status AS machine_status,
                                line.product_id
                         FROM public.xinlan_schedule_task st
