@@ -2712,7 +2712,7 @@ class ProductionBatchService:
                 msg="该生产订单已全部建链并锁定，不能重复确认方案",
                 status_code=400,
             )
-        await cls.confirm_split_merge(
+        current_context = await cls.confirm_split_merge(
             session,
             tenant_id,
             production_order_no,
@@ -2724,7 +2724,6 @@ class ProductionBatchService:
         # 第二轮只对上一轮确认后仍未排的批次建链。不能按生产订单号把
         # 已经在历史方案中建链的 P01 一并重新送入排产，否则总览会出现
         # “旧批次 + 新批次”而确认页只记录一轮的分裂状态。
-        current_context = await cls.get_order_context(session, tenant_id, production_order_no)
         historical_linked_ids = cls._historical_linked_batch_ids(current_context or {})
         current_batch_ids = [
             int(row["id"])
@@ -2743,6 +2742,7 @@ class ProductionBatchService:
             }),
             user_id,
             before_context=before_context,
+            context=current_context,
         )
         # 生成阶段会按本轮尾量决策排除“进入合缸候选池/进入未排数”的批次，
         # 因此确认校验必须使用实际参与建链的 resolved_batch_ids。
@@ -2760,6 +2760,7 @@ class ProductionBatchService:
         cls, session: AsyncSession, tenant_id: str, production_order_no: str,
         data: ProductionBatchPlanSchema, user_id: int | None,
         before_context: dict | None = None,
+        context: dict | None = None,
     ) -> dict:
         """复用现有排产服务生成可追溯试排方案，并返回该订单最新上下文。"""
         # 同一订单的重复点击/并发请求必须共享一把事务级锁，避免两个事务
@@ -2768,7 +2769,7 @@ class ProductionBatchService:
             text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
             {"lock_key": f"xinlan:production-batch-chain:{tenant_id}:{production_order_no}"},
         )
-        context = await cls.get_order_context(session, tenant_id, production_order_no)
+        context = context or await cls.get_order_context(session, tenant_id, production_order_no)
         if context is None:
             raise CustomException(msg="生产订单不存在", status_code=404)
         if cls._all_active_batches_locked(context):
@@ -2817,17 +2818,19 @@ class ProductionBatchService:
                 pending_unconfirmed_tail_ids=tail_hold_ids,
                 pending_tail_decision_scope_ids=tail_decision_scope_ids,
             )
+        after_context = await cls.get_order_context(session, tenant_id, production_order_no)
         snapshot = await cls._record_chain_generation(
             session,
             tenant_id,
             before_context or context,
-            await cls.get_order_context(session, tenant_id, production_order_no),
+            after_context,
             plan,
             data,
             user_id,
         )
         # “进入未排数”会撤销本轮尾量的拟批次号。快照已经保留审计记录，
         # 数据库活动批次则回到无批次号未排，下一轮会按最大历史批次号新增。
+        final_context = after_context
         if str(data.tail_option or "").strip().lower() == "unplanned" and tail_hold_ids:
             await session.execute(
                 text(
@@ -2848,6 +2851,7 @@ class ProductionBatchService:
                     "user_id": user_id,
                 },
             )
+            final_context = await cls.get_order_context(session, tenant_id, production_order_no)
         # 本单确认时可能刚把尾量放进合缸候选池，其他待确认订单的候选要跟着更新。
         await cls.refresh_merge_proposals_for_pending_orders(
             session, tenant_id, user_id, exclude_order_no=production_order_no
@@ -2858,7 +2862,7 @@ class ProductionBatchService:
             "reused": reused,
             "generated_batch_ids": sorted(resolved_batch_ids),
             "scheme_history": snapshot,
-            "context": await cls.get_order_context(session, tenant_id, production_order_no),
+            "context": final_context,
         }
 
     @classmethod
