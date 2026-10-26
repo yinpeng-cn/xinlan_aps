@@ -912,9 +912,61 @@
     return true;
   }
 
+  // 重新读取数据库订单时，tt(order) 会重新建立系统推荐方案。
+  // 人工选中的方案必须用候选内容的稳定键恢复，不能用数组下标：候选池
+  // 重排后同一个下标可能已经代表另一套合缸方案。
+  function xinlanCaptureManualBatchSelections() {
+    const selections = new Map();
+    O.forEach((order) => {
+      const decision = order?.batchDecision;
+      if (!order?.order || decision?.selectionSource !== "manual") return;
+      const selectedCandidate =
+        decision.selectedOption === "merge" && Number.isInteger(decision.selectedCandidate)
+          ? (decision.candidates || decision.allCandidates || [])[decision.selectedCandidate]
+          : null;
+      selections.set(String(order.order), {
+        selectedOption: decision.selectedOption || null,
+        candidateKey: selectedCandidate ? Ae(selectedCandidate) : "",
+      });
+    });
+    return selections;
+  }
+
+  function xinlanRestoreManualBatchSelection(order, snapshot) {
+    if (!order || !snapshot || !order.batchDecision) return;
+    const decision = order.batchDecision;
+    decision.selectionSource = "manual";
+    decision.selectedOption = snapshot.selectedOption || null;
+    decision.selectedCandidate = null;
+    decision.selectionRestoreWarning = "";
+    if (decision.selectedOption !== "merge") return;
+
+    const candidates = decision.candidates || decision.allCandidates || [];
+    const index = snapshot.candidateKey
+      ? candidates.findIndex((candidate) => Ae(candidate) === snapshot.candidateKey)
+      : -1;
+    if (index >= 0) {
+      decision.selectedCandidate = index;
+      return;
+    }
+
+    // 原方案已经不在候选池时禁止自动换成 A 或其他方案；清空选择，
+    // 由页面提示计划员重新选择，避免刷新/同步产生业务上的静默改选。
+    decision.selectedOption = null;
+    decision.selectionRestoreWarning = "原手工合缸方案已失效，请重新选择";
+  }
+
   async function xinlanReloadProductionOrdersKeepSelection(orderNo) {
     const selectedOrderNo = orderNo || O.find((order) => order.id === l)?.order || "";
+    const manualSelections = xinlanCaptureManualBatchSelections();
     const loaded = await xinlanLoadBackendProductionOrders();
+    O.forEach((order) => xinlanRestoreManualBatchSelection(
+      order,
+      manualSelections.get(String(order.order || "")),
+    ));
+    if (O.some((order) => order.batchDecision?.selectionRestoreWarning)) {
+      he("原手工合缸方案已失效，页面未自动改选，请重新选择方案", "error");
+    }
     // 批次域变了（撤销/重算/新建批次）就意味着后端方案集合变了：不强制重拉任务，
     // 总览会继续用上一轮已作废方案的任务建链，就绪性拿去判就成片报「找不到任务」。
     try {
@@ -928,6 +980,13 @@
       // 后端按页面容量重算后，候选要重新读一次才会出现在合缸建议里。
       if (await xinlanEnsureMergeProposals(selectedOrder)) {
         await xinlanLoadBackendProductionOrders();
+        O.forEach((order) => xinlanRestoreManualBatchSelection(
+          order,
+          manualSelections.get(String(order.order || "")),
+        ));
+        if (O.some((order) => order.batchDecision?.selectionRestoreWarning)) {
+          he("原手工合缸方案已失效，页面未自动改选，请重新选择方案", "error");
+        }
         l = O.find((order) => order.order === selectedOrderNo)?.id || l;
       }
     }
