@@ -14100,18 +14100,21 @@
               beamReady = (backendToolStates
                 ? backendToolStates.beam.every((state) => state === "ok")
                 : beamDemandReady && beamCodes.length >= beamRequiredCount) && !beamTimeRisk,
-              // 后端就绪性和当前页面时窗计算必须同时通过。后端状态可能来自
-              // 已持久化的资源结论，而页面钢筘卡还会按当前方案/时窗计算冲突；
-              // 只采信其中一边会出现“可用 0”同时显示“工装已齐套”。
-              localReedBlocked = reedRows.some((row) => !row.ready),
+              // 后端就绪性以数据库当前任务、规格库存和 HELD 预占为准。
+              // 已正式排产的任务可能已经有 COMB=HELD + task=SCHEDULED，
+              // 但前端钢筘台账快照尚未刷新；此时不能再用旧快照把数据库已确认
+              // 的钢筘预占显示成“资源暂不可用”。后端明确 bad 时仍然阻断。
+              backendReedReady = backendToolStates
+                ? backendToolStates.reed.every((state) => state === "ok")
+                : false,
               reedReady = backendToolStates
-                ? backendToolStates.reed.every((state) => state === "ok") && !localReedBlocked
+                ? backendReedReady
                 : reedRows.length > 0 && reedReadyCount === reedRows.length,
               beamBlocked = backendToolStates
                 ? backendToolStates.beam.some((state) => state === "bad")
                 : !beamDemandReady,
               reedBlocked = backendToolStates
-                ? backendToolStates.reed.some((state) => state === "bad") || localReedBlocked
+                ? backendToolStates.reed.some((state) => state === "bad")
                 : reedRows.some((row) => row.className === "bad"),
               // 没有织造任务时织轴/钢筘无从校验，工装列应显示“待生成任务”，
               // 不能把“无任务可校验”的 bad 当成资源不足去报阻断。
