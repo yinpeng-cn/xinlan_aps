@@ -12,6 +12,11 @@
 #   REDIS_PASSWORD         Redis 口令（留空自动生成）
 #   注：已有 shared/env/.env.prod 时视为升级重跑，密钥与口令默认全部沿用；
 #       只有显式传入 DB_PASSWORD/REDIS_PASSWORD 才会轮换（PG 会自动 ALTER ROLE）
+#   PG_ADMIN_PASSWORD     postgres 超级用户口令（可选；不设则保持 peer 无口令）
+#   NODERED_ADMIN_USER    Node-RED 编辑器登录账号（默认 admin）
+#   NODERED_ADMIN_PASSWORD Node-RED 编辑器登录口令（不设则交互询问/随机生成；
+#                          升级重跑已有登录时沿用旧口令，显式传入才重置）
+#   NODERED_ADMIN_ENABLE  默认 1；设 0 不启用 Node-RED 编辑器登录
 #   ORACLE_ERP_USER/ORACLE_ERP_PASSWORD   ERPUSER 只读账号
 #   ORACLE_ERP_HOST/PORT/DB               ERPUSER 连接地址（默认沿用流程文件内置值）
 #   ORACLE_SCM_USER/ORACLE_SCM_PASSWORD   COCO_SCM 只读账号
@@ -68,6 +73,11 @@ ORACLE_SCM_PORT="${ORACLE_SCM_PORT:-}"
 ORACLE_SCM_DB="${ORACLE_SCM_DB:-}"
 CLOUD_URL="${CLOUD_URL:-}"
 
+PG_ADMIN_PASSWORD="${PG_ADMIN_PASSWORD:-}"
+NODERED_ADMIN_USER="${NODERED_ADMIN_USER:-admin}"
+NODERED_ADMIN_PASSWORD="${NODERED_ADMIN_PASSWORD:-}"
+NODERED_ADMIN_ENABLE="${NODERED_ADMIN_ENABLE:-1}"
+
 BASE=/home/xinlan/xinlan
 SRC=/home/xinlan/xinlan_src
 REPO="$SRC/basic_framework-master"
@@ -105,6 +115,17 @@ if [ -z "$REDIS_PASSWORD" ]; then
   ask_pw "Redis 口令" REDIS_PASSWORD
   [ -n "$REDIS_PASSWORD" ] || REDIS_PASSWORD="$(gen_pw)"
   REDIS_PASSWORD_EXPLICIT=1
+fi
+
+# Node-RED 编辑器登录（adminAuth）：已启用且本次未显式口令时沿用旧哈希（哈希不可逆，无法输出明文）
+NR_AUTH_EXISTING=0
+if [ -f /home/nodered/.node-red/settings.js ] \
+   && grep -qE '^[[:space:]]*adminAuth[[:space:]]*:' /home/nodered/.node-red/settings.js 2>/dev/null; then
+  NR_AUTH_EXISTING=1
+fi
+if [ "$NODERED_ADMIN_ENABLE" = "1" ] && [ -z "$NODERED_ADMIN_PASSWORD" ] && [ "$NR_AUTH_EXISTING" = "0" ]; then
+  ask_pw "Node-RED 编辑器登录口令（账号 $NODERED_ADMIN_USER）" NODERED_ADMIN_PASSWORD
+  [ -n "$NODERED_ADMIN_PASSWORD" ] || NODERED_ADMIN_PASSWORD="$(gen_pw)"
 fi
 
 # ---------------- 1. 基础软件包与时区 ----------------
@@ -328,6 +349,16 @@ else
   sudo -u postgres createdb -O xinlan xinlan_auxiliary_schedule || fail "创建数据库失败"
   NEW_DB=1
 fi
+if [ -n "$PG_ADMIN_PASSWORD" ]; then
+  # postgres 超级用户口令（客户端经 127.0.0.1/SSH 隧道登录用）；本地 socket 仍是 peer 认证
+  sudo -u postgres psql -v ON_ERROR_STOP=1 \
+    -c "ALTER ROLE postgres PASSWORD '$PG_ADMIN_PASSWORD';" || fail "设置 postgres 超级用户口令失败"
+  say "已设置 postgres 超级用户口令"
+else
+  skip "未设置 PG_ADMIN_PASSWORD，本次不修改 postgres 口令（未设置过则保持 peer 无口令）"
+fi
+PG_ADMIN_HAS_PW=$(sudo -u postgres psql -tAc \
+  "select case when rolpassword is null then '0' else '1' end from pg_authid where rolname='postgres'" 2>/dev/null | tr -d '[:space:]')
 sudo -u postgres psql -X -v ON_ERROR_STOP=1 -d xinlan_auxiliary_schedule <<'SQL'
 create schema if not exists stg;
 grant usage, create on schema stg to xinlan;
@@ -614,6 +645,82 @@ if [ -n "$CLOUD_URL_EFF" ]; then echo "CLOUD_URL=$CLOUD_URL_EFF" >> /home/nodere
 chown nodered:nodered /home/nodered/.node-red/aps_env
 chmod 600 /home/nodered/.node-red/aps_env
 
+# 编辑器登录（adminAuth）：账号写进 settings.js，口令只存 bcrypt 哈希
+if [ "$NODERED_ADMIN_ENABLE" = "1" ] && [ -n "$NODERED_ADMIN_PASSWORD" ]; then
+  _nr_root=$(npm root -g)
+  if [ ! -f /home/nodered/.node-red/settings.js ] && [ -f "$_nr_root/node-red/settings.js" ]; then
+    sudo -u nodered cp "$_nr_root/node-red/settings.js" /home/nodered/.node-red/settings.js
+  fi
+  _nr_hash=$(node -e 'const b=require(process.argv[1]);process.stdout.write(b.hashSync(process.argv[2],8))' \
+              "$_nr_root/node-red/node_modules/bcryptjs" "$NODERED_ADMIN_PASSWORD" 2>/dev/null)
+  if ! printf '%s' "$_nr_hash" | grep -qE '^\$2[aby]\$'; then
+    _nr_hash=$(printf '%s\n%s\n' "$NODERED_ADMIN_PASSWORD" "$NODERED_ADMIN_PASSWORD" \
+                | node-red admin hash-pw 2>/dev/null | grep -oE '\$2[aby]\$[0-9]{2}\$[^[:space:]]+' | tail -1)
+  fi
+  printf '%s' "$_nr_hash" | grep -qE '^\$2[aby]\$' || fail "生成 Node-RED 口令哈希失败"
+  sudo -u nodered env "NR_ADMIN_USER=$NODERED_ADMIN_USER" "NR_ADMIN_HASH=$_nr_hash" \
+    python3 - <<'PYEOF'
+import os, re
+path = os.path.expanduser("~/.node-red/settings.js")
+user = os.environ["NR_ADMIN_USER"]
+pw_hash = os.environ["NR_ADMIN_HASH"]
+block = (
+    "    adminAuth: {\n"
+    "        type: \"credentials\",\n"
+    "        users: [{\n"
+    f"            username: {user!r},\n"
+    f"            password: {pw_hash!r},\n"
+    "            permissions: \"*\"\n"
+    "        }]\n"
+    "    },\n"
+)
+try:
+    text = open(path, encoding="utf-8").read()
+except FileNotFoundError:
+    text = "module.exports = {\n}\n"
+
+# 替换已有的未注释 adminAuth 块（// 开头的注释行不受影响）
+m = re.search(r"^[ \t]*adminAuth[ \t]*:", text, re.M)
+if m:
+    brace = text.find("{", m.end(), m.end() + 200)
+    if brace < 0:
+        raise SystemExit("settings.js 的 adminAuth 不是对象字面量，请手工合并后重跑")
+    depth = 0
+    end = -1
+    for i in range(brace, len(text)):
+        if text[i] == "{":
+            depth += 1
+        elif text[i] == "}":
+            depth -= 1
+            if depth == 0:
+                end = i + 1
+                break
+    if end < 0:
+        raise SystemExit("settings.js 的 adminAuth 块不完整，请手工修复")
+    while end < len(text) and text[end] in " \t\r\n,":
+        end += 1
+    text = text[:m.start()] + text[end:]
+
+m = re.search(r"module\.exports\s*=\s*\{", text)
+if not m:
+    raise SystemExit("settings.js 缺少 module.exports = { ... } 结构，请手工配置 adminAuth")
+text = text[:m.end()] + "\n" + block + text[m.end():]
+open(path, "w", encoding="utf-8").write(text)
+print("adminAuth written:", user)
+PYEOF
+  say "Node-RED 编辑器登录已启用（账号 $NODERED_ADMIN_USER）"
+else
+  if [ "$NODERED_ADMIN_ENABLE" = "1" ]; then
+    skip "沿用 Node-RED 既有登录口令（未提供 NODERED_ADMIN_PASSWORD，不轮换）"
+  else
+    if [ "$NR_AUTH_EXISTING" = "1" ]; then
+      warn "NODERED_ADMIN_ENABLE=0，但 settings.js 已有 adminAuth，本次不修改；要关闭请手工注释该块后重启 nodered"
+    else
+      skip "NODERED_ADMIN_ENABLE=0，不启用 Node-RED 编辑器登录"
+    fi
+  fi
+fi
+
 cat > /etc/systemd/system/nodered.service <<'EOF'
 [Unit]
 Description=Node-RED
@@ -726,10 +833,38 @@ echo "nginx /api/v1/common/health -> $NGINX_CODE"
 curl -s -o /dev/null -w "nginx /api/v1/docs          -> %{http_code}\n" http://127.0.0.1/api/v1/docs
 curl -s -o /dev/null -w "nginx / (管理端首页)        -> %{http_code}\n" http://127.0.0.1/
 curl -s -o /dev/null -w "业务页 xinlan-v3.3.21       -> %{http_code}\n" http://127.0.0.1/xinlan-v3.3.21/index.html
-curl -s -o /dev/null -w "node-red 1880               -> %{http_code}\n" http://127.0.0.1:1880/
+# 登录页本身是 200，受保护的是 /settings、/flows 等接口（adminAuth 未启用时 /settings 返回 200 JSON）
+NR_AUTH_NOW=0
+if [ -f /home/nodered/.node-red/settings.js ] \
+   && grep -qE '^[[:space:]]*adminAuth[[:space:]]*:' /home/nodered/.node-red/settings.js 2>/dev/null; then
+  NR_AUTH_NOW=1
+fi
+NR_CODE=$(curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:1880/settings)
+echo "node-red 1880 登录保护      -> $NR_CODE"
+if [ "$NR_AUTH_NOW" = "1" ]; then
+  [ "$NR_CODE" = "401" ] || warn "Node-RED 登录未生效（/settings 返回 $NR_CODE，预期 401）"
+else
+  [ "$NR_CODE" = "200" ] || warn "Node-RED 未就绪（/settings 返回 $NR_CODE）"
+fi
 sudo -u postgres psql -tAc "select count(*) from stg.etl_run_lock" -d xinlan_auxiliary_schedule
 
 # ---------------- 汇总 ----------------
+if [ -n "$PG_ADMIN_PASSWORD" ]; then
+  PG_ADMIN_LINE="PG 超级用户 : postgres / $PG_ADMIN_PASSWORD（本地 socket 仍为 peer 免密）"
+elif [ "$PG_ADMIN_HAS_PW" = "1" ]; then
+  PG_ADMIN_LINE="PG 超级用户 : postgres 口令已设置（本次未轮换；轮换请传 PG_ADMIN_PASSWORD）"
+else
+  PG_ADMIN_LINE="PG 超级用户 : postgres 无口令（peer 认证，仅本机 sudo -u postgres psql）"
+fi
+if [ "$NR_AUTH_NOW" = "1" ]; then
+  if [ -n "$NODERED_ADMIN_PASSWORD" ]; then
+    NR_LOGIN_LINE="Node-RED 登录: $NODERED_ADMIN_USER / $NODERED_ADMIN_PASSWORD"
+  else
+    NR_LOGIN_LINE="Node-RED 登录: 账号 $NODERED_ADMIN_USER / 口令沿用原设置（本次未轮换；重置请显式传 NODERED_ADMIN_PASSWORD）"
+  fi
+else
+  NR_LOGIN_LINE="Node-RED 登录: 未启用（NODERED_ADMIN_ENABLE=0）"
+fi
 say "部署完成"
 cat <<SUMMARY
 ================ 部署信息汇总 ================
@@ -738,8 +873,10 @@ release    : $NEWREL
 管理端     : http://<服务器IP>/
 管理账号   : admin / 123456        （首次登录后请立即修改口令！）
 数据库     : 127.0.0.1:5432/xinlan_auxiliary_schedule  账号 xinlan / $DB_PASSWORD
-Redis      : 127.0.0.1:6379 db4  口令 $REDIS_PASSWORD
+$PG_ADMIN_LINE
+Redis      : 127.0.0.1:6379 db4  口令 $REDIS_PASSWORD（Redis 无用户名，只校验口令）
 Node-RED   : http://<服务器IP>:1880（本机 1880，外网仅按需放行）
+$NR_LOGIN_LINE
 关键配置   : $BASE/shared/env/.env.prod（600 权限，勿提交 git）
 日志       : $BASE/shared/logs/web.out / error.log
 
