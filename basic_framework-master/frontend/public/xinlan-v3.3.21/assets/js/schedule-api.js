@@ -275,6 +275,11 @@
         method: "POST",
         body: JSON.stringify({ reason }),
       }),
+    unlockMany: (taskIds, reason = "") =>
+      request("/xinlan/schedules/tasks/unlock-batch", {
+        method: "POST",
+        body: JSON.stringify({ task_ids: taskIds, reason }),
+      }),
   };
 
   function selectedBackendTaskIds() {

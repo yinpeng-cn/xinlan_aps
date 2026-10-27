@@ -252,10 +252,12 @@ else
   sudo -u postgres psql -v ON_ERROR_STOP=1 \
     -c "CREATE ROLE xinlan LOGIN PASSWORD '$DB_PASSWORD';" || fail "创建角色失败"
 fi
+NEW_DB=0
 if sudo -u postgres psql -tAc "select 1 from pg_database where datname='xinlan_auxiliary_schedule'" | grep -q 1; then
   skip "数据库已存在"
 else
   sudo -u postgres createdb -O xinlan xinlan_auxiliary_schedule || fail "创建数据库失败"
+  NEW_DB=1
 fi
 sudo -u postgres psql -X -v ON_ERROR_STOP=1 -d xinlan_auxiliary_schedule <<'SQL'
 create schema if not exists stg;
@@ -307,8 +309,10 @@ if [ "$BUILD_FRONTEND" = "1" ]; then
   export NPM_CONFIG_FETCH_RETRY_MAXTIMEOUT=20000
   export NPM_CONFIG_NETWORK_CONCURRENCY=3
   if [ -f pnpm-lock.yaml ]; then
-    pnpm install --frozen-lockfile || HUSKY=0 pnpm install --frozen-lockfile \
-      || fail "pnpm install 失败（内网请配置 NPM_REGISTRY 私服）"
+    HUSKY=0 pnpm install --frozen-lockfile || {
+      warn "锁文件与 package.json 不一致，改用非冻结安装（建议本地 pnpm install 后把新 pnpm-lock.yaml 一并提交）"
+      HUSKY=0 pnpm install --no-frozen-lockfile || fail "pnpm install 失败（内网请配置 NPM_REGISTRY 私服）"
+    }
   else
     warn "仓库未包含 pnpm-lock.yaml，改用非冻结安装（建议将锁文件纳入仓库保证版本一致）"
     pnpm install --no-frozen-lockfile || fail "pnpm install 失败（内网请配置 NPM_REGISTRY 私服）"
@@ -582,6 +586,33 @@ wait_http() { # $1=URL $2=超时秒
 wait_http http://127.0.0.1:8001/common/health 120 || fail "后端健康检查超时，查 $BASE/shared/logs/error.log"
 sleep 3
 curl -fsS http://127.0.0.1:8001/common/health | grep -q Healthy || fail "健康检查内容异常"
+
+# 索引类 manual SQL（幂等，只建表/列/索引）：全新库补齐排产与首屏查询索引
+# 默认只在本次新建库时执行（升级重跑不重复扫大表）；需要强制执行时设 RUN_INDEX_SQL=1
+if [ "${RUN_INDEX_SQL:-$NEW_DB}" = "1" ]; then
+for f in 038_xinlan_shift_calendar_persistence.sql \
+         046_xinlan_perf_indexes.sql \
+         048_xinlan_multi_round_chain_audit.sql \
+         048_production_batch_yarn_binding.sql \
+         049_xinlan_beam_candidate_indexes.sql \
+         050_xinlan_schedule_generation_indexes.sql \
+         051_xinlan_fresh_install_indexes.sql; do
+  if ! sudo -u postgres psql -X -q -v ON_ERROR_STOP=1 -d xinlan_auxiliary_schedule \
+      -f "$BASE/current/backend/sql/manual/$f" >"/tmp/xinlan_idx_$f.log" 2>&1; then
+    warn "$f 执行告警，详见 /tmp/xinlan_idx_$f.log（索引未建全只影响查询性能）"
+  fi
+done
+fi
+
+# 业务角色与权限种子（052）：六个业务角色 + 8 个排产/平台权限码的授权矩阵
+# 仅全新库执行；已有库重跑会覆盖这 8 个权限码的自定义授权，如需补执行请按部署文档 5.8 手工执行
+if [ "$NEW_DB" = "1" ]; then
+  if ! sudo -u postgres psql -X -q -v ON_ERROR_STOP=1 -d xinlan_auxiliary_schedule \
+      -f "$BASE/current/backend/sql/manual/052_xinlan_high_fidelity_role_permissions.sql" \
+      >/tmp/xinlan_role_seed.log 2>&1; then
+    warn "052 角色权限种子执行失败，详见 /tmp/xinlan_role_seed.log（可稍后手工执行）"
+  fi
+fi
 
 # 首启后执行参数类 manual SQL（039/040/041：设置页参数 + 备份策略 + 权限码）
 if [ "$RUN_MANUAL_PARAMS" = "1" ]; then

@@ -59,6 +59,13 @@ class ScheduleLockSchema(BaseModel):
     reason: str | None = Field(default=None, max_length=512)
 
 
+class ScheduleUnlockBatchSchema(BaseModel):
+    """一次事务解锁同一方案中的多个正式任务。"""
+
+    task_ids: list[int] = Field(..., min_length=1, max_length=256)
+    reason: str = Field(..., min_length=1, max_length=512)
+
+
 class ScheduleAdjustSchema(BaseModel):
     machine_id: int | None = None
     start_at: datetime | None = None
