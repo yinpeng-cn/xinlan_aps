@@ -6,7 +6,7 @@
 #
 # 支持环境变量预置（非交互运行，适合二次重装）：
 #   GIT_REPO_URL           默认 https://gitee.com/ai_delivery/xinlan_auxiliary_scheduling.git
-#   GIT_BRANCH             默认 xmy
+#   GIT_BRANCH             默认 lzx
 #   GIT_TOKEN              有则走 oauth2 免密拉取（可选）
 #   DB_PASSWORD            业务库账号 xinlan 口令（留空自动生成）
 #   REDIS_PASSWORD         Redis 口令（留空自动生成）
@@ -31,6 +31,12 @@ skip() { printf '[SKIP] %s\n' "$*"; }
 
 gen_pw() { tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 20; echo; }
 
+aptu() { timeout 600 apt-get update -y || { warn "apt update 失败，重试一次"; timeout 600 apt-get update -y; }; }
+apti() { timeout 1800 apt-get install -y "$@" || { warn "包安装失败，清理缓存后重试一次"; apt-get clean; timeout 1800 apt-get install -y "$@"; }; }
+
+# 上次失败运行可能残留 pgdg.list（由本脚本在步骤 2 重建）
+rm -f /etc/apt/sources.list.d/pgdg.list
+
 ask_pw() { # $1=提示 $2=变量名
   local v; read -r -s -p "$1（留空自动生成）: " v; echo >&2
   eval "$2=\$v"
@@ -43,7 +49,7 @@ case "${ID:-}" in ubuntu|debian) ;; *) warn "检测到 $ID，本脚本按 Ubuntu
 command -v apt-get >/dev/null || fail "缺少 apt-get"
 
 GIT_REPO_URL="${GIT_REPO_URL:-https://gitee.com/ai_delivery/xinlan_auxiliary_scheduling.git}"
-GIT_BRANCH="${GIT_BRANCH:-xmy}"
+GIT_BRANCH="${GIT_BRANCH:-lzx}"
 BUILD_FRONTEND="${BUILD_FRONTEND:-1}"
 RUN_MANUAL_PARAMS="${RUN_MANUAL_PARAMS:-1}"
 PIP_INDEX_URL="${PIP_INDEX_URL:-https://pypi.tuna.tsinghua.edu.cn/simple}"
@@ -71,9 +77,9 @@ REPO="$SRC/basic_framework-master"
 # ---------------- 1. 基础软件包与时区 ----------------
 say "1/12 基础软件包与时区"
 export DEBIAN_FRONTEND=noninteractive
-apt-get update -y || fail "apt update 失败"
-apt-get install -y curl ca-certificates gnupg lsb-release unzip rsync git \
-  build-essential software-properties-common ufw || fail "基础软件包安装失败"
+aptu || fail "apt update 失败"
+apti curl ca-certificates gnupg lsb-release unzip rsync git \
+  build-essential software-properties-common ufw tzdata || fail "基础软件包安装失败"
 timedatectl set-timezone Asia/Shanghai
 timedatectl | grep -i "Time zone"
 
@@ -82,18 +88,41 @@ say "2/12 安装 PostgreSQL 16"
 if command -v psql >/dev/null && psql --version | grep -q "16"; then
   skip "PostgreSQL 16 已安装"
 else
-  curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc | \
-    gpg --dearmor -o /usr/share/keyrings/postgresql.gpg || fail "下载 PGDG 密钥失败"
+  _key_ok=0
+  for _u in \
+      https://www.postgresql.org/media/keys/ACCC4CF8.asc \
+      https://mirrors.aliyun.com/postgresql/repos/apt/ACCC4CF8.asc \
+      https://mirrors.aliyun.com/postgresql/repos/apt/ACCC4CF8.asc \
+      https://mirrors.aliyun.com/postgresql/repos/apt/ACCC4CF8.asc \
+      https://mirrors.aliyun.com/postgresql/repos/apt/ACCC4CF8.asc; do
+    if curl -fsSL --max-time 60 "$_u" | gpg --batch --yes --dearmor -o /usr/share/keyrings/postgresql.gpg; then
+      _key_ok=1; break
+    fi
+    warn "PGDG 密钥下载失败，10 秒后重试"; sleep 10
+  done
+  [ "$_key_ok" -eq 1 ] || fail "下载 PGDG 密钥失败"
   echo "deb [signed-by=/usr/share/keyrings/postgresql.gpg] http://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" \
     > /etc/apt/sources.list.d/pgdg.list
-  apt-get update -y
-  apt-get install -y postgresql-16 postgresql-client-16 || fail "PostgreSQL 16 安装失败"
+  aptu || {
+    warn "官方 PGDG 源更新失败，改用阿里云镜像源"
+    echo "deb [signed-by=/usr/share/keyrings/postgresql.gpg] https://mirrors.aliyun.com/postgresql/repos/apt $(lsb_release -cs)-pgdg main" \
+      > /etc/apt/sources.list.d/pgdg.list
+    aptu || { warn "重试阿里云 PGDG 源"; aptu || fail "PGDG 源更新失败"; }
+  }
+  apti postgresql-16 postgresql-client-16 || {
+    warn "官方 PGDG 源安装失败，改用阿里云镜像源重试"
+    echo "deb [signed-by=/usr/share/keyrings/postgresql.gpg] https://mirrors.aliyun.com/postgresql/repos/apt $(lsb_release -cs)-pgdg main" \
+      > /etc/apt/sources.list.d/pgdg.list
+    aptu || fail "PGDG 源更新失败"
+    apt-get clean
+    apti postgresql-16 postgresql-client-16 || fail "PostgreSQL 16 安装失败"
+  }
 fi
 systemctl enable --now postgresql || systemctl start postgresql || true
 
 # ---------------- 3. Redis ----------------
 say "3/12 安装 Redis 并加固"
-apt-get install -y redis-server || fail "Redis 安装失败"
+apti redis-server || fail "Redis 安装失败"
 sed -i 's/^bind .*/bind 127.0.0.1/' /etc/redis/redis.conf
 grep -qE '^bind ' /etc/redis/redis.conf || echo 'bind 127.0.0.1' >> /etc/redis/redis.conf
 if grep -qE "^#? ?requirepass " /etc/redis/redis.conf; then
@@ -106,7 +135,7 @@ redis-cli -a "$REDIS_PASSWORD" ping 2>/dev/null | grep -q PONG || fail "Redis �
 
 # ---------------- 4. Nginx ----------------
 say "4/12 安装 Nginx"
-apt-get install -y nginx || fail "Nginx 安装失败"
+apti nginx || fail "Nginx 安装失败"
 systemctl enable nginx
 
 # ---------------- 5. 应用账号与目录 ----------------
@@ -126,7 +155,7 @@ if [ -d "$SRC/.git" ]; then
   sudo -u xinlan git -C "$SRC" fetch --depth 1 origin "$GIT_BRANCH" || fail "git fetch 失败"
   sudo -u xinlan git -C "$SRC" reset --hard FETCH_HEAD
 else
-  sudo -u xinlan git clone --depth 1 --branch "$GIT_BRANCH" "$CLONE_URL" "$SRC" || fail "git clone 失败（检查仓库地址/分支/账号）"
+  sudo -u xinlan git clone --depth 1 --branch "$GIT_BRANCH" "$CLONE_URL" "$SRC" || fail "git clone 失败（私有仓库需提供 GIT_TOKEN；检查仓库地址/分支）"
 fi
 SHA=$(git -C "$SRC" rev-parse --short HEAD)
 [ -d "$REPO/backend" ] || fail "仓库里找不到 backend 目录：$REPO"
@@ -136,7 +165,7 @@ say "代码版本: $(git -C "$SRC" log --oneline -1)"
 
 # ---------------- 7. Python 虚拟环境与依赖 ----------------
 say "7/12 创建虚拟环境并安装后端依赖"
-python3 -m venv "$BASE/venv" 2>/dev/null || { apt-get install -y python3-venv; python3 -m venv "$BASE/venv"; }
+python3 -m venv "$BASE/venv" 2>/dev/null || { apti python3-venv; python3 -m venv "$BASE/venv"; }
 "$BASE/venv/bin/pip" install --upgrade pip -i "$PIP_INDEX_URL" || warn "pip 升级失败，继续"
 "$BASE/venv/bin/pip" install -r "$REPO/backend/requirements.txt" -i "$PIP_INDEX_URL" \
   || fail "后端依赖安装失败"
@@ -250,7 +279,7 @@ say "10/12 前端构建"
 if [ "$BUILD_FRONTEND" = "1" ]; then
   if ! command -v node >/dev/null || [ "$(node -v | cut -d. -f1 | tr -d v)" -lt 18 ]; then
     curl -fsSL https://deb.nodesource.com/setup_20.x | bash - || fail "NodeSource 安装脚本失败"
-    apt-get install -y nodejs || fail "Node.js 安装失败"
+    apti nodejs || fail "Node.js 安装失败"
   fi
   node -v
   command -v pnpm >/dev/null 2>&1 || {
