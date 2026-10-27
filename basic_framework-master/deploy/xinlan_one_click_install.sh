@@ -10,6 +10,8 @@
 #   GIT_TOKEN              有则走 oauth2 免密拉取（可选）
 #   DB_PASSWORD            业务库账号 xinlan 口令（留空自动生成）
 #   REDIS_PASSWORD         Redis 口令（留空自动生成）
+#   注：已有 shared/env/.env.prod 时视为升级重跑，密钥与口令默认全部沿用；
+#       只有显式传入 DB_PASSWORD/REDIS_PASSWORD 才会轮换（PG 会自动 ALTER ROLE）
 #   ORACLE_ERP_USER/ORACLE_ERP_PASSWORD   ERPUSER 只读账号
 #   ORACLE_ERP_HOST/PORT/DB               ERPUSER 连接地址（默认沿用流程文件内置值）
 #   ORACLE_SCM_USER/ORACLE_SCM_PASSWORD   COCO_SCM 只读账号
@@ -34,8 +36,10 @@ gen_pw() { tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 20; echo; }
 aptu() { timeout 600 apt-get update -y || { warn "apt update 失败，重试一次"; timeout 600 apt-get update -y; }; }
 apti() { timeout 1800 apt-get install -y "$@" || { warn "包安装失败，清理缓存后重试一次"; apt-get clean; timeout 1800 apt-get install -y "$@"; }; }
 
-# 上次失败运行可能残留 pgdg.list（由本脚本在步骤 2 重建）
-rm -f /etc/apt/sources.list.d/pgdg.list
+# 上次失败运行可能残留 pgdg.list（由本脚本在步骤 2 重建）；已装 PG16 时保留，避免升级重跑后丢失 PGDG 源
+if ! command -v psql >/dev/null || ! psql --version 2>/dev/null | grep -q "16"; then
+  rm -f /etc/apt/sources.list.d/pgdg.list
+fi
 
 ask_pw() { # $1=提示 $2=变量名
   local v; read -r -s -p "$1（留空自动生成）: " v; echo >&2
@@ -55,13 +59,6 @@ RUN_MANUAL_PARAMS="${RUN_MANUAL_PARAMS:-1}"
 PIP_INDEX_URL="${PIP_INDEX_URL:-https://pypi.tuna.tsinghua.edu.cn/simple}"
 NPM_REGISTRY="${NPM_REGISTRY:-https://registry.npmmirror.com}"
 
-DB_PASSWORD="${DB_PASSWORD:-}"
-REDIS_PASSWORD="${REDIS_PASSWORD:-}"
-[ -n "$DB_PASSWORD" ]    || ask_pw "数据库账号 xinlan 的口令" DB_PASSWORD
-[ -n "$DB_PASSWORD" ]    || DB_PASSWORD="$(gen_pw)"
-[ -n "$REDIS_PASSWORD" ] || ask_pw "Redis 口令" REDIS_PASSWORD
-[ -n "$REDIS_PASSWORD" ] || REDIS_PASSWORD="$(gen_pw)"
-
 # Oracle / 云端连接地址：留空则沿用流程文件内置值（覆盖仅在非空时生效）
 ORACLE_ERP_HOST="${ORACLE_ERP_HOST:-}"
 ORACLE_ERP_PORT="${ORACLE_ERP_PORT:-}"
@@ -74,6 +71,41 @@ CLOUD_URL="${CLOUD_URL:-}"
 BASE=/home/xinlan/xinlan
 SRC=/home/xinlan/xinlan_src
 REPO="$SRC/basic_framework-master"
+ENV_FILE="$BASE/shared/env/.env.prod"
+
+DB_PASSWORD="${DB_PASSWORD:-}"
+REDIS_PASSWORD="${REDIS_PASSWORD:-}"
+DB_PASSWORD_EXPLICIT=0
+REDIS_PASSWORD_EXPLICIT=0
+[ -n "$DB_PASSWORD" ] && DB_PASSWORD_EXPLICIT=1
+[ -n "$REDIS_PASSWORD" ] && REDIS_PASSWORD_EXPLICIT=1
+
+CRYPTO_KEY=""; SECRET_KEY=""
+if [ -f "$ENV_FILE" ]; then
+  # 升级重跑：密钥与口令沿用既有配置，避免轮换后与运行中的 PG/Redis 口令不一致
+  UPGRADE=1
+  CRYPTO_KEY=$(sed -n 's/^CRYPTO_KEY *= *"\(.*\)"$/\1/p' "$ENV_FILE" | head -1)
+  SECRET_KEY=$(sed -n 's/^SECRET_KEY *= *"\(.*\)"$/\1/p' "$ENV_FILE" | head -1)
+  if [ "$REDIS_PASSWORD_EXPLICIT" = "0" ]; then
+    REDIS_PASSWORD=$(sed -n 's/^requirepass[[:space:]]\+\(.*\)$/\1/p' /etc/redis/redis.conf 2>/dev/null | head -1)
+  fi
+else
+  UPGRADE=0
+  if [ "$DB_PASSWORD_EXPLICIT" = "0" ]; then
+    ask_pw "数据库账号 xinlan 的口令" DB_PASSWORD
+    [ -n "$DB_PASSWORD" ] || DB_PASSWORD="$(gen_pw)"
+  fi
+  if [ "$REDIS_PASSWORD_EXPLICIT" = "0" ]; then
+    ask_pw "Redis 口令" REDIS_PASSWORD
+    [ -n "$REDIS_PASSWORD" ] || REDIS_PASSWORD="$(gen_pw)"
+  fi
+fi
+if [ -z "$REDIS_PASSWORD" ]; then
+  # 升级时 redis.conf 里没有 requirepass（被手工改过），只能重新生成并让 Redis 重启生效
+  ask_pw "Redis 口令" REDIS_PASSWORD
+  [ -n "$REDIS_PASSWORD" ] || REDIS_PASSWORD="$(gen_pw)"
+  REDIS_PASSWORD_EXPLICIT=1
+fi
 
 # ---------------- 1. 基础软件包与时区 ----------------
 say "1/12 基础软件包与时区"
@@ -124,6 +156,7 @@ systemctl enable --now postgresql || systemctl start postgresql || true
 # ---------------- 3. Redis ----------------
 say "3/12 安装 Redis 并加固"
 apti redis-server || fail "Redis 安装失败"
+_redis_pw_old=$(sed -n 's/^requirepass[[:space:]]\+\(.*\)$/\1/p' /etc/redis/redis.conf 2>/dev/null | head -1)
 sed -i 's/^bind .*/bind 127.0.0.1/' /etc/redis/redis.conf
 grep -qE '^bind ' /etc/redis/redis.conf || echo 'bind 127.0.0.1' >> /etc/redis/redis.conf
 if grep -qE "^#? ?requirepass " /etc/redis/redis.conf; then
@@ -131,7 +164,12 @@ if grep -qE "^#? ?requirepass " /etc/redis/redis.conf; then
 else
   echo "requirepass $REDIS_PASSWORD" >> /etc/redis/redis.conf
 fi
-systemctl enable --now redis-server
+systemctl enable redis-server
+if [ "$_redis_pw_old" != "$REDIS_PASSWORD" ]; then
+  systemctl restart redis-server   # 口令变更必须重启才生效；未变更则不重启，避免清掉缓存与登录锁定计数
+else
+  systemctl start redis-server
+fi
 redis-cli -a "$REDIS_PASSWORD" ping 2>/dev/null | grep -q PONG || fail "Redis 口令验证失败"
 
 # ---------------- 4. Nginx ----------------
@@ -178,8 +216,6 @@ python3 -m venv "$BASE/venv" 2>/dev/null || { apti python3-venv; python3 -m venv
 
 # ---------------- 8. 生成密钥、加密口令、写入 .env.prod ----------------
 say "8/12 生成密钥与生产配置 .env.prod"
-CRYPTO_KEY=$("$BASE/venv/bin/python" -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())")
-SECRET_KEY=$("$BASE/venv/bin/python" -c "import secrets; print(secrets.token_urlsafe(48))")
 enc() { # $1=明文 → ENC(...)
   "$BASE/venv/bin/python" - "$1" "$CRYPTO_KEY" <<'PYEOF'
 import sys
@@ -188,6 +224,31 @@ from app.utils.crypto_util import CryptoUtil
 print(CryptoUtil.encrypt_with_prefix(sys.argv[1], hardcoded_key=sys.argv[2]))
 PYEOF
 }
+dec() { # $1=ENC(...) → 明文
+  "$BASE/venv/bin/python" - "$1" "$CRYPTO_KEY" <<'PYEOF'
+import sys
+sys.path.insert(0, '.')
+from app.utils.crypto_util import CryptoUtil
+value = CryptoUtil.decrypt_if_encrypted(sys.argv[1], hardcoded_key=sys.argv[2])
+print(value if value is not None else '')
+PYEOF
+}
+if [ "$UPGRADE" = "1" ]; then
+  # 升级重跑：从既有 .env.prod 取回明文口令（供第 9 步校验与汇总输出使用），密钥不轮换
+  if [ -z "$DB_PASSWORD" ]; then
+    _enc=$(sed -n 's/^DATABASE_PASSWORD *= *"\(.*\)"$/\1/p' "$ENV_FILE" | head -1)
+    [ -n "$_enc" ] && DB_PASSWORD=$(cd "$REPO/backend" && dec "$_enc" 2>/dev/null)
+    [ -n "$DB_PASSWORD" ] || fail "无法从既有 .env.prod 解密数据库口令；请显式传 DB_PASSWORD 重新执行"
+  fi
+  if [ -z "$REDIS_PASSWORD" ]; then
+    _enc=$(sed -n 's/^REDIS_PASSWORD *= *"\(.*\)"$/\1/p' "$ENV_FILE" | head -1)
+    [ -n "$_enc" ] && REDIS_PASSWORD=$(cd "$REPO/backend" && dec "$_enc" 2>/dev/null)
+    [ -n "$REDIS_PASSWORD" ] || fail "无法从既有 .env.prod 解密 Redis 口令；请显式传 REDIS_PASSWORD 重新执行"
+  fi
+fi
+if [ "$UPGRADE" = "0" ] || [ "$DB_PASSWORD_EXPLICIT" = "1" ] || [ "$REDIS_PASSWORD_EXPLICIT" = "1" ]; then
+  [ -n "$CRYPTO_KEY" ] || CRYPTO_KEY=$("$BASE/venv/bin/python" -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())")
+  [ -n "$SECRET_KEY" ] || SECRET_KEY=$("$BASE/venv/bin/python" -c "import secrets; print(secrets.token_urlsafe(48))")
 ENC_DB=$(cd "$REPO/backend" && enc "$DB_PASSWORD")
 ENC_REDIS=$(cd "$REPO/backend" && enc "$REDIS_PASSWORD")
 [ -n "$ENC_DB" ] && [ -n "$ENC_REDIS" ] || fail "口令加密失败"
@@ -241,6 +302,9 @@ CORS_ORIGIN_ENABLE = true
 ALLOW_ORIGINS = ["*"]
 MARKETING_MOCK = true
 EOF
+else
+  skip "沿用已有 .env.prod（CRYPTO_KEY/SECRET_KEY 与 PG/Redis 口令均不轮换）"
+fi
 chown xinlan:xinlan "$BASE/shared/env/.env.prod"
 chmod 600 "$BASE/shared/env/.env.prod"
 
@@ -248,6 +312,11 @@ chmod 600 "$BASE/shared/env/.env.prod"
 say "9/12 初始化业务库与 ETL 锁表"
 if sudo -u postgres psql -tAc "select 1 from pg_roles where rolname='xinlan'" | grep -q 1; then
   skip "角色 xinlan 已存在"
+  # 无 .env.prod（重建库/重装）或显式指定口令时，以本次口令为准同步到 PG
+  if [ "$UPGRADE" = "0" ] || [ "$DB_PASSWORD_EXPLICIT" = "1" ]; then
+    sudo -u postgres psql -v ON_ERROR_STOP=1 \
+      -c "ALTER ROLE xinlan PASSWORD '$DB_PASSWORD';" || fail "修改角色口令失败"
+  fi
 else
   sudo -u postgres psql -v ON_ERROR_STOP=1 \
     -c "CREATE ROLE xinlan LOGIN PASSWORD '$DB_PASSWORD';" || fail "创建角色失败"
@@ -451,10 +520,13 @@ sudo -u nodered "${NR_NPM_ENV[@]}" npm install \
 
 # flows.json：仓库里是纯数组，Node-RED 需要 {flows:[...]} 包裹
 # Oracle 连接地址与云端地址仅在环境变量非空时覆盖，留空沿用流程文件内置值
+# 升级重跑未显式提供 CLOUD_URL 时，沿用上一次装好的地址，避免流程里的云端 URL 回退到内置值
+_CLOUD_PREV=$(sed -n 's/^CLOUD_URL=//p' /home/nodered/.node-red/aps_env 2>/dev/null | head -1)
+CLOUD_URL_EFF="${CLOUD_URL:-$_CLOUD_PREV}"
 sudo -u nodered env \
   "ORACLE_ERP_HOST=${ORACLE_ERP_HOST}" "ORACLE_ERP_PORT=${ORACLE_ERP_PORT}" "ORACLE_ERP_DB=${ORACLE_ERP_DB}" \
   "ORACLE_SCM_HOST=${ORACLE_SCM_HOST}" "ORACLE_SCM_PORT=${ORACLE_SCM_PORT}" "ORACLE_SCM_DB=${ORACLE_SCM_DB}" \
-  "CLOUD_URL=${CLOUD_URL}" \
+  "CLOUD_URL=${CLOUD_URL_EFF}" \
   python3 - "$SRC/node_red_aps_safe_migration/flows_latest_fixed.json" <<'PYEOF'
 import json, sys, os
 flows = json.load(open(sys.argv[1], encoding="utf-8"))
@@ -502,15 +574,32 @@ sudo -u nodered env \
   python3 - "$(hostname)" <<'PYEOF'
 import json, os, sys
 host = sys.argv[1]
+path = os.path.expanduser(f"~/.node-red/flows_{host}_cred.json")
+try:
+    old = json.load(open(path, encoding="utf-8"))
+except Exception:
+    old = {}
+
+
+def pick(env_key, node_id, field):
+    """显式提供则用环境变量，否则沿用已装凭据（升级重跑不会把 Oracle 账号清空）"""
+    value = os.environ.get(env_key, "")
+    if value:
+        return value
+    return (old.get(node_id) or {}).get(field, "")
+
+
 cred = {
-    "386580efc0d6d433": {"user": os.environ.get("ORACLE_ERP_USER", ""), "password": os.environ.get("ORACLE_ERP_PASSWORD", "")},
-    "8f351786e76e75d8": {"user": os.environ.get("ORACLE_SCM_USER", ""), "password": os.environ.get("ORACLE_SCM_PASSWORD", "")},
+    "386580efc0d6d433": {"user": pick("ORACLE_ERP_USER", "386580efc0d6d433", "user"),
+                         "password": pick("ORACLE_ERP_PASSWORD", "386580efc0d6d433", "password")},
+    "8f351786e76e75d8": {"user": pick("ORACLE_SCM_USER", "8f351786e76e75d8", "user"),
+                         "password": pick("ORACLE_SCM_PASSWORD", "8f351786e76e75d8", "password")},
     "6a024842dab15cc3": {"user": os.environ.get("APS_DB_USER", "xinlan"), "password": os.environ.get("APS_DB_PASSWORD", "")},
     "6e4582801841e8d3": {"user": os.environ.get("APS_DB_USER", "xinlan"), "password": os.environ.get("APS_DB_PASSWORD", "")},
 }
-open(os.path.expanduser(f"~/.node-red/flows_{host}_cred.json"), "w", encoding="utf-8").write(
+open(path, "w", encoding="utf-8").write(
     json.dumps(cred, ensure_ascii=False, indent=2))
-print("cred file written:", os.path.expanduser(f"~/.node-red/flows_{host}_cred.json"))
+print("cred file written:", path)
 PYEOF
 
 # 流程内 function 节点读取的环境变量（不设会回落到开发机默认值 192.168.16.188）
@@ -521,7 +610,7 @@ APS_DB_NAME=xinlan_auxiliary_schedule
 APS_DB_USER=xinlan
 APS_DB_PASSWORD=$DB_PASSWORD
 EOF
-if [ -n "$CLOUD_URL" ]; then echo "CLOUD_URL=$CLOUD_URL" >> /home/nodered/.node-red/aps_env; fi
+if [ -n "$CLOUD_URL_EFF" ]; then echo "CLOUD_URL=$CLOUD_URL_EFF" >> /home/nodered/.node-red/aps_env; fi
 chown nodered:nodered /home/nodered/.node-red/aps_env
 chmod 600 /home/nodered/.node-red/aps_env
 
@@ -572,8 +661,10 @@ ufw --force enable
 # ---------------- 启动与健康检查 ----------------
 say "启动服务"
 systemctl daemon-reload
-systemctl enable --now xinlan-backend || fail "后端启动失败"
-systemctl enable --now nodered || fail "Node-RED 启动失败"
+systemctl enable xinlan-backend
+systemctl restart xinlan-backend || fail "后端启动失败"
+systemctl enable nodered
+systemctl restart nodered || fail "Node-RED 启动失败"
 systemctl reload nginx
 
 wait_http() { # $1=URL $2=超时秒
