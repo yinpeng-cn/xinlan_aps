@@ -24,8 +24,8 @@ BEGIN;
 -- 两项改完都需重启后端，定时任务才会按新策略重新登记。
 -- ----------------------------------------------------------------------------
 INSERT INTO public.sys_param
-    (config_name, config_key, config_value, config_type, status, description, tenant_id, uuid)
-SELECT v.config_name, v.config_key, v.config_value, FALSE, '0', v.description, '1', v.config_key
+    (config_name, config_key, config_value, config_type, status, description, tenant_id, uuid, created_time, updated_time)
+SELECT v.config_name, v.config_key, v.config_value, FALSE, '0', v.description, '1', v.config_key, now(), now()
 FROM (VALUES
     ('备份频率',     'xinlan_backup_frequency',  'daily', '每天 / 每周 / 每月；每周=周一、每月=1 日。改后需重启后端才重新登记定时任务'),
     ('保留版本数',   'xinlan_backup_keep_count', '7',     '最多保留多少个成功归档，更早的删文件并标 EXPIRED。取值 1~365')
@@ -51,6 +51,6 @@ SELECT config_key AS 参数键, config_value AS 值, config_name AS 名称
  WHERE config_key LIKE 'xinlan_backup_%' OR config_key = 'xinlan_pg_bin_dir'
  ORDER BY config_key;
 
-SELECT job_id AS 任务, name AS 名称, cron_expression AS cron表达式, next_run_time AS 下次执行
+SELECT id AS 任务, job_state AS 状态, next_run_time AS 下次执行
   FROM public.apscheduler_jobs
- ORDER BY job_id;
+ ORDER BY next_run_time NULLS LAST;

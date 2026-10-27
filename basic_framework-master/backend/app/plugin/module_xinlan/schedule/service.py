@@ -56,6 +56,7 @@ from .schema import (
     ScheduleConfirmSchema,
     ScheduleGenerateSchema,
     ScheduleLockSchema,
+    ScheduleUnlockBatchSchema,
 )
 
 # 折单耗按 6 位小数四舍五入、库存按计量单位取整，会让「需求 − 可用」出现极小残差
@@ -3776,6 +3777,29 @@ class ScheduleService:
             ).scalars().all()
         )
         chain_plan_ids.update(confirmed_plan_ids)
+        # 申请解锁后，方案会回退为 TRIAL 并标记 reschedule_required=true。
+        # 这类方案仍是已经生成过生产链路、等待重新排产的有效方案，不能因为
+        # 当前不是 CONFIRMED 且历史审计缺失而从联动排产总览消失。
+        reschedule_plan_ids = set(
+            (
+                await session.execute(
+                    text(
+                        """
+                        SELECT DISTINCT p.id
+                        FROM public.xinlan_schedule_plan AS p
+                        JOIN public.xinlan_schedule_task AS t
+                          ON t.tenant_id = p.tenant_id
+                         AND t.plan_id = p.id
+                         AND t.status NOT IN ('CANCELLED', 'CANCELED')
+                        WHERE p.tenant_id = :tenant_id
+                          AND p.summary ->> 'reschedule_required' = 'true'
+                        """
+                    ),
+                    {"tenant_id": tenant_id},
+                )
+            ).scalars().all()
+        )
+        chain_plan_ids.update(reschedule_plan_ids)
         # 先过滤再批量水合：历史方案越攒越多时，不再为每个未取消方案
         # 各查一轮任务、设备和指标。
         live_plans = await cls._plans_out(
@@ -6017,6 +6041,10 @@ class ScheduleService:
             task.lock_state = "LOCKED"
         else:
             task.lock_state = "UNLOCKED"
+            # 解锁后该任务必须退出正式执行集合；否则资源虽已 RELEASED，
+            # SCHEDULED 旧任务仍会参与后续冲突判断，造成甘特图重叠和“已排产但资源不可用”。
+            if task.status == "SCHEDULED":
+                task.status = "PLANNED"
             # 解锁即释放本任务的资源预占：台账已放开而预占表仍记 HELD 会让重排误判冲突
             if release_resources:
                 for reservation in reservations:
@@ -6057,7 +6085,176 @@ class ScheduleService:
         if required_role and required_role not in role_names and "系统管理员" not in role_names:
             raise CustomException(msg=f"解锁排产任务需要角色：{required_role}", status_code=403)
         release = rules.get("lock", {}).get("resource_release", True)
-        return await cls._set_task_lock(session, tenant_id, task_id, "UNLOCK", data, operator_id, release_resources=bool(release))
+        result = await cls._set_task_lock(
+            session, tenant_id, task_id, "UNLOCK", data, operator_id,
+            release_resources=bool(release),
+        )
+        await cls._restore_schedule_state_after_unlock(session, tenant_id, [task_id])
+        return result
+
+    @classmethod
+    async def unlock_tasks(
+        cls,
+        session: AsyncSession,
+        tenant_id: str,
+        data: ScheduleUnlockBatchSchema,
+        operator_id: int | None,
+        operator_roles: list[str] | None = None,
+    ) -> dict:
+        """在一个事务中解锁多个任务，避免方案只释放一部分资源。"""
+        task_ids = list(dict.fromkeys(int(task_id) for task_id in data.task_ids if int(task_id) > 0))
+        if not task_ids:
+            raise CustomException(msg="至少选择一个排产任务", status_code=400)
+        required = as_bool(
+            await get_param_value("xinlan_unlock_reason_required", session, default="true"),
+            default=True,
+        )
+        reason = (data.reason or "").strip()
+        if required and not reason:
+            raise CustomException(msg="解锁排产任务必须填写原因", status_code=400)
+        rules = await get_json_param("xinlan_operational_rules", session, tenant_id=tenant_id)
+        required_role = str(rules.get("lock", {}).get("unlock_role") or "计划主管").strip()
+        role_names = {str(item).strip() for item in (operator_roles or [])}
+        if required_role and required_role not in role_names and "系统管理员" not in role_names:
+            raise CustomException(msg=f"解锁排产任务需要角色：{required_role}", status_code=403)
+        tasks = (
+            await session.scalars(
+                select(ScheduleTaskModel).where(
+                    ScheduleTaskModel.tenant_id == tenant_id,
+                    ScheduleTaskModel.id.in_(task_ids),
+                )
+            )
+        ).all()
+        task_by_id = {int(task.id): task for task in tasks}
+        missing = [task_id for task_id in task_ids if task_id not in task_by_id]
+        if missing:
+            raise CustomException(msg=f"排产任务不存在：{','.join(map(str, missing))}", status_code=404)
+        unlocked = [task_id for task_id in task_ids if task_by_id[task_id].lock_state != "LOCKED"]
+        if unlocked:
+            raise CustomException(msg=f"排产任务当前未锁定：{','.join(map(str, unlocked))}", status_code=400)
+        release = rules.get("lock", {}).get("resource_release", True)
+        lock_data = ScheduleLockSchema(reason=reason)
+        results = []
+        for task_id in task_ids:
+            results.append(
+                await cls._set_task_lock(
+                    session,
+                    tenant_id,
+                    task_id,
+                    "UNLOCK",
+                    lock_data,
+                    operator_id,
+                    release_resources=bool(release),
+                )
+            )
+        await cls._restore_schedule_state_after_unlock(session, tenant_id, task_ids)
+        return {"task_ids": task_ids, "tasks": results, "released": bool(release)}
+
+    @classmethod
+    async def _restore_schedule_state_after_unlock(
+        cls,
+        session: AsyncSession,
+        tenant_id: str,
+        task_ids: list[int],
+    ) -> None:
+        """资源解锁后同步回退任务、方案和批次状态。
+
+        仅把资源状态改成 RELEASED 会留下 SCHEDULED/CONFIRMED 的旧执行事实。
+        旧任务随后仍会进入冲突检查，造成甘特图重叠，并在刷新后显示“已排产”但
+        资源不可用。回退动作和资源释放处于同一事务中，失败时整体回滚。
+        """
+        ids = [int(task_id) for task_id in task_ids if int(task_id) > 0]
+        if not ids:
+            return
+        plan_ids = list(
+            (
+                await session.execute(
+                    text(
+                        """
+                        SELECT DISTINCT plan_id
+                        FROM public.xinlan_schedule_task
+                        WHERE tenant_id = :tenant_id AND id = ANY(:task_ids)
+                        """
+                    ),
+                    {"tenant_id": tenant_id, "task_ids": ids},
+                )
+            ).scalars()
+        )
+        batch_ids = list(
+            (
+                await session.execute(
+                    text(
+                        """
+                        SELECT DISTINCT batch_id
+                        FROM public.xinlan_schedule_task
+                        WHERE tenant_id = :tenant_id AND id = ANY(:task_ids)
+                        """
+                    ),
+                    {"tenant_id": tenant_id, "task_ids": ids},
+                )
+            ).scalars()
+        )
+        if plan_ids:
+            plans = (
+                await session.scalars(
+                    select(SchedulePlanModel).where(
+                        SchedulePlanModel.tenant_id == tenant_id,
+                        SchedulePlanModel.id.in_([int(plan_id) for plan_id in plan_ids]),
+                    )
+                )
+            ).all()
+            for plan in plans:
+                active_count = await session.scalar(
+                    text(
+                        """
+                        SELECT count(*)
+                        FROM public.xinlan_schedule_task
+                        WHERE tenant_id = :tenant_id
+                          AND plan_id = :plan_id
+                          AND (
+                            lock_state = 'LOCKED'
+                            OR status IN ('RUNNING', 'IN_PROGRESS', 'COMPLETED', 'DONE')
+                          )
+                        """
+                    ),
+                    {"tenant_id": tenant_id, "plan_id": int(plan.id)},
+                )
+                if int(active_count or 0) == 0 and plan.status == "CONFIRMED":
+                    plan.status = "TRIAL"
+                    plan.confirmed_at = None
+                    plan.confirmed_by = None
+                    plan.updated_time = datetime.now(timezone.utc)
+                    plan.summary = {
+                        **(plan.summary or {}),
+                        "resource_reservation": "UNLOCKED plan resources released; requires rescheduling",
+                        "reschedule_required": True,
+                    }
+        if batch_ids:
+            # 只有没有剩余锁定/执行任务的批次才回到 READY；其他批次保持正式执行状态。
+            await session.execute(
+                text(
+                    """
+                    UPDATE public.xinlan_production_batch AS batch
+                    SET status = 'READY', updated_time = CURRENT_TIMESTAMP
+                    WHERE batch.tenant_id = :tenant_id
+                      AND batch.id = ANY(:batch_ids)
+                      AND batch.status = 'SCHEDULED'
+                      AND NOT EXISTS (
+                        SELECT 1
+                        FROM public.xinlan_schedule_task_batch AS link
+                        JOIN public.xinlan_schedule_task AS task
+                          ON task.tenant_id = link.tenant_id AND task.id = link.task_id
+                        WHERE link.tenant_id = batch.tenant_id
+                          AND link.batch_id = batch.id
+                          AND (
+                            task.lock_state = 'LOCKED'
+                            OR task.status IN ('RUNNING', 'IN_PROGRESS', 'COMPLETED', 'DONE')
+                          )
+                      )
+                    """
+                ),
+                {"tenant_id": tenant_id, "batch_ids": [int(batch_id) for batch_id in batch_ids]},
+            )
 
     @classmethod
     async def adjust_task(

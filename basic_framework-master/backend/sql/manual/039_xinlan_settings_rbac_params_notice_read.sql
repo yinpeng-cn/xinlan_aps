@@ -78,8 +78,8 @@ WHERE m.uuid IN ('xinlan-order-query','xinlan-order-create','xinlan-order-update
 --   因此该开关默认保持关闭，需要时由业务在页面上打开。
 -- ----------------------------------------------------------------------------
 INSERT INTO public.sys_param
-    (config_name, config_key, config_value, config_type, status, description, tenant_id, uuid)
-SELECT v.config_name, v.config_key, v.config_value, FALSE, '0', v.description, '1', v.config_key
+    (config_name, config_key, config_value, config_type, status, description, tenant_id, uuid, created_time, updated_time)
+SELECT v.config_name, v.config_key, v.config_value, FALSE, '0', v.description, '1', v.config_key, now(), now()
 FROM (VALUES
     -- 审计日志保留
     ('操作日志保留天数',   'xinlan_log_retention_days',        '90',   '清理任务删除 sys_log 中早于该天数的操作日志；0 表示不清理'),

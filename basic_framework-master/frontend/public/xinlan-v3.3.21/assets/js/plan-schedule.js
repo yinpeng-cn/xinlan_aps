@@ -4474,7 +4474,25 @@
     Je("计划解锁审批",`<div class="modal-tip">解锁采用“申请→主管审批→事务释放→局部重排”流程。申请未批准前，机台、纱线、织轴和钢筘规格数量时窗仍保持硬占用。</div><div class="aps-version-table-wrap"><table class="aps-version-table"><thead><tr><th>申请单</th><th>范围</th><th>原因</th><th>申请人</th><th>状态</th><th>审批</th></tr></thead><tbody>${rows}</tbody></table></div>`,()=>true,"关闭");
     e("modalBox")?.classList.add("review-wide");e("modalCancel").style.display="none";
     setTimeout(()=>{
-      document.querySelectorAll("[data-unlock-approve]").forEach(btn=>btn.addEventListener("click",()=>{const req=apsUnlockRequests.find(row=>row.requestNo===btn.dataset.unlockApprove);if(req){xinlanApplyApprovedUnlock(req);Fe();he(`${req.requestNo}已批准，硬占用已释放并恢复为待排产`,"success");}}));
+      document.querySelectorAll("[data-unlock-approve]").forEach(btn=>btn.addEventListener("click",async()=>{
+        const req=apsUnlockRequests.find(row=>row.requestNo===btn.dataset.unlockApprove);
+        if(!req) return;
+        const backendTaskIds=[...(req.backendTaskIds||[])].map(Number).filter(Number.isInteger).filter(id=>id>0);
+        if(!backendTaskIds.length){he("解锁失败：申请中没有对应的后端排产任务，请刷新后重新提交","error");return;}
+        btn.disabled=true;
+        try{
+          // 批量接口在一个数据库事务中释放全部资源；任一任务、权限或状态校验失败，
+          // 后端整体回滚，页面也不会提前伪造“已解锁”。
+          await window.XinlanScheduleApi?.unlockMany?.(backendTaskIds,`${req.reason}：${req.note}`);
+          xinlanApplyApprovedUnlock(req);
+          Fe();
+          he(`${req.requestNo}已批准，服务器硬占用已释放并恢复为待排产`,"success");
+          await window.XinlanScheduleApi?.sync?.(true);
+        }catch(error){
+          btn.disabled=false;
+          he(`解锁失败：${error?.message||"服务器未完成资源释放"}；原排产保持不变`,"error");
+        }
+      }));
       document.querySelectorAll("[data-unlock-reject]").forEach(btn=>btn.addEventListener("click",()=>{const req=apsUnlockRequests.find(row=>row.requestNo===btn.dataset.unlockReject);if(req){xinlanRejectUnlockRequest(req);Fe();he(`${req.requestNo}已驳回，原计划继续锁定`,"success");}}));
     },0);
   }
@@ -4486,7 +4504,9 @@
     Je("提交异常解锁申请",`<div class="modal-tip">申请提交后不会立即释放资源。由${F(policy.approverRole)}审批通过后，系统以事务方式同步释放机台、织轴、原纱以及钢筘规格数量时窗预占，并将批次恢复为待排产状态。</div><div class="form-grid"><div class="form-label">解锁批次</div><div class="form-control full"><input value="${chains.map(xinlanChainBatchNo).join("、")}" disabled/></div><div class="form-label">解锁原因</div><div class="form-control full"><select id="unlockReason"><option value="">请选择</option><option>设备故障</option><option>急单插队</option><option>工艺变更</option><option>上游交期更新</option><option>物料异常</option><option>质量异常</option><option>上游订单取消</option><option>其他</option></select></div><div class="form-label">补充说明</div><div class="form-control full"><textarea id="unlockNote" placeholder="请输入具体原因，至少5个字"></textarea></div><div class="form-label">审批时限</div><div class="form-control full"><input value="${policy.requestExpiryHours}小时内" disabled/></div></div>`,()=>{
       const reason=e("unlockReason").value,note=e("unlockNote").value.trim();
       if(!reason||note.length<5){he("请选择原因并填写至少5个字的说明","error");return false;}
-      const request={requestNo:`ULR-${xinlanExecutionCompactDate()}-${String(apsUnlockRequestSeq++).padStart(3,"0")}`,versionNo:apsCurrentVersion?.versionNo||"未关联版本",chainIds:chains.map(row=>row.id),chainNos:chains.length?chains.map(xinlanChainBatchNo):tasks.map(row=>row.id),taskIds:chains.length?chains.flatMap(chain=>Ct(chain).map(plan=>plan.id)):tasks.map(row=>row.id),reason,note,requestedAt:xinlanExecutionNow(),requestedBy:xinlanCurrentGanttUser(),approverRole:policy.approverRole,status:"PENDING"};
+      const backendTaskIds=tasks.map(plan=>Number(plan.backendTaskId)).filter(id=>Number.isInteger(id)&&id>0);
+      if(backendTaskIds.length!==tasks.length){he("提交失败：部分正式任务尚未同步到服务器，请刷新排产数据后重试","error");return false;}
+      const request={requestNo:`ULR-${xinlanExecutionCompactDate()}-${String(apsUnlockRequestSeq++).padStart(3,"0")}`,versionNo:apsCurrentVersion?.versionNo||"未关联版本",chainIds:chains.map(row=>row.id),chainNos:chains.length?chains.map(xinlanChainBatchNo):tasks.map(row=>row.id),taskIds:chains.length?chains.flatMap(chain=>Ct(chain).map(plan=>plan.id)):tasks.map(row=>row.id),backendTaskIds,reason,note,requestedAt:xinlanExecutionNow(),requestedBy:xinlanCurrentGanttUser(),approverRole:policy.approverRole,status:"PENDING"};
       apsUnlockRequests.unshift(request);apsExecutionAudit.unshift({at:request.requestedAt,action:"提交解锁申请",versionNo:request.versionNo,operator:request.requestedBy,detail:`${request.requestNo} · ${request.chainNos.length}项计划等待${policy.approverRole}审批`});
       M.clear();xinlanRenderExecutionBar();Fe();he(`已提交${request.requestNo}，审批前资源保持锁定`,"success");return true;
     },"提交审批");
@@ -5622,10 +5642,19 @@
         }
         const n = t.querySelector(".pending-order-product-main");
         if (n) {
-          const t = document.createElement("span");
-          ((t.className = "pending-order-product-code"),
-            (t.textContent = ut(e)),
-            n.prepend(t, document.createTextNode(" · ")));
+          const productCode = ut(e),
+            productName = String(e.product || "").trim();
+          // 产品名称与产品编码相同时，产品名称已经代表了该产品，不能再次补编码。
+          // 只有产品名称是描述性名称且与编码不同，才在前面补充产品编码。
+          if (
+            productCode &&
+            productCode.trim().toUpperCase() !== productName.toUpperCase()
+          ) {
+            const t = document.createElement("span");
+            ((t.className = "pending-order-product-code"),
+              (t.textContent = productCode),
+              n.prepend(t, document.createTextNode(" · ")));
+          }
         }
         const d = t.querySelector(".pending-order-business"),
           r = d?.querySelector(".pending-order-sales"),
@@ -13978,7 +14007,14 @@
         // 但正式排产入口第一步就是 generate 重建任务链；重绘剔除时保留它们，
         // 否则按钮刚勾完就被清空，Et 误报「请先勾选待排产方案链路」。
         E.forEach((chain) => {
-          if (!selectable.has(chain.id) && !xinlanChainTaskRegenerable(chain)) wt.delete(chain.id);
+          // 失败/阻断链路的“重新正式排产”同样是用户明确的重试选择。
+          // 它可能暂时不满足 xinlanChainFormalSelectable（例如钢筘时窗不足），
+          // 但必须保留到 Et()，由本轮正式排产再次执行后端硬校验并返回真实原因。
+          if (
+            !selectable.has(chain.id) &&
+            !xinlanChainTaskRegenerable(chain) &&
+            chain.formalRetryRequested !== true
+          ) wt.delete(chain.id);
         });
       })());
     const i = xinlanOverviewOrderedSchemes(xinlanOverviewFilteredSchemes(a));
@@ -13987,12 +14023,13 @@
     xinlanBindOverviewVirtualScroll(linkageList);
     xinlanBindOverviewHeadScroll(linkageList);
     xinlanBindOverviewLinkageActions(linkageList);
-    // 每页 10 条链路；翻页条插在列表之后，面板是 column flex、列表 flex:1，所以翻页条钉在底部。
+    // 列表按“方案”渲染：一个方案行可能包含多条业务链路（例如合缸链路）。
+    // 因此分页数量必须标为方案，顶部统计仍按业务链路数量统计，避免 18 条链路被误解为 18 个列表行。
     overviewPager ??= window.XinlanPager?.create({
       after: () => document.getElementById("linkageList"),
       pageSize: 10,
       pageSizeOptions: [10, 20, 50],
-      unit: "条链路",
+      unit: "个方案",
       onChange: () => ce(),
     });
     const overviewFilterKey = i.map((scheme) => scheme.id).join(",");
@@ -15258,17 +15295,48 @@
           xinlanOpenYarnInventory(E.find((chain) => chain.id === button.dataset.chainYarnWarning));
         });
       });
-      document.querySelector("[data-conclusion-rerun]")?.addEventListener("click", () => {
+      document.querySelector("[data-conclusion-rerun]")?.addEventListener("click", async () => {
         // 整个方案已经正式排产时，按钮的语义是“申请解锁后重新排产”。
         // 这条路径不能走待排链路筛选：linkedScheduled 链路会被刻意排除，
         // 旧逻辑因此把已排产方案误判为“没有可重排链路”，点击后无法生成解锁申请。
         // 先把当前方案的已锁定任务放入解锁范围，由审批流程释放资源；批准后
         // 再恢复为待排状态，计划员即可重新生成方案。
-        if (allLinked) {
+        // allLinked 属于上方结论计算块的局部变量，不能在这里直接引用；
+        // 点击发生在结论渲染完成后，必须在当前方案上重新计算，避免 ReferenceError
+        // 导致按钮看起来完全没有反应。
+        const currentSchemeQty = s.chains.reduce((sum, chain) => sum + xinlanOrderContributionQty(chain), 0);
+        const currentLinkedQty = s.chains
+          .filter((chain) => xinlanChainPlanned(chain))
+          .reduce((sum, chain) => sum + xinlanOrderContributionQty(chain), 0);
+        const currentAllLinked =
+          s.chains.length > 0 &&
+          s.chains.every((chain) => xinlanChainPlanned(chain)) &&
+          Math.max(0, currentSchemeQty - currentLinkedQty) === 0;
+        if (currentAllLinked) {
+          // 结论页可能来自旧缓存，而正式排产事实以服务器任务为准。先强制同步，
+          // 否则页面显示“已正式排产”但 A 仍是 scheduled 时会静默返回，用户看起来像点击无反应。
+          if (window.XinlanScheduleApi?.sync) {
+            he("正在读取服务器正式排产状态…", "success");
+            const overview = await window.XinlanScheduleApi.sync(true);
+            if (!overview) {
+              he("读取服务器排产状态失败，请检查接口或登录状态后重试", "error");
+              return;
+            }
+          }
           const schemeTaskIds = new Set(s.chains.flatMap((chain) => xinlanChainTaskIds(chain)));
-          const lockedTasks = A.filter((plan) => schemeTaskIds.has(plan.id) && plan.status === "locked");
+          const schemePlans = A.filter((plan) => schemeTaskIds.has(plan.id));
+          const backendTaskIds = schemePlans
+            .map((plan) => Number(plan.backendTaskId))
+            .filter((id) => Number.isInteger(id) && id > 0);
+          if (!backendTaskIds.length) {
+            he("当前方案的排产任务尚未同步到服务器，请刷新排产数据后重试", "error");
+            return;
+          }
+          const lockedTasks = schemePlans.filter((plan) =>
+            plan.status === "locked" && Number.isInteger(Number(plan.backendTaskId)),
+          );
           if (!lockedTasks.length) {
-            he("当前方案没有可提交解锁的已锁定任务，请先刷新排产任务状态", "error");
+            he("服务器返回的当前方案任务尚未处于 LOCKED 状态，暂不能申请解锁；请先刷新排产数据", "error");
             return;
           }
           M.clear();
@@ -16739,7 +16807,9 @@
             : [],
           start,
           duration,
-          status: task.lock_state === "LOCKED" ? "locked" :
+          // 接口状态是数据库事实；兼容旧接口/代理把枚举值转成小写的情况，
+          // 避免服务器实际 LOCKED 时前端误判为 scheduled，导致解锁按钮无反馈。
+          status: String(task.lock_state || "").toUpperCase() === "LOCKED" ? "locked" :
             status === "RUNNING" ? "running" :
             ["COMPLETED", "DONE"].includes(status) ? "completed" : "scheduled",
           // 齐套率来自后端：min(现货+余料+待到-预占, 需求) / 需求，按批次计算。
@@ -16911,7 +16981,9 @@
           const formal =
             chainPlans.length > 0 &&
             chainPlans.every(
-              (plan) => String(plan.backendPlanStatus || "").toUpperCase() === "CONFIRMED",
+              (plan) =>
+                String(plan.backendPlanStatus || "").toUpperCase() === "CONFIRMED" &&
+                plan.status === "locked",
             );
           chain.backendPlanStatus = formal
             ? "CONFIRMED"

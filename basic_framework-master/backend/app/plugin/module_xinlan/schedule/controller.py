@@ -15,6 +15,7 @@ from .schema import (
     ScheduleGenerateSchema,
     ScheduleInsertAnalysisSchema,
     ScheduleLockSchema,
+    ScheduleUnlockBatchSchema,
     ScheduleQuery,
 )
 from .service import ScheduleService
@@ -149,6 +150,23 @@ async def adjust_schedule_task_controller(
         [getattr(role, "name", "") for role in (getattr(auth.user, "roles", None) or [])],
     )
     return ResponseSchema(data=result, msg="排产任务调整成功")
+
+
+@ScheduleRouter.post("/tasks/unlock-batch", summary="事务解锁多个排产任务")
+async def unlock_schedule_tasks_controller(
+    data: ScheduleUnlockBatchSchema,
+    db: Annotated[AsyncSession, Depends(db_getter)],
+    auth: Annotated[AuthSchema, Depends(AuthPermission(["module_xinlan:schedule:unlock"]))],
+) -> ResponseSchema[dict]:
+    roles = [getattr(role, "name", "") for role in (getattr(auth.user, "roles", None) or [])]
+    result = await ScheduleService.unlock_tasks(
+        db,
+        auth.tenant_id,
+        data,
+        auth.user.id if auth.user else None,
+        roles,
+    )
+    return ResponseSchema(data=result, msg="排产任务批量解锁成功")
 
 
 @ScheduleRouter.post("/tasks/{task_id}/lock", summary="锁定排产任务")

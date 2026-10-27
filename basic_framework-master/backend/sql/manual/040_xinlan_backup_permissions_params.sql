@@ -62,8 +62,8 @@ WHERE m.uuid IN ('xinlan-backup-query','xinlan-backup-create',
 -- 一体机（192.168.16.141）部署时若工具在别处，改这一项即可。
 -- ----------------------------------------------------------------------------
 INSERT INTO public.sys_param
-    (config_name, config_key, config_value, config_type, status, description, tenant_id, uuid)
-SELECT v.config_name, v.config_key, v.config_value, FALSE, '0', v.description, '1', v.config_key
+    (config_name, config_key, config_value, config_type, status, description, tenant_id, uuid, created_time, updated_time)
+SELECT v.config_name, v.config_key, v.config_value, FALSE, '0', v.description, '1', v.config_key, now(), now()
 FROM (VALUES
     ('整库自动备份',     'xinlan_backup_enabled',           'true',   '每日定时 pg_dump 整库备份的总开关；关闭后只保留手动备份'),
     ('整库自动备份时间', 'xinlan_backup_time',              '02:30',  '每日执行时刻 HH:MM（错开 03:30 的 ERP 全量迁移），改后需重启后端'),

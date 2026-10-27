@@ -128,6 +128,7 @@ def test_xinlan_schedule_routes_require_expected_permissions() -> None:
         ("PUT", "/schedules/tasks/{task_id}"): "module_xinlan:schedule:adjust",
         ("POST", "/schedules/tasks/{task_id}/lock"): "module_xinlan:schedule:lock",
         ("POST", "/schedules/tasks/{task_id}/unlock"): "module_xinlan:schedule:unlock",
+            ("POST", "/schedules/tasks/unlock-batch"): "module_xinlan:schedule:unlock",
     }
 
     actual = {}

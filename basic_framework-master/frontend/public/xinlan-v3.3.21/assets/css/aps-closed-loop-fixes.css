@@ -6671,3 +6671,22 @@ body[data-plan-mode="weaving"] .pool-panel .panel-head .pool-status-pills{
   background:#f2f3ff !important;
   color:#9da8c3 !important;
 }
+
+/* 高保真口径：未排链路的织造/染色入口为禁用灰色；已排产链路按入口保留颜色。 */
+.linkage-panel.readable .linkage-row > .linkage-actions:has(> .linkage-action[data-scheme-adjust]) > .linkage-action[data-scheme-adjust]:disabled{
+  background:#fff !important;
+  color:#aeb6c2 !important;
+}
+.linkage-panel.readable .linkage-row > .linkage-actions:has(> .linkage-action[data-scheme-adjust]) > .linkage-action[data-scheme-go="weaving"]:disabled,
+.linkage-panel.readable .linkage-row > .linkage-actions:has(> .linkage-action[data-scheme-adjust]) > .linkage-action[data-scheme-go="dye"]:disabled{
+  background:#f7f8fa !important;
+  color:#aeb6c2 !important;
+}
+.linkage-panel.readable .linkage-row > .linkage-actions:has(> .linkage-action[data-scheme-adjust]) > .linkage-action[data-scheme-go="weaving"]:not(:disabled){
+  background:#fff !important;
+  color:#2f5f88 !important;
+}
+.linkage-panel.readable .linkage-row > .linkage-actions:has(> .linkage-action[data-scheme-adjust]) > .linkage-action[data-scheme-go="dye"]:not(:disabled){
+  background:#fff !important;
+  color:#95583b !important;
+}
