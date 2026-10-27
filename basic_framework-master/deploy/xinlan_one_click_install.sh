@@ -10,8 +10,11 @@
 #   GIT_TOKEN              有则走 oauth2 免密拉取（可选）
 #   DB_PASSWORD            业务库账号 xinlan 口令（留空自动生成）
 #   REDIS_PASSWORD         Redis 口令（留空自动生成）
-#   ORACLE_ERP_USER/ORACLE_ERP_PASSWORD   ERPUSER(192.168.2.251:1521/xinlanorcl) 只读账号
-#   ORACLE_SCM_USER/ORACLE_SCM_PASSWORD   COCO_SCM(192.168.2.149:1521/orcl) 只读账号
+#   ORACLE_ERP_USER/ORACLE_ERP_PASSWORD   ERPUSER 只读账号
+#   ORACLE_ERP_HOST/PORT/DB               ERPUSER 连接地址（默认沿用流程文件内置值）
+#   ORACLE_SCM_USER/ORACLE_SCM_PASSWORD   COCO_SCM 只读账号
+#   ORACLE_SCM_HOST/PORT/DB               COCO_SCM 连接地址（默认沿用流程文件内置值）
+#   CLOUD_URL                             拆单/PLM 云端地址（默认沿用流程文件内置值）
 #   INSTANTCLIENT_ZIP      Oracle Instant Client Basic 19.x zip 本地路径（可选，跳过则稍后手动装）
 #   BUILD_FRONTEND=1/0     默认 1，在服务器上构建前端；0 表示已自行上传 dist
 #   RUN_MANUAL_PARAMS=1/0 默认 1，首启后执行 039/040/041 参数类 manual SQL
@@ -51,6 +54,15 @@ REDIS_PASSWORD="${REDIS_PASSWORD:-}"
 [ -n "$DB_PASSWORD" ]    || DB_PASSWORD="$(gen_pw)"
 [ -n "$REDIS_PASSWORD" ] || ask_pw "Redis 口令" REDIS_PASSWORD
 [ -n "$REDIS_PASSWORD" ] || REDIS_PASSWORD="$(gen_pw)"
+
+# Oracle / 云端连接地址：留空则沿用流程文件内置值（覆盖仅在非空时生效）
+ORACLE_ERP_HOST="${ORACLE_ERP_HOST:-}"
+ORACLE_ERP_PORT="${ORACLE_ERP_PORT:-}"
+ORACLE_ERP_DB="${ORACLE_ERP_DB:-}"
+ORACLE_SCM_HOST="${ORACLE_SCM_HOST:-}"
+ORACLE_SCM_PORT="${ORACLE_SCM_PORT:-}"
+ORACLE_SCM_DB="${ORACLE_SCM_DB:-}"
+CLOUD_URL="${CLOUD_URL:-}"
 
 BASE=/home/xinlan/xinlan
 SRC=/home/xinlan/xinlan_src
@@ -385,9 +397,44 @@ sudo -u nodered "${NR_NPM_ENV[@]}" npm install \
   || warn "Node-RED 数据库节点安装失败（内网请配置 NPM_REGISTRY 私服后重装）"
 
 # flows.json：仓库里是纯数组，Node-RED 需要 {flows:[...]} 包裹
-sudo -u nodered python3 - "$SRC/node_red_aps_safe_migration/flows_latest_fixed.json" <<'PYEOF'
+# Oracle 连接地址与云端地址仅在环境变量非空时覆盖，留空沿用流程文件内置值
+sudo -u nodered env \
+  "ORACLE_ERP_HOST=${ORACLE_ERP_HOST}" "ORACLE_ERP_PORT=${ORACLE_ERP_PORT}" "ORACLE_ERP_DB=${ORACLE_ERP_DB}" \
+  "ORACLE_SCM_HOST=${ORACLE_SCM_HOST}" "ORACLE_SCM_PORT=${ORACLE_SCM_PORT}" "ORACLE_SCM_DB=${ORACLE_SCM_DB}" \
+  "CLOUD_URL=${CLOUD_URL}" \
+  python3 - "$SRC/node_red_aps_safe_migration/flows_latest_fixed.json" <<'PYEOF'
 import json, sys, os
 flows = json.load(open(sys.argv[1], encoding="utf-8"))
+
+
+def override(node, host_env, port_env, db_env):
+    host = os.environ.get(host_env, "")
+    if host:
+        node["host"] = host
+        node["hostFieldType"] = "str"
+    port = os.environ.get(port_env, "")
+    if port:
+        node["port"] = int(port)
+        node["portFieldType"] = "num"
+    db = os.environ.get(db_env, "")
+    if db:
+        node["db"] = db
+    return node
+
+
+for n in flows:
+    if n.get("type") == "oracle-server":
+        if n.get("id") == "386580efc0d6d433":
+            override(n, "ORACLE_ERP_HOST", "ORACLE_ERP_PORT", "ORACLE_ERP_DB")
+        elif n.get("id") == "8f351786e76e75d8":
+            override(n, "ORACLE_SCM_HOST", "ORACLE_SCM_PORT", "ORACLE_SCM_DB")
+
+cloud = os.environ.get("CLOUD_URL", "")
+if cloud:
+    raw = json.dumps(flows, ensure_ascii=False)
+    raw = raw.replace("47.99.190.112:8089", cloud)
+    flows = json.loads(raw)
+
 out = {"flows": flows, "rev": "oneclick-install"}
 open(os.path.expanduser("~/.node-red/flows.json"), "w", encoding="utf-8").write(
     json.dumps(out, ensure_ascii=False, indent=2))
@@ -421,6 +468,7 @@ APS_DB_NAME=xinlan_auxiliary_schedule
 APS_DB_USER=xinlan
 APS_DB_PASSWORD=$DB_PASSWORD
 EOF
+if [ -n "$CLOUD_URL" ]; then echo "CLOUD_URL=$CLOUD_URL" >> /home/nodered/.node-red/aps_env; fi
 chown nodered:nodered /home/nodered/.node-red/aps_env
 chmod 600 /home/nodered/.node-red/aps_env
 
@@ -528,7 +576,7 @@ Node-RED   : http://<服务器IP>:1880（本机 1880，外网仅按需放行）
    已自动写入凭据文件；如未提供 Oracle 账号，需在界面补填后 Deploy。
 3. 未提供 Instant Client 时：按部署文档 5.4 安装并重启 nodered，
    否则 Oracle 抽取报 DPI-1047。
-4. 拆单云端对接（47.99.190.112:8089）为可选能力，未启用时保持对应流程停用。
+4. 拆单云端对接（<云端服务地址>，默认沿用流程文件内置值）为可选能力，未启用时保持对应流程停用。
 5. 升级/回滚：使用仓库 tmp/deploy_146.sh 或按部署文档第八章操作。
 ============================================
 SUMMARY
