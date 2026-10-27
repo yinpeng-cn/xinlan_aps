@@ -20,7 +20,7 @@
 #   RUN_MANUAL_PARAMS=1/0 默认 1，首启后执行 039/040/041 参数类 manual SQL
 #   OFC_SUBNET             运维网段（如 192.168.1.0/24），设置后放行 Node-RED 1880 端口
 #   PIP_INDEX_URL          默认 https://pypi.tuna.tsinghua.edu.cn/simple
-#   NPM_REGISTRY           默认官方 registry（内网可换私服）
+#   NPM_REGISTRY           默认 https://registry.npmmirror.com（内网可换私服）
 # ============================================================================
 set -uo pipefail
 
@@ -53,6 +53,7 @@ GIT_BRANCH="${GIT_BRANCH:-lzx}"
 BUILD_FRONTEND="${BUILD_FRONTEND:-1}"
 RUN_MANUAL_PARAMS="${RUN_MANUAL_PARAMS:-1}"
 PIP_INDEX_URL="${PIP_INDEX_URL:-https://pypi.tuna.tsinghua.edu.cn/simple}"
+NPM_REGISTRY="${NPM_REGISTRY:-https://registry.npmmirror.com}"
 
 DB_PASSWORD="${DB_PASSWORD:-}"
 REDIS_PASSWORD="${REDIS_PASSWORD:-}"
@@ -141,6 +142,7 @@ systemctl enable nginx
 # ---------------- 5. 应用账号与目录 ----------------
 say "5/12 创建应用账号与目录结构"
 id xinlan >/dev/null 2>&1 || useradd -m -s /bin/bash xinlan
+chmod 711 /home/xinlan   # 允许 nginx(www-data) 穿透访问前端静态文件，禁止列目录
 mkdir -p "$BASE"/{releases,shared/logs,shared/env,shared/backups}
 mkdir -p "$SRC"
 chown -R xinlan:xinlan /home/xinlan
@@ -157,11 +159,11 @@ if [ -d "$SRC/.git" ]; then
 else
   sudo -u xinlan git clone --depth 1 --branch "$GIT_BRANCH" "$CLONE_URL" "$SRC" || fail "git clone 失败（私有仓库需提供 GIT_TOKEN；检查仓库地址/分支）"
 fi
-SHA=$(git -C "$SRC" rev-parse --short HEAD)
+SHA=$(sudo -u xinlan git -C "$SRC" rev-parse --short HEAD)
 [ -d "$REPO/backend" ] || fail "仓库里找不到 backend 目录：$REPO"
 [ -f "$SRC/node_red_aps_safe_migration/flows_latest_fixed.json" ] || \
   fail "仓库里找不到 Node-RED 流程文件 node_red_aps_safe_migration/flows_latest_fixed.json"
-say "代码版本: $(git -C "$SRC" log --oneline -1)"
+say "代码版本: $SHA"
 
 # ---------------- 7. Python 虚拟环境与依赖 ----------------
 say "7/12 创建虚拟环境并安装后端依赖"
@@ -278,7 +280,14 @@ PGPASSWORD="$DB_PASSWORD" psql -h 127.0.0.1 -U xinlan -d xinlan_auxiliary_schedu
 say "10/12 前端构建"
 if [ "$BUILD_FRONTEND" = "1" ]; then
   if ! command -v node >/dev/null || [ "$(node -v | cut -d. -f1 | tr -d v)" -lt 18 ]; then
-    curl -fsSL https://deb.nodesource.com/setup_20.x | bash - || fail "NodeSource 安装脚本失败"
+    _ns_ok=0
+    for _i in 1 2 3 4 5; do
+      if curl -fsSL --max-time 120 https://deb.nodesource.com/setup_20.x | bash -; then
+        _ns_ok=1; break
+      fi
+      warn "NodeSource 安装脚本失败，10 秒后重试"; sleep 10
+    done
+    [ "$_ns_ok" -eq 1 ] || fail "NodeSource 安装脚本失败"
     apti nodejs || fail "Node.js 安装失败"
   fi
   node -v
@@ -291,9 +300,19 @@ if [ "$BUILD_FRONTEND" = "1" ]; then
   sed -i -E 's|^VITE_API_BASE_URL=.*|VITE_API_BASE_URL=|' .env.production
   sed -i -E 's|^VITE_TIMEOUT=.*|VITE_TIMEOUT=30000|' .env.production
   sed -i -E 's|^VITE_APP_WS_ENDPOINT=.*|VITE_APP_WS_ENDPOINT=|' .env.production
-  if [ -n "${NPM_REGISTRY:-}" ]; then export NPM_CONFIG_REGISTRY="$NPM_REGISTRY"; fi
-  pnpm install --frozen-lockfile || HUSKY=0 pnpm install --frozen-lockfile \
-    || fail "pnpm install 失败（内网请配置 NPM_REGISTRY 私服）"
+  export NPM_CONFIG_REGISTRY="$NPM_REGISTRY"
+  export COREPACK_NPM_REGISTRY="$NPM_REGISTRY"
+  export NPM_CONFIG_FETCH_RETRIES=8
+  export NPM_CONFIG_FETCH_RETRY_MINTIMEOUT=5000
+  export NPM_CONFIG_FETCH_RETRY_MAXTIMEOUT=20000
+  export NPM_CONFIG_NETWORK_CONCURRENCY=3
+  if [ -f pnpm-lock.yaml ]; then
+    pnpm install --frozen-lockfile || HUSKY=0 pnpm install --frozen-lockfile \
+      || fail "pnpm install 失败（内网请配置 NPM_REGISTRY 私服）"
+  else
+    warn "仓库未包含 pnpm-lock.yaml，改用非冻结安装（建议将锁文件纳入仓库保证版本一致）"
+    pnpm install --no-frozen-lockfile || fail "pnpm install 失败（内网请配置 NPM_REGISTRY 私服）"
+  fi
   pnpm build || fail "前端构建失败"
   [ -f dist/index.html ] || fail "构建产物缺失 dist/index.html"
   [ -f dist/xinlan-v3.3.21/index.html ] || fail "业务页产物缺失 dist/xinlan-v3.3.21/index.html"
@@ -412,6 +431,7 @@ ln -sfn /etc/nginx/sites-available/xinlan /etc/nginx/sites-enabled/xinlan
 mkdir -p /var/www
 ln -sfn "$BASE/current/frontend_dist" /var/www/xinlan
 nginx -t || fail "Nginx 配置校验失败"
+systemctl enable --now nginx || fail "Nginx 启动失败"
 
 # ---------------- 12. Node-RED 数据同步 ----------------
 say "12/12 安装 Node-RED 与数据同步流程"
@@ -578,7 +598,9 @@ fi
 say "最终校验"
 curl -fsS http://127.0.0.1:8001/common/health
 echo
-curl -s -o /dev/null -w "nginx /api/v1/common/health -> %{http_code}\n" http://127.0.0.1/api/v1/common/health
+NGINX_CODE=$(curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1/api/v1/common/health)
+echo "nginx /api/v1/common/health -> $NGINX_CODE"
+[ "$NGINX_CODE" = "200" ] || fail "Nginx 代理链路异常（返回 $NGINX_CODE）"
 curl -s -o /dev/null -w "nginx /api/v1/docs          -> %{http_code}\n" http://127.0.0.1/api/v1/docs
 curl -s -o /dev/null -w "nginx / (管理端首页)        -> %{http_code}\n" http://127.0.0.1/
 curl -s -o /dev/null -w "业务页 xinlan-v3.3.21       -> %{http_code}\n" http://127.0.0.1/xinlan-v3.3.21/index.html
@@ -589,7 +611,7 @@ sudo -u postgres psql -tAc "select count(*) from stg.etl_run_lock" -d xinlan_aux
 say "部署完成"
 cat <<SUMMARY
 ================ 部署信息汇总 ================
-代码版本   : $(git -C "$SRC" log --oneline -1)
+代码版本   : $SHA
 release    : $NEWREL
 管理端     : http://<服务器IP>/
 管理账号   : admin / 123456        （首次登录后请立即修改口令！）
@@ -606,6 +628,6 @@ Node-RED   : http://<服务器IP>:1880（本机 1880，外网仅按需放行）
 3. 未提供 Instant Client 时：按部署文档 5.4 安装并重启 nodered，
    否则 Oracle 抽取报 DPI-1047。
 4. 拆单云端对接（<云端服务地址>，默认沿用流程文件内置值）为可选能力，未启用时保持对应流程停用。
-5. 升级/回滚：使用仓库 tmp/deploy_146.sh 或按部署文档第八章操作。
+5. 升级：重新执行本脚本（自动生成新 release）；回滚：按部署文档第六章操作。
 ============================================
 SUMMARY
