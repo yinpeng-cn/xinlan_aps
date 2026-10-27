@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config.path_conf import SCRIPT_DIR, SQL_DIR
 from app.config.setting import settings
-from app.core.database import async_db_session, async_engine, create_tables
+from app.core.database import async_db_session, create_tables, engine
 from app.core.logger import log
 from app.api.v1.module_system.dept.model import DeptModel
 from app.api.v1.module_system.menu.model import MenuModel
@@ -295,12 +295,10 @@ class InitializeData:
                     log.warning(f"⚠️  SQL 脚本为空: {sql_file.name}，跳过")
                     continue
 
-                # 使用同步引擎执行 DDL（避免 asyncpg 事务块问题）
-                # 使用 exec_driver_sql 直接将 SQL 传递给驱动，支持多语句执行
-                sync_engine = async_engine.sync_engine
-                with sync_engine.connect() as conn:
+                # 必须用同步引擎（DB_URI，psycopg）：async_engine.sync_engine 是 asyncpg
+                # 方言，同步调用会抛 MissingGreenlet，脚本会被静默跳过
+                with engine.begin() as conn:
                     conn.exec_driver_sql(content)
-                    conn.commit()
 
                 log.info(f"✅ SQL 脚本执行成功: {sql_file.name}")
             except Exception as e:
