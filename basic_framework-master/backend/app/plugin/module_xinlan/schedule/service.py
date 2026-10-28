@@ -2897,9 +2897,10 @@ class ScheduleService:
     ) -> tuple[dict[int, dict], dict[int, str]]:
         """批量读取染色任务的真实资源上下文。
 
-        染色详情页需要同时展示纱线、织轴和下游织造关系。纱线需求由当前
-        产品的有效 BOM 与批次数量计算，库存、在途和预占量均截止到本任务
-        开工时间，避免前端自行计算而出现不同口径。
+        染色详情页需要同时展示纱线、织轴和下游织造关系。纱线需求优先由
+        订单号 + 订单明细序号 + 产品号对应的订单工艺卡和 JINGCHANGAMOUNT
+        计算；产品级 BOM 仅作为历史订单缺少工艺卡时的回退。库存、在途和
+        预占量均截止到本任务开工时间，避免前端自行计算而出现不同口径。
 
         共享数据按批一次取回，不再逐任务逐物料往返数据库；单个任务缺失
         上下文或组装失败只记录在该任务上，不影响同批其他任务。
@@ -2969,11 +2970,18 @@ class ScheduleService:
                     LEFT JOIN public.xinlan_product p
                       ON p.tenant_id = sol.tenant_id AND p.id = sol.product_id
                     LEFT JOIN LATERAL (
-                        SELECT oo.production_quantity, oo.warp_yarns, oo.weft_yarns
+                        SELECT oo.production_quantity, oo.order_product_no,
+                               oo.production_product_no, oo.warp_yarns, oo.weft_yarns
                         FROM public.xinlan_original_order oo
                         WHERE oo.tenant_id = po.tenant_id
                           AND oo.order_no = so.sales_order_no
                           AND (oo.seq_no = sol.line_no OR oo.seq_no IS NULL)
+                          AND (
+                              p.product_code IS NULL
+                              OR upper(trim(COALESCE(oo.production_product_no,
+                                                      oo.order_product_no)))
+                                 = upper(trim(p.product_code))
+                          )
                         ORDER BY (oo.seq_no = sol.line_no) DESC NULLS LAST,
                                  oo.seq_no NULLS LAST, oo.id
                         LIMIT 1
@@ -4278,11 +4286,18 @@ class ScheduleService:
                     JOIN public.xinlan_sales_order so
                       ON so.tenant_id = sol.tenant_id AND so.id = sol.sales_order_id
                     LEFT JOIN LATERAL (
-                        SELECT oo.production_quantity, oo.warp_yarns, oo.weft_yarns
+                        SELECT oo.production_quantity, oo.order_product_no,
+                               oo.production_product_no, oo.warp_yarns, oo.weft_yarns
                         FROM public.xinlan_original_order oo
                         WHERE oo.tenant_id = po.tenant_id
                           AND oo.order_no = so.sales_order_no
                           AND (oo.seq_no = sol.line_no OR oo.seq_no IS NULL)
+                          AND (
+                              p.product_code IS NULL
+                              OR upper(trim(COALESCE(oo.production_product_no,
+                                                      oo.order_product_no)))
+                                 = upper(trim(p.product_code))
+                          )
                         ORDER BY (oo.seq_no = sol.line_no) DESC NULLS LAST,
                                  oo.seq_no NULLS LAST, oo.id
                         LIMIT 1
