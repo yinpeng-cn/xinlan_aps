@@ -4285,6 +4285,8 @@ class ScheduleService:
                       ON sol.tenant_id = po.tenant_id AND sol.id = po.sales_order_line_id
                     JOIN public.xinlan_sales_order so
                       ON so.tenant_id = sol.tenant_id AND so.id = sol.sales_order_id
+                    LEFT JOIN public.xinlan_product p
+                      ON p.tenant_id = sol.tenant_id AND p.id = sol.product_id
                     LEFT JOIN LATERAL (
                         SELECT oo.production_quantity, oo.order_product_no,
                                oo.production_product_no, oo.warp_yarns, oo.weft_yarns
