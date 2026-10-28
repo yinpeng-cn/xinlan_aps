@@ -240,11 +240,18 @@ class YarnCRUD:
                         LEFT JOIN public.xinlan_sales_order so
                           ON so.tenant_id = sol.tenant_id AND so.id = sol.sales_order_id
                         LEFT JOIN LATERAL (
-                            SELECT oo.production_quantity, oo.warp_yarns, oo.weft_yarns
+                            SELECT oo.production_quantity, oo.order_product_no,
+                                   oo.production_product_no, oo.warp_yarns, oo.weft_yarns
                             FROM public.xinlan_original_order oo
                             WHERE oo.tenant_id = po.tenant_id
                               AND oo.order_no = so.sales_order_no
                               AND (oo.seq_no = sol.line_no OR oo.seq_no IS NULL)
+                              AND (
+                                  p.product_code IS NULL
+                                  OR upper(trim(COALESCE(oo.production_product_no,
+                                                          oo.order_product_no)))
+                                     = upper(trim(p.product_code))
+                              )
                             ORDER BY (oo.seq_no = sol.line_no) DESC NULLS LAST,
                                      oo.seq_no NULLS LAST, oo.id
                             LIMIT 1
