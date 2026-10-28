@@ -2943,15 +2943,9 @@ body[data-plan-mode="dye"] .module-head {
     grid-template-columns: 170px 1fr 38px 1fr 38px 1fr 90px;
   }
 }
-@media (max-width: 1200px) {
-  .linkage-row {
-    grid-template-columns: 160px 1fr 32px 1fr 88px;
-  }
-  .linkage-row .linkage-arrow:nth-of-type(2),
-  .linkage-row .linkage-stage:nth-of-type(3) {
-    display: none;
-  }
-}
+/* 列宽由 aps-closed-loop-fixes.css 的 .linkage-panel.readable 规则统一管理。
+   旧版 1200px 断点会把第 3 个格子 display:none，而现布局第 3 个格子是「纱线需求」，
+   隐藏后表头仍在、行内变空列（窄屏/缩放下看到空纱线列），因此该规则已删除。 */
 @media (max-width: 900px) {
   .linkage-row {
     grid-template-columns: 1fr;
