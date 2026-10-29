@@ -451,10 +451,7 @@ class ProductResourceMappingService:
                     array_agg(mapping.id ORDER BY mapping.id)           AS mapping_ids,
                     array_agg(DISTINCT mapping.product_id ORDER BY mapping.product_id)
                                                                        AS product_ids,
-                    COALESCE(
-                      NULLIF(btrim(product.product_category), ''),
-                      btrim(product.product_code)
-                    )                                                  AS product_code,
+                    NULLIF(btrim(product.product_category), '')        AS product_code,
                     array_agg(DISTINCT btrim(product.product_code)
                               ORDER BY btrim(product.product_code))       AS product_codes,
                     string_agg(DISTINCT btrim(product.product_name), '、'
@@ -516,11 +513,8 @@ class ProductResourceMappingService:
                 WHERE mapping.tenant_id = :tenant_id
                   AND mapping.status = 'ACTIVE'
                   AND mapping.resource_type = 'MACHINE'
+                  AND NULLIF(btrim(product.product_category), '') IS NOT NULL
                 GROUP BY
-                    COALESCE(
-                      NULLIF(btrim(product.product_category), ''),
-                      btrim(product.product_code)
-                    ),
                     NULLIF(btrim(product.product_category), ''),
                     mapping.operation_id,
                     machine.machine_code,
@@ -534,10 +528,7 @@ class ProductResourceMappingService:
                     machine.source_system,
                     machine.id
                 ORDER BY
-                    COALESCE(
-                      NULLIF(btrim(product.product_category), ''),
-                      btrim(product.product_code)
-                    ),
+                    NULLIF(btrim(product.product_category), ''),
                     mapping.operation_id,
                     machine.machine_code
                 """
