@@ -23,6 +23,8 @@ class OrderProgressOutSchema(BaseModel):
 
     sales_order_id: int
     order: str
+    order_remark: str | None = None
+    dye_process: str = "印染"
     production_order_id: int | None = None
     mo: str | None = None
     customer: str | None = None
@@ -48,6 +50,7 @@ class OrderProgressOutSchema(BaseModel):
     material_text: str
     source_note: str
     stages: list[OrderProgressStageSchema] = Field(default_factory=list)
+    batches: list[dict] = Field(default_factory=list)
     updated_at: datetime | None = None
 
 

@@ -5,6 +5,7 @@ from math import ceil
 from types import SimpleNamespace
 from uuid import uuid4
 
+from fastapi.encoders import jsonable_encoder
 from sqlalchemy import and_, case, delete, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -90,6 +91,12 @@ def _json_default(value):
 
 class ScheduleService:
     """计划排产服务：读取已持久化方案，并管理确认、锁定和调整状态。"""
+
+    # 保留在工艺路线里、但不参与排产的工序。
+    # 浆纱（OP-108）在 ERP 只落在织轴卡的浆染记录上，没有独立的机台产能数据
+    # （J1/J2 的批量与效率是脚本占位值），排产时跳过它、不占机台；
+    # 路线上仍是 片染 → 浆纱 → 穿综，工艺页照旧展示。
+    UNSCHEDULED_OPERATION_CODES = frozenset({"OP-108"})
 
     @staticmethod
     def _active_held_reservations(tenant_id: str):
@@ -394,12 +401,10 @@ class ScheduleService:
 
     @staticmethod
     def _task_audit_value(task: ScheduleTaskModel) -> dict:
-        """审计表使用 JSONB，时间字段先转换为 ISO 字符串。"""
-        value = ScheduleService._task_out(task)
-        return {
-            key: item.isoformat() if isinstance(item, datetime) else item
-            for key, item in value.items()
-        }
+        """递归规范化审计快照；Decimal 用字符串保留精度，日期使用 ISO 格式。"""
+        return jsonable_encoder(
+            ScheduleService._task_out(task), custom_encoder={Decimal: str}
+        )
 
     @staticmethod
     def _overlaps(start_at: datetime, end_at: datetime, other_start: datetime, other_end: datetime) -> bool:
@@ -580,6 +585,48 @@ class ScheduleService:
             and mapping.status == "ACTIVE"
             for mapping in mappings
         )
+
+    @classmethod
+    async def _drop_unscheduled_operations(
+        cls,
+        session: AsyncSession,
+        tenant_id: str,
+        operations_by_route: dict[int, list[ProcessOperationModel]],
+    ) -> dict[int, list[ProcessOperationModel]]:
+        """剔除「保留在工艺路线里、但不参与排产」的工序（见 UNSCHEDULED_OPERATION_CODES）。
+
+        求解器与顺序回退都是按工序顺序逐道往下推的，剔除后紧邻的前后工序自动
+        首尾相接（片染的完工时间直接传给穿综），既不会留下空档，也不会因为
+        少了中间那道工序而丢掉前序约束。
+        """
+        operation_ids = {
+            int(operation.operation_id)
+            for operations in operations_by_route.values()
+            for operation in operations
+        }
+        if not operation_ids:
+            return operations_by_route
+        excluded = set(
+            (
+                await session.scalars(
+                    select(OperationModel.id).where(
+                        OperationModel.tenant_id == tenant_id,
+                        OperationModel.id.in_(operation_ids),
+                        OperationModel.operation_code.in_(cls.UNSCHEDULED_OPERATION_CODES),
+                    )
+                )
+            ).all()
+        )
+        if not excluded:
+            return operations_by_route
+        return {
+            route_id: [
+                operation
+                for operation in operations
+                if int(operation.operation_id) not in excluded
+            ]
+            for route_id, operations in operations_by_route.items()
+        }
 
     @staticmethod
     def _has_reservation_conflict(
@@ -4807,6 +4854,9 @@ class ScheduleService:
                     ).order_by(ProcessOperationModel.seq_no, ProcessOperationModel.id)
                 )
             ).all()
+        operations_by_route = await cls._drop_unscheduled_operations(
+            session, tenant_id, operations_by_route
+        )
         mappings = (
             await session.scalars(
                 select(ProductResourceMappingModel).where(
@@ -6395,7 +6445,8 @@ class ScheduleService:
             )
         )
         await session.flush()
-        return after
+        # 审计存储格式不改变任务接口原有的数值、时间类型。
+        return cls._task_out(task)
 
     @staticmethod
     def _as_utc(value: datetime | None, fallback: datetime) -> datetime:
@@ -6945,8 +6996,6 @@ class ScheduleService:
                 .order_by(ProcessOperationModel.seq_no, ProcessOperationModel.id)
             )
         ).all()
-        if not operations:
-            raise CustomException(msg="生产批次没有可用工艺步骤", status_code=400)
 
         operation_names: dict[int, tuple[str | None, str | None]] = {
             row.id: (row.operation_code, row.operation_name)
@@ -6959,6 +7008,13 @@ class ScheduleService:
                 )
             ).all()
         }
+        operations = [
+            operation for operation in operations
+            if operation_names.get(operation.operation_id, (None, None))[0]
+            not in cls.UNSCHEDULED_OPERATION_CODES
+        ]
+        if not operations:
+            raise CustomException(msg="生产批次没有可用工艺步骤", status_code=400)
 
         mappings = (
             await session.scalars(

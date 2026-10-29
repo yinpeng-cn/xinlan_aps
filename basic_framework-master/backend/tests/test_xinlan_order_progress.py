@@ -62,8 +62,8 @@ def test_progress_output_calculates_stage_percentages_and_material_state() -> No
     assert result["material_shortage_qty"] == Decimal("20")
     assert result["dye"] == Decimal("50.0")
     assert result["weave"] == Decimal("25.0")
-    assert result["progress"] == Decimal("30.0")
-    assert result["status"] == "备纱中"
+    assert result["progress"] == Decimal("37.5")
+    assert result["status"] == "生产中"
     assert result["ship"] == Decimal("0")
 
 
@@ -71,7 +71,7 @@ def test_progress_output_without_production_batch_is_waiting_for_schedule() -> N
     result = _to_output(_row(production_order_id=None, production_order_no=None, batch_count=0))
 
     assert result["status"] == "待排产"
-    assert result["stage"] == "待建立生产批次"
+    assert result["stage"] == "待排产"
 
 
 def test_progress_sql_uses_latest_valid_report_snapshot() -> None:
@@ -95,6 +95,7 @@ def test_merge_by_order_collapses_duplicate_lines() -> None:
             batch_qty=Decimal("1219.8"),
             batch_count=1,
             completed_qty=Decimal("500"),
+                weave_qty=Decimal("500"),
         ),
     ]
 
@@ -103,15 +104,15 @@ def test_merge_by_order_collapses_duplicate_lines() -> None:
     assert len(merged) == 1
     head, group = merged[0]
     result = _to_output(head, _sum_metrics(group))
-    assert result["qty"] == Decimal("3659.4")
+    assert result["qty"] == Decimal("1219.8")
     assert result["mo"] == "MO-9"
     assert result["status"] == "生产中"
 
 
 def test_merge_by_order_recomputes_percent_from_totals() -> None:
     rows = [
-        _line(11, "1000", batch_qty=Decimal("1000"), batch_count=1, completed_qty=Decimal("500")),
-        _line(11, "1000", batch_qty=Decimal("1000"), batch_count=1, completed_qty=Decimal("500")),
+        _line(11, "1000", sales_order_line_id=1, batch_qty=Decimal("1000"), batch_count=1, dye_qty=Decimal("1000"), weave_qty=Decimal("0")),
+        _line(11, "1000", sales_order_line_id=2, batch_qty=Decimal("1000"), batch_count=1, dye_qty=Decimal("1000"), weave_qty=Decimal("0")),
     ]
 
     head, group = _merge_by_order(rows)[0]
@@ -136,7 +137,7 @@ def test_merge_by_order_keeps_orders_separate_and_joins_names() -> None:
 
 
 def test_merge_by_order_keeps_waiting_status_without_production_order() -> None:
-    head, group = _merge_by_order([_line(3, "50"), _line(3, "50")])[0]
+    head, group = _merge_by_order([_line(3, "50", sales_order_line_id=1), _line(3, "50", sales_order_line_id=2)])[0]
     result = _to_output(head, _sum_metrics(group))
 
     assert result["status"] == "待排产"
