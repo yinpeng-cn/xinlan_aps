@@ -398,10 +398,12 @@ if [ "$BUILD_FRONTEND" = "1" ]; then
     corepack prepare pnpm@10.28.2 --activate 2>/dev/null || npm install -g pnpm@10.28.2
   }
   cd "$REPO/frontend" || fail "frontend 目录不存在"
-  cp .env.production.example .env.production
-  sed -i -E 's|^VITE_API_BASE_URL=.*|VITE_API_BASE_URL=|' .env.production
-  sed -i -E 's|^VITE_TIMEOUT=.*|VITE_TIMEOUT=30000|' .env.production
-  sed -i -E 's|^VITE_APP_WS_ENDPOINT=.*|VITE_APP_WS_ENDPOINT=|' .env.production
+  if [ ! -f .env.production ]; then
+    cp .env.production.example .env.production
+    sed -i -E 's|^VITE_API_BASE_URL=.*|VITE_API_BASE_URL=|' .env.production
+    sed -i -E 's|^VITE_TIMEOUT=.*|VITE_TIMEOUT=30000|' .env.production
+    sed -i -E 's|^VITE_APP_WS_ENDPOINT=.*|VITE_APP_WS_ENDPOINT=|' .env.production
+  fi
   export NPM_CONFIG_REGISTRY="$NPM_REGISTRY"
   export COREPACK_NPM_REGISTRY="$NPM_REGISTRY"
   export NPM_CONFIG_FETCH_RETRIES=8
@@ -419,6 +421,7 @@ if [ "$BUILD_FRONTEND" = "1" ]; then
   fi
   pnpm build || fail "前端构建失败"
   [ -f dist/index.html ] || fail "构建产物缺失 dist/index.html"
+  [ -d dist/js ] && [ -d dist/css ] || fail "构建产物缺失 dist/js 或 dist/css"
   [ -f dist/xinlan-v3.3.21/index.html ] || fail "业务页产物缺失 dist/xinlan-v3.3.21/index.html"
 else
   [ -f "$REPO/frontend/dist/index.html" ] || \
