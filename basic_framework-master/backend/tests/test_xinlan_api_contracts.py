@@ -126,6 +126,7 @@ def test_xinlan_schedule_routes_require_expected_permissions() -> None:
         ("POST", "/schedules/generate"): "module_xinlan:schedule:generate",
         ("POST", "/schedules/plans/{plan_id}/confirm"): "module_xinlan:schedule:confirm",
         ("PUT", "/schedules/tasks/{task_id}"): "module_xinlan:schedule:adjust",
+        ("POST", "/schedules/tasks/adjust-batch"): "module_xinlan:schedule:adjust",
         ("POST", "/schedules/tasks/{task_id}/lock"): "module_xinlan:schedule:lock",
         ("POST", "/schedules/tasks/{task_id}/unlock"): "module_xinlan:schedule:unlock",
             ("POST", "/schedules/tasks/unlock-batch"): "module_xinlan:schedule:unlock",

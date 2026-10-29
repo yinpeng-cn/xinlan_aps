@@ -1,7 +1,7 @@
 from datetime import datetime
 
 from fastapi import Query
-from pydantic import BaseModel, Field, model_validator
+from pydantic import AwareDatetime, BaseModel, Field, model_validator
 
 
 class ScheduleQuery:  # noqa: B903 - FastAPI 通过 Depends 收集查询参数
@@ -76,6 +76,27 @@ class ScheduleAdjustSchema(BaseModel):
     def validate_window(self) -> "ScheduleAdjustSchema":
         if self.start_at is not None and self.end_at is not None and self.end_at <= self.start_at:
             raise ValueError("结束时间必须晚于开始时间")
+        return self
+
+
+class ScheduleManualAdjustItem(ScheduleAdjustSchema):
+    start_at: AwareDatetime | None = None
+    end_at: AwareDatetime | None = None
+    machine_code: str | None = Field(default=None, max_length=64)
+    task_id: int = Field(..., gt=0)
+    expected_version: int = Field(..., ge=0)
+    reason: str = Field(default="人工调整", min_length=1, max_length=512)
+
+
+class ScheduleManualAdjustBatchSchema(BaseModel):
+    items: list[ScheduleManualAdjustItem] = Field(..., min_length=1, max_length=256)
+    reason: str = Field(..., min_length=1, max_length=512)
+
+    @model_validator(mode="after")
+    def validate_items(self):
+        self.reason = self.reason.strip()
+        if not self.reason or len({item.task_id for item in self.items}) != len(self.items):
+            raise ValueError("必须填写调整原因，任务不能重复")
         return self
 
 
