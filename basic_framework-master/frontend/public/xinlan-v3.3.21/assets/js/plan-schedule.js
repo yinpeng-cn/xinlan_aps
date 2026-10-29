@@ -3454,13 +3454,33 @@
     chain.ganttAdjustedTasks = changedPlans.filter((plan) => xinlanGanttFindChain(plan.id)?.id === chain.id).map((plan) => plan.id);
     chain.scheduleTrace = { ...(chain.scheduleTrace || {}), beamNeedAt: chain.beamNeedAt, handover: chain.handover, bufferHours: chain.buffer, weaveFinish: chain.expectedFinishAt, latestDyeFinishAt: chain.handover, weaveStartAt: xinlanFormatGanttDateTime(earliestWeaveStart), yarnLatestAt: chain.yarnLatestAt, adjustmentSource: "车间甘特图人工调整", adjustedAt, adjustedBy: chain.ganttAdjustedBy };
   }
-  function xinlanFinalizeGanttAdjustments(reason, selectedSuggestionIds = []) {
+  async function xinlanFinalizeGanttAdjustments(reason, selectedSuggestionIds = []) {
     const { suggestions } = xinlanGanttBuildSuggestions();
     suggestions.filter((row) => selectedSuggestionIds.includes(row.id)).forEach(xinlanApplyGanttSuggestion);
     const hardIssues = [...xinlanGanttDirectHardIssues(), ...xinlanGanttChainOrderIssues()];
     if (hardIssues.length) return { ok: false, issues: [...new Set(hardIssues)] };
     const plans = xinlanGanttDraftPlans(), adjustedAt = xinlanExecutionNow(), affectedChains = [...new Set(plans.map((plan) => xinlanGanttFindChain(plan.id)).filter(Boolean))];
     const historyChanges = xinlanGanttChangeRows().map((row) => ({ taskId: row.plan.id, order: row.plan.order, process: row.plan.process, oldMachine: row.oldMachine, newMachine: row.newMachine, oldStart: xinlanFormatGanttDateTime(row.oldStart), newStart: xinlanFormatGanttDateTime(row.newStart), oldEnd: xinlanFormatGanttDateTime(row.oldEnd), newEnd: xinlanFormatGanttDateTime(row.newEnd), oldHours: row.oldHours, newHours: row.newHours }));
+    let saved;
+    try {
+      if (!window.XinlanScheduleApi?.adjustMany) throw new Error("排产保存接口尚未就绪，请刷新后重试");
+      const items = plans.map((plan) => {
+        const start = xinlanGanttStartDate(plan), end = xinlanGanttEndDate(plan);
+        if (!Number.isInteger(plan.backendTaskId) || !Number.isInteger(plan.backendVersion) || !start || !end)
+          throw new Error("任务数据尚未同步完整，请刷新后重试");
+        return {task_id: plan.backendTaskId, expected_version: plan.backendVersion,
+          machine_code: plan.machine, start_at: start.toISOString(), end_at: end.toISOString()};
+      });
+      saved = await window.XinlanScheduleApi.adjustMany(items, reason);
+      const rows = saved?.tasks;
+      if (!Array.isArray(rows) || rows.length !== plans.length) throw new Error("保存响应不完整，请刷新核对后重试");
+      rows.forEach((row) => {
+        const plan = plans.find((item) => item.backendTaskId === row.id);
+        if (plan) { plan.backendVersion = Number(row.version); plan.ganttEndAt = row.end_at; }
+      });
+    } catch (error) {
+      return {ok: false, issues: [`保存失败：${error.message}`]};
+    }
     const nextManualVersion = Math.max(0, ...A.map((plan) => Number(plan.manualAdjustmentVersion || 0))) + 1;
     const manualVersionLabel = `人工调整V${nextManualVersion}`;
     plans.forEach((plan) => {
@@ -3495,7 +3515,7 @@
     });
     ganttAdjustmentHistory.unshift({ id: `GADJ-${String(ganttAdjustmentHistory.length + 1).padStart(4, "0")}`, versionLabel: manualVersionLabel, at: adjustedAt, operator: xinlanCurrentGanttUser(), role: xinlanCurrentGanttRole(), reason, mode: d, chainIds: affectedChains.map((chain) => chain.id), changes: historyChanges, suggestionIds: selectedSuggestionIds });
     apsExecutionAudit.unshift({ at: adjustedAt, action: "车间甘特人工调整", versionNo: apsCurrentVersion?.versionNo || affectedChains[0]?.planVersionNo || "正式计划", operator: xinlanCurrentGanttUser(), detail: `${plans.map((plan) => plan.id).join("、")} 已形成新的正式计划；原因：${reason}${affectedChains.some((chain) => chain.mesChangePending) ? "；MES已下发链路已标记待同步变更" : ""}` });
-    window.dispatchEvent(new CustomEvent("xinlan:gantt-adjusted", { detail: { taskIds: plans.map((plan) => plan.id), chainIds: affectedChains.map((chain) => chain.id), adjustedAt, planSource: "manual" } }));
+    window.dispatchEvent(new CustomEvent("xinlan:gantt-adjusted", { detail: { taskIds: plans.map((plan) => plan.id), chainIds: affectedChains.map((chain) => chain.id), adjustedAt, planSource: "manual", persisted: true } }));
     xinlanResetGanttDraftState({ exitMode: true });
     he(`已确认 ${plans.length} 项人工调整，并同步更新 ${affectedChains.length} 条联动链路`, "success");
     return { ok: true };
@@ -3507,16 +3527,16 @@
     const suggestionHtml = impact.suggestions.length ? impact.suggestions.map((row) => `<label class="gantt-suggestion-row"><input type="checkbox" data-gantt-suggestion="${F(row.id)}" ${row.checked ? "checked" : ""}/><span>${F(row.label)}</span></label>`).join("") : '<div class="gantt-impact-empty">当前调整无需联动移动其他任务。</div>';
     const hardHtml = hard.length ? `<div class="gantt-review-alert danger"><b>当前存在 ${hard.length} 项硬约束问题，不能确认</b>${hard.map((row) => `<span>• ${F(row)}</span>`).join("")}</div>` : '<div class="gantt-review-alert ok"><b>直接调整项硬约束校验通过</b><span>确认时还会在采纳联动建议后再次校验整条生产批次。</span></div>';
     const warningHtml = warnings.length ? `<div class="gantt-review-alert warn"><b>风险约束（允许确认）</b>${warnings.map((row) => `<span>• ${F(row)}</span>`).join("")}</div>` : "";
-    Je("调整影响分析", `<div class="gantt-review"><div class="gantt-review-summary"><b>本次调整 ${changes.length} 个任务</b><span>30分钟粒度 · 整体事务提交 · 人工调整后成为新的正式计划</span></div>${hardHtml}${warningHtml}<div class="gantt-review-section"><div class="gantt-review-title">本次调整</div><div class="gantt-review-table-wrap"><table><thead><tr><th>任务</th><th>原计划</th><th>调整后</th><th>工时</th></tr></thead><tbody>${changeHtml}</tbody></table></div></div><div class="gantt-review-section"><div class="gantt-review-title">影响范围与系统建议</div>${impact.notes.map((note) => `<div class="gantt-impact-note">${F(note)}</div>`).join("")}${suggestionHtml}</div><div class="gantt-review-section"><label class="gantt-reason-label">调整原因 <span class="required">*</span></label><textarea id="ganttAdjustReason" rows="3" placeholder="请填写本次计划调整原因；若修改了任务时长，请说明人工修正工时的原因"></textarea><div class="gantt-review-footnote">若任一调整项存在硬约束冲突，本次所有任务都不会提交；可关闭窗口后继续在甘特图调整。</div><div id="ganttImpactFinalError"></div></div></div>`, () => {
+    Je("调整影响分析", `<div class="gantt-review"><div class="gantt-review-summary"><b>本次调整 ${changes.length} 个任务</b><span>30分钟粒度 · 整体事务提交 · 人工调整后成为新的正式计划</span></div>${hardHtml}${warningHtml}<div class="gantt-review-section"><div class="gantt-review-title">本次调整</div><div class="gantt-review-table-wrap"><table><thead><tr><th>任务</th><th>原计划</th><th>调整后</th><th>工时</th></tr></thead><tbody>${changeHtml}</tbody></table></div></div><div class="gantt-review-section"><div class="gantt-review-title">影响范围与系统建议</div>${impact.notes.map((note) => `<div class="gantt-impact-note">${F(note)}</div>`).join("")}${suggestionHtml}</div><div class="gantt-review-section"><label class="gantt-reason-label">调整原因 <span class="required">*</span></label><textarea id="ganttAdjustReason" rows="3" placeholder="请填写本次计划调整原因；若修改了任务时长，请说明人工修正工时的原因"></textarea><div class="gantt-review-footnote">若任一调整项存在硬约束冲突，本次所有任务都不会提交；可关闭窗口后继续在甘特图调整。</div><div id="ganttImpactFinalError"></div></div></div>`, async () => {
       const reason = String(e("ganttAdjustReason")?.value || "").trim();
       if (!reason) { he("请填写调整原因", "danger"); return false; }
       if (hard.length) { he("请先解决硬约束问题", "danger"); return false; }
       const selected = [...document.querySelectorAll("[data-gantt-suggestion]:checked")].map((node) => node.dataset.ganttSuggestion);
-      const result = xinlanFinalizeGanttAdjustments(reason, selected);
+      const result = await xinlanFinalizeGanttAdjustments(reason, selected);
       if (!result.ok) {
         const box = e("ganttImpactFinalError");
-        if (box) box.innerHTML = `<div class="gantt-review-alert danger"><b>采纳建议后仍有硬约束冲突</b>${result.issues.map((row) => `<span>• ${F(row)}</span>`).join("")}</div>`;
-        he("调整未提交：仍存在硬约束冲突", "danger");
+        if (box) box.innerHTML = `<div class="gantt-review-alert danger"><b>本次调整未保存</b>${result.issues.map((row) => `<span>• ${F(row)}</span>`).join("")}</div>`;
+        he("调整未保存，请查看具体原因并重试", "danger");
         return false;
       }
       return true;
@@ -4461,7 +4481,9 @@
       (g = s),
       e("modalMask").classList.add("open"));
   }
+  let xinlanModalSaving = false;
   function Fe() {
+    if (xinlanModalSaving) return;
     (e("modalMask").classList.remove("open"),
       e("modalBox")?.classList.remove("sync-wide", "review-wide", "schedule-result-wide", "gantt-adjust-review-wide", "overview-chain-adjust-modal"),
       (e("modalCancel").textContent = "取消"),
@@ -9768,9 +9790,20 @@
     e("modalMask").addEventListener("click", (t) => {
       t.target === e("modalMask") && Fe();
     }),
-    e("modalConfirm").addEventListener("click", () => {
-      if (g) {
-        !0 === g() && Fe();
+    e("modalConfirm").addEventListener("click", async () => {
+      if (!g || xinlanModalSaving) return;
+      const callback = g, button = e("modalConfirm");
+      xinlanModalSaving = true;
+      button.disabled = true;
+      try {
+        const result = await callback();
+        xinlanModalSaving = false;
+        if (result === true && g === callback) Fe();
+      } catch (error) {
+        he(`操作未保存：${error.message}`, "danger");
+      } finally {
+        xinlanModalSaving = false;
+        button.disabled = false;
       }
     }));
   (e("helpBtn").addEventListener("click", function () {
@@ -16874,6 +16907,7 @@
         return {
           id: `DB-TASK-${task.id}`,
           backendTaskId: task.id,
+          backendVersion: Number(task.version ?? 0),
           backendTaskNo: task.task_no || "任务号待同步",
           backendPlanId: task.plan_id,
           // 方案状态决定页面措辞：TRIAL 是"生成链路"的未锁定结果，CONFIRMED 才是正式排产。
@@ -17198,9 +17232,9 @@
       }
     }),
     (window.XinlanDebug = {
-      plans: A,
-      chains: E,
-      orders: O,
+      get plans() { return A; },
+      get chains() { return E; },
+      get orders() { return O; },
       schemes: () => Gt(),
       precheckChain: (chainId) => xinlanChainPreScheduleCheck(E.find((chain) => chain.id === chainId)),
       precheckScheme: (schemeId) => xinlanSchemePreScheduleCheck(Vt(schemeId)),

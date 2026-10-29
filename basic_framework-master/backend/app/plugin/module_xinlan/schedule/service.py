@@ -54,6 +54,7 @@ from .model import (
 )
 from .schema import (
     ScheduleAdjustSchema,
+    ScheduleManualAdjustBatchSchema,
     ScheduleConfirmSchema,
     ScheduleGenerateSchema,
     ScheduleLockSchema,
@@ -154,6 +155,7 @@ class ScheduleService:
             "status": task.status,
             "lock_state": task.lock_state,
             "sequence_no": task.sequence_no,
+            "version": task.version or 0,
             "warning_text": task.warning_text,
         }
 
@@ -2694,7 +2696,7 @@ class ScheduleService:
                         st.process_operation_id, st.machine_id, st.beam_id,
                         st.beam_ids, st.beam_demand_qty,
                         st.start_at, st.end_at, st.status, st.lock_state,
-                        st.sequence_no, st.warning_text,
+                        st.sequence_no, st.warning_text, st.version,
                         pb.batch_no, pb.quantity AS batch_quantity,
                         pord.production_order_no, pord.quantity AS production_quantity,
                         so.sales_order_no, so.promised_date,
@@ -6324,6 +6326,106 @@ class ScheduleService:
             )
 
     @classmethod
+    async def adjust_tasks(cls, session, tenant_id, data: ScheduleManualAdjustBatchSchema,
+                           operator_id, operator_roles=None) -> dict:
+        """人工调整在一个保存点内终检和保存，保留正式任务的锁定状态。"""
+        async with session.begin_nested():
+            ids = sorted(item.task_id for item in data.items)
+            # 与现有排产资源锁使用相同事务；同租户批量调整固定顺序加锁。
+            await session.execute(text("SELECT pg_advisory_xact_lock(hashtext(:key))"),
+                                  {"key": f"gantt-adjust:{tenant_id}"})
+            tasks = (await session.scalars(select(ScheduleTaskModel).where(
+                ScheduleTaskModel.tenant_id == tenant_id, ScheduleTaskModel.id.in_(ids)
+            ).order_by(ScheduleTaskModel.id).with_for_update())).all()
+            by_id = {task.id: task for task in tasks}
+            if len(tasks) != len(ids):
+                raise CustomException(msg="部分排产任务不存在，请刷新后重试", status_code=404)
+            rules = await get_json_param("xinlan_operational_rules", session, tenant_id=tenant_id)
+            required_role = str(rules.get("lock", {}).get("unlock_role") or "计划主管").strip()
+            roles = set(operator_roles or [])
+            if any(task.lock_state == "LOCKED" for task in tasks) and not ({required_role, "系统管理员"} & roles):
+                raise CustomException(msg=f"调整正式任务需要角色：{required_role}", status_code=403)
+            for item in data.items:
+                task = by_id[item.task_id]
+                if (task.version or 0) != item.expected_version:
+                    raise CustomException(msg="排产任务已被其他操作更新，请刷新后重试", status_code=409)
+                if str(task.status or "").upper() not in {"PLANNED", "SCHEDULED"}:
+                    raise CustomException(msg="只能调整尚未生产的有效任务", status_code=400)
+            reported = await session.scalar(text("""SELECT count(*) FROM xinlan_production_report
+                WHERE tenant_id=:tenant AND task_id=ANY(CAST(:ids AS BIGINT[])) AND is_valid=true"""),
+                {"tenant": tenant_id, "ids": ids})
+            if reported:
+                raise CustomException(msg="已有有效报工的任务不能调整", status_code=400)
+            # 复用单项设备、工装与占用校验。任一项失败，保存点回滚全部任务与审计。
+            results = []
+            for item in data.items:
+                if item.machine_code:
+                    machine_id = await session.scalar(select(MachineModel.id).where(
+                        MachineModel.tenant_id == tenant_id, MachineModel.machine_code == item.machine_code))
+                    if machine_id is None:
+                        raise CustomException(msg="目标设备不存在", status_code=400)
+                    item.machine_id = machine_id
+                result = await cls.adjust_task(session, tenant_id, item.task_id,
+                    ScheduleAdjustSchema(machine_id=item.machine_id, start_at=item.start_at,
+                        end_at=item.end_at, reason=data.reason), operator_id, operator_roles,
+                    _manual_locked=True)
+                task = by_id[item.task_id]
+                machine = await session.get(MachineModel, task.machine_id)
+                operation = await session.get(ProcessOperationModel, task.process_operation_id)
+                product_id = await session.scalar(text("""SELECT sol.product_id FROM xinlan_production_batch b
+                    JOIN xinlan_production_order po ON po.id=b.production_order_id AND po.tenant_id=b.tenant_id
+                    JOIN xinlan_sales_order_line sol ON sol.id=po.sales_order_line_id AND sol.tenant_id=po.tenant_id
+                    WHERE b.id=:batch AND b.tenant_id=:tenant"""), {"batch": task.batch_id, "tenant": tenant_id})
+                mappings = (await session.scalars(select(ProductResourceMappingModel).where(
+                    ProductResourceMappingModel.tenant_id == tenant_id,
+                    ProductResourceMappingModel.product_id == product_id,
+                    ProductResourceMappingModel.operation_id == operation.operation_id))).all() if operation else []
+                if not operation or not product_id or not cls._machine_matches_operation(machine, operation, mappings):
+                    raise CustomException(msg="目标设备不符合产品工序资源映射", status_code=400)
+                calendars = (await session.scalars(select(ResourceCalendarModel).where(
+                    ResourceCalendarModel.tenant_id == tenant_id,
+                    ResourceCalendarModel.resource_type == "MACHINE"))).all()
+                templates = (await session.scalars(select(ShiftTemplateModel).where(
+                    ShiftTemplateModel.tenant_id == tenant_id, ShiftTemplateModel.active.is_(True)))).all()
+                available = cls._calendar_availability([machine], calendars,
+                    {int(row.id): {"shifts": row.shifts or []} for row in templates},
+                    task.start_at, max(1, ceil((task.end_at-task.start_at).total_seconds()/60)))
+                segments = [(max(start, task.start_at), min(end, task.end_at))
+                    for start, end in available.get(machine.id, []) or []
+                    if start < task.end_at and end > task.start_at]
+                if not segments or segments[0][0] != task.start_at or segments[-1][1] != task.end_at:
+                    raise CustomException(msg="调整时窗未落在已维护的生产班次内", status_code=400)
+                await session.execute(delete(ScheduleTaskSegmentModel).where(
+                    ScheduleTaskSegmentModel.tenant_id == tenant_id,
+                    ScheduleTaskSegmentModel.task_id == task.id))
+                for number, (start, end) in enumerate(segments, 1):
+                    session.add(ScheduleTaskSegmentModel(tenant_id=tenant_id, task_id=task.id,
+                        segment_no=number, machine_id=task.machine_id, start_at=start, end_at=end,
+                        processing_minutes=max(1, int((end-start).total_seconds()//60)),
+                        created_time=datetime.now(timezone.utc)))
+                results.append(result)
+            await session.flush()
+            # 对同一批次（含合缸成员）的有效工序检查先后顺序，不能把织造移到染色前。
+            invalid = await session.scalar(text("""
+                WITH members AS (
+                    SELECT id task_id,batch_id FROM xinlan_schedule_task WHERE tenant_id=:tenant
+                    UNION SELECT task_id,batch_id FROM xinlan_schedule_task_batch WHERE tenant_id=:tenant
+                )
+                SELECT count(*) FROM members a JOIN members b ON a.batch_id=b.batch_id
+                JOIN xinlan_schedule_task x ON x.id=a.task_id
+                JOIN xinlan_schedule_task y ON y.id=b.task_id AND y.plan_id=x.plan_id
+                JOIN xinlan_process_operation px ON px.id=x.process_operation_id
+                JOIN xinlan_process_operation py ON py.id=y.process_operation_id
+                WHERE (x.id=ANY(CAST(:ids AS BIGINT[])) OR y.id=ANY(CAST(:ids AS BIGINT[])))
+                  AND x.tenant_id=:tenant AND y.tenant_id=:tenant AND px.seq_no<py.seq_no
+                  AND upper(x.status) NOT IN ('CANCELLED','CANCELED')
+                  AND upper(y.status) NOT IN ('CANCELLED','CANCELED') AND x.end_at + coalesce(px.min_transfer_minutes,0)*interval '1 minute'>y.start_at
+            """), {"tenant": tenant_id, "ids": ids})
+            if invalid:
+                raise CustomException(msg="调整后工序先后顺序冲突，整批未保存", status_code=400)
+            return {"tasks": results}
+
+    @classmethod
     async def adjust_task(
         cls,
         session: AsyncSession,
@@ -6332,9 +6434,11 @@ class ScheduleService:
         data: ScheduleAdjustSchema,
         operator_id: int | None,
         operator_roles: list[str] | None = None,
+        *,
+        _manual_locked: bool = False,
     ) -> dict:
         task = await cls._get_task(session, tenant_id, task_id)
-        if task.lock_state == "LOCKED":
+        if task.lock_state == "LOCKED" and not _manual_locked:
             raise CustomException(msg="已锁定的排产任务不能直接调整", status_code=400)
         before = cls._task_audit_value(task)
         if data.machine_id is not None:

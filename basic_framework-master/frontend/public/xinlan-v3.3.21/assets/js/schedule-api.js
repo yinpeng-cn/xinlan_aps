@@ -268,6 +268,9 @@
         method: "PUT",
         body: JSON.stringify(data),
       }),
+    adjustMany: (items, reason) => request("/xinlan/schedules/tasks/adjust-batch", {
+      method: "POST", body: JSON.stringify({items, reason}),
+    }),
     lock: (taskId, reason = "") =>
       request(`/xinlan/schedules/tasks/${taskId}/lock`, {
         method: "POST",
@@ -358,22 +361,8 @@
       }, 0);
     }, false);
 
-    window.addEventListener("xinlan:gantt-adjusted", (event) => {
-      const ids = new Set(event.detail?.taskIds || []);
-      const changed = localPlans().filter((plan) => ids.has(plan.id) && Number.isInteger(plan.backendTaskId));
-      for (const plan of changed) {
-        const data = { reason: "甘特图人工调整后同步" };
-        if (plan.ganttStartAt) {
-          const start = new Date(String(plan.ganttStartAt).replaceAll("/", "-"));
-          const hours = Math.max(0.5, Number(plan.ganttDurationHours) || 1);
-          if (!Number.isNaN(start.getTime())) {
-            data.start_at = start.toISOString();
-            data.end_at = new Date(start.getTime() + hours * 3600000).toISOString();
-          }
-        }
-        runAction(`adjust:${plan.backendTaskId}`, () => window.XinlanScheduleApi.adjust(plan.backendTaskId, data), "甘特图调整已同步后端");
-      }
-    });
+    // 甘特图由页面等待事务接口成功后提交草稿，禁止事件监听器再次逐项保存。
+
   }
 
   document.getElementById("syncBtn")?.addEventListener("click", () => {

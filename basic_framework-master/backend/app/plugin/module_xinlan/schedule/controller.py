@@ -11,6 +11,7 @@ from app.core.router_class import OperationLogRoute
 from .schema import (
     MachineLoadQuery,
     ScheduleAdjustSchema,
+    ScheduleManualAdjustBatchSchema,
     ScheduleConfirmSchema,
     ScheduleGenerateSchema,
     ScheduleInsertAnalysisSchema,
@@ -132,6 +133,19 @@ async def confirm_schedule_plan_controller(
 ) -> ResponseSchema[dict]:
     result = await ScheduleService.confirm_plan(db, auth.tenant_id, plan_id, data, auth.user.id if auth.user else None)
     return ResponseSchema(data=result, msg="排产方案确认成功")
+
+
+@ScheduleRouter.post("/tasks/adjust-batch", summary="事务保存甘特图人工调整")
+async def adjust_schedule_tasks_controller(
+    data: ScheduleManualAdjustBatchSchema,
+    db: Annotated[AsyncSession, Depends(db_getter)],
+    auth: Annotated[AuthSchema, Depends(AuthPermission(["module_xinlan:schedule:adjust"]))],
+) -> ResponseSchema[dict]:
+    roles = [getattr(role, "name", "") for role in (getattr(auth.user, "roles", None) or [])]
+    result = await ScheduleService.adjust_tasks(
+        db, auth.tenant_id, data, auth.user.id if auth.user else None, roles,
+    )
+    return ResponseSchema(data=result, msg="人工调整已保存")
 
 
 @ScheduleRouter.put("/tasks/{task_id}", summary="调整排产任务")
