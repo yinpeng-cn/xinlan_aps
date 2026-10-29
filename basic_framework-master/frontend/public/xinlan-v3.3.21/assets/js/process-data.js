@@ -19,6 +19,9 @@
   const localStamp=value=>{const raw=String(value??"").trim();if(!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(raw))return raw;const date=new Date(raw);return Number.isNaN(date.getTime())?raw:date.toLocaleString("zh-CN",{hour12:false}).replaceAll("/","-");};
   // 生效日期在后端是 timestamp，但语义只到「日」；按本地日期取，避免显示成 2026-02-01T00:00:00Z。
   const localDate=value=>{const raw=String(value??"").trim();if(!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(raw))return raw.slice(0,10);const date=new Date(raw);if(Number.isNaN(date.getTime()))return raw.slice(0,10);const pad2=n=>String(n).padStart(2,"0");return `${date.getFullYear()}-${pad2(date.getMonth()+1)}-${pad2(date.getDate())}`;};
+  // 列表按生效日期倒序：生效日期是「订单×产品」在各来源里最早的时间戳，老单会到 2018 年，
+  // 不排序时按路线编码升序，一打开全是历史单。
+  const dateTs=value=>{const raw=String(value??"").trim();if(!raw)return -Infinity;const ms=new Date(raw).getTime();return Number.isNaN(ms)?-Infinity:ms;};
   const batchNo=prefix=>`${prefix}-${new Date().toISOString().replace(/[-:TZ.]/g,"").slice(0,14)}`;
   function toast(text){const el=$("processToast");if(!el)return;el.textContent=text;el.classList.add("show");clearTimeout(toast.timer);toast.timer=setTimeout(()=>el.classList.remove("show"),2200);}
   function download(name,text){const blob=new Blob(["\ufeff",text],{type:"text/csv;charset=utf-8"}),url=URL.createObjectURL(blob),a=document.createElement("a");a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),500);}
@@ -64,7 +67,7 @@
     return md.state.processRoutes.filter(route=>{
       const check=validateRoute(route),text=`${route.id} ${route.version} ${route.product} ${route.spec} ${routeText(route)} ${route.source} ${route.syncBatch}`.toLowerCase();
       return (!q||text.includes(q))&&(!source||route.sourceSystem===source)&&(!state||(state==="active"?route.active!==false:route.active===false))&&(!valid||(valid==="ok"?check.ok:!check.ok));
-    });
+    }).sort((a,b)=>dateTs(b.effectiveFrom)-dateTs(a.effectiveFrom));
   }
   function render(){
     ensureMetadata();

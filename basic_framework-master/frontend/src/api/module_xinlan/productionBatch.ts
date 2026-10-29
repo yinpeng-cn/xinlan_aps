@@ -51,6 +51,16 @@ export interface ProductionBatchContext {
 }
 
 export const XinlanProductionBatchAPI = {
+  summaries(page = 1, page_size = 200) {
+    return request<ApiResponse<{
+      items: Record<string, unknown>[]; total: number; has_more: boolean;
+    }>>({
+      url: `${API_PATH}/order-summaries`,
+      method: "get",
+      params: { page, page_size },
+    });
+  },
+
   list(query: ProductionBatchQuery = {}) {
     return request<ApiResponse<XinlanProductionBatch[]>>({
       url: API_PATH,
