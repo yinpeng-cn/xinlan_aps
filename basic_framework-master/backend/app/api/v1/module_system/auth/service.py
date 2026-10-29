@@ -3,13 +3,14 @@ import uuid
 from datetime import datetime, timedelta
 from typing import NewType
 
-from fastapi import Request
+from fastapi import Request, status
 from redis.asyncio.client import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 from user_agents import parse
 
 from app.api.v1.module_system.user.crud import UserCRUD
 from app.api.v1.module_system.user.model import UserModel
+from app.common.constant import RET
 from app.common.enums import RedisInitKeyConfig
 from app.config.setting import settings
 from app.core.exceptions import CustomException
@@ -95,13 +96,21 @@ class LoginService:
 
         if not user:
             detail = await note_login_failure(redis, login_form.username, db=db)
-            raise CustomException(msg=f"用户不存在{detail}")
+            raise CustomException(
+                msg=f"用户不存在{detail}",
+                code=RET.UNAUTHORIZED.code,
+                status_code=status.HTTP_401_UNAUTHORIZED,
+            )
 
         if not PwdUtil.verify_password(
             plain_password=login_form.password, password_hash=user.password
         ):
             detail = await note_login_failure(redis, login_form.username, db=db)
-            raise CustomException(msg=f"账号或密码错误{detail}")
+            raise CustomException(
+                msg=f"账号或密码错误{detail}",
+                code=RET.UNAUTHORIZED.code,
+                status_code=status.HTTP_401_UNAUTHORIZED,
+            )
 
         if user.status == "1":
             raise CustomException(msg="用户已被停用")
@@ -169,13 +178,21 @@ class LoginService:
 
         if not user:
             detail = await note_login_failure(redis, username, db=db)
-            raise CustomException(msg=f"用户不存在{detail}")
+            raise CustomException(
+                msg=f"用户不存在{detail}",
+                code=RET.UNAUTHORIZED.code,
+                status_code=status.HTTP_401_UNAUTHORIZED,
+            )
 
         if not PwdUtil.verify_password(
             plain_password=password, password_hash=user.password
         ):
             detail = await note_login_failure(redis, username, db=db)
-            raise CustomException(msg=f"账号或密码错误{detail}")
+            raise CustomException(
+                msg=f"账号或密码错误{detail}",
+                code=RET.UNAUTHORIZED.code,
+                status_code=status.HTTP_401_UNAUTHORIZED,
+            )
 
         if user.status == "1":
             raise CustomException(msg="用户已被停用")
