@@ -467,34 +467,58 @@
    * 从后端加载生产批次页面的真实订单上下文。
    * 页面没有可用后端数据时保持空列表，避免把原型订单当成数据库订单。
    */
-  async function xinlanLoadBackendProductionOrders() {
-    const bridge = window.XinlanBackend?.productionBatches;
-    if (!bridge?.list || !bridge?.context) return false;
+  let xinlanProductionLoadGeneration = 0;
+  const xinlanOrderDetailRequests = new Map();
+  let pendingOrderPager = null;
+  let pendingOrderPagerFilterKey = "";
 
-    await xinlanFetchOperationalRules();
-    const batchRows = await bridge.list();
-    const activeBatchRows = (batchRows || []).filter(
-      (row) => String(row.status || "").toUpperCase() !== "CANCELLED",
-    );
-    const orderNumbers = [...new Set(
-      activeBatchRows.map((row) => String(row.production_order_no || "").trim()).filter(Boolean),
-    )];
-    if (!orderNumbers.length) {
-      O.splice(0, O.length);
-      xinlanBackendOrderCount = 0;
-      xinlanBackendPendingOrderCount = 0;
-      xinlanBackendBatchCount = 0;
-      return true;
-    }
-
-    const contexts = await Promise.all(orderNumbers.map(async (orderNo) => {
-      try {
-        return await bridge.context(orderNo);
-      } catch (error) {
-        console.warn(`生产订单 ${orderNo} 上下文加载失败`, error);
-        return null;
+  // Only four independent HTTP calls at a time; do not flood the DB connection pool.
+  async function xinlanMapLimited(items, limit, mapper) {
+    const results = new Array(items.length);
+    let next = 0;
+    await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => {
+      while (next < items.length) {
+        const index = next++;
+        results[index] = await mapper(items[index], index);
       }
     }));
+    return results;
+  }
+
+  async function xinlanEnsureOrderDetail(order) {
+    if (!order || order.backendDetailLoaded !== false) return order;
+    const generation = xinlanProductionLoadGeneration;
+    const key = `${generation}:${order.order}`;
+    if (xinlanOrderDetailRequests.has(key)) return xinlanOrderDetailRequests.get(key);
+    const pending = (async () => {
+      const context = await window.XinlanBackend.productionBatches.context(order.order);
+      if (!context) throw new Error("订单详情不存在，请同步后重试");
+      if (generation !== xinlanProductionLoadGeneration) return null;
+      await xinlanLoadBackendProductionOrders([context], true);
+      return O.find((row) => row.order === order.order);
+    })();
+    xinlanOrderDetailRequests.set(key, pending);
+    try { return await pending; }
+    finally { xinlanOrderDetailRequests.delete(key); }
+  }
+
+  async function xinlanLoadBackendProductionOrders(providedContexts = null, merge = false) {
+    const bridge = window.XinlanBackend?.productionBatches;
+    if (!bridge?.context) return false;
+    let contexts = providedContexts;
+    if (!contexts) {
+      const generation = ++xinlanProductionLoadGeneration;
+      await xinlanFetchOperationalRules();
+      if (!bridge.summaries) throw new Error("订单摘要接口未就绪，请更新管理端页面后重试");
+      contexts = [];
+      for (let page = 1; ; page++) {
+        const result = await bridge.summaries(page, 200);
+        if (generation !== xinlanProductionLoadGeneration) return false;
+        contexts.push(...result.items);
+        if (!result.has_more) break;
+        if (!result.items.length) throw new Error("订单摘要分页返回异常，请重新同步");
+      }
+    }
     const normalizeDate = (value) => String(value || "").slice(0, 10).replaceAll("/", "-");
     // 接口中的 Numeric 可能序列化为字符串；异常字符串不能继续进入
     // Math.max/toLocaleString，否则一个 NaN 会把整块批次建议全部污染。
@@ -705,6 +729,7 @@
 
       return {
         id: `DB-${order.id || context.production_order_id || index + 1}`,
+        backendDetailLoaded: context.detail_loaded !== false,
         order: productionOrderNo,
         sales: String(sales.sales_order_no || ""),
         customer: String(customer.customer_name || customer.customer_code || ""),
@@ -807,17 +832,19 @@
       };
     });
 
-    // 只有完整得到至少一条真实订单后才替换页面数据；请求失败时保留当前
-    // 订单，避免确认成功后的短暂重载把详情页渲染成“请选择一条生产订单”。
-    if (!backendOrders.length) return false;
-    O.splice(0, O.length, ...backendOrders);
-    xinlanBackendOrderCount = backendOrders.length;
-    xinlanBackendPendingOrderCount = backendOrders.filter((order) => order.status === "pending").length;
-    // 左侧“生产批次确认”展示的是订单卡片数；一个订单可包含多个
-    // 数据库生产批次，不能直接用批次行数，否则 4 单会显示成 8。
-    xinlanBackendBatchCount = backendOrders.length;
+    if (merge) {
+      backendOrders.forEach((order) => {
+        const index = O.findIndex((row) => row.order === order.order);
+        if (index >= 0) O[index] = order;
+      });
+    } else {
+      O.splice(0, O.length, ...backendOrders);
+    }
+    xinlanBackendOrderCount = O.length;
+    xinlanBackendPendingOrderCount = O.filter((order) => order.status === "pending").length;
+    xinlanBackendBatchCount = O.length;
     // 初次加载和点击“同步”共用这段初始化，确保详情页读取的是刚拉取的数据库批次。
-    O.forEach((order) => {
+    backendOrders.forEach((order) => {
       // READY 仅表示已备料，尚未确认拆/合缸方案；确认后批次才会进入排产状态。
       const activeBatches = xinlanActiveDatabaseBatches(order);
       order.batchConfirmed = activeBatches.length > 0 && activeBatches.every(
@@ -960,6 +987,8 @@
     const selectedOrderNo = orderNo || O.find((order) => order.id === l)?.order || "";
     const manualSelections = xinlanCaptureManualBatchSelections();
     const loaded = await xinlanLoadBackendProductionOrders();
+    await xinlanMapLimited(O.filter((order) => order.order === selectedOrderNo || manualSelections.has(order.order)), 4,
+      (order) => xinlanEnsureOrderDetail(order));
     O.forEach((order) => xinlanRestoreManualBatchSelection(
       order,
       manualSelections.get(String(order.order || "")),
@@ -980,6 +1009,8 @@
       // 后端按页面容量重算后，候选要重新读一次才会出现在合缸建议里。
       if (await xinlanEnsureMergeProposals(selectedOrder)) {
         await xinlanLoadBackendProductionOrders();
+        await xinlanMapLimited(O.filter((order) => order.order === selectedOrderNo || manualSelections.has(order.order)), 4,
+          (order) => xinlanEnsureOrderDetail(order));
         O.forEach((order) => xinlanRestoreManualBatchSelection(
           order,
           manualSelections.get(String(order.order || "")),
@@ -5575,6 +5606,16 @@
               .toLowerCase()
               .includes(a))(e),
     );
+    const totalFiltered = i.length;
+    const filterKey = `${v}:${a}:${h}:${m}`;
+    pendingOrderPager ??= window.XinlanPager?.create({
+      after: () => e("pendingOrderList"), pageSize: 20, pageSizeOptions: [10, 20, 50],
+      unit: "条订单", onChange: () => pt(),
+    });
+    if (pendingOrderPagerFilterKey !== filterKey) {
+      pendingOrderPagerFilterKey = filterKey;
+      pendingOrderPager?.reset();
+    }
     ("due" === v &&
       (i = i
         .slice()
@@ -5582,11 +5623,12 @@
           (e, t) =>
             e.due.localeCompare(t.due) || e.order.localeCompare(t.order),
         )),
+      (i = pendingOrderPager ? pendingOrderPager.slice(i) : i.slice(0, 20)),
       e("overviewStagePendingCount") &&
         (e("overviewStagePendingCount").textContent = xinlanBackendPendingOrderCount ?? t.length),
       e("pendingFilteredCount") &&
-        (e("pendingFilteredCount").innerHTML = `当前 <b>${i.length}</b> 条`),
-      l && !i.some((e) => e.id === l) && (l = null),
+        (e("pendingFilteredCount").innerHTML = `当前筛选共 <b>${totalFiltered}</b> 条`),
+      l && !O.some((e) => e.id === l) && (l = null),
       (e("pendingOrderList").innerHTML = i.length
         ? i
             .map((e) => {
@@ -5813,6 +5855,17 @@
           '<div class="pending-inline-empty"><div><b>请选择一条生产订单</b>左侧选择订单后，这里显示订单明细、技术工艺卡、拆合缸建议。</div></div>'),
         void (a.innerHTML = "")
       );
+    if (n.backendDetailLoaded === false) {
+      s.innerHTML = ""; i.innerHTML = ""; a.innerHTML = "";
+      t.innerHTML = '<div class="pending-inline-empty" aria-busy="true">正在读取订单详情…</div>';
+      void xinlanEnsureOrderDetail(n).then(() => { if (l === n.id) bt(); }).catch((error) => {
+        if (l !== n.id) return;
+        t.innerHTML = '<div class="pending-inline-empty">订单详情读取失败，请重试。<button type="button" class="btn">重试</button></div>';
+        t.querySelector("button").addEventListener("click", () => bt());
+        console.warn("订单详情读取失败", error);
+      });
+      return;
+    }
     if (xinlanAllActiveBatchesLocked(n)) n.batchConfirmed = true;
     const d = u[n.id] || "order",
       r = n.techCard,
@@ -11858,11 +11911,20 @@
   // 就重绘一次，导致页面先显示本地初值，再连续跳变。现在等两车间任务和
   // 就绪性都完成后，只重绘一次；同步期间只更新内存数据。
   let xinlanOverviewSyncActive = false;
+  let xinlanOverviewSyncEpoch = 0;
+  let xinlanOverviewSyncFailedPlans = [];
   let xinlanOverviewSyncWorkshops = new Set();
   let xinlanOverviewSyncReadinessDone = false;
   let xinlanOverviewSyncRepainted = false;
   let xinlanOverviewSyncExpected = new Set(["织造", "染色"]);
   function xinlanBeginOverviewSync(expectedWorkshops = ["织造", "染色"]) {
+    xinlanOverviewSyncEpoch++;
+    xinlanOverviewSyncFailedPlans = [];
+    window.clearTimeout(xinlanReadinessSyncTimer);
+    xinlanReadinessSyncPending.clear();
+    xinlanReadinessSyncAllowed.clear();
+    xinlanReadinessSyncedPlans.clear();
+    xinlanReadinessChanged = false;
     xinlanOverviewSyncActive = true;
     // 本轮重新读取期间不能继续显示上一轮的钢筘时窗结论；否则库存已恢复，
     // 页面仍会沿用旧的“时窗可用 0”直到下一次完整加载。
@@ -11885,6 +11947,11 @@
     xinlanOverviewSyncRepainted = true;
     xinlanOverviewSyncActive = false;
     e("linkageList")?.removeAttribute("aria-busy");
+    if (xinlanOverviewSyncFailedPlans.length) {
+      const list = e("linkageList");
+      if (list) list.innerHTML = '<div class="linkage-empty">部分方案就绪性读取失败，请点击同步重试。</div>';
+      return;
+    }
     try {
       Pt();
     } catch (error) {
@@ -11892,7 +11959,8 @@
     }
   }
   // 就绪性接口即使返回空结果也代表本轮同步已经完成，不能让页面一直等待。
-  window.addEventListener("xinlan:readiness-loaded", () => {
+  window.addEventListener("xinlan:readiness-loaded", (event) => {
+    xinlanOverviewSyncFailedPlans = event.detail?.failedPlanIds || [];
     xinlanOverviewSyncReadinessDone = true;
     xinlanFinishOverviewSyncIfReady();
   });
@@ -11901,8 +11969,24 @@
   // 没有这一步时 xinlanChainPreScheduleCheck 只能退回本地规则，同订单的两个批次
   // 会用同一套本地测算算出雷同的结论，看不出各自卡在哪。
   let xinlanReadinessSyncTimer = 0;
+  let xinlanReadinessRun = Promise.resolve();
+  let xinlanReadinessChanged = false;
+  let xinlanReadinessNotifiedRun = null;
+  let xinlanReadinessNotifiedEpoch = -1;
   const xinlanReadinessSyncPending = new Set();
   const xinlanReadinessSyncAllowed = new Set();
+  const xinlanReadinessSyncedPlans = new Set();
+  function xinlanNotifyReadinessIfIdle(epoch, run) {
+    if (epoch !== xinlanOverviewSyncEpoch || run !== xinlanReadinessRun
+        || xinlanReadinessSyncTimer || xinlanReadinessSyncPending.size) return;
+    if (xinlanReadinessNotifiedRun === run && xinlanReadinessNotifiedEpoch === epoch) return;
+    xinlanReadinessNotifiedRun = run;
+    xinlanReadinessNotifiedEpoch = epoch;
+    window.dispatchEvent(new CustomEvent("xinlan:readiness-loaded", {
+      detail: { changed: xinlanReadinessChanged, planIds: [...xinlanReadinessSyncedPlans],
+        failedPlanIds: [...xinlanOverviewSyncFailedPlans] },
+    }));
+  }
   function xinlanSyncBackendReadiness(planIds, allowedBatchIds = []) {
     const ids = [
       ...new Set((planIds || []).map(Number).filter((id) => Number.isInteger(id) && id > 0)),
@@ -11916,45 +12000,56 @@
     ids.forEach((id) => xinlanReadinessSyncPending.add(id));
     allowed.forEach((id) => xinlanReadinessSyncAllowed.add(id));
     if (!xinlanReadinessSyncPending.size) {
-      window.dispatchEvent(new CustomEvent("xinlan:readiness-loaded", {
-        detail: { changed: false, planIds: [] },
-      }));
+      const epoch = xinlanOverviewSyncEpoch, run = xinlanReadinessRun;
+      void run.then(() => xinlanNotifyReadinessIfIdle(epoch, run));
       return;
     }
+    xinlanOverviewSyncReadinessDone = false;
     window.clearTimeout(xinlanReadinessSyncTimer);
-    xinlanReadinessSyncTimer = window.setTimeout(async () => {
+    xinlanReadinessSyncTimer = window.setTimeout(() => {
+      xinlanReadinessSyncTimer = 0;
+      const epoch = xinlanOverviewSyncEpoch;
       const mergedIds = [...xinlanReadinessSyncPending];
       const mergedAllowed = new Set(xinlanReadinessSyncAllowed);
       xinlanReadinessSyncPending.clear();
       xinlanReadinessSyncAllowed.clear();
-      const api = window.XinlanBackend?.schedule;
-      if (!api?.readiness) {
-        window.dispatchEvent(new CustomEvent("xinlan:readiness-loaded", {
-          detail: { changed: false, planIds: mergedIds },
-        }));
-        return;
-      }
-      let changed = false;
-      for (const planId of mergedIds) {
-        try {
-          const data = await api.readiness(planId);
-          const rows = (Array.isArray(data?.chains) ? data.chains : [])
-            .filter((row) => !mergedAllowed.size || !row?.batch_id || mergedAllowed.has(Number(row.batch_id)))
-            .map((row) => ({
-              ...row,
-              // 旧后端 chains 没有回传方案元数据时，以本次请求的 planId 补齐，
-              // 防止历史 TRIAL 结果覆盖当前 CONFIRMED 结果。
-              plan_id: row?.plan_id || Number(planId),
-              plan_status: row?.plan_status || data?.plan_status || "",
-            }));
-          if (rows.length && window.XinlanReadinessBridge?.register(rows)) changed = true;
-        } catch (error) {
-          console.warn("排产就绪性同步失败", planId, error);
+      const run = xinlanReadinessRun.catch(() => {}).then(async () => {
+        if (epoch !== xinlanOverviewSyncEpoch) return;
+        const api = window.XinlanBackend?.schedule;
+        if (!api?.readiness) {
+          xinlanOverviewSyncFailedPlans.push(...mergedIds);
+          return;
         }
-      }
-      window.dispatchEvent(new CustomEvent("xinlan:readiness-loaded", {
-        detail: { changed, planIds: mergedIds },
-      }));
+        let changed = false;
+        const failedPlanIds = [];
+        await xinlanMapLimited(mergedIds, 4, async (planId) => {
+          if (epoch !== xinlanOverviewSyncEpoch) return;
+          try {
+            const data = await api.readiness(planId);
+            if (epoch !== xinlanOverviewSyncEpoch) return;
+            const rows = (Array.isArray(data?.chains) ? data.chains : [])
+              .filter((row) => !mergedAllowed.size || !row?.batch_id || mergedAllowed.has(Number(row.batch_id)))
+              .map((row) => ({
+                ...row,
+                // 旧后端 chains 没有回传方案元数据时，以本次请求的 planId 补齐，
+                // 防止历史 TRIAL 结果覆盖当前 CONFIRMED 结果。
+                plan_id: row?.plan_id || Number(planId),
+                plan_status: row?.plan_status || data?.plan_status || "",
+              }));
+            if (rows.length && window.XinlanReadinessBridge?.register(rows)) changed = true;
+          } catch (error) {
+            failedPlanIds.push(planId);
+            console.warn("排产就绪性同步失败", planId, error);
+          }
+        });
+        if (epoch !== xinlanOverviewSyncEpoch) return;
+        xinlanReadinessChanged ||= changed;
+        mergedIds.forEach((id) => xinlanReadinessSyncedPlans.add(id));
+        xinlanOverviewSyncFailedPlans.push(...failedPlanIds);
+        if (failedPlanIds.length) he(`${failedPlanIds.length} 个方案的就绪性读取失败，请同步重试`, "error");
+      });
+      xinlanReadinessRun = run;
+      void run.then(() => xinlanNotifyReadinessIfIdle(epoch, run));
     }, 160);
   }
   function xinlanSyncBackendReadinessFromTasks(tasks) {
@@ -17053,12 +17148,13 @@
         // 只为当前车间任务中已经分配的织轴补充台账明细；未排链路不触发全量织轴查询。
         void xinlanLoadBeamLedgerForTasks(tasks);
         rebuildBackendSchedule([...backendTasksById.values()]);
+        // 先声明本批任务需要校验，再尝试首绘，避免空车间先返回时提前放行。
+        xinlanSyncBackendReadinessFromTasks(tasks);
         if (xinlanOverviewSyncActive) {
           xinlanOverviewSyncWorkshops.add(workshop);
           xinlanFinishOverviewSyncIfReady();
         }
         // 任务带的就是本方案的 plan_id，顺手把每个批次的权威就绪性结论同步回来。
-        xinlanSyncBackendReadinessFromTasks(tasks);
         // 首次同步由总览、两车间和就绪性闸门统一重绘；后续单独刷新车间时
         // 仍保留一次更新，避免用户点击同步后页面不变化。
         if (!xinlanOverviewSyncActive) {

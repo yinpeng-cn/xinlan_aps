@@ -111,6 +111,9 @@
     const requestOptions = { ...options };
     // 总览/就绪性是实时资源口径，避免浏览器或反向代理复用旧的钢筘时窗结果。
     requestOptions.cache = requestOptions.cache || "no-store";
+    if (!requestOptions.signal && (!requestOptions.method || requestOptions.method.toUpperCase() === "GET")) {
+      requestOptions.signal = AbortSignal.timeout(30_000);
+    }
     const response = await fetch(`/api/v1${path}`, {
       ...requestOptions,
       credentials: "include",

@@ -43,6 +43,9 @@ interface XinlanWindow extends Window {
       sync: (customers: LegacyCustomer[]) => Promise<void>;
     };
     productionBatches: {
+      summaries: (page?: number, pageSize?: number) => Promise<{
+        items: Record<string, unknown>[]; total: number; has_more: boolean;
+      }>;
       list: (query?: { status?: string; production_order_no?: string }) => Promise<XinlanProductionBatch[]>;
       detail: (id: number) => Promise<XinlanProductionBatch | null>;
       confirm: (id: number, reason?: string) => Promise<{ batch: XinlanProductionBatch; next_step: string }>;
@@ -223,6 +226,11 @@ function installCustomerBridge() {
       },
     },
     productionBatches: {
+      async summaries(page = 1, pageSize = 200) {
+        const response = await XinlanProductionBatchAPI.summaries(page, pageSize);
+        if (!response.data.data) throw new Error("生产订单摘要没有返回结果");
+        return response.data.data;
+      },
       async list(query = {}) {
         const response = await XinlanProductionBatchAPI.list(query);
         return response.data.data || [];
@@ -333,6 +341,7 @@ function installCustomerBridge() {
         const token = readStoredToken();
         const resp = await fetch(`/api/v1/xinlan/readiness/plans/${planId}`, {
           cache: "no-store",
+          signal: AbortSignal.timeout(30_000),
           headers: {
             Authorization: `Bearer ${token}`,
             "Cache-Control": "no-cache",

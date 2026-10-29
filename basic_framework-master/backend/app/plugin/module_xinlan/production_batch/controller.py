@@ -1,6 +1,6 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.module_system.auth.schema import AuthSchema
@@ -15,7 +15,7 @@ from .schema import (
     ProductionBatchSyncSchema,
 )
 from .service import ProductionBatchService
-
+from .summary import list_order_summaries
 
 ProductionBatchRouter = APIRouter(
     route_class=OperationLogRoute,
@@ -35,6 +35,19 @@ async def list_production_batches_controller(
             db, auth.tenant_id, query.status, query.production_order_no
         ),
         msg="生产批次查询成功",
+    )
+
+
+@ProductionBatchRouter.get("/order-summaries", summary="分页批量读取生产订单摘要")
+async def list_order_summaries_controller(
+    db: Annotated[AsyncSession, Depends(db_getter)],
+    auth: Annotated[AuthSchema, Depends(AuthPermission(["module_xinlan:schedule:query"]))],
+    page: Annotated[int, Query(ge=1)] = 1,
+    page_size: Annotated[int, Query(ge=1, le=200)] = 200,
+) -> ResponseSchema[dict]:
+    return ResponseSchema(
+        data=await list_order_summaries(db, auth.tenant_id, page, page_size),
+        msg="生产订单摘要查询成功",
     )
 
 
