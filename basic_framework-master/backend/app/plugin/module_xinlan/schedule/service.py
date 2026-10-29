@@ -5,6 +5,7 @@ from math import ceil
 from types import SimpleNamespace
 from uuid import uuid4
 
+from fastapi.encoders import jsonable_encoder
 from sqlalchemy import and_, case, delete, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -90,6 +91,12 @@ def _json_default(value):
 
 class ScheduleService:
     """计划排产服务：读取已持久化方案，并管理确认、锁定和调整状态。"""
+
+    # 保留在工艺路线里、但不参与排产的工序。
+    # 浆纱（OP-108）在 ERP 只落在织轴卡的浆染记录上，没有独立的机台产能数据
+    # （J1/J2 的批量与效率是脚本占位值），排产时跳过它、不占机台；
+    # 路线上仍是 片染 → 浆纱 → 穿综，工艺页照旧展示。
+    UNSCHEDULED_OPERATION_CODES = frozenset({"OP-108"})
 
     @staticmethod
     def _active_held_reservations(tenant_id: str):
@@ -394,12 +401,10 @@ class ScheduleService:
 
     @staticmethod
     def _task_audit_value(task: ScheduleTaskModel) -> dict:
-        """审计表使用 JSONB，时间字段先转换为 ISO 字符串。"""
-        value = ScheduleService._task_out(task)
-        return {
-            key: item.isoformat() if isinstance(item, datetime) else item
-            for key, item in value.items()
-        }
+        """递归规范化审计快照；Decimal 用字符串保留精度，日期使用 ISO 格式。"""
+        return jsonable_encoder(
+            ScheduleService._task_out(task), custom_encoder={Decimal: str}
+        )
 
     @staticmethod
     def _overlaps(start_at: datetime, end_at: datetime, other_start: datetime, other_end: datetime) -> bool:
@@ -580,6 +585,48 @@ class ScheduleService:
             and mapping.status == "ACTIVE"
             for mapping in mappings
         )
+
+    @classmethod
+    async def _drop_unscheduled_operations(
+        cls,
+        session: AsyncSession,
+        tenant_id: str,
+        operations_by_route: dict[int, list[ProcessOperationModel]],
+    ) -> dict[int, list[ProcessOperationModel]]:
+        """剔除「保留在工艺路线里、但不参与排产」的工序（见 UNSCHEDULED_OPERATION_CODES）。
+
+        求解器与顺序回退都是按工序顺序逐道往下推的，剔除后紧邻的前后工序自动
+        首尾相接（片染的完工时间直接传给穿综），既不会留下空档，也不会因为
+        少了中间那道工序而丢掉前序约束。
+        """
+        operation_ids = {
+            int(operation.operation_id)
+            for operations in operations_by_route.values()
+            for operation in operations
+        }
+        if not operation_ids:
+            return operations_by_route
+        excluded = set(
+            (
+                await session.scalars(
+                    select(OperationModel.id).where(
+                        OperationModel.tenant_id == tenant_id,
+                        OperationModel.id.in_(operation_ids),
+                        OperationModel.operation_code.in_(cls.UNSCHEDULED_OPERATION_CODES),
+                    )
+                )
+            ).all()
+        )
+        if not excluded:
+            return operations_by_route
+        return {
+            route_id: [
+                operation
+                for operation in operations
+                if int(operation.operation_id) not in excluded
+            ]
+            for route_id, operations in operations_by_route.items()
+        }
 
     @staticmethod
     def _has_reservation_conflict(
@@ -4807,6 +4854,9 @@ class ScheduleService:
                     ).order_by(ProcessOperationModel.seq_no, ProcessOperationModel.id)
                 )
             ).all()
+        operations_by_route = await cls._drop_unscheduled_operations(
+            session, tenant_id, operations_by_route
+        )
         mappings = (
             await session.scalars(
                 select(ProductResourceMappingModel).where(
@@ -6395,7 +6445,8 @@ class ScheduleService:
             )
         )
         await session.flush()
-        return after
+        # 审计存储格式不改变任务接口原有的数值、时间类型。
+        return cls._task_out(task)
 
     @staticmethod
     def _as_utc(value: datetime | None, fallback: datetime) -> datetime:
@@ -6945,8 +6996,6 @@ class ScheduleService:
                 .order_by(ProcessOperationModel.seq_no, ProcessOperationModel.id)
             )
         ).all()
-        if not operations:
-            raise CustomException(msg="生产批次没有可用工艺步骤", status_code=400)
 
         operation_names: dict[int, tuple[str | None, str | None]] = {
             row.id: (row.operation_code, row.operation_name)
@@ -6959,6 +7008,13 @@ class ScheduleService:
                 )
             ).all()
         }
+        operations = [
+            operation for operation in operations
+            if operation_names.get(operation.operation_id, (None, None))[0]
+            not in cls.UNSCHEDULED_OPERATION_CODES
+        ]
+        if not operations:
+            raise CustomException(msg="生产批次没有可用工艺步骤", status_code=400)
 
         mappings = (
             await session.scalars(
@@ -7254,6 +7310,40 @@ class ScheduleService:
         }
 
     @classmethod
+    def _daily_machine_load(cls, tasks, calendars, locked_ids, window_from, window_to):
+        """按北京时间自然日切分同一统计窗口，跨日任务只计当天交集。"""
+        local_tz = timezone(timedelta(hours=8))
+        cursor = window_from
+        daily = []
+        while cursor < window_to:
+            midnight = cursor.astimezone(local_tz).replace(hour=0, minute=0, second=0, microsecond=0)
+            end = min(window_to, (midnight + timedelta(days=1)).astimezone(timezone.utc))
+            # 同一时段的停机、检修日历先取并集，避免重复扣减可用工时。
+            intervals = sorted(
+                (max(calendar.start_at, cursor), min(calendar.end_at or window_to, end))
+                for calendar in calendars
+                if calendar.start_at < end and (calendar.end_at or window_to) > cursor
+            )
+            merged = []
+            for start, finish in intervals:
+                if merged and start <= merged[-1][1]:
+                    merged[-1] = (merged[-1][0], max(merged[-1][1], finish))
+                else:
+                    merged.append((start, finish))
+            blocked = sum(cls._window_minutes(start, finish, cursor, end) for start, finish in merged)
+            available = max(0, cls._window_minutes(cursor, end, cursor, end) - blocked)
+            planned = sum(cls._window_minutes(task.start_at, task.end_at, cursor, end) for task in tasks)
+            locked = sum(cls._window_minutes(task.start_at, task.end_at, cursor, end)
+                         for task in tasks if task.id in locked_ids)
+            daily.append({
+                "date": midnight.date().isoformat(), "from_at": cursor, "to_at": end,
+                "available_minutes": available, "planned_minutes": planned, "locked_minutes": locked,
+                "load_percent": round(planned / available * 100, 2) if available else (100.0 if planned else 0.0),
+            })
+            cursor = end
+        return daily
+
+    @classmethod
     async def get_machine_load(
         cls,
         session: AsyncSession,
@@ -7264,7 +7354,9 @@ class ScheduleService:
     ) -> list[dict]:
         """按查询窗口实时计算设备负荷，设备无任务时也返回 0%。"""
         now = datetime.now(timezone.utc)
-        window_from = cls._as_utc(from_at, now)
+        # 默认今日起14个北京时间自然日，保证监控恰好显示14根逐日柱。
+        today = now.astimezone(timezone(timedelta(hours=8))).replace(hour=0, minute=0, second=0, microsecond=0)
+        window_from = cls._as_utc(from_at, today.astimezone(timezone.utc))
         window_to = cls._as_utc(to_at, window_from + timedelta(days=14))
         if window_to <= window_from:
             raise CustomException(msg="设备负荷结束时间必须晚于开始时间", status_code=400)
@@ -7283,7 +7375,7 @@ class ScheduleService:
         task_statement = select(ScheduleTaskModel).where(
             ScheduleTaskModel.tenant_id == tenant_id,
             ScheduleTaskModel.machine_id.is_not(None),
-            ScheduleTaskModel.status.not_in(("CANCELLED",)),
+            ScheduleTaskModel.status.not_in(("CANCELLED", "CANCELED")),
             ScheduleTaskModel.start_at < window_to,
             ScheduleTaskModel.end_at > window_from,
         )
@@ -7313,23 +7405,16 @@ class ScheduleService:
             )
         ).all()
         result = []
-        total_window_minutes = max(1, int((window_to - window_from).total_seconds() // 60))
         for machine, workshop in machine_rows:
-            blocked = sum(
-                cls._window_minutes(calendar.start_at, calendar.end_at or window_to, window_from, window_to)
-                for calendar in calendars
-                if calendar.resource_code == machine.machine_code
-            )
-            available = max(0, total_window_minutes - min(total_window_minutes, blocked))
             machine_tasks = [task for task in tasks if task.machine_id == machine.id]
-            planned = sum(cls._window_minutes(task.start_at, task.end_at, window_from, window_to) for task in machine_tasks)
             locked_ids = {task.id for task in machine_tasks if task.lock_state == "LOCKED"}
             locked_ids.update(reservation.task_id for reservation in reservations if reservation.resource_code == machine.machine_code)
-            locked = sum(
-                cls._window_minutes(task.start_at, task.end_at, window_from, window_to)
-                for task in machine_tasks
-                if task.id in locked_ids
-            )
+            daily = cls._daily_machine_load(machine_tasks,
+                [calendar for calendar in calendars if calendar.resource_code == machine.machine_code],
+                locked_ids, window_from, window_to)
+            available = sum(day["available_minutes"] for day in daily)
+            planned = sum(day["planned_minutes"] for day in daily)
+            locked = sum(day["locked_minutes"] for day in daily)
             load_percent = round(planned / available * 100, 2) if available else (100.0 if planned else 0.0)
             risk = "STOPPED" if machine.status != "AVAILABLE" else "OVERLOAD" if load_percent > 100 else "HIGH" if load_percent >= 85 else "NORMAL"
 
@@ -7364,6 +7449,7 @@ class ScheduleService:
                 "machine_type": machine.machine_type or machine.machine_model,
                 "status": machine.status,
                 "window": {"from_at": window_from, "to_at": window_to},
+                "daily": daily,
                 "earliest_available_at": earliest_available,
                 "available_minutes": available,
                 "planned_minutes": planned,

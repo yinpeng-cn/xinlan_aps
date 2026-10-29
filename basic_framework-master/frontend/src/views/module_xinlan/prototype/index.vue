@@ -76,8 +76,14 @@ const loadError = ref("");
 const legacyReady = ref(false);
 const injectedNodes: HTMLElement[] = [];
 let shouldSyncCustomerChanges = false;
-const initialDataSources = new Set(["customer", "order", "process", "schedule"]);
+// 排产方案已按需加载，产线监控不应等待尚未进入的排产页发出完成信号。
+const initialDataSources = new Set(["customer", "order", "process"]);
 const initialDataReady = new Set<string>();
+let legacyScriptsLoaded = false;
+
+function updateInitialReadiness() {
+  legacyReady.value = legacyScriptsLoaded && initialDataReady.size === initialDataSources.size;
+}
 
 /**
  * 读取本地存储的 JWT。
@@ -107,7 +113,7 @@ function markInitialDataReady(event: Event) {
   const source = (event as CustomEvent<{ source?: string }>).detail?.source;
   if (!source || !initialDataSources.has(source)) return;
   initialDataReady.add(source);
-  if (initialDataReady.size === initialDataSources.size) legacyReady.value = true;
+  updateInitialReadiness();
 }
 
 /**
@@ -416,6 +422,8 @@ onMounted(async () => {
     window.addEventListener("xinlan:initial-data-ready", markInitialDataReady);
     installCustomerBridge();
     await mountLegacyPage();
+    legacyScriptsLoaded = true;
+    updateInitialReadiness();
   } catch (error) {
     loadError.value = error instanceof Error ? error.message : "未知错误";
   }

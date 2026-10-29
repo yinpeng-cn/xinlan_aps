@@ -4,6 +4,7 @@
   if(!host||!host.shadowRoot)return;
   const root=host.shadowRoot;
   const q=s=>root.querySelector(s), qa=s=>Array.from(root.querySelectorAll(s));
+  const escapeText=v=>String(v??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
   const state={mode:"monitor"};
   const meta={
     monitor:["产线监控","集中查看订单、车间负荷、齐套风险与生产进度，快速定位影响交付的异常。"],
@@ -33,7 +34,7 @@
   };
   async function progressApi(path){
     const token=accessToken();
-    const response=await fetch(`/api/v1${path}`,{credentials:"include",headers:{"Content-Type":"application/json",...(token?{Authorization:`Bearer ${token}`}:{})}});
+    const response=await fetch(`/api/v1${path}`,{cache:"no-store",credentials:"include",headers:{"Content-Type":"application/json",...(token?{Authorization:`Bearer ${token}`}:{})}});
     const body=await response.json().catch(()=>({}));
     if(!response.ok)throw new Error(body.detail||body.msg||`订单进度请求失败（${response.status}）`);
     return body.data;
@@ -46,8 +47,8 @@
   async function loadProgress(){
     if(progressLoading)return;
     progressLoading=true;
-    try{const rows=await progressApi("/xinlan/order-progress");orders=(Array.isArray(rows)?rows:[]).map(mapProgressRow);progressLoaded=true;if(state.mode==="progress")renderProgress();}
-    catch(error){orders=[];if(state.mode==="progress")renderProgress(error.message);}
+    try{const rows=await progressApi("/xinlan/order-progress");orders=(Array.isArray(rows)?rows:[]).map(mapProgressRow);progressLoaded=true;if(state.mode==="progress")renderProgress();else if(state.mode==="monitor")renderMonitor();return true;}
+    catch(error){progressLoaded=false;orders=[];if(state.mode==="progress")renderProgress(error.message);else if(state.mode==="monitor"){renderMonitor();toast(`订单状态同步失败：${error.message}`)}return false;}
     finally{progressLoading=false}
   }
   function taskProgress(p){return p?.status==="completed"?100:p?.status==="running"?68:p?.status==="locked"?48:["scheduled","trial"].includes(p?.status)?32:p?.start?20:8}
@@ -96,8 +97,29 @@
     return rows;
   }
   function buildWorkshops(){
-    const groups=new Map();devices.forEach(d=>{const g=groups.get(d.workshop)||{name:d.workshop,available:0,occupied:0,count:0,bars:Array(14).fill(0),barAvailable:Array(14).fill(0)};g.available+=d.available;g.occupied+=d.occupied;g.count++;d.bars.forEach((v,i)=>{g.bars[i]+=v>0?Math.min(v,200):0;g.barAvailable[i]++});groups.set(d.workshop,g)});
-    return [...groups.values()].map(g=>({name:g.name,sub:`${g.count}台/线`,load:g.available?Math.round(g.occupied/g.available*100):0,cap:`可用${Math.round(g.available)}工时`,bars:g.bars.map((v,i)=>g.barAvailable[i]?Math.round(v/g.barAvailable[i]):0)})).sort((a,b)=>b.load-a.load);
+    const groups=new Map();
+    devices.forEach(d=>{
+      const g=groups.get(d.workshop)||{name:d.workshop,available:0,occupied:0,count:0,daily:new Map()};
+      g.available+=d.available;g.occupied+=d.occupied;g.count++;
+      (d.daily||[]).forEach(day=>{
+        const total=g.daily.get(day.date)||{date:day.date,available_minutes:0,planned_minutes:0};
+        total.available_minutes+=Number(day.available_minutes||0);
+        total.planned_minutes+=Number(day.planned_minutes||0);
+        g.daily.set(day.date,total);
+      });
+      groups.set(d.workshop,g);
+    });
+    return [...groups.values()].map(g=>{
+      const daily=[...g.daily.values()].sort((a,b)=>a.date.localeCompare(b.date)).map(day=>({...day,load_percent:day.available_minutes?Number((day.planned_minutes/day.available_minutes*100).toFixed(2)):day.planned_minutes?100:0}));
+      return {name:g.name,sub:`${g.count}台/线`,load:g.available?Number((g.occupied/g.available*100).toFixed(2)):0,cap:`可用${Math.round(g.available)}工时`,daily,bars:daily.map(day=>day.load_percent)};
+    }).sort((a,b)=>b.load-a.load);
+  }
+  function renderDailyBars(workshop){
+    return (workshop.daily||[]).map(day=>{
+      const load=Number(day.load_percent||0),hours=n=>Number((Number(n||0)/60).toFixed(2));
+      const title=`${day.date}：负荷 ${load}%；计划 ${hours(day.planned_minutes)}小时 / 可用 ${hours(day.available_minutes)}小时`;
+      return `<i class="${load>=95?'over':load>=85?'hot':''}" style="height:${load?Math.max(3,Math.min(36,load*.36)):2}px;min-height:0;opacity:${load?1:.3}" title="${esc(title)}" aria-label="${esc(title)}"></i>`;
+    }).join("");
   }
   function buildShortages(){
     const rows=[];
@@ -129,14 +151,14 @@
     if(mode==="progress"){
       if(!progressLoaded)orders=[];
       renderProgress();
-      if(!progressLoaded)loadProgress();
+      loadProgress();
       return;
     }
     if(mode==="monitor"){
       if(!progressLoaded)orders=[];
       devices=[];workshops=[];shortages=[];
       renderMonitor();
-      if(!progressLoaded)loadProgress().then(()=>{if(state.mode==="monitor")renderMonitor()});
+      loadProgress();
       window.setTimeout(backendMachineLoad,0);
       return;
     }
@@ -161,19 +183,19 @@
     q("#bizContent").innerHTML=`
       <div class="metric-grid">${metric("当前生产订单",orders.length,"来自统一生产订单池")}${metric("计划按期率",orders.length?Math.round(orders.filter(o=>o.risk!=="danger").length/orders.length*100)+"%":"—","按当前计划完工与物料齐套测算",orders.some(o=>o.risk==="danger")?"warn":"good")}${metric("当前风险订单",risk,`${orders.filter(o=>o.risk==="danger").length}条阻断，${orders.filter(o=>o.risk==="warn").length}条关注`,risk?"danger":"good")}${metric("资源硬锁定批次",new Set((debug().plans||[]).filter(p=>p.status==="locked").map(p=>p.order)).size,debug().execution?.current?.()?.state==="PUBLISHED"?"当前版本已生成MES下发包":"按具体资源锁定回执统计","good")}</div>
       <div class="alert"><span>!</span><div><b>今日排产关注：</b>${orders.find(o=>o.risk==="danger")?`${orders.find(o=>o.risk==="danger").mo||"待排产"}：${orders.find(o=>o.risk==="danger").riskText}`:"当前没有硬阻断订单"}；${workshops[0]?`${workshops[0].name}未来14天加权负荷${workshops[0].load}%`:"暂无车间负荷"}；${devices.find(d=>d.state==="停机")?`${devices.find(d=>d.state==="停机").code}处于停机状态`:"设备状态正常"}。</div></div>
-      <div class="split"><section class="panel"><div class="panel-head"><div><div class="panel-title">车间未来14天负荷</div><div class="panel-sub">产能口径来自设备日历与标准节拍</div></div><span class="spacer"></span><span class="count">更新于 ${new Date().toLocaleTimeString("zh-CN",{hour:"2-digit",minute:"2-digit",hour12:false})}</span></div><div class="workshop-list">${workshops.map(w=>`<div class="workshop-row"><div class="workshop-name"><strong>${w.name}</strong><span>${w.sub} · ${w.cap}</span></div><div class="progress ${pctClass(w.load)}"><i style="width:${Math.min(w.load,100)}%"></i></div><div class="load-num">${w.load}%</div><div class="mini-bars">${w.bars.map(v=>`<i class="${v>=95?'over':v>=85?'hot':''}" style="height:${Math.max(5,Math.round(v*.32))}px" title="${v}%"></i>`).join("")}</div></div>`).join("")}</div></section>
+      <div class="split"><section class="panel"><div class="panel-head"><div><div class="panel-title">车间未来14天负荷</div></div><span class="spacer"></span><span class="count">更新于 ${new Date().toLocaleTimeString("zh-CN",{hour:"2-digit",minute:"2-digit",hour12:false})}</span></div><div class="workshop-list">${workshops.map(w=>`<div class="workshop-row"><div class="workshop-name"><strong>${w.name}</strong><span>${w.sub} · ${w.cap}</span></div><div class="progress ${pctClass(w.load)}"><i style="width:${Math.min(w.load,100)}%"></i></div><div class="load-num">${w.load}%</div><div class="mini-bars">${renderDailyBars(w)}</div></div>`).join("")}</div></section>
       <section class="panel"><div class="panel-head"><div class="panel-title">关键状态</div></div><div class="stage-flow">${["待排产","备纱中","排程中","已排产","生产中","待出货"].map(label=>`<div class="stage-step ${label==="生产中"?"good":label==="备纱中"?"warn":""}"><b>${label}</b><span>${orders.filter(o=>o.status===label).length}单</span></div>`).join("")}<div class="stage-step ${orders.filter(o=>o.risk!=="good").length?"danger":"good"}"><b>风险待办</b><span>${orders.filter(o=>o.risk!=="good").length}项</span></div></div><div class="panel-head"><div class="panel-title">今日关键提醒</div></div><div style="padding:10px 16px 15px"><ul class="detail-list"><li>${orders.filter(o=>o.risk==="warn").length}条订单进入交期关注窗口</li><li>${devices.filter(d=>d.load>=90).length}台/线未来14天负荷达到90%以上</li><li>${shortages.filter(x=>x.gap>0&&x.item.startsWith("YS-")).length}项纱线需求存在净缺口</li><li>${devices.filter(d=>d.state==="停机").length}台设备停机，不计入可用产能</li></ul></div></section></div>
       <section class="panel"><div class="panel-head"><div><div class="panel-title">订单交付风险</div><div class="panel-sub">按接单日期倒序，最新接单的订单排在最前</div></div><span class="spacer"></span><span class="count">${orders.length}条</span></div><div class="table-wrap"><table class="data-table"><thead><tr><th style="width:12%">订单</th><th style="width:20%">客户 / 产品</th><th style="width:10%">数量</th><th style="width:11%">交期</th><th style="width:10%">当前环节</th><th style="width:15%">进度</th><th style="width:13%">齐套情况</th><th style="width:9%">操作</th></tr></thead><tbody id="monitorRows"></tbody></table></div><div class="pagination-bar" id="monitorPagination"></div></section>`;
     const orderIndex=new Map(orders.map((o,i)=>[o,i]));
     let monitorPager=null;
     const drawMonitorRows=()=>{
       const rows=monitorPager?monitorPager.slice(orders):orders;
-      q("#monitorRows").innerHTML=rows.map(o=>`<tr><td><strong>${o.order}</strong><span class="sub">${o.mo||"待排产"}</span></td><td><strong>${o.customer}</strong><span class="sub">${o.product}</span></td><td>${o.qty.toLocaleString()}米</td><td>${o.due}<span class="sub ${o.risk==='danger'?'risk-chip':''}">${o.riskText}</span></td><td><span class="status ${o.risk}">${o.stage}</span></td><td><div class="progress ${o.risk}"><i style="width:${o.progress}%"></i></div><span class="sub">${o.progressText}</span></td><td>${o.material}</td><td><button class="btn small" data-order-detail="${orderIndex.get(o)}">详情</button></td></tr>`).join("")||`<tr><td colspan="8"><div class="empty">暂无订单</div></td></tr>`;
+      q("#monitorRows").innerHTML=rows.map(o=>`<tr><td><strong>${o.order}</strong>${o.mo?`<span class="sub">${escapeText(o.mo)}</span>`:""}</td><td><strong>${o.customer}</strong><span class="sub">${o.product}</span></td><td>${o.qty.toLocaleString()}米</td><td>${o.due}<span class="sub ${o.risk==='danger'?'risk-chip':''}">${o.riskText}</span></td><td><span class="status ${o.risk}">${o.stage}</span><span class="sub">${o.status}</span></td><td><div class="progress ${o.risk}"><i style="width:${o.progress}%"></i></div><span class="sub">${o.progressText}</span></td><td>${o.material}</td><td><button class="btn small" data-order-detail="${orderIndex.get(o)}">详情</button></td></tr>`).join("")||`<tr><td colspan="8"><div class="empty">暂无订单</div></td></tr>`;
     };
     monitorPager=window.XinlanPager?.create({bar:q("#monitorPagination"),unit:"单",pageSize:20,onChange:drawMonitorRows})||null;
     q("#monitorRows").onclick=event=>{const btn=event.target.closest?.("[data-order-detail]");if(btn)showOrder(orders[+btn.dataset.orderDetail])};
     drawMonitorRows();
-    q("#bizSync").onclick=()=>toast("运营数据已同步，风险与负荷已重新测算");q("#bizProgress").onclick=()=>switchMode("progress");q("#bizOpenPlan").onclick=()=>openPlan("overview");
+    q("#bizSync").onclick=async()=>{if(progressLoading)return;const button=q("#bizSync");button.disabled=true;button.textContent="正在同步…";try{const ok=await loadProgress();await backendMachineLoad();if(ok)toast("订单环节、实际报工及齐套状态已重新查询")}finally{const current=q("#bizSync");if(current){current.disabled=false;current.textContent="同步运营数据"}}};q("#bizProgress").onclick=()=>switchMode("progress");q("#bizOpenPlan").onclick=()=>openPlan("overview");
   }
   function renderProgress(errorMessage=""){
     setActions(`<button class="btn" id="progressSync">同步订单进度</button><button class="btn primary" id="progressExport">导出进度报表</button>`);
@@ -225,10 +247,25 @@
   }
   function renderLoad(){
     setActions(`<button class="btn" id="loadSync">同步设备状态</button><button class="btn primary" id="loadExport">导出设备负荷</button>`);
-    q("#bizContent").innerHTML=`<div class="metric-grid">${metric("统计设备",devices.length+"台/线","当前同步设备主数据")}${metric("加权平均负荷",loadStats.avg+"%",`占用${Math.round(loadStats.occupied)}h / 可用${Math.round(loadStats.available)}h`,loadStats.avg>=90?"warn":"good")}${metric("高负荷资源",loadStats.high+"项","负荷 ≥ 90%",loadStats.high?"warn":"good")}${metric("停机资源",loadStats.stopped+"台","停机、故障和保养时段不计可用产能",loadStats.stopped?"danger":"good")}</div><section class="panel"><div class="panel-head"><div><div class="panel-title">车间负荷概览</div><div class="panel-sub">${loadWindowLabel}；红色代表超过95%，橙色代表85%~95%</div></div></div><div class="workshop-list">${workshops.map(w=>`<div class="workshop-row"><div class="workshop-name"><strong>${w.name}</strong><span>${w.sub}</span></div><div class="progress ${pctClass(w.load)}"><i style="width:${w.load}%"></i></div><div class="load-num">${w.load}%</div><div class="mini-bars">${w.bars.map(v=>`<i class="${v>=95?'over':v>=85?'hot':''}" style="height:${Math.round(v*.32)}px"></i>`).join("")}</div></div>`).join("")}</div></section><section class="panel"><div class="toolbar"><input id="loadSearch" placeholder="搜索设备、车间或机型"/><select id="loadWorkshop"><option value="">全部车间</option>${[...new Set(devices.map(d=>d.workshop))].map(x=>`<option>${x}</option>`).join("")}</select><select id="loadRisk"><option value="">全部负荷</option><option value="high">高负荷</option><option value="free">可承接</option><option value="fault">停机</option></select><button class="btn small" id="loadReset">重置</button><span class="spacer"></span><span class="count" id="loadCount"></span></div><div class="table-wrap"><table class="data-table"><thead><tr><th>设备 / 机组</th><th>车间</th><th>类型</th><th>${loadWindowLabel}负荷</th><th>计划任务</th><th>最早可用</th><th>设备状态</th><th>判断</th><th>操作</th></tr></thead><tbody id="loadBody"></tbody></table></div></section>`;
+    q("#bizContent").innerHTML=`<div class="metric-grid">${metric("统计设备",devices.length+"台/线","当前同步设备主数据")}${metric("加权平均负荷",loadStats.avg+"%",`占用${Math.round(loadStats.occupied)}h / 可用${Math.round(loadStats.available)}h`,loadStats.avg>=90?"warn":"good")}${metric("高负荷资源",loadStats.high+"项","负荷 ≥ 90%",loadStats.high?"warn":"good")}${metric("停机资源",loadStats.stopped+"台","停机、故障和保养时段不计可用产能",loadStats.stopped?"danger":"good")}</div><section class="panel"><div class="panel-head"><div><div class="panel-title">车间负荷概览</div><div class="panel-sub">${loadWindowLabel}；红色代表超过95%，橙色代表85%~95%</div></div></div><div class="workshop-list">${workshops.map(w=>`<div class="workshop-row"><div class="workshop-name"><strong>${w.name}</strong><span>${w.sub}</span></div><div class="progress ${pctClass(w.load)}"><i style="width:${w.load}%"></i></div><div class="load-num">${w.load}%</div><div class="mini-bars">${renderDailyBars(w)}</div></div>`).join("")}</div></section><section class="panel"><div class="toolbar"><input id="loadSearch" placeholder="搜索设备、车间或机型"/><select id="loadWorkshop"><option value="">全部车间</option>${[...new Set(devices.map(d=>d.workshop))].map(x=>`<option>${x}</option>`).join("")}</select><select id="loadRisk"><option value="">全部负荷</option><option value="high">高负荷</option><option value="free">可承接</option><option value="fault">停机</option></select><button class="btn small" id="loadReset">重置</button><span class="spacer"></span><span class="count" id="loadCount"></span></div><div class="table-wrap"><table class="data-table"><thead><tr><th>设备 / 机组</th><th>车间</th><th>类型</th><th>${loadWindowLabel}负荷</th><th>计划任务</th><th>最早可用</th><th>设备状态</th><th>判断</th><th>操作</th></tr></thead><tbody id="loadBody"></tbody></table></div></section>`;
     const draw=()=>{const s=q("#loadSearch").value.trim().toLowerCase(),w=q("#loadWorkshop").value,r=q("#loadRisk").value;const list=devices.filter(d=>(!s||[d.code,d.workshop,d.type].join(" ").toLowerCase().includes(s))&&(!w||d.workshop===w)&&(!r||(r==='high'&&d.load>=90)||(r==='free'&&d.risk==='可承接')||(r==='fault'&&d.state==='停机')));q("#loadCount").textContent=`当前 ${list.length} 条`;q("#loadBody").innerHTML=list.map((d,i)=>`<tr><td><strong>${d.code}</strong></td><td>${d.workshop}</td><td>${d.type}</td><td><div class="progress ${d.state==='停机'?'danger':pctClass(d.load)}"><i style="width:${Math.min(d.load,100)}%"></i></div><span class="sub">${d.load}%</span></td><td>${d.orders}条</td><td>${d.free}</td><td><span class="status ${d.state==='停机'?'danger':'good'}">${d.state}</span></td><td><span class="status ${d.risk==='高负荷'||d.risk==='故障'?'danger':d.risk==='可承接'?'good':'gray'}">${d.risk}</span></td><td><button class="btn small" data-device="${d.code}">查看计划</button></td></tr>`).join("")};["#loadSearch","#loadWorkshop","#loadRisk"].forEach(s=>q(s).addEventListener(s==="#loadSearch"?"input":"change",draw));q("#loadReset").onclick=()=>{q("#loadSearch").value="";q("#loadWorkshop").value="";q("#loadRisk").value="";draw()};q("#loadSync").onclick=()=>toast("已同步MES设备状态、保养计划和停机记录");q("#loadExport").onclick=()=>downloadCsv("设备负荷.csv",[["设备","车间","类型","负荷","最早可用","状态"],...devices.map(d=>[d.code,d.workshop,d.type,d.load+"%",d.free,d.state])]);q("#loadBody").addEventListener("click",e=>{const b=e.target.closest("[data-device]");if(!b)return;const d=devices.find(x=>x.code===b.dataset.device);openDrawer(`${d.code} 设备计划`,`${d.workshop} · ${d.type}`,`<div class="detail-grid"><div class="detail-item"><span>${loadWindowLabel}负荷</span><b>${d.load}%</b></div><div class="detail-item"><span>最早可用</span><b>${d.free}</b></div><div class="detail-item"><span>计划任务</span><b>${d.orders}条</b></div><div class="detail-item"><span>设备状态</span><b>${d.state}</b></div></div><div class="detail-section"><h3>负荷判断</h3><ul class="detail-list"><li>已锁计划被视为不可移动时间块。</li><li>设备故障、保养及日历停机时段不计入可用产能。</li><li>负荷按标准节拍与计划数量折算，实际报工用于滚动修正。</li></ul></div>`,{label:"进入车间排产",action:()=>openPlan(d.workshop.includes('织造')?'weaving':'dye')})});draw();
   }
-  function showOrder(o){if(!o)return;const stages=Array.isArray(o.stages)&&o.stages.length?o.stages.map(s=>[s.stage,`${Number(s.progress||0)}% ${s.status||""}`,Number(s.progress||0)>=100?"good":String(s.status||"").includes("缺")?"danger":"warn"]):[["采购",o.material,o.material.includes("缺")?"danger":o.material==="已齐套"?"good":"warn"],["印染",o.dye+"%",o.dye>=100?"good":"warn"],["织造",o.weave+"%",o.weave>=100?"good":"warn"],["出货",o.ship?o.ship+"米":"待安排","warn"]];openDrawer(`${o.order} 订单进度`,`${o.customer||""} · ${o.product||""}`,`<div class="detail-grid"><div class="detail-item"><span>生产订单</span><b>${o.mo||"待排产"}</b></div><div class="detail-item"><span>订单数量</span><b>${o.qty.toLocaleString()}米</b></div><div class="detail-item"><span>客户交期</span><b>${o.due}</b></div><div class="detail-item"><span>整体进度</span><b>${o.progressText}</b></div></div><div class="detail-section"><h3>工序进度</h3><div class="stage-flow">${stages.map(x=>`<div class="stage-step ${x[2]}"><b>${x[0]}</b><span>${x[1]}</span></div>`).join("")}</div></div><div class="detail-section"><h3>当前判断</h3><ul class="detail-list"><li>当前环节：${o.stage}，状态为${o.status}。</li><li>物料与资源：${o.materialText||o.material}。</li><li>${o.source_note||"进度来自本地业务数据。"}</li><li>${o.risk==='danger'?'存在交期风险，建议查看缺料与联动排产。':'当前计划可执行，继续关注生产报工与资源异常。'}</li></ul></div>`,{label:"进入联动排产",action:()=>openPlan("overview")})}
+  function showOrder(o){
+    if(!o)return;
+    const esc=v=>String(v??"—").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+    const stages=Array.isArray(o.stages)?o.stages:[];
+    const batches=Array.isArray(o.batches)?o.batches:[];
+    const stageHtml=stages.map(s=>{
+      const production=String(s.stage).includes("染")||s.stage==="织造";
+      const label=production?`${Number(s.progress||0)}%`:s.status;
+      const cls=s.status==="完成"?"good":String(s.status||"").includes("缺")?"danger":production&&Number(s.progress)>0?"warn":"";
+      return `<div class="stage-step ${cls}"><b>${esc(s.stage)}</b><span>${esc(label)}</span></div>`;
+    }).join("");
+    const batchHtml=batches.length?`<div class="detail-section"><h3>生产批次 / 拆分链路（${batches.length}个批次）</h3><div class="table-wrap"><table class="data-table"><thead><tr><th>生产批次</th><th>数量</th><th>${esc(o.dye_process||"印染")}累计</th><th>织造累计</th><th>当前环节</th><th>纱线齐套</th></tr></thead><tbody>${batches.map(b=>`<tr><td>${esc(b.batch_no)}</td><td>${Number(b.quantity||0).toLocaleString()}米</td><td>${Number(b.dye_qty||0).toLocaleString()}米（${Number(b.dye||0)}%）</td><td>${Number(b.weave_qty||0).toLocaleString()}米（${Number(b.weave||0)}%）</td><td>${esc(b.stage)}${b.estimated?"<span class='sub'>时间估算</span>":""}</td><td>${esc(b.material)}</td></tr>`).join("")}</tbody></table></div></div>`:"";
+    openDrawer(`${o.order} 订单进度`,`${o.customer||""} · ${o.product||""}`,
+      `<div class="detail-grid"><div class="detail-item"><span>生产订单</span><b>${esc(o.mo||"待排产")}</b></div><div class="detail-item"><span>订单数量</span><b>${o.qty.toLocaleString()}米</b></div><div class="detail-item"><span>客户交期</span><b>${esc(o.due)}</b></div><div class="detail-item"><span>整体进度</span><b>${esc(o.progressText)}</b></div></div><div class="detail-section"><h3>工序进度</h3><div class="stage-flow">${stageHtml}</div></div>${batchHtml}<div class="detail-section"><h3>当前判断</h3><ul class="detail-list"><li>当前环节：${esc(o.stage)}，状态为${esc(o.status)}。</li><li>物料与资源：${esc(o.materialText||o.material)}。</li><li>${esc(o.source_note)}</li><li>${o.risk==='danger'?'存在交期风险，建议查看缺料与联动排产。':esc(o.riskText)}</li></ul></div>`,
+      {label:"进入联动排产",action:()=>openPlan("overview")});
+  }
   function switchMode(mode){document.querySelectorAll(".sidebar .menu-item").forEach(x=>x.classList.remove("active"));const item=document.querySelector(`.sidebar [data-app-module="business-analysis"][data-module-mode="${mode}"]`);item?.classList.add("active");render(mode)}
   function openPlan(mode){closeDrawer();const parent=document.getElementById("planMenuParent");document.querySelectorAll(".sidebar .menu-item").forEach(x=>x.classList.remove("active"));parent?.classList.add("active");window.XinlanModuleRegistry?.show?.("plan");setTimeout(()=>window.XinlanPlanAPI?.openWorkshop?.(mode||"overview"),0)}
   function openPurchase(){closeDrawer();const item=document.querySelector('.sidebar [data-app-module="yarn-purchase"][data-module-mode="purchase"]');document.querySelectorAll(".sidebar .menu-item").forEach(x=>x.classList.remove("active"));item?.classList.add("active");window.XinlanModuleRegistry?.show?.("yarn-purchase","purchase")}
@@ -411,26 +448,30 @@
   }
   async function backendMachineLoad(){
     try{
-      // 从业务分析页直接进入时，排产页可能尚未触发总览同步；
-      // 先同步一次，确保设备负荷使用当前数据库方案而不是未来14天的本地试算。
-      let overview=window.XinlanScheduleApi?.overview?.();
-      if(!overview?.current_plan&&window.XinlanScheduleApi?.sync) overview=await window.XinlanScheduleApi.sync();
-      const tasks=overview?.current_plan?.tasks||[];
-      const starts=tasks.map(task=>task.start_at).filter(Boolean).sort();
-      const ends=tasks.map(task=>task.end_at).filter(Boolean).sort();
-      // 负荷和当前方案的甘特图使用相同任务时间窗；无当前方案任务才使用接口默认的未来 14 天。
-      const planId=overview?.current_plan?.id;
-      // 与车间甘特图使用同一方案和同一时间窗，避免历史试排任务抬高当前负荷。
-      const rows=await window.XinlanScheduleApi.machineLoad(starts.length&&ends.length?{plan_id:planId,from_at:starts[0],to_at:ends.at(-1)}:{plan_id:planId});
+      const mode=state.mode;
+      let starts=[],ends=[],planId;
+      // 产线监控是跨方案的未来14天总览，不能被当前单个方案的短时窗限制。
+      // 设备负荷详情保留与当前方案甘特图一致的查询口径。
+      if(mode!=="monitor"){
+        let overview=window.XinlanScheduleApi?.overview?.();
+        if(!overview?.current_plan&&window.XinlanScheduleApi?.sync) overview=await window.XinlanScheduleApi.sync();
+        const tasks=overview?.current_plan?.tasks||[];
+        starts=tasks.map(task=>task.start_at).filter(Boolean).sort();
+        ends=tasks.map(task=>task.end_at).filter(Boolean).sort();
+        planId=overview?.current_plan?.id;
+      }
+      const params=mode==="monitor"?{}:starts.length&&ends.length?{plan_id:planId,from_at:starts[0],to_at:ends.at(-1)}:{plan_id:planId};
+      const rows=await window.XinlanScheduleApi.machineLoad(params);
+      if(state.mode!==mode)return;
       // 后端负荷数据是权威来源；主数据只补充后端未返回的原型展示字段。
       // 这里的数据全部来自后端 machine-load 接口，不能用原型主数据补回不存在的车间。
-      devices=rows.map(row=>{const load=Number(row.load_percent||0);return {code:row.machine_code,name:row.machine_name||row.machine_code,workshop:row.workshop_name||"未分配车间",type:row.machine_type||"未维护机型",load,available:Number(row.available_minutes||0)/60,occupied:Number(row.planned_minutes||0)/60,locked:Number(row.locked_minutes||0)/60,free:formatDateTime(row.earliest_available_at),orders:Number(row.task_count||0),state:row.status==="AVAILABLE"?"运行":"停机",risk:["OVERLOAD","HIGH"].includes(row.risk_level)?"高负荷":row.risk_level==="STOPPED"?"停机":"可承接",bars:Array(14).fill(load)};});
+      devices=rows.map(row=>{const load=Number(row.load_percent||0);return {code:row.machine_code,name:row.machine_name||row.machine_code,workshop:row.workshop_name||"未分配车间",type:row.machine_type||"未维护机型",load,available:Number(row.available_minutes||0)/60,occupied:Number(row.planned_minutes||0)/60,locked:Number(row.locked_minutes||0)/60,free:formatDateTime(row.earliest_available_at),orders:Number(row.task_count||0),state:row.status==="AVAILABLE"?"运行":"停机",risk:["OVERLOAD","HIGH"].includes(row.risk_level)?"高负荷":row.risk_level==="STOPPED"?"停机":"可承接",daily:Array.isArray(row.daily)?row.daily:[],bars:(row.daily||[]).map(day=>Number(day.load_percent||0))};});
       const windowInfo=rows[0]?.window;
       if(windowInfo?.from_at&&windowInfo?.to_at){const date=value=>formatDateTime(value).slice(0,10);loadWindowLabel=`统计窗口 ${date(windowInfo.from_at)} 至 ${date(windowInfo.to_at)}`;}
       else loadWindowLabel=starts.length?"当前方案任务时间窗":"未来14天统计窗口";
       const available=devices.reduce((sum,row)=>sum+row.available,0),occupied=devices.reduce((sum,row)=>sum+row.occupied,0);loadStats={...loadStats,available,occupied,avg:available?Math.round(occupied/available*100):0,high:devices.filter(row=>row.risk==="高负荷").length,stopped:devices.filter(row=>row.state==="停机").length};
       workshops=buildWorkshops();
-      if(state.mode==="load")renderLoad(true);else if(state.mode==="monitor")renderMonitor();toast(starts.length?"设备负荷已按当前方案任务时间窗重新计算":"当前方案无任务，已按未来14天重新计算设备负荷");
+      if(state.mode==="load")renderLoad(true);else if(state.mode==="monitor")renderMonitor();toast(mode==="monitor"?"已按全部方案未来14天重新计算车间负荷":starts.length?"设备负荷已按当前方案任务时间窗重新计算":"当前方案无任务，已按未来14天重新计算设备负荷");
     }catch(error){toast(`设备负荷查询失败：${error.message}`)}
   }
   root.addEventListener("click",event=>{const target=event.target.closest?.("#rushAnalyze,#rushAnalyzeTop,#loadSync");if(!target)return;event.preventDefault();event.stopImmediatePropagation();if(target.id.startsWith("rush"))backendInsertAnalysis();else backendMachineLoad()},true);
