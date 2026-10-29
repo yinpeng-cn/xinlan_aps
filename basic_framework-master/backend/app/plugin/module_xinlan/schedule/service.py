@@ -7310,6 +7310,40 @@ class ScheduleService:
         }
 
     @classmethod
+    def _daily_machine_load(cls, tasks, calendars, locked_ids, window_from, window_to):
+        """按北京时间自然日切分同一统计窗口，跨日任务只计当天交集。"""
+        local_tz = timezone(timedelta(hours=8))
+        cursor = window_from
+        daily = []
+        while cursor < window_to:
+            midnight = cursor.astimezone(local_tz).replace(hour=0, minute=0, second=0, microsecond=0)
+            end = min(window_to, (midnight + timedelta(days=1)).astimezone(timezone.utc))
+            # 同一时段的停机、检修日历先取并集，避免重复扣减可用工时。
+            intervals = sorted(
+                (max(calendar.start_at, cursor), min(calendar.end_at or window_to, end))
+                for calendar in calendars
+                if calendar.start_at < end and (calendar.end_at or window_to) > cursor
+            )
+            merged = []
+            for start, finish in intervals:
+                if merged and start <= merged[-1][1]:
+                    merged[-1] = (merged[-1][0], max(merged[-1][1], finish))
+                else:
+                    merged.append((start, finish))
+            blocked = sum(cls._window_minutes(start, finish, cursor, end) for start, finish in merged)
+            available = max(0, cls._window_minutes(cursor, end, cursor, end) - blocked)
+            planned = sum(cls._window_minutes(task.start_at, task.end_at, cursor, end) for task in tasks)
+            locked = sum(cls._window_minutes(task.start_at, task.end_at, cursor, end)
+                         for task in tasks if task.id in locked_ids)
+            daily.append({
+                "date": midnight.date().isoformat(), "from_at": cursor, "to_at": end,
+                "available_minutes": available, "planned_minutes": planned, "locked_minutes": locked,
+                "load_percent": round(planned / available * 100, 2) if available else (100.0 if planned else 0.0),
+            })
+            cursor = end
+        return daily
+
+    @classmethod
     async def get_machine_load(
         cls,
         session: AsyncSession,
@@ -7320,7 +7354,9 @@ class ScheduleService:
     ) -> list[dict]:
         """按查询窗口实时计算设备负荷，设备无任务时也返回 0%。"""
         now = datetime.now(timezone.utc)
-        window_from = cls._as_utc(from_at, now)
+        # 默认今日起14个北京时间自然日，保证监控恰好显示14根逐日柱。
+        today = now.astimezone(timezone(timedelta(hours=8))).replace(hour=0, minute=0, second=0, microsecond=0)
+        window_from = cls._as_utc(from_at, today.astimezone(timezone.utc))
         window_to = cls._as_utc(to_at, window_from + timedelta(days=14))
         if window_to <= window_from:
             raise CustomException(msg="设备负荷结束时间必须晚于开始时间", status_code=400)
@@ -7339,7 +7375,7 @@ class ScheduleService:
         task_statement = select(ScheduleTaskModel).where(
             ScheduleTaskModel.tenant_id == tenant_id,
             ScheduleTaskModel.machine_id.is_not(None),
-            ScheduleTaskModel.status.not_in(("CANCELLED",)),
+            ScheduleTaskModel.status.not_in(("CANCELLED", "CANCELED")),
             ScheduleTaskModel.start_at < window_to,
             ScheduleTaskModel.end_at > window_from,
         )
@@ -7369,23 +7405,16 @@ class ScheduleService:
             )
         ).all()
         result = []
-        total_window_minutes = max(1, int((window_to - window_from).total_seconds() // 60))
         for machine, workshop in machine_rows:
-            blocked = sum(
-                cls._window_minutes(calendar.start_at, calendar.end_at or window_to, window_from, window_to)
-                for calendar in calendars
-                if calendar.resource_code == machine.machine_code
-            )
-            available = max(0, total_window_minutes - min(total_window_minutes, blocked))
             machine_tasks = [task for task in tasks if task.machine_id == machine.id]
-            planned = sum(cls._window_minutes(task.start_at, task.end_at, window_from, window_to) for task in machine_tasks)
             locked_ids = {task.id for task in machine_tasks if task.lock_state == "LOCKED"}
             locked_ids.update(reservation.task_id for reservation in reservations if reservation.resource_code == machine.machine_code)
-            locked = sum(
-                cls._window_minutes(task.start_at, task.end_at, window_from, window_to)
-                for task in machine_tasks
-                if task.id in locked_ids
-            )
+            daily = cls._daily_machine_load(machine_tasks,
+                [calendar for calendar in calendars if calendar.resource_code == machine.machine_code],
+                locked_ids, window_from, window_to)
+            available = sum(day["available_minutes"] for day in daily)
+            planned = sum(day["planned_minutes"] for day in daily)
+            locked = sum(day["locked_minutes"] for day in daily)
             load_percent = round(planned / available * 100, 2) if available else (100.0 if planned else 0.0)
             risk = "STOPPED" if machine.status != "AVAILABLE" else "OVERLOAD" if load_percent > 100 else "HIGH" if load_percent >= 85 else "NORMAL"
 
@@ -7420,6 +7449,7 @@ class ScheduleService:
                 "machine_type": machine.machine_type or machine.machine_model,
                 "status": machine.status,
                 "window": {"from_at": window_from, "to_at": window_to},
+                "daily": daily,
                 "earliest_available_at": earliest_available,
                 "available_minutes": available,
                 "planned_minutes": planned,
