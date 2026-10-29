@@ -62,8 +62,13 @@ if [ "${FAILURE:-}" = missing ]; then rm "$out/js/new.js"; fi
                 path = commands / name
                 path.write_text('#!/usr/bin/env bash\n' + body + '\n', newline='\n')
                 path.chmod(0o755)
-            (base / 'bin/restart.sh').write_text('#!/usr/bin/env bash\nexit 0\n', newline='\n')
+            (base / 'bin/restart.sh').write_text('''#!/usr/bin/env bash
+# A background service must never inherit the publisher lock descriptor.
+if (: >&9) 2>/dev/null; then echo 'restart inherited lock FD 9' >&2; exit 42; fi
+exit 0
+''', newline='\n')
             (base / 'bin/status.sh').write_text('''#!/usr/bin/env bash
+if (: >&9) 2>/dev/null; then echo 'status inherited lock FD 9' >&2; exit 42; fi
 current=$(cat "$POINTER")
 if [ "${FAILURE:-}" = health ] && [ "$current" != "$OLD_RELEASE" ]; then exit 1; fi
 echo 'process: running'
