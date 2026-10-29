@@ -35,7 +35,7 @@ fi
 echo "[1/4] 安装锁定依赖并构建完整前端"
 node --version
 pnpm --version
-HUSKY=0 pnpm install --frozen-lockfile
+CI=true HUSKY=0 pnpm install --frozen-lockfile
 # A fresh output directory prevents an old dist from being published on failure.
 BUILD_DIR=$(mktemp -d "$PWD/.xinlan-build.XXXXXXXX")
 trap 'rm -rf -- "$BUILD_DIR"' EXIT
