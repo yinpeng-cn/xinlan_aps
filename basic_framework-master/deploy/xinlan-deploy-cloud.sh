@@ -14,7 +14,7 @@ exec 9>"$BASE/.deploy.lock"
 flock -n 9 || fail "已有部署任务正在运行"
 healthy() {
   local out
-  out=$("$BASE/bin/status.sh" 2>&1) || { printf '%s\n' "$out"; return 1; }
+  out=$("$BASE/bin/status.sh" 9>&- 2>&1) || { printf '%s\n' "$out"; return 1; }
   printf '%s\n' "$out"
   printf '%s' "$out" | grep -q 'process: running' && printf '%s' "$out" | grep -q 'http: 200'
 }
@@ -36,7 +36,7 @@ if [ "${1:-}" = --rollback ]; then
   [ -n "$PREV" ] && [ -d "$PREV" ] || fail "没有可回退的 release"
   say "回退：$CUR -> $PREV"
   ln -sfn "$PREV" "$BASE/current"
-  "$BASE/bin/restart.sh"
+  "$BASE/bin/restart.sh" 9>&-
   wait_healthy || fail "回退后检查失败，请查 shared/logs"
   say "回退完成"
   exit 0
@@ -147,14 +147,16 @@ rollback_failed_deploy() {
   trap - ERR
   warn "切换或健康检查失败，自动恢复：$CUR"
   ln -sfn "$CUR" "$BASE/current" || fail "恢复 current 失败"
-  "$BASE/bin/restart.sh" || fail "恢复后重启失败"
+  "$BASE/bin/restart.sh" 9>&- || fail "恢复后重启失败"
   wait_healthy || fail "恢复后仍不健康，请查 $BASE/shared/logs"
   fail "已恢复原版本；失败 release 保留：$NEWREL"
 }
 trap rollback_failed_deploy ERR
 say "切换 current -> $NEWREL"
 ln -sfn "$NEWREL" "$BASE/current"
-"$BASE/bin/restart.sh"
+# A daemon launched by restart.sh must not inherit the deployment lock.
+# Otherwise it holds FD 9 after this script exits and blocks every later deploy.
+"$BASE/bin/restart.sh" 9>&-
 wait_healthy
 trap - ERR
 mkdir -p "$BASE/shared"
