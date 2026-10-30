@@ -1,4 +1,6 @@
-"""Q01: auditable per-batch arithmetic mean; no ledger/type/plant fallback."""
+"""Auditable batch-history means and the user-authorized ledger mean fallback."""
+import asyncio
+from collections import defaultdict
 import re
 import unicodedata
 from decimal import Decimal, ROUND_CEILING
@@ -9,7 +11,7 @@ RULE_VERSION = "V3.3.50_CATEGORY_YARN_BATCH_MEAN_V2"
 LEDGER_COMPAT_RULE = "LEDGER_ARITHMETIC_MEAN_COMPAT_V1"
 
 
-def summarize_ledger_mean(rows, beam_type=None, beam_spec=None):
+def summarize_ledger_mean(rows, beam_type=None, beam_spec=None, *, include_values=True):
     """User-authorized legacy fallback; ledger lengths are not batch history.
 
     Preserve the old sample range and hierarchy, replacing only the median.
@@ -34,23 +36,48 @@ def summarize_ledger_mean(rows, beam_type=None, beam_spec=None):
         if not selected:
             continue
         mean=sum((Fraction(Decimal(str(r['capacity']))) for r in selected),Fraction(0))/len(selected)
-        return dict(meters=float(mean),meters_decimal=str(Decimal(mean.numerator)/Decimal(mean.denominator)),
+        result = dict(meters=float(mean),meters_decimal=str(Decimal(mean.numerator)/Decimal(mean.denominator)),
                     meters_numerator=mean.numerator,meters_denominator=mean.denominator,
                     sample_count=len(selected),sample_ids=[r['id'] for r in selected],
-                    sample_values=[dict(id=r['id'],capacity=str(r['capacity'])) for r in selected],
                     level=level,level_label=label+'台账算术均值兼容',rule_version=LEDGER_COMPAT_RULE,
                     basis_source='LEDGER_COMPATIBILITY',compatibility_fallback=True,
                     source='public.xinlan_beam.capacity <- Oracle X_ZHIZAOZHIZHOUGUANLI.LENGTH',
                     sample_rule='1 <= capacity < 6000 meters; legacy range',
                     warning='缺少有效匹配染色批次历史，采用台账长度算术均值兼容计算；不属于协议历史样本。')
+        if include_values:
+            result['sample_values'] = [dict(id=r['id'],capacity=str(r['capacity'])) for r in selected]
+        return result
     return dict(meters=None,meters_decimal=None,sample_count=0,reason='NO_LEDGER_SAMPLES')
+
+
+def ledger_baseline_groups(rows):
+    """Group once instead of rescanning the full ledger for every type/spec.
+
+    The read API keeps sample IDs and exact means; full sample values remain
+    available to formal calculation/auditing through summarize_ledger_mean.
+    """
+    types, specs = defaultdict(list), defaultdict(list)
+    for row in rows:
+        typ, spec = str(row.get('beam_type') or '').strip(), str(row.get('specification') or '').strip()
+        if typ:
+            types[typ].append(row)
+            if spec:
+                specs[(typ, spec)].append(row)
+    return dict(
+        plant=summarize_ledger_mean(rows, include_values=False),
+        types=[dict(beam_type=typ, **summarize_ledger_mean(group, typ, include_values=False))
+               for typ, group in sorted(types.items())],
+        specs=[dict(beam_type=typ, specification=spec,
+                    **summarize_ledger_mean(group, typ, spec, include_values=False))
+               for (typ, spec), group in sorted(specs.items())],
+    )
 
 
 async def ledger_mean_fallback(session, tenant_id, beam_type=None, beam_spec=None):
     rows=(await session.execute(text('''SELECT id,beam_type,specification,capacity
         FROM public.xinlan_beam WHERE tenant_id=:tenant AND capacity>=1 AND capacity<6000
         ORDER BY id'''),{'tenant':tenant_id})).mappings().all()
-    return summarize_ledger_mean(rows,beam_type,beam_spec)
+    return await asyncio.to_thread(summarize_ledger_mean, rows, beam_type, beam_spec)
 
 def normalize_yarn_spec(value):
     # Keep material composition and separators: do not equate distinct yarns.
@@ -85,11 +112,12 @@ def summarize_history(rows, product_category, yarn_spec):
         return dict(result, reason="NO_HISTORY")
     exact = sum((v for _, v in selected), Fraction(0)) / len(selected)
     mean = Decimal(exact.numerator) / Decimal(exact.denominator)
+    selected_ids = {i for i, _ in selected}
     return dict(result, meters=float(mean), meters_decimal=str(mean),
                 meters_numerator=exact.numerator, meters_denominator=exact.denominator, level="CATEGORY_YARN",
                 level_label="同产品分类同原纱逐批算术均值", sample_count=len(selected),
                 sample_ids=[i for i, _ in selected],
-                sample_revisions=[{"id":r["id"],"revision":r.get("revision",1),"source_system":r.get("source_system"),"source_record_id":r.get("source_record_id")} for r in rows if r["id"] in {i for i,_ in selected}], reason=None)
+                sample_revisions=[{"id":r["id"],"revision":r.get("revision",1),"source_system":r.get("source_system"),"source_record_id":r.get("source_record_id")} for r in rows if r["id"] in selected_ids], reason=None)
 
 def beam_demand_quantity(meters, baseline):
     if not baseline.get("meters_decimal"):
@@ -102,6 +130,22 @@ def beam_demand_quantity(meters, baseline):
         return (demand.numerator + demand.denominator - 1) // demand.denominator
     return int((value / Decimal(baseline["meters_decimal"])).to_integral_value(rounding=ROUND_CEILING))
 
+def grouped_history_statistics(rows, product_code=None, yarn_spec=None, *, product_category=None):
+    """Pure calculation: group once, preserving sample order and exact means."""
+    grouped = defaultdict(list)
+    requested = None
+    if product_category is not None or product_code is not None or yarn_spec is not None:
+        requested = (normalize_product(product_category), normalize_yarn_spec(yarn_spec))
+    for row in rows:
+        key = (normalize_product(row["product_category"]), normalize_yarn_spec(row["yarn_spec"]))
+        if requested is None or key == requested:
+            grouped[key].append(row)
+    keys = sorted(grouped) if requested is None else [requested]
+    return dict(source="public.xinlan_beam_usage_history", rule_version=RULE_VERSION,
+                plant={"meters": None, "sample_count": 0}, types=[], specs=[],
+                groups=[summarize_history(grouped[key], *key) for key in keys])
+
+
 async def history_statistics(session, tenant_id, product_code=None, yarn_spec=None, *, product_category=None):
     # No session cache: an import within the same transaction must immediately invalidate samples.
     rows = (await session.execute(text("""
@@ -110,12 +154,9 @@ async def history_statistics(session, tenant_id, product_code=None, yarn_spec=No
         FROM public.xinlan_beam_usage_history
         WHERE tenant_id=:tenant AND is_valid=true ORDER BY id
     """), {"tenant": tenant_id})).mappings().all()
-    keys = {(normalize_product(r["product_category"]), normalize_yarn_spec(r["yarn_spec"])) for r in rows}
-    if product_category is not None or product_code is not None or yarn_spec is not None:
-        keys = {(normalize_product(product_category), normalize_yarn_spec(yarn_spec))}
-    return dict(source="public.xinlan_beam_usage_history", rule_version=RULE_VERSION,
-                plant={"meters": None, "sample_count": 0}, types=[], specs=[],
-                groups=[summarize_history(rows, p, y) for p, y in sorted(keys)])
+    # Only materialized rows cross the thread boundary; AsyncSession stays here.
+    return await asyncio.to_thread(grouped_history_statistics, rows, product_code, yarn_spec,
+                                   product_category=product_category)
 
 async def import_history(session, tenant_id, rows, operator_id=None):
     # Tenant advisory lock serializes source corrections and duplicate batch detection.
