@@ -11409,7 +11409,8 @@
         : "";
     return {
       status,
-      realtime: xinlanTaskRealtimeStatusEnabled(chain, [
+      realtime: (chain?.hasThirdPartyStatus === true || chain?.hasRealtimeStatus === true ||
+        /MES|WMS|ERP|第三方|报工|回传/i.test(String(chain?.yarnPrepStatusSource || chain?.feedbackSource || chain?.statusSource || ''))) && xinlanTaskRealtimeStatusEnabled(chain, [
         "yarnPrepStatus",
         "yarnPreparationStatus",
         "yarnPreparedKg",
@@ -11679,7 +11680,7 @@
     if (!planned) return "正式排产后倒算";
     const anchor = scheduleLatestAt && scheduleLatestAt !== "—" ? scheduleLatestAt : "";
     const value = anchor || (yarn?.latestAt && yarn.latestAt !== "—" ? yarn.latestAt : yarn?.estimatedUseAt);
-    return value && value !== "—" ? String(value).replaceAll("-", "/") : "待正式排产倒算";
+    return value && value !== "—" ? xinlanPlannedMomentText(value) : "待正式排产倒算";
   }
   // V3.3.49：方案级批次结果按“原纱齐套 → 前置任务 → 染色 → 资源 → 织造”展示。
   function xinlanTaskRealtimeStatusEnabled(row, fields = []) {
@@ -11692,22 +11693,44 @@
       return value !== undefined && value !== null && String(value).trim() !== "";
     });
   }
-  // 整经窗口：织造→片染 这类路线织造排在染色之前，织轴必须早于织造开工到位，整经时限不能
-  // 取染色完成日；这种路线按“织造开工前一天”向前倒算，只有染色在前的路线才从染色开工起算。
-  // 已排产时返回真实时窗，未排产返回空串。原纱/备纱时限也取这里的起点（备纱必须早于整经开工）。
+  // 协议8.2：只读取正式方案按完整路线生成的整经计划窗口。
+  // 旧正式方案无窗口快照时，按原有提前量从正式开工锚点倒算计划窗口，不作为执行实绩。
   function xinlanChainWarpingWindow(chain) {
     if (!chain || !xinlanChainPlanned(chain)) return { start: "", end: "", weaveFirst: false };
-    const lead = xinlanYarnSupplyLeadConfig(),
-      dyes = (chain.dyeIds || []).map((id) => A.find((plan) => plan.id === id)).filter(Boolean),
+    const dyes = (chain.dyeIds || []).map(id => A.find(plan => plan.id === id)).filter(Boolean),
       weaves = xinlanChainWeaves(chain),
-      dateOnly = (value) => String(value || "").replaceAll("/", "-").match(/\d{4}-\d{2}-\d{2}/)?.[0] || "",
-      dyeEnd = dyes.map((plan) => xinlanGanttEndDate(plan)).filter(Boolean).sort((left, right) => right - left)[0],
-      dyeStart = dyes.map((plan) => xinlanGanttStartDate(plan)).filter(Boolean).sort((left, right) => left - right)[0],
-      weaveStarts = weaves.map((plan) => xinlanGanttStartDate(plan)).filter(Boolean).sort((left, right) => left - right),
-      weaveFirst = Boolean(dyeStart && weaveStarts[0] && weaveStarts[0] < dyeStart),
-      end = dateOnly(chain.handover || chain.beamNeedAt) || (weaveFirst ? H(W(weaveStarts[0], -1)) : dyeEnd ? H(dyeEnd) : ""),
-      start = (weaveFirst ? "" : dyeStart ? H(dyeStart) : "") || (end && j(end) ? H(W(j(end), -lead.warpingDays)) : "");
-    return { start, end, weaveFirst };
+      own = new Set([chain.batchId, ...[...dyes, ...weaves]
+        .filter(plan => plan.batchNo === chain.batchNo && plan.order === chain.order)
+        .map(plan => plan.backendBatchId), ...[...dyes, ...weaves]
+        .flatMap(plan => plan.mergeMembers || [])
+        .filter(member => member.order === chain.order && member.batchNo === chain.batchNo)
+        .map(member => member.batchId)].filter(value => value != null).map(String)),
+      windows = [...dyes, ...weaves].flatMap(plan => plan.logicalOperationWindows || [])
+        .filter(row => row.operation_code === "OP-105" && own.has(String(row.batch_id))
+          && row.source === "ROUTE_STANDARD_PLANNED" && row.start_at && row.end_at),
+      starts = windows.map(row => row.start_at).sort((a, b) => new Date(a) - new Date(b)),
+      ends = windows.map(row => row.end_at).sort((a, b) => new Date(a) - new Date(b)),
+      dyeStart = dyes.map(xinlanGanttStartDate).filter(Boolean).sort((a, b) => a - b)[0],
+      weaveStart = weaves.map(xinlanGanttStartDate).filter(Boolean).sort((a, b) => a - b)[0];
+    const weaveFirst = Boolean(dyeStart && weaveStart && weaveStart < dyeStart);
+    if (starts.length && ends.length) return {start: starts[0], end: ends.at(-1), weaveFirst};
+    const formalTasks = [...dyes, ...weaves].filter(plan => plan.backendTaskId != null ?
+        xinlanFormalTaskForDue(plan) : xinlanChainPlanned(chain)),
+      anchors = formalTasks.map(plan => xinlanGanttStartDate(plan)).filter(date => date && Number.isFinite(date.getTime())),
+      anchor = anchors.sort((a,b) => a-b)[0];
+    if (!anchor) return {start:'',end:'',weaveFirst};
+    const lead = xinlanYarnSupplyLeadConfig(),
+      start = new Date(anchor.getTime() - lead.warpingDays * 86400000);
+    return {start:start.toISOString(),end:anchor.toISOString(),weaveFirst,source:'FORMAL_SCHEDULE_BACKWARD_COMPAT'};
+  }
+  function xinlanChainBeamWindow(chain) {
+    if (!xinlanChainPlanned(chain)) return {start:'',end:''};
+    const windows = xinlanChainWeaves(chain).flatMap(plan => plan.beamReservationWindows || [])
+      .filter(row => row.reserved_from && row.reserved_to &&
+        Number.isFinite(new Date(row.reserved_from).getTime()) &&
+        Number.isFinite(new Date(row.reserved_to).getTime()) && new Date(row.reserved_to) > new Date(row.reserved_from));
+    return {start: windows.map(row => row.reserved_from).sort((a,b) => new Date(a)-new Date(b))[0] || '',
+      end: windows.map(row => row.reserved_to).sort((a,b) => new Date(a)-new Date(b)).at(-1) || ''};
   }
   function xinlanChainPreparationTasks(chain) {
     if (!chain) return { yarn: null, warping: null };
@@ -11716,14 +11739,10 @@
       feedback = xinlanYarnPrepFeedback(chain),
       dyes = (chain.dyeIds || []).map((id) => A.find((plan) => plan.id === id)).filter(Boolean),
       weaves = xinlanChainWeaves(chain),
-      weaveFirst = xinlanChainWarpingWindow(chain).weaveFirst,
-      // 前置任务时窗口径：未排产显示"正式排产时倒算"；已排产取该链路排产结果里最早的
-      // 开工日，时窗为该开工日倒算一天起、至开工日本身（备纱与整经同一时窗），
-      // 不再按提前天数各自倒推起点。
-      scheduleStart = planned
-        ? [...dyes, ...weaves].map((plan) => xinlanGanttStartDate(plan)).filter(Boolean).sort((left, right) => left - right)[0] || null
-        : null,
-      prepWindow = scheduleStart ? `${R(W(scheduleStart, -1))}—${R(scheduleStart)}` : "正式排产时倒算",
+      beamWindow = xinlanChainBeamWindow(chain),
+      warpWindow = xinlanChainWarpingWindow(chain),
+      weaveFirst = warpWindow.weaveFirst,
+      prepStart = warpWindow.start ? new Date(new Date(warpWindow.start).getTime() - xinlanYarnSupplyLeadConfig().prepDays * 86400000).toISOString() : '',
       yarnStatus = yarn.displayStatus || yarn.status || "待同步",
       yarnState = feedback.status === "completed"
         ? { text: "已完成", className: "ok" }
@@ -11752,18 +11771,20 @@
         statusEnabled: planned && feedback.realtime,
         className: planned && feedback.realtime ? yarnState.className : "scheduled",
         quantity: `${Number(yarn.demandKg || 0).toLocaleString()}kg`,
-        window: prepWindow,
+        progressText: planned && feedback.realtime ? `已备 ${Number(feedback.preparedKg || 0).toLocaleString()}kg` : "",
+        window: planned ? (prepStart && warpWindow.start ? `计划 ${xinlanCompactResourceDate(prepStart)}—${xinlanCompactResourceDate(warpWindow.start)}` : "备纱计划窗口待计算") : "正式排产后倒算",
         prerequisite: planned && feedback.realtime ? `第三方回传：${yarnState.text}` : planned ? `逻辑倒算：${yarnStatus}` : "待正式排产后倒算",
       },
       warping: {
         taskId: `WARP-${orderPart}-${keyPart}`,
-        label: "整经任务",
+        label: "整经交接",
         status: planned ? warpState.text : "待正式排产",
         statusEnabled: planned && warp.realtime,
         className: planned && warp.realtime ? warpState.className : "scheduled",
-        quantity: `${Number(warp.requiredQty || chain.beamQty || 0)}轴`,
-        window: prepWindow,
-        prerequisite: planned && warp.realtime ? `第三方回传：${warpState.text}` : planned ? (warp.yarnGateBlocked ? `逻辑倒算：前置原纱${yarnStatus}` : weaveFirst ? (weaves.length ? `逻辑倒算：${weaves.map((plan) => plan.id).join("、")}开工前完成整经` : "逻辑倒算：织造任务待生成") : dyes.length ? `逻辑倒算：${dyes.map((plan) => plan.id).join("、")}完成后整经` : "逻辑倒算：染色任务待生成") : "待正式排产后倒算",
+        quantity: warp.requiredQtyKnown ? `${warp.requiredQty}轴` : "轴数待生成",
+        progressText: warp.completedQtyKnown ? `已完成 ${warp.completedQty}轴` : "",
+        window: planned ? (beamWindow.start && beamWindow.end ? `织轴时窗 ${xinlanCompactResourceDate(beamWindow.start)}—${xinlanCompactResourceDate(beamWindow.end)}` : "织轴时窗待同步") : "织轴时窗正式排产后生成",
+        prerequisite: planned && warp.realtime ? `第三方回传：${warpState.text}` : planned ? (warp.yarnGateBlocked ? `逻辑倒算：前置原纱${yarnStatus}` : weaveFirst ? (weaves.length ? `逻辑倒算：${weaves.map((plan) => plan.id).join("、")}开工前完成整经` : "逻辑倒算：织造任务待生成") : dyes.length ? `逻辑倒算：${dyes.map((plan) => plan.id).join("、")}开工前完成整经` : "逻辑倒算：染色任务待生成") : "待正式排产后倒算",
       },
     };
   }
@@ -11772,7 +11793,7 @@
     const statusHtml = task.statusEnabled
       ? `<em class="${F(task.className)}">${F(task.status)}</em>`
       : `<small class="prerequisite-logic-tag">逻辑时间窗</small>`;
-    return `<article class="batch-result-task prerequisite-task-card"><div class="task-inline-primary"><strong>${F(task.taskId)}</strong>${statusHtml}</div><div class="batch-task-metrics prerequisite-task-metrics"><span><i>任务类型</i><b>${F(task.label)}</b></span><span><i>任务数量</i><b>${F(task.quantity)}</b></span><span class="wide"><i>任务时窗</i><b>${F(task.window)}</b></span><span class="wide decision"><i>前置依据</i><b>${F(task.prerequisite)}</b></span></div></article>`;
+    return `<article class="batch-result-task prerequisite-task-card"><div class="task-inline-primary"><strong>${F(task.taskId)}</strong>${statusHtml}</div><div class="batch-task-metrics prerequisite-task-metrics"><span><i>任务类型</i><b>${F(task.label)}</b></span><span><i>任务数量</i><b>${F(task.quantity)}</b></span>${task.progressText ? `<span><i>完成情况</i><b>${F(task.progressText)}</b></span>` : ""}<span class="wide"><i>任务时窗</i><b>${F(task.window)}</b></span><span class="wide decision"><i>前置依据</i><b>${F(task.prerequisite)}</b></span></div></article>`;
   }
   function xinlanConclusionPrerequisiteStageHtml(chain) {
     const tasks = xinlanChainPreparationTasks(chain);
@@ -11786,17 +11807,7 @@
       groups.set(batch, tasks);
     });
     const rows = [...groups.entries()];
-    // 合缸的准入条件就是同规格·同色·同染色工艺，缸内各批次的备纱/整经本来就是同一件事，
-    // 按缸并成一组（数量相加），任务号取主批次；批次归属只进组标签。
-    if (rows.length > 1 && (scheme?.chains || []).some((chain) => (Array.isArray(chain.mergeMembers) ? chain.mergeMembers.length : 0) > 1)) {
-      const numeric = (value) => Number(String(value ?? "").replace(/[^\d.]/g, "")) || 0,
-        merged = (field, unit) => ({
-          ...rows[0][1][field],
-          quantity: `${rows.reduce((sum, [, tasks]) => sum + numeric(tasks[field]?.quantity), 0).toLocaleString()}${unit}`,
-        }),
-        batchLabel = `本缸${rows.length}批 ${rows.map(([batch]) => batch).join("、")}`;
-      return `<div class="overview-preparation-group" title="${F(`${batchLabel} · ${rows[0][1].yarn?.prerequisite || ""}`)}">${xinlanOverviewTaskLine(merged("yarn", "kg"))}${xinlanOverviewTaskLine(merged("warping", "轴"))}<span class="overview-preparation-batch">${F(batchLabel)}</span></div>`;
-    }
+    // 合缸共用染色设备，但各成员批次的整经需求和实绩分别展示。
     return rows
       .map(([batch, tasks]) => `<div class="overview-preparation-group" title="${F(`${batch} · ${tasks.yarn?.prerequisite || ""}`)}">${xinlanOverviewTaskLine(tasks.yarn)}${xinlanOverviewTaskLine(tasks.warping)}<span class="overview-preparation-batch">${F(`${batch} 批次`)}</span></div>`)
       .join("");
@@ -11804,7 +11815,7 @@
   function xinlanOverviewTaskLine(task) {
     if (!task) return "";
     const statusHtml = task.statusEnabled ? `<em>${F(task.status)}</em>` : "";
-    return `<div class="overview-task-line ${task.className}" title="${F(`${task.taskId} · ${task.prerequisite}`)}"><span class="overview-task-label">${F(task.label)}</span><b class="overview-task-id">${F(task.taskId)}</b>${statusHtml}<small>${F(task.window)} · ${F(task.quantity)}</small></div>`;
+    return `<div class="overview-task-line ${task.className}" title="${F(`${task.taskId} · ${task.prerequisite}`)}"><span class="overview-task-label">${F(task.label)}</span><b class="overview-task-id">${F(task.taskId)}</b>${statusHtml}<small>${F(task.window)} · ${F(task.quantity)}${task.progressText ? ` · ${F(task.progressText)}` : ""}</small></div>`;
   }
   function xinlanSchemeYarnFocusChain(scheme) {
     const chains = [...(scheme?.chains || [])];
@@ -13195,70 +13206,93 @@
     }, 0);
   }
   function xinlanOverviewWarpHandover(scheme, plans, yarn) {
-    const rows = Array.isArray(plans) ? plans.filter(Boolean) : [],
-      chains = Array.isArray(scheme?.chains) ? scheme.chains : [],
-      requiredQty = Math.max(0, chains.reduce((sum, chain) => sum + Math.max(0, Number(chain?.beamQty || 0)), 0)),
-      yarnDisplayStatus = String(yarn?.displayStatus || yarn?.status || "").trim(),
-      yarnReadyForWarp = Boolean(yarn?.stockReady) && ["已预占", "现货满足", "备纱完成"].includes(yarnDisplayStatus),
-      yarnGateBlocked = !yarnReadyForWarp,
-      explicitStatus = rows.map((plan) => String(plan?.warpStatus || '').trim()).filter(Boolean),
-      realtime = rows.some((plan) => xinlanTaskRealtimeStatusEnabled(plan, [
-        'warpStatus',
-        'warpCompletedQty',
-        'warpEta',
-        'warpCompletedAt',
-        'warpUpdatedAt',
-        'warpFeedbackAt',
-      ])),
-      dyeStatuses = rows.map((plan) => String(plan?.status || '').trim()),
-      explicitCompleted = rows.reduce((sum, plan) => sum + Math.max(0, Number(plan?.warpCompletedQty || 0)), 0),
-      allDyeStarted = rows.length > 0 && dyeStatuses.every((status) => status === 'running' || status === 'completed'),
-      anyDyeScheduled = rows.some((plan) => ['scheduled', 'locked', 'running', 'completed'].includes(String(plan?.status || '')) && Boolean(plan?.start));
+    // Demand is a planned axis count; execution quantities must never be inferred from it.
+    const rows = [...new Map((plans || []).filter(Boolean).map(row => [row.backendTaskId || row.id, row])).values()],
+      ids = new Set(rows.map(row => row.id)),
+      chains = [...new Map((scheme?.chains || []).filter(chain =>
+        (chain.dyeIds || []).some(id => ids.has(id))).map(chain =>
+        [`${chain.order}::${chain.batchNo || chain.batch || chain.id}`, chain])).values()],
+      requiredFor = row => {
+        const ownChains = chains.filter(chain => (chain.dyeIds || []).includes(row.id));
+        if (!ownChains.length) return null;
+        const members = Array.isArray(row.mergeMembers) ? row.mergeMembers : [];
+        if (!members.every(member => ownChains.some(chain => chain.order === member.order && chain.batchNo === member.batchNo))) return null;
+        // A source-provided per-dye demand takes precedence over the full production-batch demand.
+        const explicit = Number(row.warpRequiredQty);
+        if (row.warpRequiredQty != null) return Number.isSafeInteger(explicit) && explicit > 0 ? explicit : null;
+        if (!ownChains.every(chain => (chain.dyeIds || []).length === 1 &&
+          Number.isSafeInteger(Number(chain.beamQty)) && Number(chain.beamQty) > 0)) return null;
+        return ownChains.reduce((sum, chain) => sum + Number(chain.beamQty), 0);
+      },
+      requirements = rows.map(requiredFor),
+      requiredQtyKnown = requirements.length > 0 && requirements.every(value => value != null),
+      requiredQty = requiredQtyKnown ? requirements.reduce((sum, value) => sum + value, 0) : 0,
+      formal = chains.length > 0 && chains.every(xinlanChainPlanned),
+      hasFeedback = row => {
+        const ownField = ['warpStatus', 'warpCompletedQty', 'warpCompletedAt'].some(key =>
+          row[key] !== undefined && row[key] !== null && String(row[key]).trim() !== '');
+        const source = String(row.warpStatusSource || row.warpFeedbackSource || row.statusSource || row.feedbackSource || '');
+        const members = Array.isArray(row.mergeMembers) ? row.mergeMembers : [];
+        const completeScope = members.every(member => chains.some(chain =>
+          chain.order === member.order && chain.batchNo === member.batchNo));
+        // A shared-task total cannot be assigned wholesale to each member batch.
+        return formal && completeScope && ownField && (row.hasThirdPartyStatus === true || row.hasRealtimeStatus === true ||
+          /MES|WMS|ERP|第三方|报工|回传/i.test(source));
+      },
+      feedback = rows.filter(hasFeedback),
+      hasQty = row => row.warpCompletedQty !== undefined && row.warpCompletedQty !== null &&
+        String(row.warpCompletedQty).trim() !== '' && Number.isInteger(Number(row.warpCompletedQty)) && Number(row.warpCompletedQty) >= 0,
+      completedQtyKnown = rows.length > 0 && feedback.length === rows.length && feedback.every(hasQty),
+      completedQty = completedQtyKnown ? feedback.reduce((sum, row) => sum + Number(row.warpCompletedQty), 0) : null,
+      realtime = feedback.length > 0,
+      yarnDisplayStatus = String(yarn?.displayStatus || yarn?.status || '').trim(),
+      yarnGateBlocked = !(yarn?.stockReady && ['已预占', '现货满足', '备纱完成'].includes(yarnDisplayStatus));
     let status = '待整经';
-    if (!yarnGateBlocked && explicitStatus.length) {
-      if (explicitStatus.every((value) => /完成|complete/i.test(value))) status = '整经完成';
-      else if (explicitStatus.some((value) => /进行|整经中|running|progress/i.test(value))) status = '整经中';
-    } else if (!yarnGateBlocked && allDyeStarted) status = '整经完成';
-    else if (!yarnGateBlocked && anyDyeScheduled) status = '整经中';
-    const completedQty = explicitCompleted > 0
-      ? yarnGateBlocked
-        ? 0
-        : Math.min(requiredQty || explicitCompleted, explicitCompleted)
-      : status === '整经完成'
-        ? requiredQty
-        : status === '整经中' && requiredQty > 0
-          ? Math.max(0, requiredQty - Math.max(1, Math.ceil(requiredQty / 3)))
-          : 0,
-      earliestDyeStart = rows.map((plan) => String(plan?.start || '')).filter(Boolean).sort()[0] || '',
-      explicitEta = rows.map((plan) => String(plan?.warpEta || '')).filter(Boolean).sort().slice(-1)[0] || '',
-      explicitCompletedAt = rows.map((plan) => String(plan?.warpCompletedAt || '')).filter(Boolean).sort().slice(-1)[0] || '',
-      timeText = status === '整经完成'
-        ? (explicitCompletedAt ? `完成 ${xinlanCompactResourceDate(explicitCompletedAt)}` : '完成时间按MES回传')
-        : status === '整经中'
-          ? (explicitEta ? `预计 ${xinlanCompactResourceDate(explicitEta)}` : earliestDyeStart ? `预计 ${xinlanCompactResourceDate(earliestDyeStart)} 前完成` : '预计完成待排产倒算')
-          : yarnGateBlocked
-            ? yarnDisplayStatus
-              ? `原纱${yarnDisplayStatus} · 等待备纱完成`
-              : '原纱状态待同步 · 等待备纱完成'
-            : '等待整经任务启动',
-      className = yarnGateBlocked
-        ? /缺料|采购延期|供应待落实|待同步/.test(yarnDisplayStatus)
-          ? 'bad'
-          : 'warn'
-        : status === '整经完成'
-          ? 'ok'
-          : status === '整经中'
-            ? 'warn'
-            : 'scheduled',
-      progressText = requiredQty > 0 ? `已完成 ${completedQty}/${requiredQty}轴` : '轴数待生成',
-      summaryText = yarnGateBlocked
-        ? `${yarnDisplayStatus || '原纱待同步'} · 待整经`
-        : status === '整经完成'
-          ? `${progressText}`
-          : status === '整经中'
-            ? `${progressText} · ${timeText}`
-            : timeText;
-    return { status, className, requiredQty, completedQty, timeText, progressText, summaryText, yarnGateBlocked, yarnDisplayStatus, realtime: realtime && Boolean(explicitStatus.length || explicitCompleted > 0) };
+    const eachTaskComplete = rows.every(row => requiredFor(row) != null &&
+      hasFeedback(row) && hasQty(row) && Number(row.warpCompletedQty) >= requiredFor(row));
+    if (requiredQtyKnown && completedQtyKnown && eachTaskComplete) status = '整经完成';
+    else if (feedback.some(row => (hasQty(row) && Number(row.warpCompletedQty) > 0) || /进行|整经中|running|progress/i.test(String(row.warpStatus || '')))) status = '整经中';
+    const windows = chains.map(xinlanChainWarpingWindow),
+      end = windows.every(row => row.end) ? windows.map(row => row.end).sort((a, b) => new Date(a) - new Date(b)).at(-1) : '',
+      completedAt = completedQtyKnown && status === '整经完成' && feedback.every(row => row.warpCompletedAt)
+        ? feedback.map(row => row.warpCompletedAt).sort((a, b) => new Date(a) - new Date(b)).at(-1) : '',
+      timeText = !formal ? '正式排产后倒算' : completedAt ? `实际完成 ${xinlanCompactResourceDate(completedAt)}`
+        : end ? `计划交接 ${xinlanCompactResourceDate(end)}` : '整经计划窗口待同步',
+      progressText = `${requiredQtyKnown ? `需求 ${requiredQty}轴` : '需求轴数待生成'} · ${completedQtyKnown ? `已完成 ${completedQty}轴` : '完成量未回传'}`,
+      className = realtime ? (status === '整经完成' ? 'ok' : 'warn') : 'scheduled',
+      summaryText = `${progressText} · ${timeText}`;
+    return { status, className, requiredQty, requiredQtyKnown, completedQty, completedQtyKnown,
+      timeText, progressText, summaryText, yarnGateBlocked, yarnDisplayStatus, realtime };
+  }
+  function xinlanOverviewDyeTiming(scheme, plans) {
+    const rows = [...new Map((plans || []).filter(Boolean).map(row => [row.backendTaskId || row.id, row])).values()],
+      formal = rows.filter(row => row.backendTaskId != null ? xinlanFormalTaskForDue(row) :
+        (scheme?.chains || []).some(chain => (chain.dyeIds || []).includes(row.id) && xinlanChainPlanned(chain))),
+      moments = formal.map(row => {
+        const start = row.ganttStartAt ? new Date(row.ganttStartAt) : row.backendTaskId == null ? xinlanGanttStartDate(row) : null,
+          end = row.ganttEndAt ? new Date(row.ganttEndAt) : row.backendTaskId == null ? xinlanGanttEndDate(row) : null;
+        return { row, start, end };
+      }).filter(item => item.start && item.end && Number.isFinite(item.start.getTime()) &&
+        Number.isFinite(item.end.getTime()) && item.end > item.start),
+      complete = rows.length > 0 && formal.length === rows.length,
+      allDone = complete && formal.every(row => ['COMPLETED', 'DONE'].includes(String(row.backendTaskStatus || row.status).toUpperCase())),
+      anyRunning = formal.some(row => ['RUNNING', 'IN_PROGRESS', 'STARTED'].includes(String(row.backendTaskStatus || row.status).toUpperCase())),
+      statusText = allDone ? '已完成' : anyRunning ? '生产中' : complete ? '已排' : formal.length ? '部分已排' : '待排',
+      statusClass = formal.length ? 'locked' : 'generated',
+      earliest = moments.map(item => item.start).sort((a, b) => a - b)[0],
+      latest = moments.map(item => item.end).sort((a, b) => a - b).at(-1),
+      hours = moments.reduce((sum, {row, start, end}) => {
+        const segments = Array.isArray(row.ganttSegments) ? row.ganttSegments : [];
+        const valid = segments.map(segment => [new Date(segment.start), new Date(segment.end)])
+          .filter(([a,b]) => Number.isFinite(a.getTime()) && Number.isFinite(b.getTime()) && b > a && a >= start && b <= end);
+        return sum + (valid.length === segments.length && valid.length > 0
+          ? valid.reduce((total, [a,b]) => total + (b - a) / 36e5, 0) : (end - start) / 36e5);
+      }, 0),
+      windowText = !formal.length ? '正式排产时计算' : moments.length !== formal.length ? '已排时窗待同步' :
+        `${complete ? '' : '部分已排 · '}${xinlanCompactResourceDate(earliest.toISOString())}—${xinlanCompactResourceDate(latest.toISOString())}`,
+      durationText = !formal.length ? '正式排产后计算' : moments.length !== formal.length ? '已排工时待同步' :
+        `${complete ? '' : '部分已排 · '}${Number(hours.toFixed(2)).toLocaleString()}小时`;
+    return { formalCount: formal.length, statusText, statusClass, windowText, durationText };
   }
   function xinlanOverviewDyeCard(scheme, yarn) {
     const plans = (Array.isArray(scheme?.dyes) ? scheme.dyes : []).filter(Boolean);
@@ -13294,35 +13328,23 @@
         ? `${lineNames[0]}${lineNames.length > 1 ? `等${lineNames.length}条` : ''}`
         : '产线待匹配',
       showRecommendedSource = fixedPlans.length === 0,
-      fullyPlanned = Array.isArray(scheme?.chains) && scheme.chains.length > 0 && scheme.chains.every((chain) => xinlanChainPlanned(chain)),
-      scheduled = fullyPlanned ? plans.filter((plan) => plan.start) : [],
-      earliestStart = scheduled.length ? scheduled.map((plan) => String(plan.start)).sort()[0] : '',
-      latestEnd = scheduled.length ? scheduled.map((plan) => String(K(plan))).filter(Boolean).sort().slice(-1)[0] || '' : '',
-      windowText = scheduled.length === plans.length && earliestStart && latestEnd
-        ? `${xinlanCompactResourceDate(earliestStart)}—${xinlanCompactResourceDate(latestEnd)}`
-        : scheduled.length && earliestStart && latestEnd
-          ? `部分已排 · ${xinlanCompactResourceDate(earliestStart)}—${xinlanCompactResourceDate(latestEnd)}`
-          : '正式排产时计算',
-      durationHours = scheduled.length && earliestStart && latestEnd
-        ? Math.max(1, Z(latestEnd, earliestStart) + 1) * 24
-        : Math.max(1, plans.reduce((sum, plan) => sum + Math.max(1, Number(plan.duration || 1)), 0)) * 24,
-      durationText = fullyPlanned ? `${durationHours.toLocaleString()}小时` : '正式排产后计算',
+      timing = xinlanOverviewDyeTiming(scheme, plans),
+      windowText = timing.windowText,
+      durationText = timing.durationText,
       // 染色量是**批次级**口径：同批次的片染、浆纱（机台 machine_type=DYEING 也算染色车间）各自带
       // 同一个批次数量，按任务累加会让 8000 米的单显示成 16,000；只能按批次计一次。
       // 合缸共享的染色任务本来就只出现一次；不同批次仍要累加。
       qty = (() => {
-        const seen = new Set();
-        return plans.reduce((sum, plan) => {
-          // 合缸共享任务的 batchNo 是主批次号，直接按它去重会让本链路「自己批次一次、
-          // 共享任务又一次」，别单的缸量被累加进来；改按本链路自己的批次号计一次。
-          const mergedChain = (scheme?.chains || []).find((chain) => chain?.mergedTaskShares?.[plan?.id] != null),
-            share = Number(mergedChain?.mergedTaskShares?.[plan?.id] || 0),
-            batchText = String((mergedChain ? mergedChain.batchNo : plan?.batchNo || plan?.split) || "").trim(),
-            batchKey = !batchText || batchText.startsWith("数据库") ? `#${plan?.id ?? ""}` : batchText;
-          if (seen.has(batchKey)) return sum;
-          seen.add(batchKey);
-          return sum + Math.max(0, Number(share || plan.qty || 0));
-        }, 0);
+        const quantities = new Map(), scope = new Set((scheme?.chains || []).map(chain => `${chain.order}::${chain.batchNo}`));
+        plans.forEach(plan => {
+          const members = Array.isArray(plan.mergeMembers) && plan.mergeMembers.length ? plan.mergeMembers :
+            [{order: plan.order, batchNo: plan.batchNo || plan.split, shareQuantity: plan.qty}];
+          members.filter(member => !scope.size || scope.has(`${member.order}::${member.batchNo}`)).forEach(member => {
+            const key = `${member.order}::${member.batchNo}`;
+            quantities.set(key, Math.max(quantities.get(key) || 0, Number(member.shareQuantity) || 0));
+          });
+        });
+        return [...quantities.values()].reduce((sum, value) => sum + value, 0);
       })(),
       orderNos = new Set(plans.map((plan) => String(plan.order || '').trim()).filter(Boolean));
     (scheme?.chains || []).forEach((chain) =>
@@ -13343,27 +13365,6 @@
       processText = `${processRows[0] || '染色工艺待维护'}${processRows.length > 1 ? `等${processRows.length}种` : ''}${colorRows.length === 1 ? ` · ${colorRows[0]}` : ''}${prepRows.length === 1 ? ` · ${prepRows[0]}` : ''}`,
       quantityText = orderNos.size > 1 ? `合缸 ${qty.toLocaleString()}米` : `${qty.toLocaleString()}米`,
       warp = xinlanOverviewWarpHandover(scheme, plans, yarn),
-      // 备纱状态汇总
-      prepChains = (scheme?.chains || []).filter(Boolean),
-      yarnPrepRawList = prepChains.map((c) => String(c?.yarnPrepStatus || c?.yarnPreparationStatus || "").trim().toLowerCase()),
-      yarnPrepCompletedCount = yarnPrepRawList.filter((s) => ["completed", "done", "备纱完成"].includes(s)).length,
-      yarnPrepAnyPreparing = yarnPrepRawList.some((s) => ["preparing", "in_progress", "processing", "备纱中"].includes(s)),
-      yarnPrepAllKnown = prepChains.length > 0 && yarnPrepRawList.every((s) => s),
-      yarnPrepKg = prepChains.reduce((s, c) => s + Number(c?.yarnPreparedKg || c?.preparedYarnKg || 0), 0),
-      yarnPrepLatestAt = prepChains.map((c) => String(c?.yarnPrepUpdatedAt || c?.yarnPreparationUpdatedAt || "").trim()).filter(Boolean).sort().slice(-1)[0] || "",
-      yarnPrepStatus = !prepChains.length
-        ? "无链路"
-        : yarnPrepCompletedCount === prepChains.length
-          ? "备纱完成"
-          : yarnPrepAnyPreparing
-            ? "备纱中"
-            : yarnPrepAllKnown
-              ? "待备纱"
-              : "待同步",
-      yarnPrepClass = !prepChains.length ? "scheduled" : yarnPrepCompletedCount === prepChains.length ? "ok" : yarnPrepAnyPreparing ? "warn" : yarnPrepAllKnown ? "bad" : "scheduled",
-      yarnPrepSummary = yarnPrepKg
-        ? `${yarnPrepStatus} · 已备${Number(yarnPrepKg).toLocaleString()}kg`
-        : yarnPrepStatus + (yarnPrepLatestAt ? ` · ${xinlanCompactResourceDate(yarnPrepLatestAt)}` : ""),
       missingLine = plans.some((plan) => !plan.machine && !xinlanCandidateMachines(plan).length),
       risky = plans.some((plan) => plan.risk || plan.conflict),
       matchClass = missingLine ? 'bad' : risky ? 'warn' : 'ok',
@@ -13375,11 +13376,12 @@
         ...prepRows,
       ].filter(Boolean).join(' · '),
       sourceTag = showRecommendedSource ? '<em class="recommended">推荐</em>' : '';
-    // 折叠卡片高度固定，只放产线/时窗/执行结论三行；备纱与整经交接随展开明细一起看。
+    // 按高保真简化染色卡片；备纱、整经交接放在前置任务区。
     return {
       html: `<div class="overview-dye-summary"><div class="overview-dye-summary-row overview-dye-line-row" title="${F(lineFull)}"><i>产线</i><div><b class="overview-dye-line-compact">${F(lineText)}</b><b class="overview-dye-line-full">${F(lineFull)}</b>${sourceTag}</div></div><div class="overview-dye-summary-row" title="${F(windowText)}"><i>时窗</i><b>${F(windowText)}</b></div><div class="overview-dye-summary-row result ${matchClass}"><i>执行结论</i><b>${F(matchText)}</b></div></div>`,
-      detailHtml: `<div class="overview-dye-detail-list"><div class="overview-dye-detail-row"><i>预计工时</i><b>${F(durationText)}</b></div><div class="overview-dye-detail-row"><i>染色量</i><b>${F(quantityText)}</b></div><div class="overview-dye-detail-row ${yarnPrepClass}"><i>备纱</i><div><b>${F(yarnPrepStatus)}</b>${yarnPrepKg ? `<em>已备 ${Number(yarnPrepKg).toLocaleString()}kg</em>` : ""}${yarnPrepLatestAt ? `<em>${F(yarnPrepLatestAt)}</em>` : ""}</div></div><div class="overview-dye-detail-row ${warp.className}"><i>整经交接</i><div><b>${F(warp.progressText)}</b><em>${F(warp.timeText)}</em></div></div><div class="overview-dye-detail-row" title="${F(processFull || processText)}"><i>工艺</i><b>${F(processText)}</b></div></div>`,
+      detailHtml: `<div class="overview-dye-detail-list"><div class="overview-dye-detail-row"><i>预计工时</i><b>${F(durationText)}</b></div><div class="overview-dye-detail-row"><i>染色量</i><b>${F(quantityText)}</b></div><div class="overview-dye-detail-row" title="${F(processFull || processText)}"><i>工艺</i><b>${F(processText)}</b></div></div>`,
       warp,
+      timing,
     };
   }
   function xinlanSchemeResourceRecommendationHtml(scheme) {
@@ -13407,8 +13409,17 @@
       })
       .join("");
   }
-  function xinlanCompactResourceDate(value) {
+  function xinlanPlannedMomentText(value) {
     const text = String(value || "").trim();
+    if (/^\d{4}-\d{2}-\d{2}T/.test(text) && Number.isFinite(new Date(text).getTime())) {
+      return new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai',
+        year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
+        hourCycle: 'h23' }).format(new Date(text));
+    }
+    return text.replaceAll('-', '/');
+  }
+  function xinlanCompactResourceDate(value) {
+    const text = xinlanPlannedMomentText(value);
     if (!text || text.startsWith("待")) return "待排产";
     return text.replace(/^2026[-/]/, "").replace(/-/g, "/").replace(/\s+/, " ");
   }
@@ -13971,7 +13982,7 @@
     // “备纱中”只由后台/WMS回传的实际备纱执行状态驱动；库存缺料本身不再等同于备纱中。
     if (yarn.displayStatus === "备纱中") return "yarn";
     const warp = xinlanOverviewDyeCard(scheme, yarn).warp;
-    if (warp?.status === "整经中") return "warping";
+    if (warp?.realtime && warp.status === "整经中") return "warping";
     // 其他硬阻断不归入“待排产”，仍可在“全部”或对应风险筛选中查看。
     const precheck = xinlanSchemeFormalReadinessCheck(scheme);
     if (precheck?.blockers?.length) return "blocked";
@@ -14530,7 +14541,7 @@
        <div class="linkage-seq" title="${overviewAdjustMode && c === "pending" ? "拖动整条链路调整订单顺序" : "选择当前方案并查看链路排序序号"}"><input class="linkage-order-checkbox linkage-seq-checkbox" type="checkbox" data-scheme-select="${e.id}" ${s ? "checked" : ""} ${i ? `title="${rowSelectableChains.every((chain) => xinlanChainLifecycleState(chain) === "formal") ? "勾选已排产链路后可下发MES" : `勾选${rowSelectableChains.length}条可排产链路；硬阻断链路不会被选中`}"` : `disabled title="当前方案没有可操作链路；硬阻断链路不可选择"`}/><span class="linkage-order-drag-handle" aria-hidden="true">::</span><span class="linkage-seq-label">链路</span><b class="linkage-seq-number">${(overviewSchemeIndex.get(e.id) ?? h) + 1}</b></div><div class="linkage-order"><div class="linkage-order-main ${mergedOrderMembers.length > 1 ? "has-merged-orders" : ""}">${mergedOrderCard}${mergedOrderMembers.length > 1 ? "" : `<div class="scheme-batch-summary compact"><span class="scheme-batch-plain">${batchPreview || "待生成"}${batchMore}</span></div>`}</div></div>
       <div class="linkage-stage yarn-stage clickable ${yarnCompactReady ? "yarn-ready-compact" : ""}" data-scheme-node="yarn" data-scheme-id="${e.id}"><div class="linkage-stage-head"><span class="linkage-stage-title">方案原纱齐套</span><span class="linkage-status ${yarnDisplayClass}" title="备纱状态由后台数据回传，本页面仅展示">${F(yarnDisplayStatus)}</span></div><div class="overview-yarn-grid">${yarnGridHtml}</div><div class="overview-yarn-conclusion ${yarnDisplayClass}" title="${F(yarnInfo.conclusion)}">结论：${F(yarnInfo.conclusion)}</div><button class="overview-yarn-bridge" type="button" data-scheme-yarn-warning="${e.id}" title="进入纱线库存预警并定位当前方案最紧急的原纱需求"><span>${F(yarnInfo.footer)}</span><b class="${yarnInfo.action === "查看预占明细" ? "normal-weight" : ""}">${F(yarnInfo.action)} →</b></button></div>
       <div class="linkage-stage preparation-task-stage" data-stage-expand="${e.id}" aria-expanded="false" title="点击展开完整任务清单；任务状态仅在第三方系统实时回传时显示，未接入回传时仅展示逻辑倒算时间窗"><div class="linkage-stage-head"><span class="linkage-stage-title">任务清单</span><span class="linkage-status generated">${e.chains.length}批</span></div><div class="overview-preparation-task-list">${preparationTaskHtml || '<div class="overview-preparation-empty">任务待生成</div>'}</div></div>
-      <div class="linkage-stage dye-overview-stage" data-stage-expand="${e.id}" aria-expanded="false" title="点击展开完整染色任务"><div class="linkage-stage-head"><span class="linkage-stage-title">染色任务</span><span class="linkage-status ${n.all ? "locked" : o ? "generated" : "scheduled"}">${n.all ? "已排" : o ? "待排" : "待确认"}</span></div><div class="dye-overview-main">${dyeCard.html}</div><div class="overview-dye-inline-detail">${dyeCard.detailHtml}</div></div>
+      <div class="linkage-stage dye-overview-stage" data-stage-expand="${e.id}" aria-expanded="false" title="点击展开完整染色任务"><div class="linkage-stage-head"><span class="linkage-stage-title">染色任务</span><span class="linkage-status ${F(dyeCard.timing?.statusClass || "scheduled")}">${F(dyeCard.timing?.statusText || "待排")}</span></div><div class="dye-overview-main">${dyeCard.html}</div><div class="overview-dye-inline-detail">${dyeCard.detailHtml}</div></div>
       <div class="linkage-stage resource-summary-stage" data-stage-expand="${e.id}" aria-expanded="false" title="点击展开完整织造资源需求与交接"><div class="linkage-stage-head"><span class="linkage-stage-title">织造资源需求与交接</span><span class="linkage-status ${toolClass}">${toolStatus}</span></div>${resourceGroupCard.html}${resourceGroupCard.detailHtml ? `<div class="overview-resource-inline-detail">${resourceGroupCard.detailHtml}</div>` : ""}</div>
       <div class="linkage-stage weave-overview-stage" data-weave-overview-expand="${e.id}" aria-expanded="false" title="点击向下并向右展开完整织造任务信息"><div class="linkage-stage-head"><span class="linkage-stage-title">织造任务</span><span class="linkage-status ${n.all ? "locked" : o ? "generated" : "scheduled"}">${n.all ? xinlanChainLifecycleText(e.chains[0]).title : o ? "待正式排产" : "待排产"}</span></div><div class="linkage-stage-main weave-overview-main">${weaveOverviewCard.html}</div><div class="overview-weave-inline-detail">${weaveOverviewCard.detailHtml}</div></div>
       <div class="linkage-due clickable" data-scheme-node="conclusion" data-scheme-id="${e.id}"><div class="linkage-step-badge" title="当前链路节点"><span>STEP ${step.no}</span><b>${F(step.label)}</b></div><div class="readiness-conclusion ${d.className}">${F(d.text)}</div><div class="linkage-due-sub ${d.className === "bad" ? "bad" : d.className === "warn" ? "warn" : ""}">${F(d.sub)}</div>${d.nextLabel ? `<div class="conclusion-next-step ${d.className}"><span>下一步</span><b>${F(d.nextLabel)}</b></div>` : ""}${e.chains.some((chain) => chain.ganttAdjustedAt) ? `<div class="linkage-due-sub gantt-writeback-note">已从甘特图回写 · ${F(e.chains.map((chain) => chain.ganttAdjustedAt).filter(Boolean).sort().slice(-1)[0])}</div>` : ""}<div class="linkage-due-sub conclusion-due-footer">方案交期 ${e.due.replaceAll("-", "/")}</div></div>
@@ -17000,6 +17011,9 @@
         return {
           id: `DB-TASK-${task.id}`,
           backendTaskId: task.id,
+          backendBatchId: task.batch_id,
+          beamReservationWindows: Array.isArray(task.beam_reservation_windows) ? task.beam_reservation_windows : [],
+          logicalOperationWindows: Array.isArray(task.logical_operation_windows) ? task.logical_operation_windows : [],
           backendVersion: Number(task.version ?? 0),
           backendTaskNo: task.task_no || "任务号待同步",
           backendPlanId: task.plan_id,
@@ -17013,6 +17027,11 @@
           techCardBound: task.tech_card_bound !== false,
           source: "backend",
           workshopKind: task.workshop_kind || (isWeaving ? "weaving" : "dye"),
+          warpRequiredQty: task.warp_required_qty,
+          warpStatus: task.warp_status,
+          warpCompletedQty: task.warp_completed_qty,
+          warpCompletedAt: task.warp_completed_at,
+          warpStatusSource: task.warp_status_source,
           dyeResources: task.dye_resources || null,
           dyeResourcesError: task.dye_resources_error || "",
           order: task.production_order_no || "订单号待同步",
@@ -17059,7 +17078,7 @@
           beamQty: isWeaving
             ? (backendBeamCodes.length || (Array.isArray(task.beam_ids) && task.beam_ids.length
               ? task.beam_ids.length
-              : Number(task.beam_demand_qty) || (task.parameter_beam_id ? 1 : 0))
+              : Number(task.beam_demand_qty) || 0)
             )
             : 0,
           // 确认排产锁定的织轴 id（与 parameter_beam_id＝PRM 计划编号是两个来源）。
@@ -17083,6 +17102,7 @@
                 .map((member) => ({
                   order: member.production_order_no || "",
                   batchNo: member.batch_no || "",
+                  batchId: member.batch_id,
                   shareQuantity: Number(member.share_quantity || 0) || 0,
                 }))
                 .filter((member) => member.order && member.batchNo)

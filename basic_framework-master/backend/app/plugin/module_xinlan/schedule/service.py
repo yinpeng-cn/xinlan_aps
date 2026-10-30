@@ -2518,6 +2518,14 @@ class ScheduleService:
                     SELECT
                         st.id, st.task_no, st.plan_id, st.batch_id,
                         sp.status AS plan_status,
+                        sp.summary->'logical_operation_windows' AS logical_operation_windows,
+                        (SELECT coalesce(json_agg(json_build_object(
+                            'beam_code', rr.resource_code, 'reserved_from', rr.reserved_from,
+                            'reserved_to', rr.reserved_to, 'status', rr.status)), '[]'::json)
+                         FROM public.xinlan_resource_reservation rr
+                         WHERE rr.tenant_id=st.tenant_id AND rr.task_id=st.id AND rr.resource_type='BEAM'
+                           AND (rr.status='HELD' OR (st.status IN ('COMPLETED','DONE') AND rr.status='RELEASED'))
+                        ) AS beam_reservation_windows,
                         st.process_operation_id, st.machine_id, st.beam_id,
                         st.beam_ids, st.beam_demand_qty,
                         st.start_at, st.end_at, st.status, st.lock_state,
@@ -2628,6 +2636,16 @@ class ScheduleService:
             )
         await cls._attach_beam_details(session, workshop_rows, tenant_id)
         await cls._attach_task_links(session, workshop_rows, tenant_id)
+        # Expose only this task's member batches; these windows are plans, not feedback.
+        for row in workshop_rows:
+            windows = row.get("logical_operation_windows") or []
+            if isinstance(windows, str):
+                windows = json.loads(windows)
+            batch_ids = {int(value) for value in row.get("batch_ids", [])}
+            row["logical_operation_windows"] = [
+                window for window in windows
+                if isinstance(window, dict) and window.get("batch_id") in batch_ids
+            ] if row.get("plan_status") == "CONFIRMED" else []
         # 车间页的甘特图要按生产片段绘制才能看出跨假期的空档，这条查询路径同样要挂 segments。
         await cls._attach_task_segments(session, workshop_rows, tenant_id)
         if include in {"dye_resources", "dye_summary"} and workshop_rows:

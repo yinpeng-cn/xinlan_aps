@@ -175,7 +175,7 @@ async def validate_plan_quantities(session, tenant_id, plan_id, batch_ids=None) 
     ids = {t["batch_id"] for t in tasks} | {l["batch_id"] for l in links} | set(batch_ids or [])
     ids.discard(None)
     params["ids"] = sorted(ids)
-    batches = (await session.execute(text("SELECT id,batch_no,route_id,quantity,status FROM public.xinlan_production_batch WHERE tenant_id=:tenant_id AND id=ANY(CAST(:ids AS bigint[]))"), params)).mappings().all()
+    batches = (await session.execute(text("SELECT id,batch_no,route_id,quantity,status,production_order_id FROM public.xinlan_production_batch WHERE tenant_id=:tenant_id AND id=ANY(CAST(:ids AS bigint[]))"), params)).mappings().all()
     params["routes"] = sorted({b["route_id"] for b in batches})
     operations = (await session.execute(text("""
         SELECT po.id,po.route_id,po.operation_id,po.status,o.operation_code
@@ -195,7 +195,11 @@ async def validate_plan_quantities(session, tenant_id, plan_id, batch_ids=None) 
     necessary_ids = {operation.id for route in scheduled.values() for operation in route}
     operations = [operation for operation in operations if operation['id'] in necessary_ids
                   or operation.get('operation_code') in UNSCHEDULED_OPERATION_CODES]
-    return evaluate_quantities(dict(plan), batches, operations, tasks, links, batch_ids)
+    issues = evaluate_quantities(dict(plan), batches, operations, tasks, links, batch_ids)
+    from ..production_batch.quantity_budget import order_budget_issues
+    orders = {batch['production_order_id'] for batch in batches if batch.get('production_order_id') is not None}
+    issues.extend(await order_budget_issues(session, tenant_id, orders))
+    return issues
 
 
 async def assert_plan_quantities(session, tenant_id, plan_id, batch_ids=None):
