@@ -1680,7 +1680,7 @@ class ProductionBatchService:
                        sol.id AS sales_order_line_id, sol.line_no, sol.product_id,
                        sol.color_code, sol.quantity AS sales_order_quantity,
                        c.customer_code, c.customer_name,
-                       p.product_code, p.product_name, p.specification,
+                       p.product_code, p.product_name, p.product_category, p.specification,
                        p.default_color, p.standard_width, p.width_unit,
                        r.route_code, r.route_version, r.status AS route_status,
                        card.product_spec, card.ends_per_dent,
@@ -1733,6 +1733,7 @@ class ProductionBatchService:
             text(
                 """
                 SELECT p.warp_density, p.weft_density, p.dye_mode, p.color_standard,
+                       warp.specification AS warp_material_specification,
                        p.preferred_loom_type, p.preparation_minutes, p.quality_requirement,
                        warp.material_code AS warp_material_code, warp.material_name AS warp_material_name,
                        weft.material_code AS weft_material_code, weft.material_name AS weft_material_name,
@@ -1921,7 +1922,7 @@ class ProductionBatchService:
             } if order_row else None,
             "product": {
                 key: order_row[key]
-                for key in ("product_id", "product_code", "product_name", "specification", "default_color", "standard_width", "width_unit")
+                for key in ("product_id", "product_code", "product_name", "product_category", "specification", "default_color", "standard_width", "width_unit")
             } if order_row else None,
             "order_detail": {
                 key: order_row[key]

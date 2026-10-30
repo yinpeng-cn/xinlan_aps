@@ -55,6 +55,10 @@ class ScheduleConfirmSchema(BaseModel):
     batch_ids: list[int] = Field(default_factory=list, max_length=256)
 
 
+class ScheduleDispatchReceiptSchema(BaseModel):
+    batch_nos: list[str] = Field(..., min_length=1, max_length=256)
+
+
 class ScheduleLockSchema(BaseModel):
     reason: str | None = Field(default=None, max_length=512)
 

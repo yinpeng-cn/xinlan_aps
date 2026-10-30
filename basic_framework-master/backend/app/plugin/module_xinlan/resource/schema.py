@@ -2,7 +2,8 @@ from datetime import date, datetime
 from decimal import Decimal
 
 from fastapi import Query
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, AwareDatetime, field_validator
+from typing import Literal
 
 
 class ResourceQuery:  # noqa: B903 - FastAPI 通过 Depends 收集查询参数
@@ -96,7 +97,7 @@ class BeamCreate(BaseModel):
     width: Decimal | None = Field(default=None, ge=0)
     workshop_id: int | None = None
     location_code: str | None = None
-    status: str = "AVAILABLE"
+    status: str = "UNKNOWN"
     is_universal: bool = False
     compatible_machine_types: list[str] = Field(default_factory=list)
     beam_no: str | None = None
@@ -152,3 +153,48 @@ class CombUpdate(BaseModel):
     workshop_id: int | None = None
     location_code: str | None = None
     status: str | None = None
+
+
+class BeamHistoryImportRow(BaseModel):
+    product_category: str = Field(min_length=1, max_length=128)
+    product_code: str | None = Field(default=None, max_length=64)
+    product_name: str = ""
+    yarn_spec: str = Field(min_length=1, max_length=128)
+    dye_meters: Decimal = Field(gt=0, max_digits=18, decimal_places=4)
+    empty_beam_qty: int = Field(gt=0, strict=True)
+    source_system: str = Field(min_length=1, max_length=64)
+    source_record_id: str = Field(min_length=1, max_length=128)
+    batch_no: str = Field(min_length=1, max_length=128)
+    is_valid: bool = True
+    revision: int = Field(default=1, ge=1)
+    import_batch_id: str = Field(min_length=1, max_length=128)
+
+    @field_validator("product_category", "yarn_spec", "source_system", "source_record_id", "batch_no", "import_batch_id")
+    @classmethod
+    def nonblank(cls, v):
+        if not v.strip():
+            raise ValueError("字段不得为空白")
+        return v.strip()
+
+class BeamHistoryImport(BaseModel):
+    rows: list[BeamHistoryImportRow] = Field(min_length=1, max_length=1000)
+
+class BeamLifecycleEvent(BaseModel):
+    event_type: Literal["DYE_STARTED", "DYE_COMPLETED", "MOUNT_STARTED", "WEAVE_STARTED",
+                        "OFF_MACHINE", "RETURNED", "TURNOVER_COMPLETED", "EXPECTED_RETURN_UPDATED", "EXPECTED_OFF_UPDATED", "EMPTY_VERIFIED"]
+    source_system: str = Field(min_length=1, max_length=64)
+    source_event_id: str = Field(min_length=1, max_length=128)
+    cycle_id: str = Field(min_length=1, max_length=128)
+    occurred_at: AwareDatetime
+    outsourced: bool = False
+    batch_id: int | None = None
+    machine_id: int | None = None
+    expected_off_machine_at: AwareDatetime | None = None
+    expected_return_at: AwareDatetime | None = None
+
+    @field_validator("source_system", "source_event_id", "cycle_id")
+    @classmethod
+    def nonblank(cls, v):
+        if not v.strip():
+            raise ValueError("字段不得为空白")
+        return v.strip()

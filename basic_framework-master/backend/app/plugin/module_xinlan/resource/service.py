@@ -436,6 +436,11 @@ class ResourceService:
             "current_batch_no": batch_no,
             "current_order_no": order_no,
             "expected_off_machine_at": row.expected_off_machine_at,
+            "occupancy_cycle_id": row.occupancy_cycle_id,
+            "cycle_started_at": row.cycle_started_at,
+            "actual_event_cycle_id": row.actual_event_cycle_id,
+            "occupancy_is_outsourced": row.occupancy_is_outsourced,
+            "last_actual_event_at": row.last_actual_event_at,
             "actual_off_machine_at": row.actual_off_machine_at,
             "expected_return_at": row.expected_return_at,
             "actual_return_at": row.actual_return_at,
@@ -495,8 +500,8 @@ class ResourceService:
     ) -> dict[int, dict]:
         """台账的「当前上机时间」「下一计划占用」按已锁定任务时窗还原。
 
-        排产只在织轴上写 current_machine_id / current_batch_id / expected_off_machine_at，
-        上机时刻和后续计划不单独存列，读时从任务表聚合，避免多一个会写不一致的第二状态源。
+        当前上机时间取当前周期实际事件；后续计划时窗来自锁定任务，仅为计划展示。
+        正式锁定不改变物理状态，也不推断实际上机时间。
         """
 
         beam_ids = [row.id for row in rows if row.id]
@@ -562,6 +567,13 @@ class ResourceService:
         for item in windows:
             grouped.setdefault(int(item["beam_id"]), []).append(item)
 
+        actual_mounts = dict((await session.execute(text("""
+            SELECT e.beam_id,min(e.occurred_at) FROM public.xinlan_beam_lifecycle_event e
+            JOIN public.xinlan_beam b ON b.id=e.beam_id AND b.tenant_id=e.tenant_id
+               AND b.occupancy_cycle_id=e.cycle_id
+            WHERE e.tenant_id=:tenant_id AND e.beam_id=ANY(:ids)
+              AND e.event_type IN ('MOUNT_STARTED','WEAVE_STARTED') GROUP BY e.beam_id
+        """), {"tenant_id":tenant_id,"ids":list(set(beam_ids))})).all())
         now = datetime.now(timezone.utc)
         usage: dict[int, dict] = {}
         for row in rows:
@@ -575,7 +587,7 @@ class ResourceService:
                 None,
             )
             usage[row.id] = {
-                "current_on_machine_at": current["start_at"] if current else None,
+                "current_on_machine_at": actual_mounts.get(row.id),
                 "next_batch_no": upcoming["batch_no"] if upcoming else None,
                 "next_order_no": upcoming["production_order_no"] if upcoming else None,
                 "next_start_at": upcoming["start_at"] if upcoming else None,
@@ -909,7 +921,10 @@ class ResourceService:
 
     @classmethod
     async def save_beam(cls, session: AsyncSession, tenant_id: str, data: BeamCreate | BeamUpdate, row_id: int | None = None) -> dict | None:
-        row = None if row_id is None else await session.scalar(select(BeamModel).where(BeamModel.id == row_id, BeamModel.tenant_id == tenant_id))
+        supplied = data.model_dump(exclude_unset=True)
+        if row_id is None and supplied.get("status", "UNKNOWN") != "UNKNOWN":
+            raise CustomException(msg="新增织轴为待核验状态，请通过真实空轴核验事件登记实际状态", status_code=400)
+        row = None if row_id is None else await session.scalar(select(BeamModel).where(BeamModel.id == row_id, BeamModel.tenant_id == tenant_id).with_for_update())
         if row_id is not None and row is None:
             return None
         if row is None:
@@ -924,6 +939,8 @@ class ResourceService:
             )
             session.add(row)
         else:
+            if "status" in supplied and supplied["status"] != row.status:
+                raise CustomException(msg="实际织轴状态必须通过生命周期事件修改", status_code=409)
             for key, value in data.model_dump(exclude_unset=True).items():
                 setattr(row, key, value)
             row.updated_time = datetime.now(timezone.utc)
@@ -1084,113 +1101,29 @@ class ResourceService:
 
     @staticmethod
     async def beam_meters_baseline(session: AsyncSession, tenant_id: str) -> dict:
-        """查询织轴单轴米数基准表，供前端按「同规格 → 同轴类 → 全厂」倒算本次轴数。"""
-        return await beam_meters_statistics(session, tenant_id)
+        """查询织轴单轴米数基准表，按同产品分类同原纱历史逐批均值计算轴数。"""
+        from .beam_history import summarize_ledger_mean
+        result=await beam_meters_statistics(session, tenant_id)
+        rows=(await session.execute(text('''SELECT id,beam_type,specification,capacity
+            FROM public.xinlan_beam WHERE tenant_id=:tenant AND capacity>=1 AND capacity<6000 ORDER BY id'''),
+            {'tenant':tenant_id})).mappings().all()
+        types=sorted({str(r['beam_type']).strip() for r in rows if r['beam_type']})
+        specs=sorted({(str(r['beam_type']).strip(),str(r['specification']).strip())
+                      for r in rows if r['beam_type'] and r['specification']})
+        # API advertises the same server-calculated fallback used at confirmation.
+        result['ledger_compatibility']=dict(plant=summarize_ledger_mean(rows),
+            types=[dict(beam_type=t,**summarize_ledger_mean(rows,t)) for t in types],
+            specs=[dict(beam_type=t,specification=s,**summarize_ledger_mean(rows,t,s)) for t,s in specs])
+        return result
 
 
-# 单轴米数样本区间：真实织轴 460–3,320 米。上界用于剔除历史种子/异常大轴
-# （7,950–23,950 米，共 10 根），它们会把小样本规格组的中位数整体抬高。
-BEAM_METERS_SAMPLE_MIN = 1
-BEAM_METERS_SAMPLE_MAX = 6000
+async def beam_meters_statistics(session: AsyncSession, tenant_id: str, product_code=None, yarn_spec=None, *, product_category=None) -> dict:
+    from .beam_history import history_statistics
+    return await history_statistics(session, tenant_id, product_code, yarn_spec, product_category=product_category)
 
 
-def _beam_meters_quantile(values: list[float], ratio: float) -> float | None:
-    if not values:
-        return None
-    ordered = sorted(values)
-    position = (len(ordered) - 1) * ratio
-    lower = int(position)
-    upper = min(lower + 1, len(ordered) - 1)
-    if lower == upper:
-        return round(ordered[lower], 1)
-    return round(ordered[lower] * (upper - position) + ordered[upper] * (position - lower), 1)
-
-
-async def beam_meters_statistics(session: AsyncSession, tenant_id: str) -> dict:
-    """织轴单轴米数三级基准（全厂 / 按轴类 / 按轴类+规格），一律取中位数。
-
-    数据源 public.xinlan_beam.capacity，即 ERP X_ZHIZAOZHIZHOUGUANLI.LENGTH 的逐轴米数。
-    取中位数而不是均值：样本里混有异常大轴时中位数不受影响（全厂均值 2,397 米 vs 中位 2,450 米）。
-    """
-    # 同一排产事务内织轴需求会被 readiness、确认和资源校验重复计算。
-    # capacity/beam_type/specification 在该事务内不会被这些流程修改，复用结果
-    # 不改变业务口径，只避免重复扫描整张织轴台账。
-    session_info = getattr(session, "info", None)
-    statistics_cache = (
-        session_info.setdefault("xinlan_beam_meters_statistics", {})
-        if isinstance(session_info, dict)
-        else {}
-    )
-    cached = statistics_cache.get(str(tenant_id))
-    if cached is not None:
-        return cached
-
-    rows = (
-        await session.execute(
-            text(
-                """
-                SELECT beam_type, specification, capacity
-                FROM public.xinlan_beam
-                WHERE tenant_id = :tenant_id
-                  AND capacity IS NOT NULL
-                  AND capacity >= :min_meters
-                  AND capacity < :max_meters
-                """
-            ),
-            {
-                "tenant_id": tenant_id,
-                "min_meters": BEAM_METERS_SAMPLE_MIN,
-                "max_meters": BEAM_METERS_SAMPLE_MAX,
-            },
-        )
-    ).mappings().all()
-
-    def summarize(values: list[float]) -> dict:
-        return {
-            "meters": _beam_meters_quantile(values, 0.5),
-            "sample_count": len(values),
-            "p10": _beam_meters_quantile(values, 0.1),
-            "p90": _beam_meters_quantile(values, 0.9),
-        }
-
-    plant: list[float] = []
-    by_type: dict[str, list[float]] = {}
-    by_spec: dict[tuple[str, str], list[float]] = {}
-    for row in rows:
-        meters = float(row["capacity"])
-        beam_type = str(row["beam_type"] or "").strip()
-        spec = str(row["specification"] or "").strip()
-        plant.append(meters)
-        if beam_type:
-            by_type.setdefault(beam_type, []).append(meters)
-        if beam_type and spec:
-            by_spec.setdefault((beam_type, spec), []).append(meters)
-
-    result = {
-        "sample_rule": (
-            f"public.xinlan_beam.capacity ∈ [{BEAM_METERS_SAMPLE_MIN}, {BEAM_METERS_SAMPLE_MAX}) 米，"
-            "取中位数（已剔除 ≥6,000 米的异常大轴/历史种子行）"
-        ),
-        "source": "public.xinlan_beam.capacity ← ERP X_ZHIZAOZHIZHOUGUANLI.LENGTH（逐轴米数）",
-        "computed_at": datetime.now(timezone.utc).isoformat(),
-        "plant": summarize(plant),
-        "types": [
-            {"beam_type": key, **summarize(values)} for key, values in sorted(by_type.items())
-        ],
-        "specs": [
-            {"beam_type": key[0], "specification": key[1], **summarize(values)}
-            for key, values in sorted(by_spec.items())
-        ],
-    }
-    statistics_cache[str(tenant_id)] = result
-    return result
-
-
-# 协议 §10.2 的织轴生命周期有七态（空轴/染色中/满轴/上织机中/使用中/了机待周转/外协占用），
-# 但台账里的 status 实际只有三个来源值：ERP「已入库/已出库」映射出的 AVAILABLE/OCCUPIED
-# （见 15_clean_resource_master.sql），加上排产锁定时写的 MOUNTING。协议 §10.5 又明确
-# 「当前使用中的织轴可基于预计了机时间参与未来排产，预计了机后还需经过周转缓冲才重新可用」
-# ——所以候选池不能按状态枚举一票否决，否则台账里只要没有 AVAILABLE 就恒报「织轴不足」。
+# 物理六态由真实执行事件推进，外协为当前占用周期属性，预占不改变物理状态。
+# 预计释放只支持未来排产可用性，不能据此宣告轴实际已空。
 BEAM_FREE_STATUS = ("AVAILABLE", "READY", "空闲", "可用")
 
 
@@ -1212,22 +1145,9 @@ def beam_turnover_buffer_minutes(configured_hours: object, row_minutes: object) 
         return 0
 
 
-def beam_available_in_window(
-    status: object,
-    expected_off_machine_at: datetime | None,
-    buffer_minutes: object,
-    task_start_at: datetime | None,
-) -> bool:
-    """织轴能否用于目标时窗：本身空闲，或按协议 §10.5 能在任务开始前完成周转释放。"""
-    if str(status or "").strip() in BEAM_FREE_STATUS:
-        return True
-    if expected_off_machine_at is None or task_start_at is None:
-        return False
-    try:
-        minutes = max(0, int(buffer_minutes or 0))
-    except (TypeError, ValueError):
-        minutes = 0
-    return expected_off_machine_at + timedelta(minutes=minutes) <= task_start_at
+def beam_available_in_window(status, expected_off_machine_at, buffer_minutes, task_start_at, **cycle_facts) -> bool:
+    from .beam_lifecycle import beam_release_result
+    return beam_release_result(status, expected_off_machine_at, buffer_minutes, task_start_at, **cycle_facts)["available"]
 
 
 _BEAM_METER_TYPE = re.compile(r"^2\.\d米轴型$")
@@ -1295,55 +1215,11 @@ def beam_machine_compatible(compatible_machine_types: object, machine_code: obje
     return bool(targets & allowed)
 
 
-def pick_beam_meters(baseline: dict, beam_type: str | None, beam_spec: str | None) -> dict:
-    """按「同轴类+同规格 → 同轴类 → 全厂」三级择优取单轴米数。
-
-    三级都取不到样本时返回 meters=None，由调用方按「数据缺失」提示处理，不得编造需求量。
-    """
-    wanted_type = str(beam_type or "").strip()
-    wanted_spec = str(beam_spec or "").strip()
-    candidates = (
-        (
-            "SPEC",
-            "同轴类+同规格",
-            next(
-                (
-                    row
-                    for row in baseline.get("specs", [])
-                    if row["beam_type"] == wanted_type and row["specification"] == wanted_spec
-                ),
-                None,
-            ),
-        ),
-        (
-            "TYPE",
-            "同轴类",
-            next(
-                (row for row in baseline.get("types", []) if row["beam_type"] == wanted_type),
-                None,
-            ),
-        ),
-        ("PLANT", "全厂", baseline.get("plant")),
-    )
-    for level, level_label, row in candidates:
-        if row and row.get("meters"):
-            return {
-                "meters": float(row["meters"]),
-                "level": level,
-                "level_label": level_label,
-                "sample_count": int(row.get("sample_count") or 0),
-                "p10": row.get("p10"),
-                "p90": row.get("p90"),
-                "beam_type": wanted_type or None,
-                "beam_spec": wanted_spec or None,
-            }
-    return {
-        "meters": None,
-        "level": None,
-        "level_label": "无样本",
-        "sample_count": 0,
-        "p10": None,
-        "p90": None,
-        "beam_type": wanted_type or None,
-        "beam_spec": wanted_spec or None,
-    }
+def pick_beam_meters(baseline: dict, beam_type=None, beam_spec=None, *, product_code=None, yarn_spec=None, product_category=None) -> dict:
+    from .beam_history import normalize_product, normalize_yarn_spec, summarize_history
+    product, yarn = normalize_product(product_category), normalize_yarn_spec(yarn_spec)
+    result = summarize_history([], product, yarn)
+    if product and yarn:
+        result = next((dict(row) for row in baseline.get("groups", [])
+                       if row.get("product_category") == product and row.get("yarn_spec") == yarn), result)
+    return dict(result, beam_type=beam_type, beam_spec=beam_spec)
