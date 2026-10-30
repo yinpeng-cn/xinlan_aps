@@ -5,7 +5,8 @@
       正在读取鑫兰 APS 数据...
     </div>
     <div v-if="loadError" class="xinlan-load-error">
-      鑫兰原页面加载失败：{{ loadError }}
+      <div>鑫兰原页面加载失败：{{ loadError }}</div>
+      <button type="button" @click="reloadPage">重新加载</button>
     </div>
   </div>
 </template>
@@ -83,9 +84,25 @@ let shouldSyncCustomerChanges = false;
 const initialDataSources = new Set(["customer", "order", "process"]);
 const initialDataReady = new Set<string>();
 let legacyScriptsLoaded = false;
+let initialLoadTimer: ReturnType<typeof setTimeout> | undefined;
+
+function reloadPage() {
+  window.location.reload();
+}
+
+function initialLoadTimedOut() {
+  if (legacyReady.value) return;
+  const names: Record<string, string> = { customer: "客户", order: "订单", process: "工艺" };
+  const missing = [...initialDataSources].filter(source => !initialDataReady.has(source)).map(source => names[source]);
+  loadError.value = `加载超时，${!legacyScriptsLoaded ? "页面脚本尚未加载完成；" : ""}${missing.length ? `尚未完成：${missing.join("、")}。` : ""}请检查浏览器网络请求及后端日志后重新加载。`;
+}
 
 function updateInitialReadiness() {
   legacyReady.value = legacyScriptsLoaded && initialDataReady.size === initialDataSources.size;
+  if (legacyReady.value) {
+    clearTimeout(initialLoadTimer);
+    loadError.value = "";
+  }
 }
 
 /**
@@ -427,6 +444,7 @@ async function mountLegacyPage() {
 }
 
 onMounted(async () => {
+  initialLoadTimer = setTimeout(initialLoadTimedOut, 60_000);
   try {
     window.addEventListener("xinlan:initial-data-ready", markInitialDataReady);
     installCustomerBridge();
@@ -434,11 +452,13 @@ onMounted(async () => {
     legacyScriptsLoaded = true;
     updateInitialReadiness();
   } catch (error) {
+    clearTimeout(initialLoadTimer);
     loadError.value = error instanceof Error ? error.message : "未知错误";
   }
 });
 
 onBeforeUnmount(() => {
+  clearTimeout(initialLoadTimer);
   // 避免离开后再进入页面时，同一次客户保存触发多次后端同步。
   window.removeEventListener("xinlan:customer-master-changed", syncCustomerChanges);
   window.removeEventListener("xinlan:initial-data-ready", markInitialDataReady);
