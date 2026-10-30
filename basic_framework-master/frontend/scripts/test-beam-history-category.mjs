@@ -47,7 +47,7 @@ assert.equal(result.status, 'NO_HISTORY'); checks++;
 result = evaluate({productCategory:'牛仔布', product:'MODEL', spec:'C32/2', qty:5000}, baseline);
 assert.equal(result.ready, false); checks++;
 assert.equal(evaluate(input, {groups:[{...group, meters_numerator:'invalid'}]}).ready, false); checks++;
-const loader = source.slice(source.indexOf('(function xinlanLoadBeamMetersBaseline()'), source.indexOf('function xinlanRegisterBeamLedger('));
+const loader = source.slice(source.indexOf('  function xinlanLoadBeamMetersBaseline()'), source.indexOf('function xinlanRegisterBeamLedger('));
 assert.match(loader, /Array\.isArray\(baseline\?\.groups\)/);
 assert.doesNotMatch(loader, /baseline\?\.plant\?\.meters/); checks++;
 assert.doesNotMatch(source, /同轴类 \+ 同规格 → 同轴类 → 全厂|台账单轴中位|中位数，向上取整/); checks++;
@@ -80,4 +80,16 @@ vm.runInContext(`xinlanBeamMetersBaseline=compat;
  xinlanSyncChainBeamDemand({weaveId:'W',dyeIds:['D'],beamQty:7,qty:5000});`,sandbox);
 assert.equal(vm.runInContext('A[0].beamQty',sandbox),7);
 assert.equal(vm.runInContext('A[1].beamOutputQty',sandbox),7);checks++;
-console.log(`PASS: ${checks} category/yarn history and ledger compatibility VM regression cases`);
+// A generated backend task must retain its demand while the baseline is pending.
+sandbox.savedWeave={id:'W',backendTaskId:99,backendBeamDemandQty:2,beamQty:2,qty:5000};
+result=vm.runInContext('xinlanBeamMetersBaseline=null; xinlanWeaveBeamDemand(savedWeave,{},5000)',sandbox);
+assert.equal(result.qty,2);assert.equal(result.ready,true);assert.equal(result.backendSnapshot,true);checks++;
+result=vm.runInContext('xinlanWeaveBeamDemand(savedWeave,{},6000)',sandbox);
+assert.equal(result.ready,false);checks++;
+for(const qty of [0,-1,1.5]){
+ sandbox.invalid={...sandbox.savedWeave,backendBeamDemandQty:qty};
+ assert.equal(vm.runInContext('xinlanWeaveBeamDemand(invalid,{},5000)',sandbox).ready,false);checks++;
+}
+vm.runInContext('A=[savedWeave]; xinlanSyncChainBeamDemand({weaveId:"W",dyeIds:[],beamQty:2,qty:5000})',sandbox);
+assert.equal(vm.runInContext('A[0].beamQty',sandbox),2);checks++;
+console.log(`PASS: ${checks} category/yarn history, ledger compatibility and backend-demand snapshot VM regression cases`);

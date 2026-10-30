@@ -1,3 +1,4 @@
+import asyncio
 import re
 from datetime import date, datetime, time, timedelta, timezone
 from math import ceil
@@ -1102,18 +1103,13 @@ class ResourceService:
     @staticmethod
     async def beam_meters_baseline(session: AsyncSession, tenant_id: str) -> dict:
         """查询织轴单轴米数基准表，按同产品分类同原纱历史逐批均值计算轴数。"""
-        from .beam_history import summarize_ledger_mean
+        from .beam_history import ledger_baseline_groups
         result=await beam_meters_statistics(session, tenant_id)
         rows=(await session.execute(text('''SELECT id,beam_type,specification,capacity
             FROM public.xinlan_beam WHERE tenant_id=:tenant AND capacity>=1 AND capacity<6000 ORDER BY id'''),
             {'tenant':tenant_id})).mappings().all()
-        types=sorted({str(r['beam_type']).strip() for r in rows if r['beam_type']})
-        specs=sorted({(str(r['beam_type']).strip(),str(r['specification']).strip())
-                      for r in rows if r['beam_type'] and r['specification']})
         # API advertises the same server-calculated fallback used at confirmation.
-        result['ledger_compatibility']=dict(plant=summarize_ledger_mean(rows),
-            types=[dict(beam_type=t,**summarize_ledger_mean(rows,t)) for t in types],
-            specs=[dict(beam_type=t,specification=s,**summarize_ledger_mean(rows,t,s)) for t,s in specs])
+        result['ledger_compatibility']=await asyncio.to_thread(ledger_baseline_groups, rows)
         return result
 
 

@@ -230,11 +230,11 @@ async function startSync() {
 
   async function loadProcessRoutesFromBackend() {
   // 从后端查询当前租户的有效工艺路线
-    const routeResponse = await authFetch(
-    "/api/v1/xinlan/process-routes?status=ACTIVE",
-    {
-    },
-  );
+    // 路线与步骤互不依赖，同时请求；不再等待全量路线返回后才发步骤请求。
+    const [routeResponse, operationResponse] = await Promise.all([
+      authFetch("/api/v1/xinlan/process-routes?status=ACTIVE"),
+      authFetch("/api/v1/xinlan/process-routes/operations?status=ACTIVE"),
+    ]);
 
   if (!routeResponse.ok) {
     throw new Error(`工艺路线查询失败：HTTP ${routeResponse.status}`);
@@ -246,12 +246,6 @@ async function startSync() {
   // 步骤改为一次批量取回后在前端按 route_id 分组。
   // 迁移后路线有 1800+ 条，原先每条路线各发一次 /process-routes/{id}/operations，
   // 1800+ 个请求挤在 10 个数据库连接上排队，工艺数据页要等两三分钟才显示完整。
-  const operationResponse = await authFetch(
-    "/api/v1/xinlan/process-routes/operations?status=ACTIVE",
-    {
-    },
-  );
-
   if (!operationResponse.ok) {
     throw new Error(`工艺步骤批量查询失败：HTTP ${operationResponse.status}`);
   }

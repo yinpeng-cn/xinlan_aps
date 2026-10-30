@@ -1,11 +1,41 @@
 import asyncio
 from decimal import Decimal
 from unittest.mock import AsyncMock,patch
-from app.plugin.module_xinlan.resource.beam_history import summarize_ledger_mean,beam_demand_quantity
+from app.plugin.module_xinlan.resource.beam_history import summarize_ledger_mean,beam_demand_quantity,ledger_baseline_groups
 from app.plugin.module_xinlan.schedule.service import ScheduleService
 
 def rows():
     return [dict(id=i,capacity=m,beam_type='A',specification='S') for i,m in enumerate((1000,2000,5000),1)]
+
+
+def test_compact_baseline_keeps_exact_mean_and_all_sample_ids():
+    data = rows() + [dict(id=4,capacity=1500,beam_type='B',specification='T')]
+    compact = ledger_baseline_groups(data)
+    expected = dict(
+        plant=summarize_ledger_mean(data),
+        types=[dict(beam_type=t,**summarize_ledger_mean(data,t)) for t in ['A','B']],
+        specs=[dict(beam_type=t,specification=s,**summarize_ledger_mean(data,t,s)) for t,s in [('A','S'),('B','T')]],
+    )
+    for group in [expected['plant'],*expected['types'],*expected['specs']]:
+        group.pop('sample_values')
+    assert compact == expected
+    assert compact['plant']['sample_ids'] == [1,2,3,4]
+    assert beam_demand_quantity(8000,compact['specs'][0]) == 3
+    assert 'sample_values' in summarize_ledger_mean(data)
+
+
+def test_baseline_does_not_rescan_full_ledger_for_each_specification():
+    class CountedRows(list):
+        scans = 0
+        def __iter__(self):
+            self.scans += 1
+            return super().__iter__()
+    data = CountedRows(dict(id=i,capacity=2000,beam_type='A',specification=str(i)) for i in range(1000))
+    result = ledger_baseline_groups(data)
+    assert len(result['specs']) == 1000
+    assert data.scans == 2  # grouping and the tenant mean, independent of group count
+    assert result['plant']['sample_count'] == 1000
+    assert result['plant']['meters_decimal'] == '2000'
 
 def test_legacy_mean_not_median_and_exact_integer_boundary():
     mean=summarize_ledger_mean(rows(),'A','S')

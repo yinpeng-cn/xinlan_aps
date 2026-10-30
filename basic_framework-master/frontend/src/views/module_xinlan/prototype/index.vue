@@ -399,6 +399,20 @@ async function appendScript(source: string, baseUrl: string) {
   });
 }
 
+function preloadScripts(sources: string[], baseUrl: string) {
+  // 脚本仍按原顺序执行；提前并行下载，避免每执行完一个才开始下载下一个。
+  const urls = new Set(sources.map(source => new URL(source, baseUrl).href));
+  urls.forEach(href => {
+    const link = document.createElement("link");
+    link.rel = "preload";
+    link.as = "script";
+    link.href = href;
+    link.dataset.xinlanLegacyAsset = "preload";
+    document.head.appendChild(link);
+    injectedNodes.push(link);
+  });
+}
+
 // 旧原型页面会把演示排产、异常、反馈、审计等写进 localStorage。这些数据在
 // PostgreSQL 里并不存在，却会在联动排产总览和车间页冒充真实订单，所以进入页面
 // 时统一清掉。只清理业务演示数据，不动角色、权限、策略、系统设置与甘特图锁定
@@ -430,6 +444,7 @@ async function mountLegacyPage() {
 
   sourceDocument.body.querySelectorAll("script").forEach((script) => script.remove());
   appendStyles(sourceDocument, baseUrl);
+  preloadScripts(scriptSources, baseUrl);
 
   if (!legacyHost.value) return;
   // 客户数据以 PostgreSQL 为准，不沿用旧页面 localStorage 中的演示数据。

@@ -1078,27 +1078,41 @@
     }
     return "";
   }
-  // 主动加载同分类同原纱历史；未加载或无匹配历史时保持需求待维护。
+  // 首页监控不依赖织轴基准；进入排产视图才加载，共用一次在途请求。
   let xinlanBeamMetersBaseline = null;
-  (function xinlanLoadBeamMetersBaseline() {
+  let xinlanBeamMetersBaselineRequest = null;
+  function xinlanLoadBeamMetersBaseline() {
+    if (xinlanBeamMetersBaseline) return Promise.resolve(xinlanBeamMetersBaseline);
+    if (xinlanBeamMetersBaselineRequest) return xinlanBeamMetersBaselineRequest;
     const token = xinlanReadAccessToken();
-    fetch("/api/v1/xinlan/beams/meters-baseline", {
+    xinlanBeamMetersBaselineRequest = fetch("/api/v1/xinlan/beams/meters-baseline", {
       credentials: "include",
       headers: token ? { Authorization: `Bearer ${token}` } : {},
     })
-      .then((response) => (response.ok ? response.json() : null))
+      .then((response) => {
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        return response.json();
+      })
       .then((body) => {
         const baseline = body?.data;
-        if (!Array.isArray(baseline?.groups)) return;
+        if (!Array.isArray(baseline?.groups)) throw new Error("织轴基准响应不完整");
         xinlanBeamMetersBaseline = baseline;
         try {
-          Pt();
+          if (window.XinlanModuleRegistry?.current?.() === "plan" && d !== "pending") Pt();
         } catch (error) {
           console.warn("织轴单轴米数基准加载后重绘失败", error);
         }
+        return baseline;
       })
-      .catch((error) => console.warn("织轴单轴米数基准加载失败", error));
-  })();
+      .catch((error) => { console.warn("织轴单轴米数基准加载失败", error); return null; })
+      .finally(() => { xinlanBeamMetersBaselineRequest = null; });
+    return xinlanBeamMetersBaselineRequest;
+  }
+  window.addEventListener("xinlan:module-changed", (event) => {
+    if (event.detail?.name === "plan" && (event.detail.mode || d) !== "pending") {
+      void xinlanLoadBeamMetersBaseline();
+    }
+  });
   // 正式排产在任务上只写织轴数字 id（task.beam_id），把 id 还原成编号必须查织轴台账。
   // 台账原本只在织轴管理页加载，原型页的资源面板会一直解析不出编号，这里补一个入口。
   // 字段口径与织轴管理页 mapBeamRow 保持一致：缺 release/actualOffMachineAt 这类字段时，
@@ -1284,6 +1298,19 @@
         : "有效历史及有效台账均值依据不足，需维护后计算织轴需求",
       ready };
   }
+  function xinlanWeaveBeamDemand(plan, chain, meters, techCard = {}) {
+    const saved = Number(plan?.backendBeamDemandQty),
+      sameQuantity = Number.isFinite(Number(meters)) && Number(meters) > 0 && Number(meters) === Number(plan?.qty);
+    // 已生成的后端任务需求是展示依据；基准接口尚未加载不能把它改成零。
+    // 此处不代表已锁轴，正式排产仍由后端复核均值、具体编号与时窗。
+    if (plan?.backendTaskId != null && sameQuantity && Number.isSafeInteger(saved) && saved > 0) {
+      return { qty: saved, ready: true, status: "OK", source: "后端任务已计算需求",
+        formula: `后端任务需求 ${saved}轴，正式排产时复核具体编号与时窗`, backendSnapshot: true };
+    }
+    return xinlanBeamDemandFromHistory({ order: plan?.order || chain?.order,
+      product: plan?.product || chain?.product, yarnSpec: techCard.warpYarn,
+      spec: plan?.spec || chain?.spec, qty: Number(meters) });
+  }
   function xinlanSyncChainBeamDemand(chain) {
     if (!chain) return null;
     const weaveIds = [...new Set([...(Array.isArray(chain.weaveIds) ? chain.weaveIds : []), chain.weaveId].filter(Boolean))],
@@ -1299,7 +1326,7 @@
         return;
       }
       const branch = branches.find((row) => row.weaveId === weave.id) || null,
-        demand = xinlanBeamDemandFromHistory({ order: weave.order || chain.order, product: weave.product || branch?.product || chain.product, spec: weave.spec || chain.spec, qty: Number(branch?.qty ?? weave.qty ?? 0) });
+        demand = xinlanWeaveBeamDemand(weave, chain, Number(branch?.qty ?? weave.qty ?? 0));
       if (!demand.ready) {
         weave.beamDemandBasis = demand;
         if (!xinlanIsExecutionFactPlan(weave)) weave.beamQty = 0;
@@ -2069,6 +2096,7 @@
       return;
     }
     if (ganttEditMode && t !== d) xinlanResetGanttDraftState({ exitMode: true });
+    if (t !== "pending") void xinlanLoadBeamMetersBaseline();
     ((d = t),
       M.clear(),
       (f = !1),
@@ -13522,7 +13550,7 @@
           sourceText = fixedByTechCard || "fixed" === plan.deviceMode ? "固定工艺" : "系统推荐",
           beamSourceText = techCard.isFixedProcess ? "固定工艺" : "系统推荐",
           reedSourceText = techCard.isFixedProcess ? "固定工艺" : "系统推荐",
-          beamDemand = xinlanBeamDemandFromHistory({ order: orderNo, product: plan.product || chain?.product, yarnSpec: techCard.warpYarn, spec: plan.spec || chain?.spec, qty: Number(branch?.qty ?? plan.qty ?? 0) }),
+          beamDemand = xinlanWeaveBeamDemand(plan, chain, Number(branch?.qty ?? plan.qty ?? 0), techCard),
           beamDemandReady = Boolean(beamDemand.ready && Number(beamDemand.qty || 0) > 0),
           // 缺同品种同纱支历史时「按历史倒算轴数」算不出来，但每个织造分支至少要占 1 轴 ——
           // 与闭环层 resourceCandidates 和后端 _check_beam 同口径。这里若算成 0，
@@ -13670,7 +13698,7 @@
             : !group.beamDemandReady
               ? rawBeamCodes.length
                 ? rawBeamCodes.join("、")
-                : "历史数据待导入/校验"
+                : "用轴依据待同步/校验"
               : group.isMergedOrder && rawBeamCodes.length
                 ? rawBeamCodes.join("、")
                 : beamSummary.primary.code,
@@ -13708,13 +13736,13 @@
           ? (primary?.code || "编号待预占")
           : rawBeamCodes.length
             ? rawBeamCodes.join("、")
-            : "历史数据待导入/校验",
+            : "用轴依据待同步/校验",
       crossWorkshopText = Number(group.beamCrossWorkshop || 0) ? `（含跨分厂${Number(group.beamCrossWorkshop)}轴）` : "",
       windowText = allocatedQty
         ? `已预占${allocatedQty}轴 · 空轴${Number(group.beamImmediateEmpty || 0)} · 预计释放${Number(group.beamFutureRelease || 0)}`
         : group.beamDemandReady
           ? `可用${Number(group.beamWindowAvailable || 0)}轴${crossWorkshopText} · 空轴${Number(group.beamImmediateEmpty || 0)} · 预计释放${Number(group.beamFutureRelease || 0)}${Number(group.beamShortage || 0) ? ` · 缺${Number(group.beamShortage)}轴` : ""}`
-          : "需求待历史数据导入/校验",
+          : "需求待有效历史或台账均值依据",
       backupText = backups.length ? backups.map((row) => row.code).join("、") : "无其他可用候选";
     return `<div class="single-resource-section beam"><div class="single-resource-head"><b>${label}</b><i class="resource-source-tag ${sourceClass}">${F(sourceLabel)}</i></div><div class="single-resource-primary"><em>编号</em><span class="resource-code-text" title="${F(codeText)}">${F(codeText)}</span><span class="resource-spec-text">${F(group.allocatedSpec || primary?.spec || group.beamType)}</span><strong>需求${qty}轴</strong></div><div class="single-resource-backup"><em>时窗</em><span>${F(windowText)}</span></div>${sourceText === "系统推荐" && !allocatedQty ? `<div class="single-resource-backup"><em>备选</em><span title="${F(backupText)}">${F(backupText)}</span></div>` : ""}</div>`;
   }
@@ -17016,6 +17044,7 @@
         return {
           id: `DB-TASK-${task.id}`,
           backendTaskId: task.id,
+          backendBeamDemandQty: Number(task.beam_demand_qty) || 0,
           backendBatchId: task.batch_id,
           beamReservationWindows: Array.isArray(task.beam_reservation_windows) ? task.beam_reservation_windows : [],
           logicalOperationWindows: Array.isArray(task.logical_operation_windows) ? task.logical_operation_windows : [],
@@ -17452,6 +17481,9 @@
     xinlanBeginOverviewSync(),
     xinlanRenderExecutionBar(),
     le("overview"));
+  if (window.XinlanModuleRegistry?.current?.() === "plan" && d !== "pending") {
+    void xinlanLoadBeamMetersBaseline();
+  }
 })();
 
 /* V3.1.67：方案结论任务时窗候选浮层脱离滚动卡片，避免被裁切。 */
