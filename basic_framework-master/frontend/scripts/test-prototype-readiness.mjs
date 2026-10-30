@@ -9,7 +9,7 @@ assert.equal(errors.length, 0);
 compileScript(descriptor, { id: "readiness-regression" });
 const script = descriptor.scriptSetup.content;
 const ast = ts.createSourceFile("prototype.ts", script, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
-const wanted = new Set(["initialDataSources", "initialDataReady", "legacyScriptsLoaded", "updateInitialReadiness", "markInitialDataReady"]);
+const wanted = new Set(["initialDataSources", "initialDataReady", "legacyScriptsLoaded", "updateInitialReadiness", "markInitialDataReady", "initialLoadTimer", "initialLoadTimedOut"]);
 const declarations = ast.statements.filter(node => {
   if (ts.isFunctionDeclaration(node)) return wanted.has(node.name?.text);
   if (ts.isVariableStatement(node)) return node.declarationList.declarations.some(decl => wanted.has(decl.name.getText(ast)));
@@ -18,13 +18,15 @@ const declarations = ast.statements.filter(node => {
 const { outputText } = ts.transpileModule(declarations, { compilerOptions: { target: ts.ScriptTarget.ES2022 } });
 const create = () => {
   const ready = { value: false };
-  const api = new Function("legacyReady", outputText + `
+  const error = { value: "" };
+  const api = new Function("legacyReady", "loadError", outputText + `
     return {
+      timeout() { initialLoadTimedOut(); },
       notify(source) { markInitialDataReady({ detail: { source } }); },
       scriptsLoaded() { legacyScriptsLoaded = true; updateInitialReadiness(); }
     };
-  `)(ready);
-  return { ready, ...api };
+  `)(ready, error);
+  return { ready, error, ...api };
 };
 
 // 首页全部必需数据加载完成后无需等待按需加载的排产模块。
@@ -42,3 +44,19 @@ assert.equal(second.ready.value, false, "不能用重复或无关事件替代工
 second.notify("process");
 assert.equal(second.ready.value, true);
 console.log("Prototype readiness: lazy schedule, script completion and event ordering PASS");
+
+const stuck = create();
+stuck.scriptsLoaded();
+stuck.notify("customer");
+stuck.notify("order");
+stuck.timeout();
+assert.match(stuck.error.value, /工艺/);
+assert.equal(stuck.ready.value, false);
+stuck.notify("process");
+assert.equal(stuck.ready.value, true);
+assert.equal(stuck.error.value, "");
+const scriptsStuck = create();
+["customer", "order", "process"].forEach(s => scriptsStuck.notify(s));
+scriptsStuck.timeout();
+assert.match(scriptsStuck.error.value, /脚本/);
+console.log("Initial loading timeout and late recovery PASS");

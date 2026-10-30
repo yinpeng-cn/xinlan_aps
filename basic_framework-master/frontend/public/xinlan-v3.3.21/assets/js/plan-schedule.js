@@ -11754,6 +11754,11 @@
       // 链路级纱线对象没有 stockReady（那是方案级 zt() 的口径），不补这里整经会恒判“原纱未就绪”，
       // 状态永远停在“待整经/等待备纱完成”，hover 也永远走不到按路线方向计算的那一句。
       warp = xinlanOverviewWarpHandover({ chains: [chain] }, dyes, { ...yarn, stockReady: yarn.known && Number(yarn.preShortage || 0) === 0 }),
+      // 本卡片按生产批次展示：需求取链路已确定的织轴数，不依赖染色任务或合缸实绩范围。
+      // 具体编号和预占时窗仍须正式排产，不能把需求数当作已占用或已完成数量。
+      batchBeamQty = Number(chain.beamQty),
+      requiredBeamQty = Number.isSafeInteger(batchBeamQty) && batchBeamQty > 0
+        ? batchBeamQty : warp.requiredQtyKnown ? warp.requiredQty : null,
       warpState = warp.status === "整经完成"
         ? { text: "已完成", className: "ok" }
         : warp.status === "整经中"
@@ -11781,7 +11786,7 @@
         status: planned ? warpState.text : "待正式排产",
         statusEnabled: planned && warp.realtime,
         className: planned && warp.realtime ? warpState.className : "scheduled",
-        quantity: warp.requiredQtyKnown ? `${warp.requiredQty}轴` : "轴数待生成",
+        quantity: requiredBeamQty != null ? `${requiredBeamQty}轴` : "需求轴数待核对",
         progressText: warp.completedQtyKnown ? `已完成 ${warp.completedQty}轴` : "",
         window: planned ? (beamWindow.start && beamWindow.end ? `织轴时窗 ${xinlanCompactResourceDate(beamWindow.start)}—${xinlanCompactResourceDate(beamWindow.end)}` : "织轴时窗待同步") : "织轴时窗正式排产后生成",
         prerequisite: planned && warp.realtime ? `第三方回传：${warpState.text}` : planned ? (warp.yarnGateBlocked ? `逻辑倒算：前置原纱${yarnStatus}` : weaveFirst ? (weaves.length ? `逻辑倒算：${weaves.map((plan) => plan.id).join("、")}开工前完成整经` : "逻辑倒算：织造任务待生成") : dyes.length ? `逻辑倒算：${dyes.map((plan) => plan.id).join("、")}开工前完成整经` : "逻辑倒算：染色任务待生成") : "待正式排产后倒算",
