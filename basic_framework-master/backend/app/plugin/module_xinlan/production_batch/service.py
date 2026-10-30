@@ -13,6 +13,7 @@ from app.plugin.module_xinlan.schedule.schema import ScheduleGenerateSchema
 from app.plugin.module_xinlan.schedule.service import ScheduleService
 
 from .schema import ProductionBatchConfirmSchema, ProductionBatchPlanSchema
+from .quantity_budget import assert_order_budget
 
 
 _BATCH_SELECT = text(
@@ -2578,6 +2579,7 @@ class ProductionBatchService:
         context = await cls.get_order_context(session, tenant_id, production_order_no)
         if context is None:
             raise CustomException(msg="生产订单不存在", status_code=404)
+        await assert_order_budget(session, tenant_id, [context['production_order_id']])
         if cls._all_active_batches_locked(context):
             raise CustomException(
                 msg="该生产订单已全部建链并锁定，不能重复确认方案",
@@ -2697,6 +2699,7 @@ class ProductionBatchService:
             {"tenant_id": tenant_id, "order_id": context["production_order_id"], "user_id": user_id, "now": now},
         )
         await session.flush()
+        await assert_order_budget(session, tenant_id, [context['production_order_id']])
         return await cls.get_order_context(session, tenant_id, production_order_no)
 
     @classmethod
@@ -2773,6 +2776,7 @@ class ProductionBatchService:
         context = context or await cls.get_order_context(session, tenant_id, production_order_no)
         if context is None:
             raise CustomException(msg="生产订单不存在", status_code=404)
+        await assert_order_budget(session, tenant_id, [context['production_order_id']])
         if cls._all_active_batches_locked(context):
             raise CustomException(
                 msg="该生产订单已全部建链并锁定，不能重复生成排产链路",
@@ -2882,6 +2886,8 @@ class ProductionBatchService:
         pending = [row for row in context["batches"] if row["status"] == "MATERIAL_WAIT"]
         if not pending:
             raise CustomException(msg="当前生产订单没有待确认批次", status_code=400)
+        pending_ids = [int(row['id']) for row in pending]
+        await assert_order_budget(session, tenant_id, [context['production_order_id']], pending_ids)
         blocked = [row for row in pending if row["material_shortage_qty"] > 0]
         if blocked:
             raise CustomException(msg="当前生产订单仍存在物料缺口，备料完成后才能确认", status_code=400)
@@ -2893,13 +2899,14 @@ class ProductionBatchService:
                 SET status = 'READY', updated_time = :updated_time,
                     updated_id = :updated_id, version = COALESCE(version, 0) + 1
                 WHERE tenant_id = :tenant_id AND production_order_id = :production_order_id
-                  AND status = 'MATERIAL_WAIT'
+                  AND status = 'MATERIAL_WAIT' AND id=ANY(CAST(:pending_ids AS bigint[]))
                 RETURNING id
                 """
             ),
             {
                 "tenant_id": tenant_id,
                 "production_order_id": context["production_order_id"],
+                "pending_ids": pending_ids,
                 "updated_time": datetime.now(timezone.utc),
                 "updated_id": user_id,
             },
@@ -2927,6 +2934,8 @@ class ProductionBatchService:
         batch = await cls.get_batch(session, tenant_id, batch_id)
         if batch is None:
             raise CustomException(msg="生产批次不存在", status_code=404)
+        await assert_order_budget(session, tenant_id, [batch['production_order_id']], [batch_id])
+        batch = await cls.get_batch(session, tenant_id, batch_id)
         if batch["status"] != "MATERIAL_WAIT":
             raise CustomException(
                 msg=f"当前批次状态为 {batch['status']}，只有待备料批次可以确认",
