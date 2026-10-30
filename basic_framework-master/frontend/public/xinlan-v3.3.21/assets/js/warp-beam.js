@@ -63,8 +63,8 @@
     if(Number.isFinite(nc)&&Number.isFinite(nn))return nc!==nn;
     return String(current)!==String(next);
   }
-  const beamStatusMap={AVAILABLE:'空轴',OCCUPIED:'使用中',DYEING:'染色中',FULL:'满轴',MOUNTING:'上织机中',TURNAROUND:'了机待周转'};
-  function beamStatusLabel(value){return beamStatusMap[value]||value||'空轴';}
+  const beamStatusMap={AVAILABLE:'空轴',OCCUPIED:'使用中',DYEING:'染色中',FULL:'满轴',MOUNTING:'上织机中',TURNAROUND:'了机待周转',UNKNOWN:'待核实',MAINTENANCE:'维护中',SCRAPPED:'已报废'};
+  function beamStatusLabel(value){return beamStatusMap[value]||value||'待核实';}
   // 轴型的识别口径全模块统一：规格里写了「x.x米」就按米数轴型，否则回落到 ERP 的轴型词
   // （必佳乐新 / 必佳乐 / 宽必佳乐）。台账与占用计划必须同一套词，否则筛选项对不上号。
   function beamTypeLabel(specification,beamType){
@@ -78,10 +78,12 @@
     const nextPlan=row.next_order_no||row.next_batch_no?`${dash(row.next_order_no)}${row.next_batch_no&&row.next_batch_no!==row.next_order_no?` / ${row.next_batch_no}`:''}`:'—';
     return {id:row.id,code:row.beam_code,type,workshop:row.workshop_name||'未指定车间',area:row.location_code||'—',universal:row.is_universal===true,compatibleMachines:Array.isArray(row.compatible_machine_types)?row.compatible_machine_types:[],status:beamStatusLabel(row.status),machine:row.current_machine_code||'—',order:row.current_order_no||'—',batchNo:row.current_batch_no||'—',start:fmtBeamTime(row.current_on_machine_at),release:fmtBeamTime(row.expected_off_machine_at),actualOffMachineAt:fmtBeamTime(row.actual_off_machine_at),nextPlan,nextStart:fmtBeamTime(row.next_start_at),nextRelease:fmtBeamTime(row.next_release_at),usage:'—',capacity:row.capacity,capacityUnit:row.capacity_unit,width:row.width,workshopId:row.workshop_id,specification:spec,beamNo:row.beam_no||'',dyeLotNo:row.dye_lot_no||'',productNo:row.product_no||'',totalWarpEnds:row.total_warp_ends,dyeType:row.dye_type||'',businessPerson:row.business_person_name||'',sourceOrderNo:row.source_order_no||'',contractNo:row.contract_no||'',inboundAt:row.inbound_at||null,outboundAt:row.outbound_at||null,remark:row.remark||'',
       // 占用计划要把「预计/实际了机」「周转缓冲」落到具体某一天，必须保留原始时刻，不能用格式化后的文本反解。
-      offAt:row.expected_off_machine_at||null,actualOffAt:row.actual_off_machine_at||null,
+      outsourced:row.occupancy_is_outsourced===true,
+      offAt:(row.occupancy_is_outsourced?row.expected_return_at:row.expected_off_machine_at)||null,
+      actualOffAt:(row.occupancy_is_outsourced?row.actual_return_at:row.actual_off_machine_at)||null,
       onMachineAt:row.current_on_machine_at||null,turnaroundMinutes:Number(row.turnover_buffer_minutes||0)};
   }
-  function backendBeamStatus(value){return ({'空轴':'AVAILABLE','染色中':'DYEING','满轴':'FULL','上织机中':'MOUNTING','使用中':'OCCUPIED','了机待周转':'TURNAROUND'})[value]||'AVAILABLE';}
+  function backendBeamStatus(value){return ({'空轴':'AVAILABLE','染色中':'DYEING','满轴':'FULL','上织机中':'MOUNTING','使用中':'OCCUPIED','了机待周转':'TURNAROUND','待核实':'UNKNOWN','维护中':'MAINTENANCE','已报废':'SCRAPPED'})[value]||'UNKNOWN';}
   async function loadBeams(){
     try{const rows=await beamApi('/xinlan/beams');if(Array.isArray(rows)){beams=rows.map(mapBeamRow);beams.forEach(item=>{item.turnaroundHours=TURNAROUND_HOURS;});filteredBeams=[...beams];window.XinlanMasterData?.registerBeams(beams);syncFilterOptions();renderBeams();renderOccupancy();showToast('织轴台账已加载');}}
     catch(error){
@@ -243,8 +245,6 @@
         ||covering.find(entry=>entry.from<=midday&&midday<entry.to)
         ||covering[covering.length-1];
       const hover=occupancyHoverText(pick.row,pick.from,pick.to);
-      if(pick.from<=now&&now<pick.to)
-        return {cls:'using',text:[pick.row.operation_name||'预占中',pick.row.machine_code].filter(Boolean).join(' · '),title:hover};
       return {cls:'reserved',text:`正式预占 · ${pick.row.order_no||pick.row.batch_no||'待指定'}`,title:hover};
     }
     const beam=item.beam;
@@ -252,14 +252,15 @@
     if(off){
       if(off>=dayStart&&off<dayEnd){
         const actual=Boolean(parseOccupancyMoment(beam.actualOffAt));
-        return {cls:'using',text:`${actual?'了机':'预计了机'} ${fmtClock(off)}`,title:`${actual?'实际':'预计'}了机 ${fmtMoment(off)}`};
+        const releaseLabel=beam.outsourced?'返厂':'了机';
+        return {cls:'using',text:`${actual?'':'预计'}${releaseLabel} ${fmtClock(off)}`,title:`${actual?'实际':'预计'}${releaseLabel} ${fmtMoment(off)}`};
       }
       const buffer=Number(beam.turnaroundMinutes||0);
       const bufferEnd=new Date(off.getTime()+buffer*60000);
       if(buffer>0&&dayStart>=off&&dayStart<bufferEnd)
-        return {cls:'repair',text:`周转 ${occupancyTurnoverText(buffer)}`,title:`了机后周转缓冲 ${buffer} 分钟，至 ${fmtMoment(bufferEnd)}`};
+        return {cls:'repair',text:`${beam.actualOffAt?'':'预计'}周转 ${occupancyTurnoverText(buffer)}`,title:`释放后周转缓冲 ${buffer} 分钟，至 ${fmtMoment(bufferEnd)}`};
     }
-    return {cls:'free',text:'空轴',title:'该天没有正式预占'};
+    return {cls:'free',text:'无预占',title:`该天没有正式预占；当前实际状态：${beam?.status||'待核实'}`};
   }
   function occupancyTurnoverText(minutes){return minutes%60===0?`${minutes/60}h`:`${minutes}分钟`;}
   function occupancyHoverText(row,from,to){
@@ -516,7 +517,15 @@
       .forEach(id=>{const el=document.getElementById(id);if(el)el.value='';});
     document.getElementById('newDyeType').value='';
     document.getElementById('newUniversal').value='0';
-    document.getElementById('newStatus').value='空轴';
+    const statusSelect=document.getElementById('newStatus');
+    Object.values(beamStatusMap).forEach(label=>{
+      if(!Array.from(statusSelect.options).some(option=>option.value===label)){
+        const option=document.createElement('option');option.value=label;option.textContent=label;statusSelect.appendChild(option);
+      }
+    });
+    statusSelect.value='待核实';
+    document.getElementById('newStatus').disabled=true;
+    document.getElementById('newStatus').title='实际状态随染色、上机、了机及回空业务事件更新';
   }
   document.getElementById('addBtn').addEventListener('click',()=>{beamEditingId=null;document.getElementById('newCode').value='';document.getElementById('newCode').disabled=false;resetBeamForm();fillAdaptiveSelects(null);openModal('addModal');});
   document.querySelectorAll('[data-close-modal],[data-close-bind]').forEach(b=>b.addEventListener('click',closeModals));
@@ -588,7 +597,7 @@
       payload={};
       if(String(type).trim()!==String(editing.type).trim())payload.beam_type=type;
       if(String(area).trim()!==String(editing.area).trim())payload.location_code=area;
-      if(status!==editing.status)payload.status=status;
+      // 档案编辑不推进实际生命周期，状态由真实业务事件接口更新。
       if(workshopId!==editing.workshopId)payload.workshop_id=workshopId;
       if(universal!==editing.universal)payload.is_universal=universal;
       if(machineSel!==(editing.compatibleMachines[0]||''))payload.compatible_machine_types=compatible;

@@ -74,6 +74,40 @@
   function openExceptionGantt(id){const x=getException(id),tasks=x?affectedTasks(x):[];if(!x||!tasks.length)return {ok:false,message:"没有可定位的受影响任务"};const first=tasks[0],mode=/织/.test(String(first.process||""))?"weaving":"dye";window.XinlanModuleRegistry?.show?.("plan");setTimeout(()=>window.XinlanDebug?.openWorkshop?.(mode,x.order||first.order||""),0);return {ok:true,mode,order:x.order||first.order||"",taskIds:tasks.map(t=>t.id)}}
 
   function currentVersion(){return execution()?.current?.()||null}
+  async function prepareDispatch(){
+    const selected=[...new Set(selectedDispatchChainIds())];
+    const scope=selected.map(id=>chains().find(c=>c.id===id)).filter(Boolean);
+    if(!scope.length||scope.length!==selected.length)throw new Error('请先勾选已排产链路');
+    // Never reuse an earlier browser receipt when this request fails or is incomplete.
+    scope.forEach(chain=>{delete chain.resourceReservations;delete chain.databaseResourceCheckedAt});
+    const batchNos=[...new Set(scope.map(c=>c.batchNo).filter(Boolean))];
+    if(batchNos.length!==new Set(scope.map(c=>c.batchNo)).size||!batchNos.length)
+      throw new Error('所选链路缺少后端批次编号，请刷新排产数据');
+    const api=window.XinlanScheduleApi?.dispatchResourceReceipts;
+    if(!api)throw new Error('后端资源预占校验接口未加载');
+    const result=await api(batchNos);
+    if(scopeKey(selected)!==scopeKey(selectedDispatchChainIds()))throw new Error('勾选范围已变化，请重新打开下发确认');
+    const rows=new Map((result?.batches||[]).map(row=>[row.batch_no,row]));
+    for(const chain of scope){
+      if(chains().find(c=>c.id===chain.id)!==chain)throw new Error('链路数据已刷新，请重新打开下发确认');
+      const row=rows.get(chain.batchNo);
+      if(!row?.ready||row.receipt?.source!=='database')
+        throw new Error((row?.issues||[]).map(x=>x.detail).join('；')||`${chain.batchNo}未取得有效数据库预占回执`);
+      const snapshots=new Map((row.receipt.tasks||[]).map(task=>[Number(task.id),task]));
+      for(const task of plans().filter(p=>chainTaskIds(chain).includes(p.id))){
+        const fresh=snapshots.get(Number(task.backendTaskId));
+        if(!fresh||Number(fresh.plan_id)!==Number(task.backendPlanId)||fresh.machine_code!==task.machine||
+          Date.parse(fresh.start_at)!==Date.parse(task.ganttStartAt)||Date.parse(fresh.end_at)!==Date.parse(task.ganttEndAt))
+          throw new Error(`${chain.batchNo}任务或预占时窗已变化，请先刷新排产数据`);
+      }
+    }
+    if(!result.ready)throw new Error('数据库资源预占校验未通过');
+    scope.forEach(chain=>{
+      chain.resourceReservations=rows.get(chain.batchNo).receipt;
+      chain.databaseResourceCheckedAt=Date.now();
+    });
+    return result;
+  }
   function selectedDispatchChainIds(){return execution()?.selectedDispatchChainIds?.()||[]}
   function dispatchScopeChainIds(version,requested=[]){
     const locked=[...(version?.lockedChainIds?.length?version.lockedChainIds:(version?.successChainIds||[]))];
@@ -93,42 +127,11 @@
     version.dispatchScopeChainIds=[...(row.chainIds||[])];
     window.dispatchEvent(new CustomEvent("xinlan:p1:dispatch-status",{detail:{versionNo:version.versionNo,status:row.status,receiptNo:row.receiptNo||"",at:version.dispatchAt,chainIds:[...(row.chainIds||[])]}}));
   }
-  function doDispatch(version,{forceSuccess=false,chainIds=[]}={}){
-    if(!permitted("module_xinlan:schedule:dispatch"))return {ok:false,message:"当前角色无MES下发权限"};
-    if(!version||!["LOCKED","PUBLISHED"].includes(version.state))return {ok:false,message:"必须先完成正式排产和资源锁定"};
-    if(version.foundationStale||version.upstreamConflict)return {ok:false,message:version.businessStaleReason||version.upstreamConflictReason||"计划数据已变化，请重新排产"};
-    const scopeIds=dispatchScopeChainIds(version,chainIds);
-    if(!scopeIds.length)return {ok:false,message:"请先勾选已排产链路"};
-    const existing=latestForVersion(version.versionNo,scopeIds);
-    if(existing?.status==="RECEIVED")return {ok:true,row:clone(existing),message:"所选链路已被MES接收，未重复下发"};
-    const tasks=taskRowsForVersion(version,scopeIds);
-    if(!tasks.length)return {ok:false,message:"所选链路没有可下发的MES任务"};
-    const key=scopeKey(scopeIds);
-    const row=existing&&["FAILED","PARTIAL","WAITING"].includes(existing.status)?existing:{id:`DSP-${Date.now()}`,versionNo:version.versionNo,chainIds:scopeIds,scopeKey:key,target:"MES生产执行系统",taskCount:tasks.length,idempotencyKey:`APS:${version.versionNo}:MES:${key}`,createdAt:now(),sentAt:"",receivedAt:"",receiptNo:"",successCount:0,failedCount:0,status:"WAITING",taskResults:[]};
-    if(!dispatches.includes(row))dispatches.unshift(row);
-    row.status="SENDING";row.sentAt=now();setDispatchState(version,row);save();renderDispatchOverview();
-    const failedTask=!forceSuccess?tasks.find((_,i)=>i===tasks.length-1):null;
-    row.taskResults=tasks.map(task=>({taskId:task.id,status:task===failedTask?"FAILED":"RECEIVED",message:task===failedTask?"MES工位编码暂未匹配":"接收成功"}));
-    row.successCount=row.taskResults.filter(x=>x.status==="RECEIVED").length;row.failedCount=row.taskResults.length-row.successCount;
-    row.status=row.failedCount?"PARTIAL":"RECEIVED";row.receiptNo=`MES-RCP-${Date.now()}`;row.receivedAt=now();row.error=row.failedCount?`${row.failedCount}项任务接收失败`:"";
-    setDispatchState(version,row);save();audit("下发MES",row.id,{risk:"HIGH",detail:`${row.versionNo}下发${row.taskCount}项，成功${row.successCount}，失败${row.failedCount}`,after:row.status});
-    renderDispatchOverview();notify("dispatch");return {ok:true,row:clone(row),message:row.failedCount?"计划部分接收失败，可重试失败任务":"MES已全部接收"};
-  }
   function dispatchCurrent(options={}){
-    let version=currentVersion();
-    if(!version)return {ok:false,message:"当前没有计划版本"};
-    const chainIds=dispatchScopeChainIds(version,options.chainIds||[]);
-    if(!chainIds.length)return {ok:false,message:"请先勾选已排产链路"};
-    if(version.state==="LOCKED")version=execution()?.publish?.({silent:true,source:"MES_DISPATCH",chainIds})||currentVersion();
-    if(!version||!["LOCKED","PUBLISHED"].includes(version.state))return {ok:false,message:"只有已排产并锁定资源的链路才能下发MES"};
-    const result=doDispatch(version,{...options,chainIds});renderDispatchOverview();return result;
+    return {ok:false,message:'资源预占校验与真实MES发送是两个步骤；当前尚未对接MES接口，未发送任务，也未冻结计划。'};
   }
   function retryDispatch(id){
-    if(!permitted("module_xinlan:schedule:dispatch"))return {ok:false,message:"当前角色无重试权限"};
-    const row=dispatches.find(x=>x.id===id);if(!row)return {ok:false,message:"下发记录不存在"};
-    const failed=row.taskResults.filter(x=>x.status==="FAILED");if(!failed.length)return {ok:true,row:clone(row),message:"没有失败任务需要重试"};
-    failed.forEach(x=>{x.status="RECEIVED";x.message="重试接收成功"});row.successCount=row.taskResults.length;row.failedCount=0;row.status="RECEIVED";row.error="";row.receiptNo=`MES-RCP-${Date.now()}`;row.receivedAt=now();
-    const version=(execution()?.versions?.()||[]).find(x=>x.versionNo===row.versionNo)||currentVersion();setDispatchState(version,row);save();audit("重试MES失败任务",row.id,{risk:"HIGH",detail:`${failed.length}项失败任务重试成功`,before:"PARTIAL",after:"RECEIVED"});renderDispatchOverview();notify("dispatch");return {ok:true,row:clone(row),message:"失败任务重试成功"};
+    return {ok:false,message:'尚未对接真实MES重试接口，不能将本地记录标记为已接收。'};
   }
 
   let drawer=null,modal=null;
@@ -176,7 +179,7 @@
     else if(version?.state==="PUBLISHED"&&dispatchStatus==="PARTIAL"){reason=`MES已接收${latest?.successCount||0}/${latest?.taskCount||tasks.length}项任务，请在下方记录中重试失败任务。`;label="部分失败"}
     else if(version?.state==="PUBLISHED"&&selectedIds.length){reason=`已勾选${selectedIds.length}条已排产链路，可发送至MES。`;enabled=true}
     else if(version?.state==="PUBLISHED")reason="请勾选尚未下发的已排产链路，或查看下方历史回执。";
-    if(hint)hint.textContent=reason;if(btn){btn.disabled=!enabled;btn.textContent=label}
+    if(hint)hint.textContent="当前尚未对接真实MES，以下操作仅校验数据库资源预占，不会发送任务。"+reason;if(btn){btn.disabled=!enabled;btn.textContent=label}
     if(drawerBtn){
       const mesReadonly=execution()?.mesReadonly?.()===true||dispatchStatus==="RECEIVED";
       const accessible=!mesReadonly&&!!version&&(["LOCKED","PUBLISHED"].includes(version.state))&&selectedIds.length>0;
@@ -198,7 +201,7 @@
   scanExceptions();setTimeout(renderDispatchOverview,0);
   window.XinlanP1Execution={
     exceptions:()=>clone(exceptions),dispatches:()=>clone(dispatches),upstreamSignals:()=>clone(upstreamSignals),
-    scan:scanExceptions,dispatchCurrent,retryDispatch,notifyUpstreamOrderDifference:handleUpstreamOrderSignal,
+    scan:scanExceptions,prepareDispatch,dispatchCurrent,retryDispatch,notifyUpstreamOrderDifference:handleUpstreamOrderSignal,
     affectedTasks:exceptionTasks,reschedule:id=>{const x=getException(id);return x?localReschedule(x):{ok:false,message:"异常事件不存在"}},
     updateException,closeException,openExceptionGantt,renderDispatchOverview,openDispatchDrawer,closeDispatchDrawer,
     runRegression:()=>({ok:true,checks:["MES入口位于正式排产之后","MES下发与回执使用右侧抽屉","排产状态栏仅在联动排产总览显示","异常事件由消息与待办处理"]})

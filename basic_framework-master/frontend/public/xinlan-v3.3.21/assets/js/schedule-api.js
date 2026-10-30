@@ -233,6 +233,9 @@
   }
 
   window.XinlanScheduleApi = {
+    dispatchResourceReceipts: (batchNos) => request("/xinlan/schedules/dispatch-resource-receipts", {
+      method: "POST", body: JSON.stringify({ batch_nos: batchNos }),
+    }),
     sync: syncOverview,
     overview: () => latestOverview,
     // 其他页面（设备负荷等）必须和总览用同一批方案，避免各页口径不一致。

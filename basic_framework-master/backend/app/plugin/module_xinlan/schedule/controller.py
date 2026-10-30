@@ -18,6 +18,7 @@ from .schema import (
     ScheduleLockSchema,
     ScheduleUnlockBatchSchema,
     ScheduleQuery,
+    ScheduleDispatchReceiptSchema,
 )
 from .service import ScheduleService
 
@@ -28,6 +29,16 @@ ScheduleRouter = APIRouter(
 )
 
 _QUERY = ["module_xinlan:schedule:query"]
+
+
+@ScheduleRouter.post("/dispatch-resource-receipts", summary="只读校验MES下发资源预占事实")
+async def dispatch_resource_receipts_controller(
+    data: ScheduleDispatchReceiptSchema,
+    db: Annotated[AsyncSession, Depends(db_getter)],
+    auth: Annotated[AuthSchema, Depends(AuthPermission(_QUERY))],
+) -> ResponseSchema[dict]:
+    from .dispatch_receipt import database_dispatch_receipts
+    return ResponseSchema(data=await database_dispatch_receipts(db, auth.tenant_id, data.batch_nos))
 
 
 @ScheduleRouter.post("/generate", summary="生成试排方案")

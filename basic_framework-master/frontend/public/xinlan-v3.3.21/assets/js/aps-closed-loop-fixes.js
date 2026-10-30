@@ -75,7 +75,9 @@
     if(as===null||ae===null||bs===null||be===null)return overlap(a,b);
     return as<be&&bs<ae;
   };
-  const activeForConflict=p=>p&&p.start&&p.machine&&!['unscheduled','completed','cancelled'].includes(p.status);
+  const activeForConflict=p=>p&&p.start&&p.machine&&!['unscheduled','completed','cancelled'].includes(p.status)
+    && (window.XinlanTaskOccupiesMachine ? window.XinlanTaskOccupiesMachine(p)
+      : !(p.source==='backend' && p.backendMachineReservationHeld===false));
   // 本地按天重排后必须清掉后端精确甘特时间戳，冲突判定才会回到与排产同源的按天口径
   // （与 plan-schedule.js 的 xinlanApplyDaySlot 是同一约定）。
   const clearPreciseGantt=plan=>{if(!plan)return plan;delete plan.ganttStartAt;delete plan.ganttEndAt;delete plan.ganttDurationHours;return plan};
@@ -603,7 +605,7 @@
         const yarnDiag=rc.yarnDiagnostic||yarnAvailability(chain);
         if(!rc.material)issues.push({level:'bad',title:`${chain.order}/${id}主纱挂接缺失`,detail:'无法识别主纱规格、需求数量和最晚备齐约束。'});
         else if(yarnDiag.hardBlocked)issues.push({level:'bad',title:`${chain.order}/${id}原纱无法在最晚备齐前满足`,detail:`需求${yarnDiag.demandKg}kg，现货${yarnDiag.stockQty}kg，节点前确认供应${yarnDiag.confirmedBefore}kg，缺口${yarnDiag.shortage}kg；最近供应${yarnDiag.nearest?.po||'—'}预计${yarnDiag.nearest?.eta||'—'}到货，最晚备齐${yarnDiag.latestAt||'—'}${yarnDiag.lateHours?`，晚于${yarnDiag.lateHours}小时`:''}。`});
-        if(stage==='dispatch'&&!chain.resourceReservations)issues.push({level:'bad',title:`${chain.order}/${id}缺少资源锁定回执`,detail:'必须先形成机台、织轴、钢筘规格数量时窗和纱线的具体锁定明细。'});
+        if(stage==='dispatch'&&!(chain.resourceReservations?.source==='database'&&Date.now()-Number(chain.databaseResourceCheckedAt||0)<60000))issues.push({level:'bad',title:`${chain.order}/${id}缺少资源锁定回执`,detail:'必须先形成机台、织轴、钢筘规格数量时窗和纱线的具体锁定明细。'});
       }
     });
     return {ok:issues.length===0,issues};

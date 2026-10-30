@@ -22,6 +22,9 @@ from .schema import (
     ResourceQuery,
 )
 from .service import ResourceService
+from .schema import BeamHistoryImport, BeamLifecycleEvent
+from .beam_history import import_history
+from .beam_lifecycle import apply_beam_event
 
 ResourceRouter = APIRouter(route_class=OperationLogRoute, tags=["Xinlan资源管理"])
 
@@ -184,3 +187,34 @@ async def delete_reed(row_id: int, db: Annotated[AsyncSession, Depends(db_getter
     if not await ResourceService.delete_comb(db, auth.tenant_id, row_id):
         raise HTTPException(status_code=404, detail="钢筘不存在")
     return ResponseSchema(data={"id": row_id}, msg="钢筘删除成功")
+
+
+@ResourceRouter.post("/beams/history/import", summary="幂等导入实际历史用轴")
+async def import_beam_history(
+    data: BeamHistoryImport,
+    db: Annotated[AsyncSession, Depends(db_getter)],
+    auth: Annotated[AuthSchema, Depends(AuthPermission(["module_xinlan:beam:update"]))],
+) -> ResponseSchema[dict]:
+    try:
+        result = await import_history(db, auth.tenant_id, data.rows, auth.user.id if auth.user else None)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return ResponseSchema(data=result, msg="历史用轴导入成功")
+
+
+@ResourceRouter.post("/beams/{row_id}/events", summary="登记织轴实际生命周期事件")
+async def beam_lifecycle_event(
+    row_id: int, data: BeamLifecycleEvent,
+    db: Annotated[AsyncSession, Depends(db_getter)],
+    auth: Annotated[AuthSchema, Depends(AuthPermission(["module_xinlan:beam:update"]))],
+) -> ResponseSchema[dict]:
+    from app.utils.system_param_util import get_json_param
+    from .service import beam_turnover_buffer_minutes
+    rules = await get_json_param("xinlan_operational_rules", db, tenant_id=auth.tenant_id)
+    hours = (rules or {}).get("resource", {}).get("beam_turnaround_hours")
+    buffer = beam_turnover_buffer_minutes(hours, 0) if hours is not None else None
+    try:
+        result = await apply_beam_event(db, auth.tenant_id, row_id, data, auth.user.id if auth.user else None, buffer)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return ResponseSchema(data=result, msg="织轴实际事件已登记")

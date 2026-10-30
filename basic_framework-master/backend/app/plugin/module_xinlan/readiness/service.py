@@ -15,6 +15,7 @@ from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from types import SimpleNamespace
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -27,6 +28,7 @@ from app.plugin.module_xinlan.resource.service import (
     rule_flag,
 )
 from app.utils.system_param_util import get_json_param
+from app.plugin.module_xinlan.schedule.quantity_validation import validate_plan_quantities
 
 # 织造大类的设备标识（与 _task_support_resources 的 machine_text 判定一致）：
 # 不含 WARP —— 分经机台（machine_type=WARPING）与织造用的是同一套织轴，不该各占一套。
@@ -759,6 +761,13 @@ class ReadinessService:
                         candidate.get("turnover_buffer_minutes"),
                     ),
                     task.get("start_at"),
+                    actual_off_machine_at=candidate.get("actual_off_machine_at"),
+                    expected_return_at=candidate.get("expected_return_at"),
+                    actual_return_at=candidate.get("actual_return_at"),
+                    outsourced=bool(candidate.get("occupancy_is_outsourced")),
+                    cycle_started_at=candidate.get("cycle_started_at"),
+                    current_cycle_id=candidate.get("occupancy_cycle_id"),
+                    event_cycle_id=candidate.get("actual_event_cycle_id"),
                 )
                 # 协议 §5.2 轴型/机型兼容硬约束，受系统设置「轴型与机型强校验」开关控制。
                 and (
@@ -848,6 +857,8 @@ class ReadinessService:
                 text(
                     """
                     SELECT pb.id AS batch_id,
+                           product.product_code,
+                           product.product_category,
                            p.beam_id, p.comb_id, p.beam_type,
                            p.reed_specification, p.required_reed_qty,
                            p.warp_material_id, p.weft_material_id,
@@ -860,6 +871,7 @@ class ReadinessService:
                            beam.specification AS preferred_beam_specification,
                            comb.comb_code, comb.status AS comb_status,
                            warp.material_code AS warp_code, warp.material_name AS warp_name,
+                           warp.specification AS warp_specification,
                            weft.material_code AS weft_code, weft.material_name AS weft_name,
                            COALESCE((
                                SELECT SUM(i.on_hand_qty)
@@ -953,7 +965,10 @@ class ReadinessService:
                     """
                     SELECT id, beam_code, status, beam_type, compatible_machine_types,
                            workshop_id, is_universal,
-                           expected_off_machine_at, turnover_buffer_minutes
+                           expected_off_machine_at, turnover_buffer_minutes,
+                           actual_off_machine_at, expected_return_at, actual_return_at,
+                           occupancy_is_outsourced, cycle_started_at,
+                           occupancy_cycle_id, actual_event_cycle_id
                     FROM public.xinlan_beam
                     WHERE tenant_id = :tenant_id
                     ORDER BY id
@@ -1005,6 +1020,73 @@ class ReadinessService:
         }
 
     @classmethod
+    async def _executed_beam_check(cls, session, tenant_id, task, context):
+        """Protocol §15: execution facts take priority over new history fields.
+
+        No new allocation, demand inference, history import or reservation write.
+        A locked/SCHEDULED task alone is not evidence of execution.
+        """
+        if session is None or not task or task.get('status') not in {
+            'SCHEDULED','RUNNING','IN_PROGRESS','STARTED','COMPLETED','DONE'
+        }:
+            return None
+        facts = (await session.execute(text("""
+            SELECT t.id,t.status,t.beam_demand_qty,t.start_at,t.end_at,
+                (t.status IN ('RUNNING','IN_PROGRESS','STARTED','COMPLETED','DONE')
+                 OR EXISTS(SELECT 1 FROM public.xinlan_production_report pr
+                    WHERE pr.tenant_id=t.tenant_id AND pr.task_id=t.id AND pr.is_valid=true
+                     AND pr.reported_at<=now() AND nullif(trim(pr.source_system),'') IS NOT NULL
+                     AND (coalesce(pr.good_qty,0)+coalesce(pr.scrap_qty,0)>0
+                          OR pr.report_type IN ('START','STARTED','RUNNING','COMPLETE','COMPLETED','FINISH')))) execution_fact
+            FROM public.xinlan_schedule_task t JOIN public.xinlan_schedule_plan p
+             ON p.tenant_id=t.tenant_id AND p.id=t.plan_id
+            WHERE t.tenant_id=:tenant AND t.id=:task
+             AND p.confirmed_at IS NOT NULL AND p.status NOT IN ('DRAFT','TRIAL','CANCELLED','CANCELED')
+             AND t.status IN ('SCHEDULED','RUNNING','IN_PROGRESS','STARTED','COMPLETED','DONE')
+        """), {'tenant':tenant_id,'task':task['task_id']})).mappings().first()
+        if not facts or not facts['execution_fact']:
+            return None
+        assigned = (await session.execute(text("""
+            SELECT DISTINCT b.id,b.beam_code,b.status FROM public.xinlan_beam b
+            JOIN public.xinlan_schedule_task t ON t.tenant_id=b.tenant_id
+            WHERE t.tenant_id=:tenant AND t.id=:task AND
+             (b.id=t.beam_id OR coalesce(t.beam_ids,'[]'::jsonb) @> jsonb_build_array(b.id)
+              OR EXISTS(SELECT 1 FROM public.xinlan_resource_reservation r
+                WHERE r.tenant_id=t.tenant_id AND r.task_id=t.id AND r.resource_type='BEAM'
+                 AND r.resource_code=b.beam_code AND r.status IN ('HELD','RELEASED')))
+            ORDER BY b.id
+        """), {'tenant':tenant_id,'task':task['task_id']})).mappings().all()
+        if not assigned:
+            return None  # No actual numbered allocation: no grandfathering.
+        codes = [b['beam_code'] for b in assigned]
+        completed = facts['status'] in {'COMPLETED','DONE'}
+        problems = []
+        if not completed:
+            held = set(cls._own_held_codes(context, task, 'BEAM'))
+            if not set(codes).issubset(held):
+                problems.append('执行中织轴分配缺少对应有效预占，需核实资源释放异常')
+            if any(b['status'] in {'MAINTENANCE','SCRAPPED'} for b in assigned):
+                problems.append('执行中已分配织轴存在维修或报废异常')
+            if facts['beam_demand_qty'] and len(codes)<facts['beam_demand_qty']:
+                problems.append('实际编号分配少于原正式计划已记录的需求数量')
+            for reservation in context.get('held_reservations', []):
+                if (reservation['resource_type']=='BEAM' and reservation['resource_code'] in codes
+                    and reservation['task_id']!=task['task_id'] and facts['start_at'] and facts['end_at']
+                    and facts['start_at']<reservation['reserved_to']
+                    and facts['end_at']>reservation['reserved_from']):
+                    problems.append('已分配织轴与其他任务存在真实时窗预占冲突')
+                    break
+        check = cls._check('beam','织轴需求','hard','bad' if problems else 'ok',
+            '执行资源异常' if problems else '、'.join(codes),
+            '；'.join(problems) if problems else
+            '已有正式执行事实及明确织轴编号分配，沿用原分配；不因新增历史字段缺失重新计算或撤销。',
+            with_note=False)
+        check.update(demand_status='EXECUTION_FACT', basis_source='EXISTING_EXECUTED_ALLOCATION',
+                     allocated_beam_codes=codes, allocated_qty=len(codes),
+                     history_recalculated=False, reservations_preserved=True)
+        return check
+
+    @classmethod
     async def _check_beam(cls, session: AsyncSession, tenant_id: str, row: dict, task: dict | None, context: dict) -> dict:
         """织轴：工艺参数必须有 beam_id，且当前时窗能按台账口径选出足够根数。"""
         if task is None:
@@ -1016,30 +1098,43 @@ class ReadinessService:
                 "无织造任务可校验",
                 "本方案内没有覆盖该批次的织造任务，无法校验织轴排产参数。",
             )
+        executed = await cls._executed_beam_check(session, tenant_id, task, context)
+        if executed is not None:
+            return executed
         param = row.get("param") or {}
         # beam_id/beam_code 是首选织轴，不是唯一候选。指定织轴缺失、已占用或
         # 不在台账时，继续由 _choose_resources 从 public.xinlan_beam 选择其他
         # 当前可用织轴；只有候选池不足时才在下面返回硬阻断。
-        # 需求根数与 _task_support_resources 同一口径：本次米数 ÷ 台账单轴米数中位数向上取整，
-        # 最少 1 根。台账无样本时不按「1 米/轴」放大需求量（V3.3.50-5），只按每任务最少 1 根
-        # 占位并在结论里提示「历史数据待导入/待校验」。直接复用 schedule 的算法，不重写第三份真值。
+        # 同品种指产品分类；无匹配历史时由统一计算服务执行台账均值兼容，不能默认一根。
         from app.plugin.module_xinlan.schedule.service import ScheduleService
 
+        product_category = str(param.get("product_category") or "").strip()
         demand = await ScheduleService._beam_demand_from_history(
             session,
             tenant_id,
             param.get("beam_type"),
             param.get("preferred_beam_specification"),
             Decimal(str(row.get("quantity") or 0)),
+            product_category=product_category,
+            yarn_spec=param.get("warp_specification"),
         )
-        beam_need = max(1, int(demand["qty"])) if demand["status"] == "OK" else 1
+        demand_qty = cls._num(demand.get("qty"))
+        if demand.get("status") != "OK" or demand_qty is None or demand_qty <= 0 or demand_qty != demand_qty.to_integral_value():
+            check = cls._check(
+                "beam", "织轴需求", "hard", "bad", "缺少有效织轴需求历史",
+                "有效匹配历史及可用台账均值依据不足，或需求无效，无法计算织轴根数；"
+                "请补充可追溯的历史数据或有效台账长度，不得按默认一根放行。",
+                with_note=False,
+            )
+            check["demand_status"] = demand.get("status")
+            return check
+        beam_need = int(demand_qty)
         demand_desc = (
-            f"按台账口径需要 {beam_need} 根（本次 {cls._fmt(row.get('quantity'))} 米 ÷ "
+            f"按{demand.get('basis_level') or '同产品分类同原纱逐批均值'}需要 {beam_need} 根（本次 {cls._fmt(row.get('quantity'))} 米 ÷ "
             f"单轴米数 {demand['meters_per_beam']} 米）"
-            if demand["status"] == "OK"
-            else f"需要 {beam_need} 根（该轴类/规格的织轴台账历史数据待导入/待校验，"
-            f"暂按每任务最少 1 根占位，非台账倒算结果）"
         )
+        if demand.get('compatibility_fallback'):
+            demand_desc += '；'+demand['warning']
         # 本任务已持有的织轴（确认排产写下 HELD 预占的那些）必须算进可用量：它们在台账里
         # 已经是「上织机中/使用中」，不会再出现在空闲候选池里，不认它们会让已确认的方案
         # 反复校验恒报「织轴在当前时窗不足」。只认本任务自己的预占，别的任务的不算。
@@ -1449,26 +1544,59 @@ class ReadinessService:
 
     @classmethod
     async def _check_due(cls, session: AsyncSession, tenant_id: str, row: dict) -> dict:
-        """本方案任务最晚 end_at 与销售订单承诺交期比较。"""
-        latest = (
+        """Only a fully formal chain has a definitive delivery verdict.
+
+        A CONFIRMED plan may still contain PLANNED/unlocked trial chains.
+        Shared tasks are found via allocations, not only their primary batch.
+        """
+        facts = (
             await session.execute(
                 text(
                     """
-                    SELECT MAX(st.end_at) AS latest_end_at
+                    SELECT MAX(st.end_at) AS latest_end_at,
+                           count(*) AS task_count,
+                           bool_and(
+                             sp.status = 'CONFIRMED' AND
+                             ((st.status = 'SCHEDULED' AND st.lock_state = 'LOCKED')
+                              OR st.status IN ('RUNNING', 'IN_PROGRESS', 'STARTED', 'COMPLETED', 'DONE'))
+                             AND st.start_at IS NOT NULL AND st.end_at > st.start_at
+                           ) AS fully_formal
                     FROM public.xinlan_schedule_task st
+                    JOIN public.xinlan_schedule_plan sp
+                      ON sp.tenant_id = st.tenant_id AND sp.id = st.plan_id
                     WHERE st.tenant_id = :tenant_id
                       AND st.plan_id = :plan_id
-                      AND st.batch_id = :batch_id
-                      AND COALESCE(st.status, '') NOT IN ('CANCELLED', 'CANCELED', '已取消')
+                      AND (EXISTS (
+                          SELECT 1 FROM public.xinlan_schedule_task_batch tb
+                          WHERE tb.tenant_id=st.tenant_id AND tb.task_id=st.id AND tb.batch_id=:batch_id
+                      ) OR (st.batch_id=:batch_id AND NOT EXISTS (
+                          SELECT 1 FROM public.xinlan_schedule_task_batch tb WHERE tb.task_id=st.id
+                      )))
+                      AND COALESCE(st.status, '') NOT IN ('CANCELLED', 'CANCELED', '已取消', 'REPLACED', 'SUPERSEDED')
                     """
                 ),
                 {"tenant_id": tenant_id, "plan_id": row["plan_id"], "batch_id": row["batch_id"]},
             )
-        ).scalar()
+        ).mappings().one()
+
+        if not facts['task_count'] or not facts['fully_formal']:
+            check = cls._check(
+                'due', '交期基础', 'soft', 'ok', '交期可行性待正式排产校验',
+                '该链路尚未形成完整正式排产任务，交期可行性待正式排产校验。',
+                with_note=False,
+            )
+            check.update(evaluation_stage='pending_formal_validation', pending_formal_validation=True)
+            return check
+        latest = facts['latest_end_at']
+
+        def formal_check(*args, **kwargs):
+            check = cls._check(*args, **kwargs)
+            check.update(evaluation_stage='formal', pending_formal_validation=False)
+            return check
 
         promised_date = row.get("promised_date")
         if latest is None:
-            return cls._check(
+            return formal_check(
                 "due",
                 "交期基础",
                 "soft",
@@ -1478,7 +1606,7 @@ class ReadinessService:
                 with_note=False,
             )
         if promised_date is None:
-            return cls._check(
+            return formal_check(
                 "due",
                 "交期基础",
                 "soft",
@@ -1488,10 +1616,13 @@ class ReadinessService:
                 with_note=False,
             )
 
+        # PostgreSQL/session timezone must not change the customer's due date.
+        if latest.tzinfo is not None:
+            latest = latest.astimezone(ZoneInfo('Asia/Shanghai'))
         latest_date = latest.date()
         overdue_days = (latest_date - promised_date).days
         if overdue_days > 0:
-            return cls._check(
+            return formal_check(
                 "due",
                 "交期基础",
                 "soft",
@@ -1501,7 +1632,7 @@ class ReadinessService:
                 f"承诺交期 {promised_date:%Y-%m-%d}，超期 {overdue_days} 天（warn 级，绝不阻断）。",
                 with_note=False,
             )
-        return cls._check(
+        return formal_check(
             "due",
             "交期基础",
             "soft",
@@ -1756,6 +1887,7 @@ class ReadinessService:
         relations = await cls._load_task_relations(session, tenant_id, plan_id)
         param_map = await cls._load_param_map(session, tenant_id, [int(row["batch_id"]) for row in batches])
         context = await cls._load_resource_context(session, tenant_id)
+        quantity_issues = await validate_plan_quantities(session, tenant_id, plan_id)
         # 产品-工序资源映射（confirm_plan 的 _machine_matches_operation 依赖）
         mapping_pairs = [
             (int(task["product_id"]), int(task["operation_id"]))
@@ -1790,6 +1922,14 @@ class ReadinessService:
                 # 织造任务没有落在织造类设备上时，织造专有资源（织轴/钢筘/经纬纱）
                 # 与后端 _task_support_resources 的 gate 一致：不进入校验分支。
                 weave_task = None
+            # 编号级占用从该批次染色开始持续到织造结束，与正式确认同一窗口。
+            beam_task = dict(weave_task) if weave_task is not None else None
+            if beam_task is not None:
+                dye_starts = [item["start_at"] for item in batch_relations
+                              if item.get("kind") == "dye" and item.get("start_at") is not None]
+                if dye_starts:
+                    beam_task["start_at"] = min(dye_starts + (
+                        [beam_task["start_at"]] if beam_task.get("start_at") is not None else []))
             checks = [
                 await cls._check_tech(session, tenant_id, row),
                 cls._check_task(row, batch_relations, plan_summary, calendar_hint),
@@ -1802,7 +1942,7 @@ class ReadinessService:
                     dye_resource_errors,
                 ),
                 await cls._check_machine(session, tenant_id, "dye", batch_relations, mapping_map),
-                await cls._check_beam(session, tenant_id, row, weave_task, context),
+                await cls._check_beam(session, tenant_id, row, beam_task, context),
                 await cls._check_reed(session, row, weave_task, context),
                 await cls._check_material_weave(row, weave_task),
                 await cls._check_machine(session, tenant_id, "weave", batch_relations, mapping_map),
@@ -1811,6 +1951,16 @@ class ReadinessService:
                 ),
                 await cls._check_due(session, tenant_id, row),
             ]
+            batch_quantity_issues = [i for i in quantity_issues if i.get('batch_id') in (None, int(row['batch_id']))]
+            quantity_check = cls._check(
+                'quantity', '工序数量守恒', 'hard', 'bad' if batch_quantity_issues else 'ok',
+                '工序数量不守恒' if batch_quantity_issues else '各必要工序数量守恒',
+                '；'.join(i['detail'] for i in batch_quantity_issues) if batch_quantity_issues
+                else '各必要排程工序按本批次分摊加工量分别等于批次数量。',
+                with_note=False,
+            )
+            quantity_check['issues'] = batch_quantity_issues
+            checks.append(quantity_check)
             # 任务链缺失时，织轴/钢筘/经纬纱/织造资源只是“无织造任务可校验”，
             # 不是独立的硬阻断。把这类下游检查标成 cascade，只让任务完整性作为
             # 首要阻断进入 blocked_by；否则界面会一次列出 5 条同源问题，看不出根因。
