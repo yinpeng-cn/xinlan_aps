@@ -23,7 +23,8 @@
   const planEnd=p=>addDays(p?.start,Math.max(1,Number(p?.duration||1))-1);
   const processGroup=p=>String(p?.process||"").includes("织")?"weave":"dye";
   let orders=[],workshops=[],shortages=[],devices=[],loadStats={avg:0,high:0,stopped:0,available:0,occupied:0},loadWindowLabel="当前统计窗口";
-  let progressLoaded=false,progressLoading=false;
+  let allWorkshopNames=[];
+  let progressLoaded=false,progressLoading=false,progressError="";
   let syncLoading=false;
   const syncRunKey="xinlan_operating_sync_run";
   const accessToken=()=>{
@@ -76,8 +77,10 @@
   async function loadProgress(){
     if(progressLoading)return;
     progressLoading=true;
-    try{const rows=await progressApi("/xinlan/order-progress");orders=(Array.isArray(rows)?rows:[]).map(mapProgressRow);progressLoaded=true;if(state.mode==="progress")renderProgress();else if(state.mode==="monitor")renderMonitor();return true;}
-    catch(error){progressLoaded=false;orders=[];if(state.mode==="progress")renderProgress(error.message);else if(state.mode==="monitor"){renderMonitor();toast(`订单状态同步失败：${error.message}`)}return false;}
+    try{const rows=await progressApi("/xinlan/order-progress");orders=(Array.isArray(rows)?rows:[]).map(mapProgressRow);progressLoaded=true;progressError="";if(state.mode==="progress")renderProgress();else if(state.mode==="monitor")renderMonitor();return true;}
+    // 失败时保留上一次成功取到的订单集合：清零会让 KPI 从真实数字变成 0，
+    // 页面看起来像"没有订单"，而不是"这一次没取到"。
+    catch(error){progressLoaded=false;progressError=error.message;if(state.mode==="progress")renderProgress(error.message);else if(state.mode==="monitor"){renderMonitor();toast(`订单状态同步失败：${error.message}`)}return false;}
     finally{progressLoading=false}
   }
   function taskProgress(p){return p?.status==="completed"?100:p?.status==="running"?68:p?.status==="locked"?48:["scheduled","trial"].includes(p?.status)?32:p?.start?20:8}
@@ -138,9 +141,15 @@
       });
       groups.set(d.workshop,g);
     });
+    // 车间主数据里有、但本轮一台设备都没进结果的车间也要列出，
+    // 否则页面只见到少数车间，会被读成"其他车间不参与排产"。
+    const covered=new Set(groups.keys());
+    allWorkshopNames.filter(name=>name&&!covered.has(name)).forEach(name=>groups.set(name,{name,available:0,occupied:0,count:0,daily:new Map()}));
     return [...groups.values()].map(g=>{
       const daily=[...g.daily.values()].sort((a,b)=>a.date.localeCompare(b.date)).map(day=>({...day,load_percent:day.available_minutes?Number((day.planned_minutes/day.available_minutes*100).toFixed(2)):day.planned_minutes?100:0}));
-      return {name:g.name,sub:`${g.count}台/线`,load:g.available?Number((g.occupied/g.available*100).toFixed(2)):0,cap:`可用${Math.round(g.available)}工时`,daily,bars:daily.map(day=>day.load_percent)};
+      // 有设备但窗口内一条任务都没有，和压根没录入设备是两回事，分开标注原因。
+      const cap=g.count?`可用${Math.round(g.available)}工时${g.occupied?"":" · 窗口内无任务"}`:"车间未录入设备";
+      return {name:g.name,sub:g.count?`${g.count}台/线`:"无设备主数据",load:g.available?Number((g.occupied/g.available*100).toFixed(2)):0,cap,daily,bars:daily.map(day=>day.load_percent)};
     }).sort((a,b)=>b.load-a.load);
   }
   function renderDailyBars(workshop){
@@ -210,7 +219,7 @@
     setActions(`<button class="btn" id="bizSync">同步运营数据</button><button class="btn" id="bizProgress">订单进度跟踪</button><button class="btn primary" id="bizOpenPlan">进入联动排产</button>`);
     const ontime=orders.filter(o=>o.risk==="good").length, risk=orders.filter(o=>o.risk!=="good").length;
     q("#bizContent").innerHTML=`
-      <div class="metric-grid">${metric("当前生产订单",orders.length,"来自统一生产订单池")}${metric("计划按期率",orders.length?Math.round(orders.filter(o=>o.risk!=="danger").length/orders.length*100)+"%":"—","按当前计划完工与物料齐套测算",orders.some(o=>o.risk==="danger")?"warn":"good")}${metric("当前风险订单",risk,`${orders.filter(o=>o.risk==="danger").length}条阻断，${orders.filter(o=>o.risk==="warn").length}条关注`,risk?"danger":"good")}${metric("资源硬锁定批次",new Set((debug().plans||[]).filter(p=>p.status==="locked").map(p=>p.order)).size,debug().execution?.current?.()?.state==="PUBLISHED"?"当前版本已生成MES下发包":"按具体资源锁定回执统计","good")}</div>
+      <div class="metric-grid">${metric("当前生产订单",orders.length?orders.length:progressError?"—":0,progressError?`订单状态获取失败：${progressError}`:"来自统一生产订单池")}${metric("计划按期率",orders.length?Math.round(orders.filter(o=>o.risk!=="danger").length/orders.length*100)+"%":"—","按当前计划完工与物料齐套测算",orders.some(o=>o.risk==="danger")?"warn":"good")}${metric("当前风险订单",risk,`${orders.filter(o=>o.risk==="danger").length}条阻断，${orders.filter(o=>o.risk==="warn").length}条关注`,risk?"danger":"good")}${metric("资源硬锁定批次",new Set((debug().plans||[]).filter(p=>p.status==="locked").map(p=>p.order)).size,debug().execution?.current?.()?.state==="PUBLISHED"?"当前版本已生成MES下发包":"按具体资源锁定回执统计","good")}</div>
       <div class="alert"><span>!</span><div><b>今日排产关注：</b>${orders.find(o=>o.risk==="danger")?`${orders.find(o=>o.risk==="danger").mo||"待排产"}：${orders.find(o=>o.risk==="danger").riskText}`:"当前没有硬阻断订单"}；${workshops[0]?`${workshops[0].name}未来14天加权负荷${workshops[0].load}%`:"暂无车间负荷"}；${devices.find(d=>d.state==="停机")?`${devices.find(d=>d.state==="停机").code}处于停机状态`:"设备状态正常"}。</div></div>
       <div class="split"><section class="panel"><div class="panel-head"><div><div class="panel-title">车间未来14天负荷</div></div><span class="spacer"></span><span class="count">更新于 ${new Date().toLocaleTimeString("zh-CN",{hour:"2-digit",minute:"2-digit",hour12:false})}</span></div><div class="workshop-list">${workshops.map(w=>`<div class="workshop-row"><div class="workshop-name"><strong>${w.name}</strong><span>${w.sub} · ${w.cap}</span></div><div class="progress ${pctClass(w.load)}"><i style="width:${Math.min(w.load,100)}%"></i></div><div class="load-num">${w.load}%</div><div class="mini-bars">${renderDailyBars(w)}</div></div>`).join("")}</div></section>
       <section class="panel"><div class="panel-head"><div class="panel-title">关键状态</div></div><div class="stage-flow">${["待排产","备纱中","排程中","已排产","生产中","待出货"].map(label=>`<div class="stage-step ${label==="生产中"?"good":label==="备纱中"?"warn":""}"><b>${label}</b><span>${orders.filter(o=>o.status===label).length}单</span></div>`).join("")}<div class="stage-step ${orders.filter(o=>o.risk!=="good").length?"danger":"good"}"><b>风险待办</b><span>${orders.filter(o=>o.risk!=="good").length}项</span></div></div><div class="panel-head"><div class="panel-title">今日关键提醒</div></div><div style="padding:10px 16px 15px"><ul class="detail-list"><li>${orders.filter(o=>o.risk==="warn").length}条订单进入交期关注窗口</li><li>${devices.filter(d=>d.load>=90).length}台/线未来14天负荷达到90%以上</li><li>${shortages.filter(x=>x.gap>0&&x.item.startsWith("YS-")).length}项纱线需求存在净缺口</li><li>${devices.filter(d=>d.state==="停机").length}台设备停机，不计入可用产能</li></ul></div></section></div>
@@ -239,8 +248,8 @@
     const orderOptions=[...orderSet].map(no=>`<option value="${esc(no)}">${esc(no)}</option>`).join("");
     const defaultOrder=[...orderSet][0]||"";
     // 优先级、影响范围、委外选项
-    const PRIORITY_OPTIONS=`<option value="急单">急单</option><option value="高">高</option><option value="正常" selected>正常</option><option value="低">低</option>`;
-    const IMPACT_OPTIONS=`<option value="仅未锁计划" selected>仅未锁计划</option><option value="含已锁计划">含已锁计划</option>`;
+    // 优先级两档都会送到后端：GRADE 按客户等级允许延期天数放宽交期，HARD_DUE 一分不松。
+    const PRIORITY_OPTIONS=`<option value="GRADE" selected>按客户等级放宽（默认）</option><option value="HARD_DUE">硬卡承诺交期（急单）</option>`;
     const OUTSOURCE_OPTIONS=`<option value="允许建议" selected>允许建议</option><option value="不允许">不允许</option>`;
     q("#bizContent").innerHTML=`<section class="panel"><div class="panel-head"><div><div class="panel-title">待分析订单</div><div class="panel-sub">只生成模拟方案，不直接移动已锁任务</div></div></div><div class="form-grid">
 <div class="form-item"><label>销售订单</label><select id="rushSalesOrder"><option value="">${rushBatches.length?"请选择销售订单":"正在加载..."}</option>${orderOptions}</select></div>
@@ -248,8 +257,8 @@
 <div class="form-item wide"><label>产品 / 颜色 / 规格</label><input id="rushProduct" readonly value="—"/></div>
 <div class="form-item"><label>数量（米）</label><input id="rushQty" type="number" min="0.001"/></div>
 <div class="form-item"><label>要求交期</label><input id="rushDue" type="date"/></div>
-<div class="form-item"><label>优先级</label><select id="rushPriority">${PRIORITY_OPTIONS}</select></div>
-<div class="form-item"><label>允许影响范围</label><select id="rushImpact">${IMPACT_OPTIONS}</select></div>
+<div class="form-item"><label>优先级（交期额度）</label><select id="rushPriority">${PRIORITY_OPTIONS}</select></div>
+<div class="form-item"><label>已锁计划</label><input readonly value="全部冻结避让"/></div>
 <div class="form-item"><label>允许委外</label><select id="rushOutsource">${OUTSOURCE_OPTIONS}</select></div>
 <div class="form-item wide"><label>业务说明</label><textarea id="rushRemark" rows="2" placeholder="如：客户活动款，首批 6000 米需提前..."></textarea></div>
 <div class="form-actions"><button class="btn" id="rushClear">清空</button><button class="btn primary" id="rushAnalyze">分析最佳插入方案</button></div>
@@ -265,8 +274,8 @@
     };
     q("#rushSalesOrder").onchange=fillByOrder;fillByOrder();
     q("#rushAnalyze").onclick=backendInsertAnalysis;q("#rushAnalyzeTop").onclick=backendInsertAnalysis;
-    q("#rushClear").onclick=()=>{["rushSalesOrder","rushCustomer","rushProduct","rushQty","rushDue","rushRemark"].forEach(id=>{const el=q("#"+id);if(el)el.value=""});q("#rushPriority").value="正常";q("#rushImpact").value="仅未锁计划";q("#rushOutsource").value="允许建议"};
-    q("#rushHistory").onclick=()=>toast("当前页面未保存本地分析记录；请以正式排产方案和操作日志为准。");
+    q("#rushClear").onclick=()=>{["rushSalesOrder","rushCustomer","rushProduct","rushQty","rushDue","rushRemark"].forEach(id=>{const el=q("#"+id);if(el)el.value=""});q("#rushPriority").value="GRADE";q("#rushOutsource").value="允许建议"};
+    q("#rushHistory").onclick=()=>toast("每次插单试算都会作为写请求记入操作日志，业务说明显示在「审计日志」页详情里，可按订单号或说明文字搜索");
   }
   async function loadRushBatches(){
     try{
@@ -297,7 +306,7 @@
       {label:"进入联动排产",action:()=>openPlan("overview")});
   }
   function switchMode(mode){document.querySelectorAll(".sidebar .menu-item").forEach(x=>x.classList.remove("active"));const item=document.querySelector(`.sidebar [data-app-module="business-analysis"][data-module-mode="${mode}"]`);item?.classList.add("active");render(mode)}
-  function openPlan(mode){closeDrawer();const parent=document.getElementById("planMenuParent");document.querySelectorAll(".sidebar .menu-item").forEach(x=>x.classList.remove("active"));parent?.classList.add("active");window.XinlanModuleRegistry?.show?.("plan");setTimeout(()=>window.XinlanPlanAPI?.openWorkshop?.(mode||"overview"),0)}
+  function openPlan(mode,order){closeDrawer();const parent=document.getElementById("planMenuParent");document.querySelectorAll(".sidebar .menu-item").forEach(x=>x.classList.remove("active"));parent?.classList.add("active");window.XinlanModuleRegistry?.show?.("plan");setTimeout(()=>{(window.XinlanDebug||window.XinlanPlanAPI)?.openWorkshop?.(mode||"overview",order||"")},0)}
   function openPurchase(){closeDrawer();const item=document.querySelector('.sidebar [data-app-module="yarn-purchase"][data-module-mode="purchase"]');document.querySelectorAll(".sidebar .menu-item").forEach(x=>x.classList.remove("active"));item?.classList.add("active");window.XinlanModuleRegistry?.show?.("yarn-purchase","purchase")}
   function downloadCsv(name,rows){const text='\ufeff'+rows.map(r=>r.map(v=>`"${String(v??'').replace(/"/g,'""')}"`).join(',')).join('\r\n');const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([text],{type:'text/csv;charset=utf-8'}));a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);toast("已生成"+name)}
   // 兜底工序名：后端 operation_name 缺失时才按 seq_no 映射到原型图的工序名
@@ -328,7 +337,7 @@
     MATERIAL_READY:"生产批次物料齐套时间",
     NOW:"批次无齐套时间，按当前时间",
   };
-  const RESOURCE_STATUS_TEXT={OK:"满足",BLOCKED:"不足",NO_BASIS:"无法核算",NO_REQUIREMENT:"未登记需求"};
+  const RESOURCE_STATUS_TEXT={OK:"满足",BLOCKED:"不足",NO_BASIS:"无法核算",NO_REQUIREMENT:"未登记需求",NO_DATA:"无库存快照"};
   // 后端已返回工序主数据名称，只有在缺失时才退回按 seq_no 猜名。
   function stepName(step){return step?.operation_name||processLabel(step?.seq_no)}
 
@@ -341,10 +350,13 @@
     try{
       // 不再把 earliest_start 写死为当前时间：后端缺省会取批次物料齐套时间，
       // 硬塞当前时间会让齐套时间在未来的批次被误判成可以立即开工。
+      // 交期按北京时间的日界发送：页面填 11/05 就是 11/05 23:59（当地），不能当 UTC 多送 8 小时。
       const result=await window.XinlanScheduleApi.analyzeInsert({
         batch_id:batchId,
         quantity:quantity>0?quantity:undefined,
-        due_at:due?`${due}T23:59:59Z`:undefined,
+        due_at:due?`${due}T23:59:59+08:00`:undefined,
+        priority:q("#rushPriority")?.value||"GRADE",
+        remark:(q("#rushRemark")?.value||"").trim()||undefined,
       });
       const tone=result.status==="ON_TIME"?"good":result.status==="AT_RISK"?"warn":"danger";
       const steps=Array.isArray(result.steps)?result.steps:[];
@@ -365,7 +377,10 @@
 
       // 4 个 metric
       const onTimeDiff=(()=>{try{const d1=new Date(result.final_end_at),d2=new Date(result.due_at);if(Number.isNaN(d1.getTime())||Number.isNaN(d2.getTime()))return"";const days=(d1-d2)/86400000;return days>0?`整体晚于要求${days.toFixed(1)}天`:`整体满足交期`}catch(e){return""}})();
-      const dueNote=DUE_SOURCE_LABELS[result.due_source]||"";
+      const dueNote=[DUE_SOURCE_LABELS[result.due_source]||"",
+        Number(result.due_delay_days)>0?`按客户等级 ${result.customer_level||"未维护"} 放宽 ${result.due_delay_days} 天`
+          :result.priority==="HARD_DUE"&&result.due_source==="PROMISED_DATE"?"急单档：不动用客户等级延期额度":"",
+      ].filter(Boolean).join(" · ");
 
       // 工序时间轴节点（原型图6个节点，后端 steps 数可能不同）
       const timelineHtml=steps.length?steps.map((step,i)=>{
@@ -396,8 +411,9 @@
         </tr>`}).join("")
         : `<tr><td colspan="7"><div class="empty">${movableCount?"本次插单落在设备空档内，没有挤动未锁定任务。":"当前方案内全部任务均已锁定，插单只能在已锁计划之外寻找空档。"}</div></td></tr>`;
 
-      // 织轴 / 钢筘校验：协议 §10.3 按历史实际用轴折算需求，§11.2 按规格数量核算空闲
-      const beam=result.beam_check, reed=result.reed_check;
+      // 织轴 / 钢筘 / 纱线校验：协议 §10.3 按历史实际用轴折算需求，§11.2 按规格数量核算空闲，§4.5 要求同时看纱线供应。
+      const beam=result.beam_check, reed=result.reed_check, yarn=result.yarn_check;
+      const kg=v=>Number(v||0).toLocaleString("zh-CN",{maximumFractionDigits:2});
       const resourceRows=[];
       if(beam){
         const demand=beam.demand||{};
@@ -422,11 +438,25 @@
           <td>占用织造时窗${result.turnover_buffer_minutes?`，下机后周转缓冲 ${result.turnover_buffer_minutes} 分钟`:""}</td>
         </tr>`);
       }
+      if(yarn&&Array.isArray(yarn.items)){
+        yarn.items.forEach(item=>{
+          const unit=item.quantity_unit||"kg";
+          resourceRows.push(`<tr>
+          <td>纱线</td>
+          <td>${esc(item.material_name||"原纱")}<span class="sub">${esc(item.material_code||"编码待维护")}${Array.isArray(item.roles)&&item.roles.length?` · ${esc(item.roles.join("/"))}`:""}</span></td>
+          <td>${kg(item.required_qty)} ${unit}</td>
+          <td>${kg(item.available_qty)} ${unit}<span class="sub">现货 ${kg(item.stock_qty)} + 筒脚 ${kg(item.leftover_qty)} + 待到预支 ${kg(item.inbound_qty)} − 他单预占 ${kg(item.reserved_qty)}</span></td>
+          <td>${kg(item.gap_qty)} ${unit}</td>
+          <td><span class="status ${item.status==="OK"?"good":item.status==="BLOCKED"?"danger":"gray"}">${RESOURCE_STATUS_TEXT[item.status]||item.status}</span></td>
+          <td>${esc(item.basis||"")}</td>
+        </tr>`);
+        });
+      }
       const resourcePanel=`<section class="panel">
-        <div class="panel-head"><div><div class="panel-title">织轴 / 钢筘校验</div><div class="panel-sub">${beam?`织轴自染色起占用至织造结束${result.turnover_buffer_minutes?` + ${result.turnover_buffer_minutes} 分钟周转缓冲`:""}`:"该工艺路线不含染色或织造工序，不占用织轴和钢筘"}</div></div></div>
+        <div class="panel-head"><div><div class="panel-title">织轴 / 钢筘 / 纱线校验</div><div class="panel-sub">${beam?`织轴自染色起占用至织造结束${result.turnover_buffer_minutes?` + ${result.turnover_buffer_minutes} 分钟周转缓冲`:""}`:"该工艺路线不含染色或织造工序，不占用织轴和钢筘"}；纱线可用量=现货+筒脚+待到按订单顺位预支−他单预占</div></div></div>
         <div class="table-wrap"><table class="data-table">
           <thead><tr><th>资源</th><th>规格 / 原纱</th><th>本次需求</th><th>时窗可用</th><th>缺口</th><th>结论</th><th>核算依据</th></tr></thead>
-          <tbody>${resourceRows.join("")||`<tr><td colspan="7"><div class="empty">本次插单未触发织轴与钢筘校验。</div></td></tr>`}</tbody>
+          <tbody>${resourceRows.join("")||`<tr><td colspan="7"><div class="empty">本次插单未触发织轴、钢筘与纱线校验。</div></td></tr>`}</tbody>
         </table></div>
       </section>`;
 
@@ -472,36 +502,59 @@
           </div>
         </section>
       `;
-      q("#rushCompare").onclick=()=>toast("备选方案对比功能暂未实现");
-      q("#rushApply").onclick=()=>toast("引用到联动排产：插单分析只读试算，如需正式排产请在生产批次确认后生成链路再执行排产");
+      q("#rushCompare").onclick=()=>{
+        const plans=Array.isArray(result.alternatives)?result.alternatives:[];
+        if(plans.length<2){
+          openDrawer("备选方案对比","本次试算只找到一套可行安排，没有可对比的备选方案",
+            `<div class="empty">推荐方案已是唯一可行方案。若需要更多选择，可在设备主数据或产品资源映射里补充可承接该工序的机台。</div>`);
+          return;
+        }
+        const summary=plans.map(plan=>`<tr><td><b>${esc(plan.label)}</b></td><td>${esc(plan.machine_text||"未分配设备")}</td><td>${dateMD(plan.final_end_at)}</td><td><span class="status ${plan.on_time?"good":"warn"}">${plan.on_time?"满足交期":"晚于交期"}</span></td><td>${plan.impacted_task_count} 条</td><td>${fmtDuration(Number(plan.max_delay_minutes||0))}</td></tr>`).join("");
+        const details=plans.map(plan=>`<div class="detail-section"><h3>${esc(plan.label)}</h3><ul class="detail-list">${(plan.steps||[]).map(step=>`<li>${esc(step.operation_name||"—")} · ${esc(step.machine_code||"不占设备")} · ${step.start_at?`${dateShort(step.start_at)} ${timeHH(step.start_at)} — ${dateShort(step.end_at)} ${timeHH(step.end_at)}`:esc(step.reason||"未排入")}</li>`).join("")}</ul></div>`).join("");
+        openDrawer("备选方案对比","同一插单换设备的代价对比；织轴/钢筘/纱线校验按推荐方案时窗核算，备选方案未重复校验",
+          `<div class="table-wrap"><table class="data-table"><thead><tr><th>方案</th><th>设备</th><th>预计完工</th><th>交期</th><th>顺延任务</th><th>最长后移</th></tr></thead><tbody>${summary}</tbody></table></div>${details}`);
+      };
+      q("#rushApply").onclick=()=>{
+        openPlan("overview",result.sales_order_no||"");
+        toast(`已跳到联动排产总览（订单 ${result.sales_order_no||"—"}）；本次试算未写入排产数据，该订单若还没有链路，请先在生产批次确认里生成链路再执行正式排产`);
+      };
     }catch(error){toast(`插单分析失败：${error.message}`)}
   }
   async function backendMachineLoad(){
     try{
       const mode=state.mode;
-      let starts=[],ends=[],planId;
-      // 产线监控是跨方案的未来14天总览，不能被当前单个方案的短时窗限制。
-      // 设备负荷详情保留与当前方案甘特图一致的查询口径。
+      let starts=[],ends=[],planIds=[];
+      // 两个页面都按"全部已建链方案"汇总，与联动排产总览用同一批方案；
+      // 差别只在时间窗：设备负荷跟任务实际时窗对齐，产线监控固定看未来14天。
       if(mode!=="monitor"){
         let overview=window.XinlanScheduleApi?.overview?.();
-        if(!overview?.current_plan&&window.XinlanScheduleApi?.sync) overview=await window.XinlanScheduleApi.sync();
-        const tasks=overview?.current_plan?.tasks||[];
+        if(!overview?.plan_ids?.length&&window.XinlanScheduleApi?.sync) overview=await window.XinlanScheduleApi.sync();
+        planIds=window.XinlanScheduleApi?.planIds?.()||[];
+        const tasks=overview?.tasks?.length?overview.tasks:(overview?.plans||[]).flatMap(plan=>plan?.tasks||[]);
         starts=tasks.map(task=>task.start_at).filter(Boolean).sort();
         ends=tasks.map(task=>task.end_at).filter(Boolean).sort();
-        planId=overview?.current_plan?.id;
       }
-      const params=mode==="monitor"?{}:starts.length&&ends.length?{plan_id:planId,from_at:starts[0],to_at:ends.at(-1)}:{plan_id:planId};
+      const params=mode==="monitor"?{}:{
+        ...(planIds.length?{plan_ids:planIds.join(",")}:{}),
+        ...(starts.length&&ends.length?{from_at:starts[0],to_at:ends.at(-1)}:{}),
+      };
+      // 车间负荷要覆盖全部车间，先取一次车间主数据；取不到就退回只列有设备的车间。
+      if(!allWorkshopNames.length&&window.XinlanScheduleApi?.workshops){
+        const workshopRows=await window.XinlanScheduleApi.workshops().catch(()=>[]);
+        allWorkshopNames=(Array.isArray(workshopRows)?workshopRows:[]).map(item=>String(item?.workshop_name||"").trim()).filter(Boolean);
+      }
       const rows=await window.XinlanScheduleApi.machineLoad(params);
       if(state.mode!==mode)return;
       // 后端负荷数据是权威来源；主数据只补充后端未返回的原型展示字段。
       // 这里的数据全部来自后端 machine-load 接口，不能用原型主数据补回不存在的车间。
       devices=rows.map(row=>{const load=Number(row.load_percent||0);return {code:row.machine_code,name:row.machine_name||row.machine_code,workshop:row.workshop_name||"未分配车间",type:row.machine_type||"未维护机型",load,available:Number(row.available_minutes||0)/60,occupied:Number(row.planned_minutes||0)/60,locked:Number(row.locked_minutes||0)/60,free:formatDateTime(row.earliest_available_at),orders:Number(row.task_count||0),state:row.status==="AVAILABLE"?"运行":"停机",risk:["OVERLOAD","HIGH"].includes(row.risk_level)?"高负荷":row.risk_level==="STOPPED"?"停机":"可承接",daily:Array.isArray(row.daily)?row.daily:[],bars:(row.daily||[]).map(day=>Number(day.load_percent||0))};});
       const windowInfo=rows[0]?.window;
-      if(windowInfo?.from_at&&windowInfo?.to_at){const date=value=>formatDateTime(value).slice(0,10);loadWindowLabel=`统计窗口 ${date(windowInfo.from_at)} 至 ${date(windowInfo.to_at)}`;}
-      else loadWindowLabel=starts.length?"当前方案任务时间窗":"未来14天统计窗口";
+      const scopeText=mode==="monitor"||!planIds.length?"全部方案":`${planIds.length} 个已建链方案`;
+      if(windowInfo?.from_at&&windowInfo?.to_at){const date=value=>formatDateTime(value).slice(0,10);loadWindowLabel=`${scopeText} ${date(windowInfo.from_at)}至${date(windowInfo.to_at)}`;}
+      else loadWindowLabel=`${scopeText} 未来14天`;
       const available=devices.reduce((sum,row)=>sum+row.available,0),occupied=devices.reduce((sum,row)=>sum+row.occupied,0);loadStats={...loadStats,available,occupied,avg:available?Math.round(occupied/available*100):0,high:devices.filter(row=>row.risk==="高负荷").length,stopped:devices.filter(row=>row.state==="停机").length};
       workshops=buildWorkshops();
-      if(state.mode==="load")renderLoad(true);else if(state.mode==="monitor")renderMonitor();toast(mode==="monitor"?"已按全部方案未来14天重新计算车间负荷":starts.length?"设备负荷已按当前方案任务时间窗重新计算":"当前方案无任务，已按未来14天重新计算设备负荷");
+      if(state.mode==="load")renderLoad(true);else if(state.mode==="monitor")renderMonitor();toast(`已按${loadWindowLabel}重新计算车间负荷`);
     }catch(error){toast(`设备负荷查询失败：${error.message}`)}
   }
   root.addEventListener("click",event=>{const target=event.target.closest?.("#rushAnalyze,#rushAnalyzeTop,#loadSync");if(!target)return;event.preventDefault();event.stopImmediatePropagation();if(target.id.startsWith("rush"))backendInsertAnalysis();else backendMachineLoad()},true);

@@ -84,7 +84,7 @@ async def get_machine_load_controller(
     """按时间窗口计算每台设备的计划工时、锁定工时和负荷率。"""
     return ResponseSchema(
         data=await ScheduleService.get_machine_load(
-            db, auth.tenant_id, query.from_at, query.to_at, query.plan_id
+            db, auth.tenant_id, query.from_at, query.to_at, query.plan_id, query.plan_id_list()
         ),
         msg="设备负荷查询成功",
     )
