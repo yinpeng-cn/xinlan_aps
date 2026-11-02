@@ -75,7 +75,7 @@ FROM (
     LEFT JOIN public.xinlan_process_route route
       ON route.tenant_id = po.tenant_id AND route.id = first_batch.route_id
     LEFT JOIN LATERAL (
-        SELECT product_spec, ends_per_dent, warp_yarns, weft_yarns
+        SELECT product_spec, ends_per_dent, warp_color, warp_yarns, weft_yarns
         FROM public.xinlan_original_order
         WHERE tenant_id = po.tenant_id AND order_no = so.sales_order_no
         ORDER BY seq_no, id LIMIT 1

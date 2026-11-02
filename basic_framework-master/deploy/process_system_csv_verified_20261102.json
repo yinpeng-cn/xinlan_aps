@@ -1,0 +1,172 @@
+{
+  "mode": "ROLLBACK_ONLY",
+  "columns": [
+    "路线编码",
+    "版本",
+    "产品",
+    "工序顺序",
+    "工序",
+    "标准周期小时",
+    "工序后等待小时",
+    "生效日期",
+    "状态",
+    "数据来源",
+    "周期模式",
+    "标准数量",
+    "计量单位",
+    "准备分钟",
+    "换型分钟",
+    "资源类型",
+    "允许外协",
+    "外协提前分钟"
+  ],
+  "input_rows": [
+    {
+      "路线编码": "CSV-SYSTEM-CHECK-2a9c4c6a4b16",
+      "版本": "V1",
+      "产品": "XF70126CK",
+      "工序顺序": "1",
+      "工序": "片染",
+      "标准周期小时": "0.15",
+      "工序后等待小时": "0",
+      "生效日期": "2026/9/21",
+      "状态": "生效",
+      "数据来源": "MOCK",
+      "周期模式": "BY_QUANTITY",
+      "标准数量": "5000",
+      "计量单位": "M",
+      "准备分钟": "0",
+      "换型分钟": "0",
+      "资源类型": "MACHINE",
+      "允许外协": "否",
+      "外协提前分钟": ""
+    },
+    {
+      "路线编码": "CSV-SYSTEM-CHECK-2a9c4c6a4b16",
+      "版本": "V1",
+      "产品": "XF70126CK",
+      "工序顺序": "2",
+      "工序": "织造",
+      "标准周期小时": "0.2666667",
+      "工序后等待小时": "0",
+      "生效日期": "2026/9/21",
+      "状态": "生效",
+      "数据来源": "MOCK",
+      "周期模式": "BY_QUANTITY",
+      "标准数量": "5000",
+      "计量单位": "M",
+      "准备分钟": "0",
+      "换型分钟": "0",
+      "资源类型": "MACHINE",
+      "允许外协": "否",
+      "外协提前分钟": ""
+    }
+  ],
+  "first_import": {
+    "imported_count": 1,
+    "operation_count": 2,
+    "source": "FILE_IMPORT",
+    "import_time": "2026-11-02 04:45:43.581683+00:00"
+  },
+  "stored_after_nonzero_update": [
+    {
+      "id": 1678,
+      "tenant_id": "1",
+      "tenant_name": "玖蕴智能",
+      "route_id": 758,
+      "operation_id": 114,
+      "operation_code": "OP-101",
+      "operation_name": "片染",
+      "operation_category": "PRODUCTION",
+      "seq_no": 1,
+      "duration_mode": "BY_QUANTITY",
+      "standard_qty": 1234.5,
+      "quantity_unit": "M",
+      "standard_minutes": 9,
+      "setup_minutes": 7,
+      "changeover_minutes": 3,
+      "min_transfer_minutes": 90,
+      "resource_type": "MACHINE",
+      "can_outsource": true,
+      "outsource_lead_minutes": 75,
+      "min_transfer_qty": null,
+      "max_batch_qty": null,
+      "loss_rate": null,
+      "status": "ACTIVE",
+      "created_time": "2026-11-02T04:45:43.558400Z",
+      "updated_time": "2026-11-02T04:45:43.803822Z",
+      "created_id": null,
+      "updated_id": null,
+      "version": 3
+    },
+    {
+      "id": 1679,
+      "tenant_id": "1",
+      "tenant_name": "玖蕴智能",
+      "route_id": 758,
+      "operation_id": 117,
+      "operation_code": "OP-001",
+      "operation_name": "织造",
+      "operation_category": "PRODUCTION",
+      "seq_no": 2,
+      "duration_mode": "BY_QUANTITY",
+      "standard_qty": 5000.0,
+      "quantity_unit": "M",
+      "standard_minutes": 16,
+      "setup_minutes": 0,
+      "changeover_minutes": 0,
+      "min_transfer_minutes": 0,
+      "resource_type": "MACHINE",
+      "can_outsource": false,
+      "outsource_lead_minutes": null,
+      "min_transfer_qty": null,
+      "max_batch_qty": null,
+      "loss_rate": null,
+      "status": "ACTIVE",
+      "created_time": "2026-11-02T04:45:43.558400Z",
+      "updated_time": "2026-11-02T04:45:43.803822Z",
+      "created_id": null,
+      "updated_id": null,
+      "version": 3
+    }
+  ],
+  "complete_18_column_roundtrip": true,
+  "spreadsheet_rounded_hours": [
+    9,
+    16
+  ],
+  "operation_column_uses_names": true,
+  "repeated_import_preserves_step_ids": true,
+  "nonzero_parameters_and_empty_lead_time_preserved": true,
+  "referenced_route_unchanged_reimport": true,
+  "referenced_route_parameter_changes_blocked": true,
+  "before": {
+    "xinlan_process_route": [
+      47,
+      "4c62296f1a7473d636a34e20bf86ccd1"
+    ],
+    "xinlan_process_operation": [
+      195,
+      "5a6c92f34e9bcde2a75f780e24799afe"
+    ],
+    "xinlan_schedule_task": [
+      144,
+      "aa06fabbd48d686d140d230a842d34bf"
+    ]
+  },
+  "after": {
+    "xinlan_process_route": [
+      47,
+      "4c62296f1a7473d636a34e20bf86ccd1"
+    ],
+    "xinlan_process_operation": [
+      195,
+      "5a6c92f34e9bcde2a75f780e24799afe"
+    ],
+    "xinlan_schedule_task": [
+      144,
+      "aa06fabbd48d686d140d230a842d34bf"
+    ]
+  },
+  "rollback_verified": true
+}

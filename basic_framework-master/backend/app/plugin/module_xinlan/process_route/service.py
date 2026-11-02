@@ -10,6 +10,7 @@ from .crud import (
 )
 from .import_schema import ProcessRouteImportItem
 from .importer import import_process_routes
+from .specification import resolve_specifications
 from .schema import (
     ProcessOperationCreateSchema,
     ProcessOperationOutSchema,
@@ -33,7 +34,7 @@ class ProcessRouteImportService:
         tenant_id: str,
         routes: list[ProcessRouteImportItem],
     ) -> dict:
-        """校验并导入工艺路线 JSON 数据。"""
+        """校验并导入工艺路线 CSV/JSON 解析后的数据。"""
         imported_count, operation_count = await import_process_routes(
             session=session,
             tenant_id=tenant_id,
@@ -49,6 +50,30 @@ class ProcessRouteImportService:
 
 class ProcessRouteService:
     """工艺路线业务处理类。"""
+
+    @staticmethod
+    async def _read_payloads(session, tenant_id, routes):
+        if not routes:
+            return []
+        # Batch reads keep page loading independent of route count (no N+1).
+        products = (await session.execute(text('''SELECT id, product_code, product_name
+            FROM public.xinlan_product WHERE tenant_id=:tenant'''), {'tenant': tenant_id})).mappings().all()
+        product_by_id = {row['id']: row for row in products}
+        originals = (await session.execute(text('''SELECT order_no, order_product_no, product_spec
+            FROM public.xinlan_original_order WHERE tenant_id=:tenant'''), {'tenant': tenant_id})).mappings().all()
+        bindings = (await session.execute(text('''SELECT DISTINCT b.route_id, so.sales_order_no
+            FROM public.xinlan_production_batch b
+            JOIN public.xinlan_production_order po ON po.id=b.production_order_id AND po.tenant_id=b.tenant_id
+            JOIN public.xinlan_sales_order_line sol ON sol.id=po.sales_order_line_id AND sol.tenant_id=b.tenant_id
+            JOIN public.xinlan_sales_order so ON so.id=sol.sales_order_id AND so.tenant_id=b.tenant_id
+            JOIN public.xinlan_process_route r ON r.id=b.route_id AND r.tenant_id=b.tenant_id
+              AND r.product_id=sol.product_id
+            WHERE b.tenant_id=:tenant'''), {'tenant': tenant_id})).mappings().all()
+        specs = resolve_specifications(routes, product_by_id, originals, bindings)
+        return [dict(ProcessRouteOutSchema.model_validate(route).model_dump(mode='json'),
+                     product_code=product_by_id.get(route.product_id, {}).get('product_code'),
+                     product_name=product_by_id.get(route.product_id, {}).get('product_name'),
+                     **specs[route.id]) for route in routes]
 
     @staticmethod
     async def get_list_service(
@@ -73,13 +98,7 @@ class ProcessRouteService:
             status=status,
         )
 
-        # 将 SQLAlchemy 数据库对象转换为接口返回格式
-        return [
-            ProcessRouteOutSchema.model_validate(
-                process_route
-            ).model_dump(mode="json")
-            for process_route in process_routes
-        ]
+        return await ProcessRouteService._read_payloads(session, tenant_id, process_routes)
 
     @staticmethod
     async def sync_service(
@@ -124,10 +143,7 @@ class ProcessRouteService:
         if process_route is None:
             return None
 
-        # 将数据库对象转换为接口返回的 JSON 数据
-        return ProcessRouteOutSchema.model_validate(
-            process_route
-        ).model_dump(mode="json")
+        return (await ProcessRouteService._read_payloads(session, tenant_id, [process_route]))[0]
 
     @staticmethod
     async def create_service(
@@ -229,6 +245,9 @@ class ProcessOperationService:
             "resource_type": process_operation.resource_type,
             "can_outsource": process_operation.can_outsource,
             "outsource_lead_minutes": process_operation.outsource_lead_minutes,
+            "min_transfer_qty": process_operation.min_transfer_qty,
+            "max_batch_qty": process_operation.max_batch_qty,
+            "loss_rate": process_operation.loss_rate,
             "status": process_operation.status,
             "created_time": process_operation.created_time,
             "updated_time": process_operation.updated_time,

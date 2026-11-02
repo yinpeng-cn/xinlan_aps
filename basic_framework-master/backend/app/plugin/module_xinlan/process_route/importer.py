@@ -1,7 +1,9 @@
 from collections.abc import Sequence
 from datetime import datetime, timezone
+from decimal import Decimal
+from zoneinfo import ZoneInfo
 
-from sqlalchemy import delete, select
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.module_system.tenant.model import TenantModel
@@ -76,8 +78,61 @@ async def import_process_routes(
                 ProcessRouteModel.tenant_id == tenant_id,
                 ProcessRouteModel.route_code == route_code,
                 ProcessRouteModel.route_version == route_version,
-            )
+            ).with_for_update()
         )
+
+        step_rows = [] if existing_route is None else list((await session.scalars(
+            select(ProcessOperationModel).where(
+                ProcessOperationModel.tenant_id == tenant_id,
+                ProcessOperationModel.route_id == existing_route.id,
+            ).with_for_update()
+        )).all())
+        by_seq = {row.seq_no: row for row in step_rows}
+        if len(by_seq) != len(step_rows):
+            raise CustomException(msg=f"路线 {route_code} 已有重复工序顺序，需先修复", status_code=400)
+        referenced = set() if existing_route is None else set((await session.execute(text('''
+            SELECT DISTINCT t.process_operation_id FROM public.xinlan_schedule_task t
+            JOIN public.xinlan_process_operation p ON p.id=t.process_operation_id
+            WHERE t.tenant_id=:tenant AND p.tenant_id=:tenant AND p.route_id=:route
+        '''), {'tenant': tenant_id, 'route': existing_route.id})).scalars().all())
+        prepared = []
+        for data, operation in zip(route.operations, operation_models, strict=True):
+            values = data.model_dump(exclude={'operation_code'})
+            for field in ('min_transfer_qty', 'max_batch_qty', 'loss_rate'):
+                if field not in data.model_fields_set:
+                    values.pop(field)
+            values['operation_id'] = operation.id
+            old = by_seq.get(data.seq_no)
+            if referenced and old is None:
+                raise CustomException(msg=f"路线 {route_code} 已被排产任务引用，增加工序请使用新版本", status_code=400)
+            if old is not None and referenced:
+                def same(a, b):
+                    if isinstance(a, (float, Decimal)) and isinstance(b, (float, Decimal, int)):
+                        return Decimal(str(a)) == Decimal(str(b))
+                    return a == b
+                if any(not same(getattr(old, key), value) for key, value in values.items()):
+                    raise CustomException(msg=f"路线 {route_code} 的第 {data.seq_no} 道工序已被排产任务引用，修改请使用新版本", status_code=400)
+            prepared.append((old, values))
+        removed = [old for old in step_rows if old.seq_no not in sequence_numbers]
+        if referenced and removed:
+            raise CustomException(msg=f"路线 {route_code} 的工序已被排产任务引用，不能删除，请使用新版本", status_code=400)
+        effective_from = route.effective_from
+        effective_to = route.effective_to if existing_route is None or 'effective_to' in route.model_fields_set else existing_route.effective_to
+        if existing_route is not None and route.source_version == 'CSV-V1' and existing_route.effective_from.astimezone(ZoneInfo('Asia/Shanghai')).date() == effective_from.astimezone(ZoneInfo('Asia/Shanghai')).date():
+            # The CSV column is a date; don't erase an existing timestamp's time.
+            effective_from = existing_route.effective_from
+        if referenced and any((
+            existing_route.product_id != route.product_id,
+            existing_route.effective_from != effective_from,
+            existing_route.effective_to != effective_to,
+            existing_route.status != route.status,
+            'specification' in route.model_fields_set and existing_route.specification != route.specification,
+        )):
+            raise CustomException(msg=f"路线 {route_code} 已被排产任务引用，修改请使用新版本", status_code=400)
+        if referenced:
+            # Unchanged recipes already in use must not be rewritten.
+            operation_count += len(prepared)
+            continue
 
         if existing_route is None:
             existing_route = ProcessRouteModel(
@@ -86,8 +141,9 @@ async def import_process_routes(
                 route_code=route_code,
                 route_version=route_version,
                 product_id=route.product_id,
-                effective_from=route.effective_from,
-                effective_to=route.effective_to,
+                effective_from=effective_from,
+                specification=route.specification,
+                effective_to=effective_to,
                 status=route.status,
                 source_system=route.source_system,
                 source_version=route.source_version,
@@ -99,50 +155,39 @@ async def import_process_routes(
             await session.flush()
             imported_count += 1
         else:
-            # 同路线同版本再次导入时，更新主表并替换其步骤。
+            # 同版本按顺序更新原步骤，保留步骤 ID 和已有排产引用。
             existing_route.product_id = route.product_id
-            existing_route.effective_from = route.effective_from
-            existing_route.effective_to = route.effective_to
+            existing_route.effective_from = effective_from
+            if 'specification' in route.model_fields_set:
+                existing_route.specification = route.specification
+            existing_route.effective_to = effective_to
             existing_route.status = route.status
             existing_route.source_system = route.source_system
             existing_route.source_version = route.source_version
             existing_route.updated_time = now
             existing_route.version = (existing_route.version or 0) + 1
-            await session.execute(
-                delete(ProcessOperationModel).where(
-                    ProcessOperationModel.tenant_id == tenant_id,
-                    ProcessOperationModel.route_id == existing_route.id,
-                )
-            )
+            for old in removed:
+                await session.delete(old)
 
-        for operation_data, operation_model in zip(
-            route.operations,
-            operation_models,
-            strict=True,
-        ):
-            session.add(
-                ProcessOperationModel(
-                    tenant_id=tenant_id,
-                    tenant_name=tenant_name,
-                    route_id=existing_route.id,
-                    operation_id=operation_model.id,
-                    seq_no=operation_data.seq_no,
-                    duration_mode=operation_data.duration_mode,
-                    standard_qty=operation_data.standard_qty,
-                    quantity_unit=operation_data.quantity_unit,
-                    standard_minutes=operation_data.standard_minutes,
-                    setup_minutes=operation_data.setup_minutes,
-                    changeover_minutes=operation_data.changeover_minutes,
-                    min_transfer_minutes=operation_data.min_transfer_minutes,
-                    resource_type=operation_data.resource_type,
-                    can_outsource=operation_data.can_outsource,
-                    outsource_lead_minutes=operation_data.outsource_lead_minutes,
-                    status="ACTIVE",
-                    created_time=now,
-                    updated_time=now,
-                    version=1,
+        for old, values in prepared:
+            if old is not None:
+                for field, value in values.items():
+                    setattr(old, field, value)
+                old.updated_time = now
+                old.version = (old.version or 0) + 1
+            else:
+                session.add(
+                    ProcessOperationModel(
+                        tenant_id=tenant_id,
+                        tenant_name=tenant_name,
+                        route_id=existing_route.id,
+                        **values,
+                        status="ACTIVE",
+                        created_time=now,
+                        updated_time=now,
+                        version=1,
+                    )
                 )
-            )
             operation_count += 1
 
     await session.flush()

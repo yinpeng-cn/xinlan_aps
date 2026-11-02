@@ -24,6 +24,8 @@
   const processGroup=p=>String(p?.process||"").includes("织")?"weave":"dye";
   let orders=[],workshops=[],shortages=[],devices=[],loadStats={avg:0,high:0,stopped:0,available:0,occupied:0},loadWindowLabel="当前统计窗口";
   let progressLoaded=false,progressLoading=false;
+  let syncLoading=false;
+  const syncRunKey="xinlan_operating_sync_run";
   const accessToken=()=>{
     for(const storage of [window.localStorage,window.sessionStorage]){
       const raw=storage.getItem("access_token");if(!raw)continue;
@@ -32,12 +34,39 @@
     }
     return "";
   };
-  async function progressApi(path){
+  async function progressApi(path,options={}){
     const token=accessToken();
-    const response=await fetch(`/api/v1${path}`,{cache:"no-store",credentials:"include",headers:{"Content-Type":"application/json",...(token?{Authorization:`Bearer ${token}`}:{})}});
+    const response=await fetch(`/api/v1${path}`,{cache:"no-store",credentials:"include",...options,headers:{"Content-Type":"application/json",...(token?{Authorization:`Bearer ${token}`}:{})},signal:AbortSignal.timeout(20000)});
     const body=await response.json().catch(()=>({}));
-    if(!response.ok)throw new Error(body.detail||body.msg||`订单进度请求失败（${response.status}）`);
+    if(!response.ok||body.success===false){
+      if(body.data?.run_id)window.sessionStorage.setItem(syncRunKey,body.data.run_id);
+      const error=new Error(body.detail||body.msg||`请求失败（${response.status}）`);error.status=response.status;throw error;
+    }
     return body.data;
+  }
+  async function syncOperatingData(){
+    if(syncLoading||progressLoading)return;
+    syncLoading=true;
+    const update=text=>{const button=q("#bizSync");if(button){button.disabled=syncLoading;button.textContent=text}};
+    update("正在连接同步服务…");
+    let runId=window.sessionStorage.getItem(syncRunKey)||"";
+    try{
+      let run=runId?await progressApi(`/xinlan/integration/incremental-sync/${encodeURIComponent(runId)}`):await progressApi("/xinlan/integration/incremental-sync",{method:"POST"});
+      runId=run.run_id;window.sessionStorage.setItem(syncRunKey,runId);
+      const deadline=Date.now()+10*60*1000;
+      while(run.status==="QUEUED"||run.status==="RUNNING"){
+        if(Date.now()>=deadline){toast("同步仍在进行，请稍后再次点击查看结果");return}
+        await new Promise(resolve=>setTimeout(resolve,2000));
+        run=await progressApi(`/xinlan/integration/incremental-sync/${encodeURIComponent(runId)}`);
+      }
+      window.sessionStorage.removeItem(syncRunKey);
+      if(run.status!=="SUCCESS")throw new Error(run.message||"增量同步失败，请查看数据同步记录");
+      const ok=await loadProgress();await backendMachineLoad();
+      toast(ok?"同步完成，已刷新页面":"同步完成，请刷新页面重试");
+    }catch(error){
+      if(error.status===404)window.sessionStorage.removeItem(syncRunKey);
+      toast(error.message||"同步请求失败；再次点击可查询已有任务");
+    }finally{syncLoading=false;update("同步运营数据")}
   }
   function mapProgressRow(row){
     // 计划进度和实际报工进度分开：没有报工时显示“待报工”，不能把数据缺失显示成 0%。
@@ -195,7 +224,8 @@
     monitorPager=window.XinlanPager?.create({bar:q("#monitorPagination"),unit:"单",pageSize:20,onChange:drawMonitorRows})||null;
     q("#monitorRows").onclick=event=>{const btn=event.target.closest?.("[data-order-detail]");if(btn)showOrder(orders[+btn.dataset.orderDetail])};
     drawMonitorRows();
-    q("#bizSync").onclick=async()=>{if(progressLoading)return;const button=q("#bizSync");button.disabled=true;button.textContent="正在同步…";try{const ok=await loadProgress();await backendMachineLoad();if(ok)toast("订单环节、实际报工及齐套状态已重新查询")}finally{const current=q("#bizSync");if(current){current.disabled=false;current.textContent="同步运营数据"}}};q("#bizProgress").onclick=()=>switchMode("progress");q("#bizOpenPlan").onclick=()=>openPlan("overview");
+    q("#bizSync").disabled=syncLoading;q("#bizSync").textContent=syncLoading?"正在连接同步服务…":"同步运营数据";
+    q("#bizSync").onclick=syncOperatingData;q("#bizProgress").onclick=()=>switchMode("progress");q("#bizOpenPlan").onclick=()=>openPlan("overview");
   }
   function renderProgress(errorMessage=""){
     setActions(`<button class="btn" id="progressSync">同步订单进度</button><button class="btn primary" id="progressExport">导出进度报表</button>`);

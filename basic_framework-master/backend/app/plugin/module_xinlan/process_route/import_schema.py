@@ -4,7 +4,7 @@ from pydantic import BaseModel, Field
 
 
 class ProcessRouteImportOperation(BaseModel):
-    """JSON 导入文件中的工艺步骤。"""
+    """CSV/JSON 文件解析后的工艺步骤。"""
 
     operation_code: str = Field(..., min_length=1, description="工序编码")
     seq_no: int = Field(..., ge=1, description="工序顺序")
@@ -18,14 +18,18 @@ class ProcessRouteImportOperation(BaseModel):
     resource_type: str = Field(default="MACHINE", min_length=1)
     can_outsource: bool = False
     outsource_lead_minutes: int | None = Field(default=None, ge=0)
+    min_transfer_qty: float | None = Field(default=None, ge=0, lt=10**12, allow_inf_nan=False)
+    max_batch_qty: float | None = Field(default=None, ge=0, lt=10**12, allow_inf_nan=False)
+    loss_rate: float | None = Field(default=None, ge=0, le=20, allow_inf_nan=False)
 
 
 class ProcessRouteImportItem(BaseModel):
-    """JSON 导入文件中的工艺路线。"""
+    """CSV/JSON 文件解析后的工艺路线。"""
 
     route_code: str = Field(..., min_length=1)
     route_version: str = Field(default="V1", min_length=1)
     product_id: int
+    specification: str | None = Field(default=None, max_length=255)
     effective_from: datetime
     effective_to: datetime | None = None
     status: str = Field(default="DRAFT", min_length=1)

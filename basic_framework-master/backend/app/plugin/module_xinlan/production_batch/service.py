@@ -1684,7 +1684,7 @@ class ProductionBatchService:
                        p.product_code, p.product_name, p.product_category, p.specification,
                        p.default_color, p.standard_width, p.width_unit,
                        r.route_code, r.route_version, r.status AS route_status,
-                       card.product_spec, card.ends_per_dent,
+                       card.product_spec, card.ends_per_dent, card.warp_color,
                        card.warp_yarns, card.weft_yarns
                 FROM public.xinlan_production_order po
                 LEFT JOIN public.xinlan_sales_order_line sol
@@ -1701,7 +1701,7 @@ class ProductionBatchService:
                 -- 以及「指定纱线」用的经/纬纱线明细（每位含纱支与类型）。
                 -- 同一订单号可能有多行（一个订单多个序号），取序号最小的一行。
                 LEFT JOIN LATERAL (
-                    SELECT oo.product_spec, oo.ends_per_dent, oo.warp_yarns, oo.weft_yarns
+                    SELECT oo.product_spec, oo.ends_per_dent, oo.warp_color, oo.warp_yarns, oo.weft_yarns
                     FROM public.xinlan_original_order oo
                     WHERE oo.tenant_id = po.tenant_id AND oo.order_no = so.sales_order_no
                     ORDER BY oo.seq_no, oo.id
@@ -1932,7 +1932,7 @@ class ProductionBatchService:
             # 订单工艺卡上的成品规格、穿入数（钢筘「… 入」展示口径）与经/纬纱线明细
             "order_process_card": {
                 key: order_row[key]
-                for key in ("product_spec", "ends_per_dent", "warp_yarns", "weft_yarns")
+                for key in ("product_spec", "ends_per_dent", "warp_color", "warp_yarns", "weft_yarns")
             } if order_row else None,
             "process_card": {
                 "route_id": route_id,

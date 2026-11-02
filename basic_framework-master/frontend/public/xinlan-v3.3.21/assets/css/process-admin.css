@@ -3,7 +3,8 @@
 .process-admin-tab:hover{color:#5361a8}
 .process-admin-tab.active{color:#5361a8;border-bottom-color:#5361a8;font-weight:650}
 .process-admin-panel{margin:14px 18px 22px;overflow:hidden}
-.process-admin-panel[hidden]{display:none}
+.process-page .process-body[hidden],#processAdminContent[hidden]{display:none!important}
+#processAdminContent{flex:1;min-height:0;overflow:auto}
 .process-admin-toolbar{display:flex;align-items:center;gap:9px;flex-wrap:wrap;padding:12px 14px;border-bottom:1px solid #ebeef5;background:#fbfcfe}
 .process-admin-toolbar input,.process-admin-toolbar select{height:34px;border:1px solid #dcdfe6;border-radius:4px;background:#fff;padding:0 10px;color:#606266;outline:none}
 .process-admin-toolbar input{width:220px}

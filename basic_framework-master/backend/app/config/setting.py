@@ -79,6 +79,9 @@ class Settings(BaseSettings):
 	# ================================================= #
 	SERVER_HOST: str = "0.0.0.0"  # 允许访问的IP地址
 	SERVER_PORT: int = 8001  # 服务端口
+	# Node-RED /hooks/aps-migrate endpoint, reachable from this backend.
+	XINLAN_SYNC_HOOK_URL: str = ""
+	XINLAN_SYNC_HOOK_TOKEN: str = ""
 
 	# ================================================= #
 	# ******************* API文档配置 ****************** #
