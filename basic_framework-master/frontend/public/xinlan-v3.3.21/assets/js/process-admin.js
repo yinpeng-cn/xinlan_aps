@@ -16,6 +16,11 @@
   };
   const $=id=>root.getElementById(id);
   const esc=value=>String(value??"").replace(/[&<>"']/g,ch=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[ch]));
+  function isDemoData(row){
+    return [row.source_system,row.source].some(value=>/^(MOCK|TEST|DEMO)$/i.test(String(value||"").trim()))||
+      [row.route_code,row.operation_code,row.product_code,row.resource_code,row.predecessor_operation_code,row.successor_operation_code]
+        .some(value=>/^(MOCK|TEST|DEMO)[-_]/i.test(String(value||"").trim()));
+  }
 
   // 静态 HTML 页面没有复用 Vue 的请求拦截器，因此这里补充登录令牌。
   function readToken(storage){
@@ -81,20 +86,20 @@
       api("/api/v1/xinlan/process-routes?status=ACTIVE"),
       api("/api/v1/xinlan/operation-dictionary?status=ACTIVE")
     ]);
-    state.routes=routes||[];
-    state.operations=operations||[];
-    if(!state.routeId&&state.routes[0])state.routeId=state.routes[0].id;
-    if(!state.productId&&state.routes[0])state.productId=state.routes[0].product_id;
+    state.routes=(routes||[]).filter(row=>!isDemoData(row));
+    state.operations=(operations||[]).filter(row=>!isDemoData(row));
+    if(!state.routes.some(row=>String(row.id)===String(state.routeId)))state.routeId=state.routes[0]?.id||"";
+    if(!state.routes.some(row=>String(row.product_id)===String(state.productId)))state.productId=state.routes[0]?.product_id||"";
   }
 
   async function loadPrecedence(){
     if(!state.routeId){state.precedence=[];return;}
-    state.precedence=await api(`/api/v1/xinlan/process-routes/${state.routeId}/precedence`);
+    state.precedence=(await api(`/api/v1/xinlan/process-routes/${state.routeId}/precedence`)).filter(row=>!isDemoData(row));
   }
 
   async function loadMappings(){
     if(!state.productId){state.mappings=[];return;}
-    state.mappings=await api(`/api/v1/xinlan/process-routes/products/${state.productId}/resource-mappings`);
+    state.mappings=(await api(`/api/v1/xinlan/process-routes/products/${state.productId}/resource-mappings`)).filter(row=>!isDemoData(row));
   }
 
   function panelShell(title,toolbar,body){
@@ -116,7 +121,7 @@
       <div class="process-admin-toolbar"><input id="processAdminOperationSearch" placeholder="搜索工序编码或名称" value="${esc($("processAdminOperationSearch")?.value||"")}"><span class="spacer"></span><button class="btn" id="processAdminOperationRefresh">刷新</button><button class="btn primary" id="processAdminOperationAdd">新增工序</button></div>`,
       `<div class="table-wrap"><table class="process-admin-table"><thead><tr><th>工序编码</th><th>工序名称</th><th>类别</th><th>说明</th><th>状态</th><th>操作</th></tr></thead><tbody>${body}</tbody></table></div>`);
     $("processAdminOperationSearch")?.addEventListener("input",renderOperations);
-    $("processAdminOperationRefresh")?.addEventListener("click",()=>run(async()=>{state.operations=await api("/api/v1/xinlan/operation-dictionary?status=ACTIVE");renderOperations();}));
+    $("processAdminOperationRefresh")?.addEventListener("click",()=>run(async()=>{state.operations=(await api("/api/v1/xinlan/operation-dictionary?status=ACTIVE")).filter(row=>!isDemoData(row));renderOperations();}));
     $("processAdminOperationAdd")?.addEventListener("click",()=>openOperationForm());
   }
 
@@ -128,13 +133,14 @@
       <td>${row.min_lag_minutes} 分钟</td>
       <td>${row.max_lag_minutes==null?"不限":`${row.max_lag_minutes} 分钟`}</td>
       <td><button class="process-admin-action" data-precedence-edit="${row.id}">编辑</button><button class="process-admin-action danger" data-precedence-delete="${row.id}">删除</button></td>
-    </tr>`).join("")||`<tr><td colspan="5" class="process-admin-empty">当前路线暂无工序衔接关系</td></tr>`;
+    </tr>`).join("")||`<tr><td colspan="5" class="process-admin-empty">${state.routeId?"当前路线尚未维护前后置约束。点击“新增关系”，按实际工艺要求填写前置、后置工序及等待时间，保存后显示。":"暂无可选的非模拟路线，请先同步或导入真实工艺路线。"}</td></tr>`;
     $("processAdminContent").innerHTML=panelShell("工序前后置关系",`
       <div class="process-admin-toolbar"><select id="processAdminRouteSelect">${routeOptions()}</select><span class="spacer"></span><button class="btn" id="processAdminPrecedenceRefresh">刷新</button><button class="btn primary" id="processAdminPrecedenceAdd">新增关系</button></div>
       <div class="process-admin-note">当前路线：${route?`${esc(route.route_code)} · ${esc(route.route_version)}`:"未选择"}。前置工序完成后，排程必须满足这里的等待时间约束。</div>`,
       `<div class="table-wrap"><table class="process-admin-table"><thead><tr><th>前置工序</th><th>后置工序</th><th>最小等待</th><th>最大等待</th><th>操作</th></tr></thead><tbody>${body}</tbody></table></div>`);
     $("processAdminRouteSelect")?.addEventListener("change",event=>run(async()=>{state.routeId=event.target.value;await loadPrecedence();renderPrecedence();}));
     $("processAdminPrecedenceRefresh")?.addEventListener("click",()=>run(async()=>{await loadPrecedence();renderPrecedence();}));
+    $("processAdminPrecedenceAdd").disabled=!state.routeId;
     $("processAdminPrecedenceAdd")?.addEventListener("click",()=>openPrecedenceForm());
   }
 
@@ -156,6 +162,7 @@
       `<div class="table-wrap"><table class="process-admin-table"><thead><tr><th>工序</th><th>设备资源</th><th>映射类型</th><th>效率系数</th><th>批量范围</th><th>映射状态</th><th>设备实时状态</th><th>操作</th></tr></thead><tbody>${body}</tbody></table></div>`);
     $("processAdminProductSelect")?.addEventListener("change",event=>run(async()=>{state.productId=event.target.value;await loadMappings();renderMappings();}));
     $("processAdminMappingRefresh")?.addEventListener("click",()=>run(async()=>{await loadMappings();renderMappings();}));
+    $("processAdminMappingAdd").disabled=!state.productId;
     $("processAdminMappingAdd")?.addEventListener("click",()=>openMappingForm());
   }
 

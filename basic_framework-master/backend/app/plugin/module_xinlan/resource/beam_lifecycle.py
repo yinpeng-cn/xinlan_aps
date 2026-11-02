@@ -78,6 +78,12 @@ def validate_transition(beam, event, now=None):
         if kind == "DYE_STARTED" and cycle == event["cycle_id"]:
             raise ValueError("新占用必须使用新的周期标识")
         if kind == "TURNOVER_COMPLETED":
+            if beam.get('_registered_turnaround') and not beam.get('actual_off_machine_at') and not beam.get('actual_return_at'):
+                # The observed initial state has no historical off-machine time.
+                # Conservatively start the turnover buffer at registration.
+                if at < utc(beam['cycle_started_at']) + timedelta(minutes=event.get('effective_buffer_minutes', beam.get('turnover_buffer_minutes', 0))):
+                    raise ValueError('初始了机待周转登记后的周转缓冲尚未完成')
+                return after
             released = beam_release_result(beam["status"], beam.get("expected_off_machine_at"),
                 event.get("effective_buffer_minutes", beam.get("turnover_buffer_minutes", 0)), at,
                 actual_off_machine_at=beam.get("actual_off_machine_at"),
@@ -113,6 +119,12 @@ async def apply_beam_event(session, tenant_id, beam_id, data, operator_id, confi
             raise ValueError("同一源事件ID内容冲突")
         return dict(previous["result"], replayed=True)
     beam = dict(beam)
+    if event['event_type'] == 'TURNOVER_COMPLETED' and beam['status'] == 'TURNAROUND':
+        beam['_registered_turnaround'] = bool(await session.scalar(text("""SELECT 1 FROM public.xinlan_beam_lifecycle_event
+          WHERE tenant_id=:tenant AND beam_id=:beam AND cycle_id=:cycle
+            AND source_system='APS_BEAM_CREATE' AND event_type='INITIAL_REGISTERED'
+            AND payload->>'status'='TURNAROUND' LIMIT 1"""),
+          {'tenant':tenant_id,'beam':beam_id,'cycle':beam.get('occupancy_cycle_id')}))
     event["effective_buffer_minutes"] = configured_buffer_minutes if configured_buffer_minutes is not None else beam.get("turnover_buffer_minutes",0)
     after = validate_transition(beam,event)
     kind = event["event_type"]
@@ -150,6 +162,11 @@ async def apply_beam_event(session, tenant_id, beam_id, data, operator_id, confi
     for field, table in (("batch_id","xinlan_production_batch"),("machine_id","xinlan_machine")):
         if event.get(field) and not await session.scalar(text(f"SELECT 1 FROM public.{table} WHERE tenant_id=:tenant AND id=:id"), {"tenant":tenant_id,"id":event[field]}):
             raise ValueError("事件关联批次/设备不存在或跨租户")
+    if event.get('machine_id') and kind in ('DYE_STARTED','MOUNT_STARTED','WEAVE_STARTED'):
+        machine_workshop = await session.scalar(text('SELECT workshop_id FROM public.xinlan_machine WHERE tenant_id=:tenant AND id=:id'),
+            {'tenant':tenant_id,'id':event['machine_id']})
+        if machine_workshop is not None:
+            changes['current_workshop_id'] = machine_workshop
     assignments = ",".join(f"{k}=:{k}" for k in changes)
     await session.execute(text(f"UPDATE public.xinlan_beam SET {assignments},updated_time=now(),version=coalesce(version,0)+1 WHERE tenant_id=:tenant AND id=:id"),dict(changes,tenant=tenant_id,id=beam_id))
     # Late actual events expose affected formal reservations; never release/move them.

@@ -2750,6 +2750,7 @@ class ScheduleService:
                     {
                         "eta": row["expected_arrival_at"],
                         "remaining": Decimal(str(row["pending_qty"] or 0)),
+                        "orders": {cls._order_root_key(v) for v in str(row.get('order_no') or '').split('|') if v.strip()},
                     }
                     for row in transit_rows
                     if row["expected_arrival_at"] is not None
@@ -2772,6 +2773,8 @@ class ScheduleService:
                 shortage = claim["need"] - from_spot
                 taken = Decimal(0)
                 for item in pool:
+                    if item['orders'] and root not in item['orders']:
+                        continue
                     if shortage - taken <= 0 or item["eta"] > claim["cutoff"] or item["remaining"] <= 0:
                         continue
                     use = min(item["remaining"], shortage - taken)
@@ -3092,7 +3095,8 @@ class ScheduleService:
                             SELECT material_id, COALESCE(SUM(quantity), 0) AS quantity
                             FROM public.xinlan_leftover_yarn_lot
                             WHERE tenant_id = :tenant_id AND material_id = ANY(:material_ids)
-                              AND COALESCE(quality_level, 'QUALIFIED') IN ('QUALIFIED', '合格', 'A')
+                              AND quality_level IN ('QUALIFIED', '合格', 'A')
+                              AND COALESCE(source_system, '') <> 'WMS_BALANCE'
                               AND COALESCE(status, 'AVAILABLE') IN ('AVAILABLE', 'ACTIVE', '可用', '在库')
                             GROUP BY material_id
                             """
@@ -3107,9 +3111,8 @@ class ScheduleService:
                 await session.execute(
                     text(
                         """
-                        SELECT material_id, expected_arrival_at,
-                               GREATEST(quantity - COALESCE(actual_received_qty, 0), 0) AS pending_qty
-                        FROM public.xinlan_in_transit_stock
+                        SELECT material_id, expected_arrival_at,pending_qty,order_no
+                        FROM public.xinlan_purchase_supply
                         WHERE tenant_id = :tenant_id AND material_id = ANY(:material_ids)
                           AND COALESCE(status, 'IN_TRANSIT') NOT IN
                               ('CANCELLED', 'CANCELED', '已取消', 'COMPLETED', '已完成')

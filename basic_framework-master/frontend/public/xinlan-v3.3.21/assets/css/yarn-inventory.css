@@ -40,3 +40,21 @@ tr.aps-yarn-focus-row > td:first-child { box-shadow:inset 3px 0 0 #20a67a,inset 
 .aps-plan-demand-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}.aps-plan-demand-head b{display:block;color:#175cd3;font-size:14px}.aps-plan-demand-head span{display:block;margin-top:3px;color:#607089;font-size:12px}.aps-plan-demand-head em{font-style:normal;color:#9a6200;background:#fff3d6;border-radius:999px;padding:4px 9px;font-size:11px;white-space:nowrap}
 .aps-plan-demand-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));margin-top:11px;border:1px solid rgba(83,128,199,.22);border-radius:6px;overflow:hidden;background:rgba(255,255,255,.7)}.aps-plan-demand-grid>div{padding:9px 10px;border-right:1px solid rgba(83,128,199,.16)}.aps-plan-demand-grid>div:last-child{border-right:0}.aps-plan-demand-grid span{display:block;color:#7c899c;font-size:10px}.aps-plan-demand-grid b{display:block;margin-top:3px;color:#33445e;font-size:12px;overflow-wrap:anywhere}.aps-plan-demand-banner p{margin:8px 0 0;color:#64748b;font-size:11px;line-height:1.5}
 @media(max-width:760px){.aps-plan-demand-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.aps-plan-demand-grid>div:nth-child(2){border-right:0}.aps-plan-demand-grid>div:nth-child(-n+2){border-bottom:1px solid rgba(83,128,199,.16)}}
+
+/* Purchase arrival detail */
+.arrival-detail .detail-section{padding:0 0 22px;margin-bottom:22px;border-bottom:1px solid #e4e7ed}
+.arrival-detail .detail-section:last-child{border-bottom:0}
+.arrival-detail .detail-title{font-size:15px;font-weight:600;color:#303133;margin-bottom:12px}
+.arrival-detail p{line-height:1.8;color:#606266}
+.arrival-detail input{width:100%;max-width:280px;height:34px;padding:6px 10px;border:1px solid #dcdfe6;border-radius:4px;background:#fff;color:#303133}
+.arrival-detail input:focus{outline:none;border-color:#5361a8}
+.arrival-detail input:disabled{background:#f5f7fa;color:#909399}
+.arrival-detail .mini-table th,.arrival-detail .mini-table td{padding:10px 12px}
+.arrival-actions{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-top:14px}
+#arrivalPlanTotal{margin-left:auto;color:#606266}
+.arrival-warning{color:#e6a23c!important}
+#transitBody button.code-link{border:0;background:transparent;padding:0;font:inherit;color:#2f7bff}
+.transit-table-wrap{overflow-x:auto}
+.transit-table{min-width:1040px}
+.transit-table th,.transit-table td{overflow-wrap:normal;word-break:normal}
+.transit-table td:last-child{white-space:nowrap}

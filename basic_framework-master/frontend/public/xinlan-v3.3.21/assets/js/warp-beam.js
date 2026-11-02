@@ -76,7 +76,7 @@
     const spec=String(row.specification||'');
     const type=beamTypeLabel(row.specification,row.beam_type);
     const nextPlan=row.next_order_no||row.next_batch_no?`${dash(row.next_order_no)}${row.next_batch_no&&row.next_batch_no!==row.next_order_no?` / ${row.next_batch_no}`:''}`:'—';
-    return {id:row.id,code:row.beam_code,type,workshop:row.workshop_name||'未指定车间',area:row.location_code||'—',universal:row.is_universal===true,compatibleMachines:Array.isArray(row.compatible_machine_types)?row.compatible_machine_types:[],status:beamStatusLabel(row.status),machine:row.current_machine_code||'—',order:row.current_order_no||'—',batchNo:row.current_batch_no||'—',start:fmtBeamTime(row.current_on_machine_at),release:fmtBeamTime(row.expected_off_machine_at),actualOffMachineAt:fmtBeamTime(row.actual_off_machine_at),nextPlan,nextStart:fmtBeamTime(row.next_start_at),nextRelease:fmtBeamTime(row.next_release_at),usage:'—',capacity:row.capacity,capacityUnit:row.capacity_unit,width:row.width,workshopId:row.workshop_id,specification:spec,beamNo:row.beam_no||'',dyeLotNo:row.dye_lot_no||'',productNo:row.product_no||'',totalWarpEnds:row.total_warp_ends,dyeType:row.dye_type||'',businessPerson:row.business_person_name||'',sourceOrderNo:row.source_order_no||'',contractNo:row.contract_no||'',inboundAt:row.inbound_at||null,outboundAt:row.outbound_at||null,remark:row.remark||'',
+    return {id:row.id,code:row.beam_code,assetCode:row.asset_code||'',type,workshop:row.workshop_name||'未指定车间',area:row.current_workshop_name||'待核实',currentWorkshopId:row.current_workshop_id||null,universal:row.is_universal===true,compatibleMachines:Array.isArray(row.compatible_machine_types)?row.compatible_machine_types:[],status:beamStatusLabel(row.status),machine:row.current_machine_code||'—',order:row.current_order_no||'—',batchNo:row.current_batch_no||'—',start:fmtBeamTime(row.current_on_machine_at),release:fmtBeamTime(row.expected_off_machine_at),actualOffMachineAt:fmtBeamTime(row.actual_off_machine_at),nextPlan,nextStart:fmtBeamTime(row.next_start_at),nextRelease:fmtBeamTime(row.next_release_at),usage:'—',capacity:row.capacity,capacityUnit:row.capacity_unit,width:row.width,workshopId:row.workshop_id,specification:spec,beamNo:row.beam_no||'',dyeLotNo:row.dye_lot_no||'',productNo:row.product_no||'',totalWarpEnds:row.total_warp_ends,dyeType:row.dye_type||'',businessPerson:row.business_person_name||'',sourceOrderNo:row.source_order_no||'',contractNo:row.contract_no||'',inboundAt:row.inbound_at||null,outboundAt:row.outbound_at||null,remark:row.remark||'',
       // 占用计划要把「预计/实际了机」「周转缓冲」落到具体某一天，必须保留原始时刻，不能用格式化后的文本反解。
       outsourced:row.occupancy_is_outsourced===true,
       offAt:(row.occupancy_is_outsourced?row.expected_return_at:row.expected_off_machine_at)||null,
@@ -111,6 +111,8 @@
   const statusClass = {'空轴':'idle','染色中':'dyeing','满轴':'full','上织机中':'mounting','使用中':'using','了机待周转':'turnaround'};
   let filteredBeams=[...beams];
   let beamEditingId=null;
+  let beamFormOptions={workshops:[],current_workshops:[],beam_types:[],machines:[]};
+  async function loadBeamFormOptions(){beamFormOptions=await beamApi('/xinlan/beams/form-options');}
   // 台账模板里已有一条空翻页条，直接交给共用插件接管，避免出现两条。
   const pager=window.XinlanPager?.create({
     bar:()=>document.getElementById('beamTotalCount')?.closest('.pagination'),
@@ -150,34 +152,49 @@
   };
   // 需求预测按系统设置「资源与预警」的口径核对：织机×配比、台账总轴数对最低可用阈值、
   // 预测窗口内的上机与了机释放。每次进入该页重新拉取，改完设置不必刷浏览器。
+  let forecastData=null;
+  function forecastRows(){
+    const kind=document.getElementById('beamForecastType')?.value||'';
+    return (forecastData?.daily_rows||[]).filter(row=>!kind||row.beam_type===kind);
+  }
   function renderForecast(data){
+    forecastData=data;
     const body=document.getElementById('beamForecastBody');
     if(!body)return;
-    const checks=Array.isArray(data.checks)?data.checks:[];
-    body.innerHTML=`<div style="display:grid;gap:12px;">${checks.map(item=>{
-      const meta=forecastStateMeta[item.state]||forecastStateMeta.info;
-      return `<div style="border:1px solid ${meta.border};border-radius:8px;background:#fff;padding:14px 16px;">
-        <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px;"><span style="display:inline-block;padding:1px 8px;border-radius:10px;font-size:12px;background:${meta.badge};color:${meta.text};">${meta.tag}</span><b>${escapeHtml(item.label||'')}</b></div>
-        <div style="color:#606266;line-height:1.7;font-size:13px;">${escapeHtml(item.main||'')}</div>
-      </div>`;
-    }).join('')}</div>`;
+    const select=document.getElementById('beamForecastType'),chosen=select?.value||'';
+    const types=[...new Set((data.daily_rows||[]).map(row=>row.beam_type))];
+    if(select){select.innerHTML='<option value="">全部轴型</option>'+types.map(type=>`<option value="${escapeHtml(type)}">${escapeHtml(type)}</option>`).join('');select.value=types.includes(chosen)?chosen:'';}
+    const rows=forecastRows(),days=new Map();
+    rows.forEach(row=>{
+      if(!days.has(row.date))days.set(row.date,{date:row.date,demand:0,available:0,gap:0});
+      const day=days.get(row.date);day.demand+=row.locked_demand+row.pending_demand;day.available+=row.expected_available;day.gap+=row.gap||0;
+    });
+    const values=[...days.values()],peak=Math.max(0,...values.map(x=>x.demand)),maxGap=Math.max(0,...values.map(x=>x.gap));
+    const minSupply=values.length?Math.min(...values.map(x=>x.available)):0;
+    const unknown=Math.max(0,...(data.daily_rows||[]).filter(x=>x.beam_type==='未指定轴型').map(x=>x.locked_demand+x.pending_demand));
+    const max=Math.max(1,...values.flatMap(x=>[x.demand,x.available]));
+    const width=Math.max(600,values.length*75+60),plot=width-70;
+    const chart=`<svg viewBox="0 0 ${width} 285" style="min-width:${width}px;width:100%;height:285px" role="img" aria-label="织轴每日预计需求与预计可用数量">`+
+      Array.from({length:5},(_,i)=>{const y=230-i*50;return `<line x1="45" y1="${y}" x2="${width-15}" y2="${y}" stroke="#eef1f5"/><text x="35" y="${y+4}" text-anchor="end" fill="#909399" font-size="11">${Math.ceil(max*i/4)}</text>`;}).join('')+
+      values.map((x,i)=>{const cx=55+(i+.5)*plot/values.length;return [['demand',x.demand,'#6d78b9',-20],['available',x.available,'#7ec9ab',3]].map(([key,n,color,dx])=>{const h=n/max*200;return `<rect x="${cx+dx}" y="${230-h}" width="18" height="${h}" rx="3" fill="${color}"/><text x="${cx+dx+9}" y="${223-h}" text-anchor="middle" font-size="11" fill="#606266">${n}</text>`;}).join('')+`<text x="${cx}" y="255" text-anchor="middle" fill="#606266" font-size="12">${escapeHtml(x.date.slice(5))}</text>`;}).join('')+'</svg>';
+    const metrics=[['未来 '+data.forecast_days+' 天峰值需求',peak],['最低预计可用数量',minSupply],['最大预测数量缺口',data.unquantified_batches||rows.some(r=>r.gap==null)?'待确认':maxGap],['预计释放织轴',rows.reduce((n,x)=>n+x.expected_release,0)],['待确认需求',`${data.unquantified_batches||0} 批 / ${unknown} 根轴型未定`]];
+    body.innerHTML=`<div class="forecast-top"><section class="forecast-card"><div class="card-head">未来 ${Number(data.forecast_days)||0} 天织轴供需趋势<span class="sub">按登记任务和预计释放滚动估算</span></div><div style="overflow:auto">${chart}</div><div class="forecast-chart-legend"><span style="color:#6d78b9">■ 预计需求</span><span style="color:#7ec9ab">■ 预计可用</span></div></section><section class="forecast-card"><div class="card-head">预测摘要</div><div class="forecast-metrics">${metrics.map(([name,value])=>`<div class="metric-row"><span class="metric-name">${escapeHtml(name)}</span><b class="metric-value">${escapeHtml(value)}</b></div>`).join('')}</div></section></div>
+      <div class="forecast-table table-wrap"><table><thead><tr>${['日期','轴型','期初空闲','预计释放','锁定任务需求','待排任务需求','预计可用','预测缺口','建议'].map(x=>`<th>${x}</th>`).join('')}</tr></thead><tbody>${rows.map(row=>`<tr title="数量压力时点：${escapeHtml(fmtBeamTime(row.critical_at))}"><td>${escapeHtml(row.date)}</td><td>${escapeHtml(row.beam_type)}</td><td>${row.opening_available}</td><td>${row.expected_release}</td><td>${row.locked_demand}</td><td>${row.pending_demand}</td><td>${row.expected_available}</td><td style="color:${row.gap==null?'#e6a23c':row.gap?'#f56c6c':'#20a67a'}">${row.gap??'待确认'}</td><td title="${escapeHtml(row.suggestion)}">${escapeHtml(row.suggestion)}</td></tr>`).join('')||'<tr><td colspan="9">暂无可测算数据，请配置预测窗口并同步任务。</td></tr>'}</tbody></table></div><div class="lifecycle-note">${escapeHtml(data.methodology||'')} 未登记需求根数：${Number(data.unquantified_batches)||0}批；兼容关系须另行确认。各轴型按日独立测算，趋势图汇总为数量参考。</div>`;
     const windowEl=document.getElementById('beamForecastWindow');
-    if(windowEl)windowEl.textContent=Number(data.forecast_days)>0?`预测窗口：未来 ${Number(data.forecast_days)} 天（来自系统设置）`:'系统设置里未填预测窗口天数';
+    if(windowEl)windowEl.textContent=Number(data.forecast_days)>0?`预测窗口：未来 ${Number(data.forecast_days)} 天（${document.getElementById('beamForecastDays')?.value?'页面选择':'系统设置'}）`:'系统设置里未填预测窗口天数';
   }
   async function loadForecast(){
     const body=document.getElementById('beamForecastBody');
     if(body)body.innerHTML='<div style="border:1px dashed #dcdfe6;border-radius:6px;background:#fff;padding:36px 20px;text-align:center;color:#909399">正在读取织轴需求预测…</div>';
     try{
-      renderForecast(await beamApi('/xinlan/beams/forecast')||{});
+      const days=document.getElementById('beamForecastDays')?.value||'';
+      renderForecast(await beamApi('/xinlan/beams/forecast'+(days?`?days=${encodeURIComponent(days)}`:''))||{});
     }catch(error){
       if(body)body.innerHTML=`<div style="border:1px dashed #dcdfe6;border-radius:6px;background:#fff;padding:36px 20px;text-align:center;color:#f56c6c">读取失败：${escapeHtml(error.message)}</div>`;
     }
   }
 
-  // 占用计划：正式排产锁定时按织轴编号形成的预占（后端 BEAM + HELD 且任务 LOCKED）。
-  // 一周七列按天铺开：紫色＝已锁定但未开始的正式预占，蓝色＝正在执行的预占与本周了机，
-  // 粉色＝了机后的周转缓冲，绿色＝该天没有预占。页面只做按周滚动、轴型过滤与导出，
-  // 占用本身由排产写入，页面不生成也不改写占用状态。
+  // Weekly plans come from held reservations; actual states require physical lifecycle events.
   function startOfWeek(value){const d=new Date(value);d.setHours(0,0,0,0);d.setDate(d.getDate()-((d.getDay()+6)%7));return d;}
   function shiftDays(value,days){const d=new Date(value);d.setDate(d.getDate()+days);return d;}
   function fmtDay(value){const pad=n=>String(n).padStart(2,'0');return `${value.getFullYear()}-${pad(value.getMonth()+1)}-${pad(value.getDate())}`;}
@@ -187,6 +204,7 @@
   function fmtMoment(value){const d=parseOccupancyMoment(value);return d?`${fmtDay(d)} ${fmtClock(d)}`:'—';}
   let occupancyWeekStart=startOfWeek(new Date());
   let occupancyRows=[];
+  let occupancyLifecycle=[];
   let occupancyHeldTotal=0;
   function weekRangeText(){return `${fmtDay(occupancyWeekStart)} ~ ${fmtDay(shiftDays(occupancyWeekStart,6))}`;}
   // 计数文案跟着窗口走：翻到别的周还说「本周」会让人误以为是当周数据。
@@ -213,54 +231,60 @@
     const start=occupancyWeekStart,end=shiftDays(start,7);
     const map=new Map();
     const touch=code=>{
-      if(!map.has(code))map.set(code,{code,reservations:[],beam:beams.find(item=>item.code===code)||null});
+      if(!map.has(code))map.set(code,{code,reservations:[],events:[],beam:beams.find(item=>item.code===code)||null});
       return map.get(code);
     };
     occupancyRows.forEach(row=>touch(row.beam_code).reservations.push(row));
+    occupancyLifecycle.forEach(row=>touch(row.beam_code).events.push(row));
     beams.forEach(beam=>{
       const off=parseOccupancyMoment(beam.actualOffAt)||parseOccupancyMoment(beam.offAt);
       if(off&&off>=start&&off<end)touch(beam.code);
     });
     const type=occupancyFilterValue();
     return [...map.values()]
-      .filter(item=>!type||(item.beam?item.beam.type:occupancyTypeValue(item.reservations[0]||{}))===type)
+      .filter(item=>!type||(item.beam?item.beam.type:occupancyTypeValue(item.reservations[0]||item.events[0]||{}))===type)
       .sort((a,b)=>(occupancySortKey(a)-occupancySortKey(b))||String(a.code).localeCompare(String(b.code)));
   }
   function occupancySortKey(item){
     const times=item.reservations.map(row=>parseOccupancyMoment(row.reserved_from)).filter(Boolean);
+    (item.events||[]).forEach(row=>{const at=parseOccupancyMoment(row.actual_from);if(at)times.push(at);});
     const off=parseOccupancyMoment(item.beam?.actualOffAt)||parseOccupancyMoment(item.beam?.offAt);
     if(off)times.push(off);
     return times.length?Math.min(...times.map(d=>d.getTime())):Infinity;
   }
-  // 单格只按真实时刻判定：该天落在哪条预占窗口里、是不是了机当天、在不在了机后的周转缓冲里。
-  // 同一格有多条预占时优先正在执行的那条，其次取覆盖当天中午的那条，避免分经/织造两条选错。
+  // Lifecycle colors are shared by plans and physical events; labels preserve evidence.
   function occupancyCell(item,day){
     const dayStart=new Date(day),dayEnd=shiftDays(day,1),now=new Date();
-    const covering=item.reservations
-      .map(row=>({row,from:parseOccupancyMoment(row.reserved_from),to:parseOccupancyMoment(row.reserved_to)}))
-      .filter(entry=>entry.from&&entry.to&&entry.from<dayEnd&&entry.to>dayStart);
-    if(covering.length){
-      const midday=new Date(day);midday.setHours(12,0,0,0);
-      const pick=covering.find(entry=>entry.from<=now&&now<entry.to)
-        ||covering.find(entry=>entry.from<=midday&&midday<entry.to)
-        ||covering[covering.length-1];
-      const hover=occupancyHoverText(pick.row,pick.from,pick.to);
-      return {cls:'reserved',text:`正式预占 · ${pick.row.order_no||pick.row.batch_no||'待指定'}`,title:hover};
-    }
+    const states={AVAILABLE:['free','空轴'],DYEING:['dyeing','染色中'],FULL:['dyeing','满轴'],
+      MOUNTING:['mounting','上织机中'],OCCUPIED:['using','使用中'],TURNAROUND:['repair','了机待周转']};
+    const segments=[];
+    const add=(state,basis,from,to,title,extra='')=>{
+      if(!from||!to||from>=to||from>=dayEnd||to<=dayStart)return;
+      const [cls,label]=states[state]||['unknown','阶段待核实'];
+      segments.push({cls,basis,from,text:`${basis==='计划'?'':basis+' · '}${label}${extra}`,title:`${basis}｜${title}｜${fmtMoment(from)} ~ ${fmtMoment(to)}`});
+    };
+    (item.events||[]).forEach(row=>{
+      const from=parseOccupancyMoment(row.actual_from),end=parseOccupancyMoment(row.actual_to);
+      const to=end&&new Date(Math.min(end.getTime(),now.getTime()));
+      add(row.lifecycle_status,'实际',from,to,`${row.event_type} · ${row.source_system||'执行回执'}`);
+    });
+    item.reservations.forEach(row=>{
+      const code=String(row.operation_code||'').toUpperCase(),name=String(row.operation_name||'');
+      let state=null;
+      if(['OP-101','OP-102'].includes(code)||/片染|束染|染色/.test(name))state='DYEING';
+      else if(['OP-108','OP-107'].includes(code)||/浆纱|分经/.test(name))state='FULL';
+      else if(['OP-109','OP-110'].includes(code)||/穿综|上机|上轴/.test(name))state='MOUNTING';
+      else if(code==='OP-001'||/织造/.test(name))state='OCCUPIED';
+      add(state,'计划',parseOccupancyMoment(row.reserved_from),parseOccupancyMoment(row.reserved_to),
+        `${row.lock_state==='LOCKED'?'正式排产':'预占计划'} · ${row.operation_name||'未知工序'} · ${occupancyOrderText(row)} · ${row.machine_code||'未指定机台'}`,
+        state==='FULL'?`（${name||code}）`:'');
+    });
     const beam=item.beam;
-    const off=parseOccupancyMoment(beam?.actualOffAt)||parseOccupancyMoment(beam?.offAt);
-    if(off){
-      if(off>=dayStart&&off<dayEnd){
-        const actual=Boolean(parseOccupancyMoment(beam.actualOffAt));
-        const releaseLabel=beam.outsourced?'返厂':'了机';
-        return {cls:'using',text:`${actual?'':'预计'}${releaseLabel} ${fmtClock(off)}`,title:`${actual?'实际':'预计'}${releaseLabel} ${fmtMoment(off)}`};
-      }
-      const buffer=Number(beam.turnaroundMinutes||0);
-      const bufferEnd=new Date(off.getTime()+buffer*60000);
-      if(buffer>0&&dayStart>=off&&dayStart<bufferEnd)
-        return {cls:'repair',text:`${beam.actualOffAt?'':'预计'}周转 ${occupancyTurnoverText(buffer)}`,title:`释放后周转缓冲 ${buffer} 分钟，至 ${fmtMoment(bufferEnd)}`};
-    }
-    return {cls:'free',text:'无预占',title:`该天没有正式预占；当前实际状态：${beam?.status||'待核实'}`};
+    const off=parseOccupancyMoment(beam?.offAt),buffer=Number(beam?.turnaroundMinutes||0);
+    if(off&&buffer>0&&!beam.actualOffAt)add('TURNAROUND','计划',off,new Date(off.getTime()+buffer*60000),
+      `预计${beam.outsourced?'返厂':'了机'}后周转；需执行回执确认`);
+    segments.sort((a,b)=>a.from-b.from||a.basis.localeCompare(b.basis));
+    return {segments,cls:'free',basis:'计划',text:'空轴',title:'该时段无已登记预占或执行记录，仅表示计划空闲；实际空轴未确认，不据此增加可用供给'};
   }
   function occupancyTurnoverText(minutes){return minutes%60===0?`${minutes/60}h`:`${minutes}分钟`;}
   function occupancyHoverText(row,from,to){
@@ -270,7 +294,7 @@
     const box='border:1px dashed #dcdfe6;border-radius:6px;background:#fff;padding:36px 20px;text-align:center;color:#909399';
     const type=document.getElementById('planTypeFilter')?.value||'';
     if(!occupancyRows.length&&!occupancyHeldTotal)
-      return `<div style="${box}">当前没有织轴预占：正式排产锁定后，这里会按织轴编号把预占时窗铺到这一周的七天上。</div>`;
+      return `<div style="${box}">当前窗口没有织轴计划或可确认的执行状态区间；排产预占和实际执行回执将分别显示。</div>`;
     if(!occupancyRows.length)
       return `<div style="${box}">${weekRangeText()} 这一周没有织轴预占；该周之外还有 ${occupancyHeldTotal} 条正式排产的预占，可用「上一周 / 下一周」查看。</div>`;
     return `<div style="${box}">所选轴型（${escapeHtml(type)}）在 ${weekRangeText()} 没有预占或了机事件；该周共 ${occupancyRows.length} 条预占。</div>`;
@@ -292,12 +316,13 @@
     }).join('');
     if(!rows.length){body.innerHTML=occupancyEmptyHtml();return;}
     body.innerHTML=rows.map(item=>{
-      const beam=item.beam,first=item.reservations[0]||{};
+      const beam=item.beam,first=item.reservations[0]||item.events[0]||{};
       const type=beam?beam.type:occupancyTypeValue(first);
       const workshop=beam?beam.workshop:(first.workshop_name||'未指定车间');
       const cells=weekdays.map((label,index)=>{
         const cell=occupancyCell(item,shiftDays(occupancyWeekStart,index));
-        return `<div><span class="task-bar ${cell.cls} detail-link" title="${escapeHtml(cell.title)}">${escapeHtml(cell.text)}</span></div>`;
+        const segments=cell.segments.length?cell.segments:[cell];
+        return `<div class="lifecycle-cell">${segments.map(part=>`<span class="task-bar ${part.cls} ${part.basis==='计划'?'planned':'observed'} detail-link" title="${escapeHtml(part.title)}">${escapeHtml(part.text)}</span>`).join('')}</div>`;
       }).join('');
       return `<div class="gantt-row" data-code="${escapeHtml(item.code)}"><div class="gantt-label"><span class="gantt-code detail-link">${escapeHtml(item.code)}</span><span class="gantt-type">${escapeHtml(type)} · ${escapeHtml(workshop)}</span></div>${cells}</div>`;
     }).join('');
@@ -309,12 +334,13 @@
     try{
       const data=await beamApi(`/xinlan/beams/occupancy?week_start=${fmtDay(occupancyWeekStart)}`)||{};
       occupancyRows=Array.isArray(data.rows)?data.rows:[];
+      occupancyLifecycle=Array.isArray(data.lifecycle_rows)?data.lifecycle_rows:[];
       occupancyHeldTotal=Number(data.held_total||0);
       syncFilterOptions();
       renderOccupancy();
       return true;
     }catch(error){
-      occupancyRows=[];occupancyHeldTotal=0;
+      occupancyRows=[];occupancyLifecycle=[];occupancyHeldTotal=0;
       if(body)body.innerHTML=info(`读取失败：${escapeHtml(error.message)}`,'#f56c6c');
       const count=document.getElementById('planCount');if(count)count.textContent='占用计划读取失败';
       return false;
@@ -354,7 +380,7 @@
     const status=document.getElementById('statusFilter').value;
     const workshop=document.getElementById('areaFilter').value;
     // 现场按 ERP 档案找轴：缸号、产品号、来源订单、合同号、织轴号、业务员都要能搜到。
-    filteredBeams=beams.filter(b=>(!kw||[b.code,b.machine,b.order,b.batchNo,b.nextPlan,b.beamNo,b.dyeLotNo,b.productNo,b.sourceOrderNo,b.contractNo,b.businessPerson,b.specification,...b.compatibleMachines].some(v=>String(v||'').toLowerCase().includes(kw)))&&(!type||b.type===type)&&(!status||b.status===status)&&(!workshop||b.workshop===workshop));
+    filteredBeams=beams.filter(b=>(!kw||[b.code,b.assetCode,b.machine,b.order,b.batchNo,b.nextPlan,b.beamNo,b.dyeLotNo,b.productNo,b.sourceOrderNo,b.contractNo,b.businessPerson,b.specification,...b.compatibleMachines].some(v=>String(v||'').toLowerCase().includes(kw)))&&(!type||b.type===type)&&(!status||b.status===status)&&(!workshop||b.workshop===workshop));
     pager.reset();
     renderBeams();
   }
@@ -371,7 +397,7 @@
     plan: {
       title:'占用计划',
       subtitle:'按编号查看空轴→染色中→满轴→上织机中→使用中→了机待周转→空轴的全生命周期占用。',
-      alertTitle:'占用计划展示正式排产的织轴预占',
+      alertTitle:'占用计划分别展示计划与实际执行状态',
       alertDesc:'染色任务开始前即锁定具体空轴编号；执行延期不自动取消正式计划，而是形成红色织轴冲突等待计划员调整。',
       alertAction:'查看需求预测',
       syncText:'同步占用计划', exportText:'导出占用计划', showAdd:false
@@ -423,6 +449,8 @@
     switchTab(el.dataset.openTab);
   }));
   document.getElementById('beamForecastRefresh')?.addEventListener('click',()=>{loadBeams();loadForecast();});
+  document.getElementById('beamForecastDays')?.addEventListener('change',loadForecast);
+  document.getElementById('beamForecastType')?.addEventListener('change',()=>{if(forecastData)renderForecast(forecastData);});
   ['searchInput','typeFilter','statusFilter','areaFilter'].forEach(id=>document.getElementById(id).addEventListener(id==='searchInput'?'input':'change',applyFilters));
   document.getElementById('resetFilter').addEventListener('click',()=>{['searchInput','typeFilter','statusFilter','areaFilter'].forEach(id=>document.getElementById(id).value='');applyFilters();});
   document.getElementById('selectAll').addEventListener('change',e=>document.querySelectorAll('.row-check').forEach(c=>c.checked=e.target.checked));
@@ -442,6 +470,7 @@
     document.getElementById('detailCode').textContent=b.code;
     document.getElementById('detailType').textContent=b.type;
     document.getElementById('detailArea').textContent=b.workshop;
+    document.getElementById('detailCurrentArea').textContent=b.area;
     document.getElementById('detailUniversal').textContent=b.universal?'通用，可在兼容织机间调拨':'非通用';
     document.getElementById('detailStatus').innerHTML=`<span class="status ${statusClass[b.status]||'idle'}">${escapeHtml(b.status)}</span>`;
     document.getElementById('detailUsage').textContent=b.usage;
@@ -486,48 +515,57 @@
     const options=[...new Set([current,...(values||[])].map(value=>String(value??'').trim()).filter(Boolean))];
     const text=String(current??'').trim();
     el.innerHTML=(placeholder?`<option value="">${escapeHtml(placeholder)}</option>`:'')+
-      options.map(value=>`<option${value===text?' selected':''}>${escapeHtml(value)}</option>`).join('');
+      options.map(value=>`<option value="${escapeHtml(value)}"${value===text?' selected':''}>${escapeHtml(value)}</option>`).join('');
     // 新增场景 current 为空：此时不能把 value 置成空串——select 里没有空选项会变成
     // 「未选中」，select.value 变 ''，保存时 beam_type 提交空串被后端 422 打回。
     // 有占位选项时保持空（由占位项承担），否则落到第一项。
     el.value=options.includes(text)?text:(placeholder?'':options[0]||'');
   }
-  function ledgerWorkshopNames(){
-    return [...beams.map(row=>row.workshop),(window.XinlanMasterData?.getMachines?.()||[]).map(row=>row.workshop)];
-  }
   // 适配织机列在各处都按「机台编码数组」消费（绑定弹窗、排产兼容校验），
   // 所以选项取设备台账机台编码，不要往里塞机型词。
   function ledgerMachineCodes(){
-    return [...new Set([...(window.XinlanMasterData?.getMachines?.()||[]).map(row=>String(row.id||''))].filter(Boolean))].sort();
+    return beamFormOptions.machines.map(row=>row.code);
   }
   function fillAdaptiveSelects(current){
-    fillBeamSelect('newType',beams.map(row=>row.type),current?.type);
-    fillBeamSelect('newWorkshop',ledgerWorkshopNames(),current?.workshop);
-    fillBeamSelect('newArea',beams.map(row=>row.area),current?.area);
+    fillBeamSelect('newType',beamFormOptions.beam_types,current?.type,'请选择轴型');
+    const workshopSelect=document.getElementById('newWorkshop');
+    workshopSelect.innerHTML='<option value="">请选择车间</option>'+beamFormOptions.workshops.map(row=>`<option value="${row.id}">${escapeHtml(row.workshop_name)}</option>`).join('');
+    workshopSelect.value=current?.workshopId?String(current.workshopId):'';
+    const areaSelect=document.getElementById('newArea');
+    areaSelect.innerHTML='<option value="">请选择当前所在车间</option>'+beamFormOptions.current_workshops.map(row=>`<option value="${row.id}">${escapeHtml(row.workshop_name)}</option>`).join('');
+    areaSelect.value=current?.currentWorkshopId?String(current.currentWorkshopId):'';
     const machines=ledgerMachineCodes();
     // 适配织机默认「不指定」：空选项兜底，否则新增会默默把第一台机器写成兼容织机。
     fillBeamSelect('newMachineType',machines,(current?.compatibleMachines||[])[0],machines.length?'（不指定）':'（设备台账未加载）');
+    for(const option of document.getElementById('newMachineType').options){
+      const machine=beamFormOptions.machines.find(row=>row.code===option.value);
+      if(machine)option.textContent=[machine.code,machine.model,machine.workshop_name].filter(Boolean).join(' · ');
+    }
     if(!machines.length)document.getElementById('newMachineType').disabled=true;
     else document.getElementById('newMachineType').disabled=false;
   }
   // 新增与编辑共用同一个弹窗，切换时必须清干净，否则会把上一轴的值当默认值提交。
   function resetBeamForm(){
-    ['newBeamNo','newDyeLotNo','newProductNo','newTotalWarpEnds','newWidth','newBusinessPerson',
+    document.getElementById('addModal').classList.toggle('beam-editing',!!beamEditingId);
+    document.getElementById('beamFormTitle').textContent=beamEditingId?'编辑织轴':'新增织轴';
+    document.getElementById('newRemark').placeholder=beamEditingId?'ERP 备注；验收、规格或固定绑定说明也写这里':'填写验收、规格或固定绑定说明';
+    ['newAssetCode','newBeamNo','newDyeLotNo','newProductNo','newTotalWarpEnds','newWidth','newBusinessPerson',
      'newSpecification','newSourceOrderNo','newContractNo','newInboundAt','newOutboundAt','newRemark']
       .forEach(id=>{const el=document.getElementById(id);if(el)el.value='';});
     document.getElementById('newDyeType').value='';
     document.getElementById('newUniversal').value='0';
     const statusSelect=document.getElementById('newStatus');
-    Object.values(beamStatusMap).forEach(label=>{
+    statusSelect.innerHTML='';
+    (beamEditingId?Object.values(beamStatusMap):['空轴','染色中','满轴','上织机中','使用中','了机待周转']).forEach(label=>{
       if(!Array.from(statusSelect.options).some(option=>option.value===label)){
         const option=document.createElement('option');option.value=label;option.textContent=label;statusSelect.appendChild(option);
       }
     });
-    statusSelect.value='待核实';
-    document.getElementById('newStatus').disabled=true;
-    document.getElementById('newStatus').title='实际状态随染色、上机、了机及回空业务事件更新';
+    statusSelect.value=beamEditingId?'待核实':'空轴';
+    statusSelect.disabled=!!beamEditingId;
+    statusSelect.title=beamEditingId?'实际状态随染色、上机、了机及回空业务事件更新':'登记织轴当前的实际初始状态';
   }
-  document.getElementById('addBtn').addEventListener('click',()=>{beamEditingId=null;document.getElementById('newCode').value='';document.getElementById('newCode').disabled=false;resetBeamForm();fillAdaptiveSelects(null);openModal('addModal');});
+  document.getElementById('addBtn').addEventListener('click',async()=>{const button=document.getElementById('addBtn');if(button.disabled)return;button.disabled=true;try{await loadBeamFormOptions();beamEditingId=null;document.getElementById('newCode').value='';document.getElementById('newCode').disabled=false;resetBeamForm();fillAdaptiveSelects(null);openModal('addModal');}catch(error){showToast(`表单加载失败：${error.message}`);}finally{button.disabled=false;}});
   document.querySelectorAll('[data-close-modal],[data-close-bind]').forEach(b=>b.addEventListener('click',closeModals));
   document.getElementById('modalMask').addEventListener('click',closeModals);
 
@@ -541,14 +579,16 @@
   }
   document.getElementById('bindFromDrawer').addEventListener('click',()=>{const code=document.getElementById('detailCode').textContent;closeDrawer();openBind(code);});
 
-  function openBeamEditor(code){
+  async function openBeamEditor(code){
     const item=beams.find(row=>row.code===code);if(!item)return;
+    try{await loadBeamFormOptions();}catch(error){showToast(`表单加载失败：${error.message}`);return;}
     beamEditingId=item.id;
     document.getElementById('newCode').value=item.code;document.getElementById('newCode').disabled=true;
     resetBeamForm();
     fillAdaptiveSelects(item);
     document.getElementById('newStatus').value=item.status;
     document.getElementById('newUniversal').value=item.universal?'1':'0';
+    document.getElementById('newAssetCode').value=item.assetCode||'';
     document.getElementById('newBeamNo').value=item.beamNo;
     document.getElementById('newDyeLotNo').value=item.dyeLotNo;
     document.getElementById('newProductNo').value=item.productNo;
@@ -580,12 +620,18 @@
             inbound_at:readBeamTime('newInboundAt'),outbound_at:readBeamTime('newOutboundAt'),remark:readBeamText('newRemark')};
   }
   document.getElementById('saveNewBeam').addEventListener('click',async()=>{
+    const saveButton=document.getElementById('saveNewBeam');
+    if(saveButton.disabled)return;
     const code=document.getElementById('newCode').value.trim();
     if(!code){showToast('请填写织轴编号');return;}
     if(!beamEditingId&&beams.some(b=>b.code===code)){showToast('织轴编号已存在');return;}
-    const type=document.getElementById('newType').value, workshopName=document.getElementById('newWorkshop').value;
-    const area=document.getElementById('newArea').value, status=backendBeamStatus(document.getElementById('newStatus').value);
-    const workshopId=beams.find(item=>item.workshop===workshopName&&item.workshopId)?.workshopId||null;
+    const type=document.getElementById('newType').value.trim();
+    const currentWorkshopId=Number(document.getElementById('newArea').value)||null, status=backendBeamStatus(document.getElementById('newStatus').value);
+    const workshopId=Number(document.getElementById('newWorkshop').value)||null;
+    if(!type){showToast('请选择或填写轴型');return;}
+    if(!workshopId){showToast('请选择绑定车间');return;}
+    if(!currentWorkshopId){showToast('请选择当前所在车间');return;}
+    const assetCode=readBeamText('newAssetCode');
     const universal=document.getElementById('newUniversal').value==='1';
     const machineSel=document.getElementById('newMachineType').value;
     const compatible=machineSel?[machineSel]:[];
@@ -595,8 +641,9 @@
       // 只发改动过的列：后端 BeamUpdate 是 exclude_unset，未提交的列保持原值。
       // 原来固定提交 capacity/width/specification，等于每改一次状态就把容量、门幅、规格清成空值。
       payload={};
+      if(String(editing.assetCode||'')!==String(assetCode||''))payload.asset_code=assetCode;
       if(String(type).trim()!==String(editing.type).trim())payload.beam_type=type;
-      if(String(area).trim()!==String(editing.area).trim())payload.location_code=area;
+      if(currentWorkshopId!==editing.currentWorkshopId)payload.current_workshop_id=currentWorkshopId;
       // 档案编辑不推进实际生命周期，状态由真实业务事件接口更新。
       if(workshopId!==editing.workshopId)payload.workshop_id=workshopId;
       if(universal!==editing.universal)payload.is_universal=universal;
@@ -609,11 +656,12 @@
       Object.keys(archived).forEach(key=>{if(fieldChanged(current[key],archived[key]))payload[key]=archived[key];});
       if(!Object.keys(payload).length){closeModals();beamEditingId=null;document.getElementById('newCode').disabled=false;showToast('没有需要保存的改动');return;}
     }else{
-      payload={beam_code:code,beam_type:type,capacity:null,capacity_unit:'M',workshop_id:workshopId,
-               location_code:area,status,is_universal:universal,compatible_machine_types:compatible,
+      payload={beam_code:code,beam_type:type,asset_code:assetCode,capacity:null,capacity_unit:'M',workshop_id:workshopId,
+               current_workshop_id:currentWorkshopId,status,is_universal:universal,compatible_machine_types:compatible,
                ...readBeamArchive()};
     }
-    try{const row=await beamApi(beamEditingId?`/xinlan/beams/${beamEditingId}`:'/xinlan/beams',{method:beamEditingId?'PUT':'POST',body:JSON.stringify(payload)});const mapped=mapBeamRow(row);if(beamEditingId){beams=beams.map(item=>item.id===beamEditingId?mapped:item);}else{beams.unshift(mapped);}filteredBeams=[...beams];window.XinlanMasterData?.registerBeams(beams);syncFilterOptions();renderBeams();closeModals();beamEditingId=null;document.getElementById('newCode').disabled=false;showToast('织轴已保存成功');}catch(error){showToast(`织轴保存失败：${error.message}`);}
+    saveButton.disabled=true;
+    try{const row=await beamApi(beamEditingId?`/xinlan/beams/${beamEditingId}`:'/xinlan/beams',{method:beamEditingId?'PUT':'POST',body:JSON.stringify(payload)});const mapped=mapBeamRow(row);if(beamEditingId){beams=beams.map(item=>item.id===beamEditingId?mapped:item);}else{beams.unshift(mapped);}filteredBeams=[...beams];window.XinlanMasterData?.registerBeams(beams);syncFilterOptions();renderBeams();closeModals();beamEditingId=null;document.getElementById('newCode').disabled=false;showToast('织轴已保存成功');}catch(error){showToast(`织轴保存失败：${error.message}`);}finally{saveButton.disabled=false;}
   });
 
   document.getElementById('confirmBind').addEventListener('click',()=>{
@@ -639,15 +687,25 @@
       await loadBeams();overlay.classList.remove('show');showToast('织轴台账已从后端同步');
     }catch(error){overlay.classList.remove('show');showToast(`同步失败：${error.message}`);}
   });
-  document.getElementById('exportBtn').addEventListener('click',()=>{
+  document.getElementById('exportBtn').addEventListener('click',async()=>{
     if(beamActiveTab==='plan'){exportOccupancy();return;}
-    const rows=[['织轴编号','轴型','绑定车间','通用属性','当前状态','当前织机','当前订单/批次','预计/实际了机','下一计划','下一计划开始','适配织机',
-                 '织轴号','缸号','产品号','总经','坯布门幅(cm)','染色类型','业务员','规格','来源订单','合同号','入库时间','出库时间','备注'],
-      ...filteredBeams.map(b=>[b.code,b.type,b.workshop,b.universal?'通用':'非通用',b.status,b.machine,compactOrder(b),b.actualOffMachineAt&&b.actualOffMachineAt!=='—'?b.actualOffMachineAt:b.release,b.nextPlan,b.nextStart,compatText(b),
-                 b.beamNo,b.dyeLotNo,b.productNo,b.totalWarpEnds??'',b.width??'',b.dyeType,b.businessPerson,b.specification,b.sourceOrderNo,b.contractNo,
-                 b.inboundAt?fmtBeamTime(b.inboundAt):'',b.outboundAt?fmtBeamTime(b.outboundAt):'',b.remark])];
-    const csv='\ufeff'+rows.map(r=>r.map(v=>'"'+String(v??'').replace(/"/g,'""')+'"').join(',')).join('\n');
-    const blob=new Blob([csv],{type:'text/csv;charset=utf-8'}),a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='织轴台账.csv';a.click();URL.revokeObjectURL(a.href);showToast('织轴台账已导出');
+    if(beamActiveTab==='forecast'){
+      if(!forecastData){showToast('请先读取需求预测');return;}
+      downloadCsvFile('织轴需求预测.csv',[
+        ['日期','轴型','期初空闲','预计释放','锁定任务需求','待排任务需求','预计可用','预测缺口','建议'],
+        ...forecastRows().map(r=>[r.date,r.beam_type,r.opening_available,r.expected_release,r.locked_demand,r.pending_demand,r.expected_available,r.gap??'待确认',r.suggestion]),
+        ['测算说明',forecastData.methodology],['需求根数未登记批次',forecastData.unquantified_batches||0]
+      ]);return;
+    }
+    const button=document.getElementById('exportBtn');
+    if(button.disabled)return;
+    button.disabled=true;
+    try{
+      const rows=filteredBeams.map(b=>[b.code,b.type,b.workshop,b.universal?'通用':'非通用',b.status,b.machine,compactOrder(b),b.actualOffMachineAt&&b.actualOffMachineAt!=='—'?b.actualOffMachineAt:b.release,b.nextPlan,b.nextStart,compatText(b)]);
+      await window.XinlanBeamExport.downloadLedger(rows);
+      showToast('织轴台账已导出');
+    }catch(error){showToast(`导出失败：${error.message}`);}
+    finally{button.disabled=false;}
   });
 
   const admin=document.getElementById('adminBox');

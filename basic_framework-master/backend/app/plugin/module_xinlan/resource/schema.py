@@ -89,14 +89,16 @@ class ShiftTemplateUpdate(BaseModel):
 
 
 class BeamCreate(BaseModel):
-    beam_code: str = Field(..., min_length=1)
-    beam_type: str = Field(..., min_length=1)
+    beam_code: str = Field(..., min_length=1, max_length=64)
+    beam_type: str = Field(..., min_length=1, max_length=32)
+    asset_code: str | None = Field(default=None, max_length=64)
+    current_workshop_id: int | None = None
     specification: str | None = None
     capacity: Decimal | None = Field(default=None, ge=0)
     capacity_unit: str = "M"
     width: Decimal | None = Field(default=None, ge=0)
     workshop_id: int | None = None
-    location_code: str | None = None
+    location_code: str | None = Field(default=None, max_length=64)
     status: str = "UNKNOWN"
     is_universal: bool = False
     compatible_machine_types: list[str] = Field(default_factory=list)
@@ -110,16 +112,25 @@ class BeamCreate(BaseModel):
     product_no: str | None = None
     inbound_at: datetime | None = None
     outbound_at: datetime | None = None
-    remark: str | None = None
+    remark: str | None = Field(default=None, max_length=200)
+
+    @field_validator('beam_code', 'beam_type')
+    @classmethod
+    def required_beam_text(cls, value):
+        if not value.strip():
+            raise ValueError('织轴编号和轴型不能为空')
+        return value.strip()
 
 
 class BeamUpdate(BaseModel):
-    beam_type: str | None = None
+    asset_code: str | None = Field(default=None, max_length=64)
+    current_workshop_id: int | None = None
+    beam_type: str | None = Field(default=None, min_length=1, max_length=32)
     specification: str | None = None
     capacity: Decimal | None = Field(default=None, ge=0)
     width: Decimal | None = Field(default=None, ge=0)
     workshop_id: int | None = None
-    location_code: str | None = None
+    location_code: str | None = Field(default=None, max_length=64)
     status: str | None = None
     is_universal: bool | None = None
     compatible_machine_types: list[str] | None = None

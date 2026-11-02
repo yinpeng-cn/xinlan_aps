@@ -1,8 +1,10 @@
-from datetime import datetime
+from datetime import date, datetime, timezone
 from decimal import Decimal
+from typing import Literal
+from uuid import UUID
 
 from fastapi import Query
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class YarnQueryParam:
@@ -34,15 +36,22 @@ class YarnInventoryOutSchema(BaseModel):
     demand7: Decimal = Decimal("0")
     demand14: Decimal = Decimal("0")
     demand30: Decimal = Decimal("0")
+    purchaseSupply7: Decimal = Decimal("0")
+    purchaseSupply14: Decimal = Decimal("0")
+    purchaseSupply30: Decimal = Decimal("0")
     safety: Decimal = Decimal("0")
     daily: Decimal = Decimal("0")
     leftover: Decimal = Decimal("0")
     lead: int = 7
+    policyVersion: int = 0
+    safetyOverride: Decimal | None = None
+    policyLogs: list[dict] = Field(default_factory=list)
     update: str | None = None
     supplyScope: str = "general"
     # 前端详情弹窗需要订单号、成品名、预计领用日等字段，使用对象而非位置数组更不容易写错。
     orders: list[dict] = Field(default_factory=list)
     history: list[Decimal] = Field(default_factory=list)
+    supplierSuggestions: list[str] = Field(default_factory=list)
 
 
 class YarnTransitOutSchema(BaseModel):
@@ -54,12 +63,28 @@ class YarnTransitOutSchema(BaseModel):
     code: str
     supplier: str | None = None
     qty: Decimal
+    remaining: Decimal = Decimal('0')
     received: Decimal = Decimal("0")
-    eta: str
-    latestDate: str
+    eta: str | None
+    latestDate: str | None
     status: str = "shipping"
     supplyScope: str = "general"
     orderNo: str | None = None
+    batches: list[dict] = Field(default_factory=list)
+    plansStale: bool = False
+    arrivalConfirmed: bool = False
+
+
+class PurchaseArrivalBatchSchema(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    expected_date: date
+    quantity: Decimal = Field(gt=0, max_digits=18, decimal_places=3)
+
+
+class PurchaseArrivalPlansSchema(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    revision: str = Field(min_length=64, max_length=64)
+    batches: list[PurchaseArrivalBatchSchema] = Field(min_length=1, max_length=100)
 
 
 class LeftoverYarnOutSchema(BaseModel):
@@ -80,64 +105,116 @@ class PurchasePlanOutSchema(BaseModel):
 
     id: int | None = None
     planNo: str
-    purchaseOrderNo: str | None = ""
-    documentDate: str | None = ""
+    purchaseOrderNo: str | None = None
+    documentDate: str | None = None
     generatedAt: str | None = None
-    operator: str = "system"
+    operator: str | None = None
     code: str
     name: str
     spec: str | None = None
     type: str = "both"
-    source: str = "后端采购需求"
-    horizon: int = 14
+    source: str | None = None
+    horizon: int | None = None
     demand: Decimal = Decimal("0")
     gap: Decimal = Decimal("0")
     qty: Decimal = Decimal("0")
     received: Decimal = Decimal("0")
     supplier: str | None = None
-    unitPrice: Decimal = Decimal("20")
-    amount: Decimal = Decimal("0")
-    expectedDate: str
-    latestDate: str
+    unitPrice: Decimal | None = None
+    amount: Decimal | None = None
+    expectedDate: str | None = None
+    latestDate: str | None = None
     orderDate: str | None = None
     status: str = "draft"
-    urgency: str = "normal"
+    urgency: str | None = None
     remark: str | None = None
+    version: int = 1
+    changeLogs: list[dict] = Field(default_factory=list)
+    deliverySchedules: list[dict] = Field(default_factory=list)
+    receipts: list[dict] = Field(default_factory=list)
+    supplierSuggestions: list[str] = Field(default_factory=list)
+
+    isErpLinked: bool = False
+    receiptEvidenceMissing: bool = False
+    sourceDetails: list[dict] = Field(default_factory=list)
+    sourceRequestNumbers: list[str] = Field(default_factory=list)
+    contractNumbers: list[str] = Field(default_factory=list)
+    documentDateKind: str | None = None
+    sourceCreatedAt: str | None = None
+    requirementDate: str | None = None
+    quantityKind: str | None = None
+    sourceUnpurchasedQty: Decimal | None = None
+    priceKind: str | None = None
+    sourceWarnings: list[str] = Field(default_factory=list)
 
 
-class PurchasePlanUpsertSchema(BaseModel):
-    """前端生成或修改采购计划时提交的数据。"""
-
-    plan_no: str | None = Field(default=None, description="采购计划号")
-    material_code: str = Field(..., min_length=1, description="纱线编码")
-    demand: Decimal = Field(default=0, ge=0, description="毛需求量")
-    available_qty: Decimal = Field(default=0, ge=0, description="可用库存")
-    shortage_qty: Decimal = Field(default=0, ge=0, description="缺口数量")
-    suggested_purchase_qty: Decimal = Field(..., gt=0, description="建议采购数量")
-    required_at: datetime | None = Field(default=None, description="最迟到货时间")
-    status: str = Field(default="draft", description="前端计划状态")
-    source: str | None = Field(default=None, description="计划来源")
+class DeliveryScheduleSchema(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: UUID
+    date: date
+    qty: Decimal = Field(gt=0, max_digits=18, decimal_places=3)
+    # Echo permitted for round trips; the database value remains authoritative.
+    received_qty: Decimal | None = Field(default=None, ge=0, max_digits=18, decimal_places=3)
 
 
-class PurchasePlanUpdateSchema(BaseModel):
-    """只修改前端实际传入的采购计划字段。"""
+class PurchaseEditableSchema(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
-    status: str | None = Field(default=None, description="前端计划状态")
-    suggested_purchase_qty: Decimal | None = Field(default=None, gt=0, description="建议采购数量")
-    shortage_qty: Decimal | None = Field(default=None, ge=0, description="缺口数量")
-    received_qty: Decimal | None = Field(default=None, ge=0, description="已到货数量")
-    required_at: datetime | None = Field(default=None, description="最迟到货时间")
+    delivery_schedules: list[DeliveryScheduleSchema] | None = Field(default=None, max_length=100)
+    supplier_code: str | None = Field(default=None, min_length=1, max_length=64)
+    unit_price: Decimal | None = Field(default=None, ge=0, max_digits=18, decimal_places=4)
+    horizon: int | None = Field(default=None, gt=0, le=365)
+    source: str | None = Field(default=None, max_length=128)
+    urgency: Literal["normal", "urgent"] | None = None
+    remark: str | None = Field(default=None, max_length=2000)
+
+
+class PurchasePlanUpsertSchema(PurchaseEditableSchema):
+    # A supplied number identifies an existing plan only. New numbers always come from the server.
+    plan_no: str | None = Field(default=None, min_length=1, max_length=64)
+    material_code: str = Field(min_length=1, max_length=64)
+    demand: Decimal = Field(default=Decimal("0"), ge=0, max_digits=18, decimal_places=3)
+    available_qty: Decimal = Field(default=Decimal("0"), ge=0, max_digits=18, decimal_places=3)
+    shortage_qty: Decimal = Field(default=Decimal("0"), ge=0, max_digits=18, decimal_places=3)
+    suggested_purchase_qty: Decimal = Field(gt=0, max_digits=18, decimal_places=3)
+    required_at: datetime | None = None
+    status: Literal["draft"] = "draft"
+    version: int | None = Field(default=None, ge=1)
+
+
+class PurchasePlanUpdateSchema(PurchaseEditableSchema):
+    status: Literal["draft", "submitted", "ordered", "overdue", "partial", "received", "cancelled"] | None = None
+    suggested_purchase_qty: Decimal | None = Field(default=None, gt=0, max_digits=18, decimal_places=3)
+    shortage_qty: Decimal | None = Field(default=None, ge=0, max_digits=18, decimal_places=3)
+    # Compatibility: an unchanged echo is allowed, but quantities can only change through receipts.
+    received_qty: Decimal | None = Field(default=None, ge=0, max_digits=18, decimal_places=3)
+    required_at: datetime | None = None
+    purchase_order_no: str | None = Field(default=None, min_length=1, max_length=64)
+    document_date: date | None = None
+    version: int | None = Field(default=None, ge=1)
 
 
 class PurchaseReceiptCreateSchema(BaseModel):
-    """仓库确认到货时提交的数据。
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    quantity: Decimal = Field(gt=0, max_digits=18, decimal_places=3)
+    warehouse_code: str = Field(min_length=1, max_length=64)
+    location_code: str = Field(min_length=1, max_length=64)
+    request_id: UUID
 
-    这不是普通的编辑采购计划：它会同时增加已到货数量和库存批次。
-    """
+    quality_status: Literal["QUALIFIED", "PENDING", "UNQUALIFIED"]
+    receipt_no: str = Field(min_length=1, max_length=64)
+    received_at: datetime
+    lot_no: str | None = Field(default=None, min_length=1, max_length=64)
+    schedule_id: UUID
 
-    quantity: Decimal = Field(..., gt=0, description="本次实际到货数量")
-    warehouse_code: str = Field(default="YARN-RECEIVING", min_length=1, max_length=64, description="入库仓库")
-    location_code: str = Field(default="RECEIVING-01", min_length=1, max_length=64, description="入库库位")
+    @field_validator("received_at")
+    @classmethod
+    def explicit_timezone(cls, value):
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("received_at must include timezone")
+        if value > datetime.now(timezone.utc):
+            raise ValueError("received_at cannot be in the future")
+        return value
 
 
 class YarnDashboardOutSchema(BaseModel):

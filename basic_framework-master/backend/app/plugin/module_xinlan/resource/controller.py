@@ -1,6 +1,6 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.module_system.auth.schema import AuthSchema
@@ -117,8 +117,13 @@ async def list_beams(query: Annotated[ResourceQuery, Depends()], db: Annotated[A
 
 
 @ResourceRouter.get("/beams/forecast", summary="查询织轴需求预测")
-async def beam_forecast(db: Annotated[AsyncSession, Depends(db_getter)], auth: Annotated[AuthSchema, Depends(AuthPermission(["module_xinlan:beam:query"]))]) -> ResponseSchema[dict]:
-    return ResponseSchema(data=await ResourceService.beam_forecast(db, auth.tenant_id), msg="织轴需求预测查询成功")
+async def beam_forecast(db: Annotated[AsyncSession, Depends(db_getter)], auth: Annotated[AuthSchema, Depends(AuthPermission(["module_xinlan:beam:query"]))], days: int | None = Query(None, ge=1, le=30)) -> ResponseSchema[dict]:
+    return ResponseSchema(data=await ResourceService.beam_forecast(db, auth.tenant_id, days), msg="织轴需求预测查询成功")
+
+
+@ResourceRouter.get("/beams/form-options", summary="查询织轴表单选项")
+async def beam_form_options(db: Annotated[AsyncSession, Depends(db_getter)], auth: Annotated[AuthSchema, Depends(AuthPermission(["module_xinlan:beam:query"]))]) -> ResponseSchema[dict]:
+    return ResponseSchema(data=await ResourceService.beam_form_options(db, auth.tenant_id), msg="织轴表单选项查询成功")
 
 
 @ResourceRouter.get("/beams/meters-baseline", summary="查询织轴单轴米数基准")
@@ -146,7 +151,7 @@ async def get_beam(row_id: int, db: Annotated[AsyncSession, Depends(db_getter)],
 
 @ResourceRouter.post("/beams", summary="新增织轴")
 async def create_beam(data: BeamCreate, db: Annotated[AsyncSession, Depends(db_getter)], auth: Annotated[AuthSchema, Depends(AuthPermission(["module_xinlan:beam:create"]))]) -> ResponseSchema[dict]:
-    return ResponseSchema(data=await ResourceService.save_beam(db, auth.tenant_id, data), msg="织轴新增成功")
+    return ResponseSchema(data=await ResourceService.save_beam(db, auth.tenant_id, data, operator_id=auth.user.id if auth.user else None), msg="织轴新增成功")
 
 
 @ResourceRouter.put("/beams/{row_id}", summary="修改织轴")

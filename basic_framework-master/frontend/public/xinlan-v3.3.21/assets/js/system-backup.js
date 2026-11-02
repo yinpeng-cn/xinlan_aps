@@ -2,7 +2,7 @@
   "use strict";
   // 本页的后端能力边界（页面文案必须与之一致）：
   //   备份是真的 —— 后端调 pg_dump --format=custom 整库归档，落在服务器 backend/backups/；
-  //   恢复演练只做 pg_restore --list：验证归档可读、能列出对象清单，不写业务库；
+  //   归档校验会比对SHA256并读取完整归档数据，不写业务库，也不代表实际恢复演练；
   //   没有一键回滚。真正恢复要停服、建空库、pg_restore 再核对，属数据库层操作。
   const host=window.XinlanModuleRegistry?.getHost("system-settings");
   const root=host?.shadowRoot;
@@ -74,14 +74,14 @@
     if(time&&policy)time.value=policy.time||"02:30";
     if(keep&&policy)keep.value=String(policy.keep_count??7);
     if(next)next.textContent=policy
-      ?`${policy.frequency_text} ${policy.time} 自动备份（下次 ${timeText(policy.next_run)}）；最多保留 ${policy.keep_count} 个成功归档，超出的删文件并把记录标为已过期。自动备份任务在重启后端后才按新时间重新登记。`
+      ?`${policy.frequency_text} ${policy.time} 自动备份（下次 ${timeText(policy.next_run)}）；最多保留 ${policy.keep_count} 个成功归档，超出的删文件并把记录标为已过期。策略保存后自动重新登记任务。每周为周一，每月为1日，时间按北京时间。`
       :"策略读取失败，请刷新页面。";
     const drill=$("backupDrillText");
     if(drill){
       const row=state.latestDrill;
       drill.textContent=row
         ?`${timeText(row.drill_at)} · ${row.drill_status==="OK"?"通过":"未通过"} · ${row.backup_no}\n${row.drill_message||""}`
-        :"尚未执行恢复演练";
+        :"尚未执行归档校验";
       drill.style.whiteSpace="pre-line";
     }
   }
@@ -100,7 +100,7 @@
         const canDownload=row.status==="SUCCESS"&&row.file_exists;
         const actions=[
           canDownload?`<span class="action" data-backup-download="${row.id}">下载</span>`:`<span class="sub">${row.status==="SUCCESS"?"文件已不在磁盘":"—"}</span>`,
-          row.status==="SUCCESS"?`<span class="action" data-backup-drill="${row.id}">恢复演练</span>`:""
+          row.status==="SUCCESS"?`<span class="action" data-backup-drill="${row.id}">归档校验</span>`:""
         ].filter(Boolean).join("");
         return `<tr><td class="code">${esc(row.backup_no)}<div class="sub">${esc(row.db_name||"")} · ${esc(row.object_count??"—")} 个对象 / ${esc(row.table_count??"—")} 张表</div></td>`
           +`<td>${esc(timeText(row.started_at))}<div class="sub">耗时 ${esc(row.duration_seconds??"—")}s</div></td>`
@@ -154,12 +154,12 @@
     if(!target){toast("还没有可演练的备份：请先创建一次备份",true);return}
     const btn=$("runDrillBtn");
     if(btn)btn.disabled=true;
-    toast("正在用 pg_restore --list 校验归档，不写业务库…");
+    toast("正在校验SHA256并读取完整归档，不写业务库…");
     try{
       const body=await api(`/xinlan/integration/backup/${encodeURIComponent(target)}/verify`,{method:"POST"});
-      toast(body.msg||"恢复演练完成");
+      toast(body.msg||"归档校验完成");
     }catch(error){
-      toast(`恢复演练未通过：${error.message}`,true);
+      toast(`归档校验未通过：${error.message}`,true);
     }finally{
       if(btn)btn.disabled=false;
       await load();

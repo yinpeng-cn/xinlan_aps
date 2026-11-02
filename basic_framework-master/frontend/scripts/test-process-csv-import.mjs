@@ -21,6 +21,7 @@ const context = vm.createContext({
   authFetch: async (url, options) => { calls.push({ url, options }); return { ok: true, json: async () => ({ data: { imported_count: 1, operation_count: 1 } }) }; },
 });
 function $(id) { return element(id); }
+vm.runInContext(source.slice(source.indexOf('  function productionRoutes('), source.indexOf('  const pager=')), context);
 vm.runInContext(source.slice(source.indexOf('  function csvCell('), source.indexOf('  // 读取项目登录时保存的访问令牌。')), context);
 vm.runInContext(source.slice(source.indexOf('  function installBackendImportBridge()'), source.indexOf('  async function initProcessDataPage()')), context);
 context.bind(); context.installBackendImportBridge();
@@ -48,4 +49,10 @@ await onChange({ target: input, stopImmediatePropagation() {} });
 assert.equal(calls.length, 1, 'wrong file type cannot reach the import API');
 assert.ok(notices.some(text => text.includes('CSV')));
 assert.doesNotMatch(source, /工艺数据导入模板\.json|目前只支持 JSON/);
+context.md.state.processRoutes.push({...context.md.state.processRoutes[0],id:'MOCK-ROUTE',sourceSystem:'MOCK'});
+assert.equal(context.productionRoutes().length,1);
+element('processExportBtn').listeners.get('click')();
+assert.doesNotMatch(downloads.at(-1).text,/MOCK-ROUTE/);
+assert.equal(context.md.state.processRoutes.length,2,'page filtering preserves historical scheduling references');
+assert.doesNotMatch(source,/Math\.min\(2,rows\.length\)|function applySyncedResult/);
 console.log('PASS: CSV template button, file filter, authenticated database upload bridge, reload and invalid-type rejection');

@@ -1,7 +1,7 @@
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 
-from sqlalchemy import JSON, BigInteger, DateTime, Numeric, String
+from sqlalchemy import JSON, BigInteger, Date, DateTime, Integer, Numeric, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.base_model import MappedBase
@@ -70,6 +70,8 @@ class InTransitStockModel(MappedBase):
     status: Mapped[str | None] = mapped_column(String(20), nullable=True)
     source_system: Mapped[str | None] = mapped_column(String(32), nullable=True)
     source_version: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    updated_time: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class LeftoverYarnLotModel(MappedBase):
@@ -90,6 +92,9 @@ class LeftoverYarnLotModel(MappedBase):
     location_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
     snapshot_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     status: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    source_system: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    source_reference: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    source_order_no: Mapped[str | None] = mapped_column(String(255), nullable=True)
 
 
 class PurchaseRequirementModel(MappedBase):
@@ -111,9 +116,21 @@ class PurchaseRequirementModel(MappedBase):
     suggested_purchase_qty: Mapped[Decimal] = mapped_column(Numeric(18, 3), nullable=False)
     # 采购计划已实际到货的数量，页面刷新后仍需从数据库恢复。
     received_qty: Mapped[Decimal] = mapped_column(Numeric(18, 3), nullable=False, default=0)
-    required_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    required_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     suggested_order_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     status: Mapped[str] = mapped_column(String(20), nullable=False)
+    supplier_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    unit_price: Mapped[Decimal | None] = mapped_column(Numeric(18, 4), nullable=True)
+    horizon: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    source: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    urgency: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    remark: Mapped[str | None] = mapped_column(String(2000), nullable=True)
+    purchase_order_no: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    document_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    created_time: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    delivery_schedules: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    change_logs: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
 
 
 class YarnMaterialProfileModel(MappedBase):
@@ -146,3 +163,26 @@ class YarnReservationModel(MappedBase):
     reserved_qty: Mapped[Decimal] = mapped_column(Numeric(18, 3), nullable=False)
     planned_use_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     status: Mapped[str] = mapped_column(String(32), nullable=False)
+
+
+class PurchaseReceiptModel(MappedBase):
+    """Immutable idempotency ledger; committed atomically with plan and inventory."""
+
+    __tablename__ = "xinlan_purchase_receipt"
+    __table_args__ = (UniqueConstraint("tenant_id", "request_id"),
+                      UniqueConstraint("tenant_id", "requirement_no", "receipt_no", "schedule_id"), {"schema": "public"})
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    request_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    requirement_no: Mapped[str] = mapped_column(String(64), nullable=False)
+    receipt_no: Mapped[str] = mapped_column(String(64), nullable=False)
+    schedule_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    quality_status: Mapped[str] = mapped_column(String(32), nullable=False)
+    actual_lot_no: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    quantity: Mapped[Decimal] = mapped_column(Numeric(18, 3), nullable=False)
+    warehouse_code: Mapped[str] = mapped_column(String(64), nullable=False)
+    location_code: Mapped[str] = mapped_column(String(64), nullable=False)
+    lot_no: Mapped[str] = mapped_column(String(64), nullable=False)
+    actor: Mapped[dict] = mapped_column(JSON, nullable=False)
+    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)

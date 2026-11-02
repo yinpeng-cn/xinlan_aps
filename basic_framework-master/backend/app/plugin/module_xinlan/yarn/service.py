@@ -5,7 +5,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.utils.system_param_util import get_json_param
 
+from .arrivals import PurchaseArrivals
 from .crud import YarnCRUD
+from .policy import InventoryPolicy
+from .erp_purchase_links import load_erp_purchase_links
 from .schema import (
     LeftoverYarnOutSchema,
     PurchasePlanOutSchema,
@@ -121,12 +124,9 @@ class YarnService:
             "qty": reservation.get("reserved_qty", 0),
             "status": "正式排产" if reservation.get("plan_status") == "CONFIRMED" else "待排产",
             "plannedUseDate": cls._use_date(reservation).isoformat(),
+            "planConfirmed": reservation.get("plan_status") == "CONFIRMED",
+            "phase": "confirmed" if reservation.get("plan_status") == "CONFIRMED" else "pending",
         }
-
-    @staticmethod
-    def _daily_history(daily: Decimal) -> list[Decimal]:
-        base = max(Decimal("1"), daily)
-        return [round(base * Decimal(str(rate)), 1) for rate in [0.8, 0.9, 1, 1.1, 0.95, 1.05, 1.15]]
 
     @staticmethod
     def _history_series(value) -> list[Decimal] | None:
@@ -135,6 +135,8 @@ class YarnService:
         该列本应是每日用纱量的数值序列，遇到非数值内容一律判定为无效，交由调用方
         回退到按日均推算的序列，避免整个纱线大屏因为一条脏数据返回 400。
         """
+        if isinstance(value, dict):
+            value = value.get("usage_history")
         if not isinstance(value, list) or not value:
             return None
         series: list[Decimal] = []
@@ -147,10 +149,21 @@ class YarnService:
                 return None
         return series
 
+    @staticmethod
+    def _supplier_name(profile) -> str | None:
+        attributes = profile.daily_history if profile and isinstance(profile.daily_history, dict) else {}
+        value = attributes.get("supplier")
+        if not isinstance(value, str):
+            return None
+        value = value.strip()
+        return value if value and value.lower() not in {"null", "none", "undefined"} else None
+
     @classmethod
     async def inventory_list(cls, session: AsyncSession, tenant_id: str, keyword: str | None = None) -> list[dict]:
         materials = await YarnCRUD.get_yarn_materials(session, tenant_id, keyword)
         profiles = await YarnCRUD.material_profiles(session, tenant_id)
+        policies = await InventoryPolicy.load(session, tenant_id)
+        suggestions = await YarnCRUD.supplier_suggestions(session, tenant_id)
         # 预占口径与联动排产总览一致：已拆合缸建链的批次（含未正式排产的试排链路）
         # 都按毛需求占住现货；历史演示台账和采购需求不扣减现货。
         reservations = await YarnCRUD.scheme_reservations_by_material(session, tenant_id)
@@ -167,19 +180,22 @@ class YarnService:
         for material in materials:
             stock = stock_sums.get(material.id, zero)
             leftover = leftover_sums.get(material.id, zero)
-            demand7, demand14, demand30 = demand_sums.get(material.id, (zero, zero, zero))
+            supply7, supply14, supply30 = demand_sums.get(material.id, (zero, zero, zero))
             # 日均需求量与毛需求同源（协议 §14.1）：取排产预占的 30 天窗口，不取采购需求表。
             material_reservations = reservations.get(material.id, [])
+            demand7, demand14, demand30 = (cls._reserved_within(material_reservations, h) for h in (7, 14, 30))
             daily = cls._reserved_within(material_reservations, cls.DEMAND_BASE_DAYS) / Decimal(
                 cls.DEMAND_BASE_DAYS
             )
             profile = profiles.get(material.id)
             # 档案里人工维护的安全库存优先；无档案时按 §14.1 公式计算，不再兜底成固定 100 kg。
-            if profile is not None and profile.safety_stock > 0:
-                safety = profile.safety_stock
+            policy = policies.get(material.id, {})
+            if policy.get('safety_stock') is not None:
+                safety = policy['safety_stock']
             else:
                 safety = daily * safety_days * risk_factor
-            supplier = material.source_system or "未维护供应商"
+            # ERP 档案属性由同步流程保存在 daily_history 对象中；数值历史数组不含厂家。
+            supplier = cls._supplier_name(profile)
             row = YarnInventoryOutSchema(
                 material_id=material.id,
                 code=material.material_code,
@@ -187,42 +203,65 @@ class YarnService:
                 spec=material.specification,
                 type=cls._front_yarn_type(material.material_code),
                 supplier=supplier,
+                supplierSuggestions=suggestions.get(material.id, []),
                 stock=stock,
                 reserved=demand7,
                 demand7=demand7,
                 demand14=demand14,
                 demand30=demand30,
+                purchaseSupply7=supply7,
+                purchaseSupply14=supply14,
+                purchaseSupply30=supply30,
                 safety=safety,
                 daily=daily,
                 leftover=leftover,
-                lead=7,
+                lead=policy.get('purchase_lead_days', 7),
+                policyVersion=policy.get('version', 0),
+                safetyOverride=policy.get('safety_stock'),
+                policyLogs=policy.get('change_logs', []),
                 update=cls._date(material.updated_time or material.created_time),
                 orders=[cls._reservation_out(item) for item in material_reservations],
-                history=cls._history_series(profile.daily_history if profile else None) or cls._daily_history(daily),
+                history=cls._history_series(profile.daily_history if profile else None) or [],
             )
             rows.append(row.model_dump(mode="json"))
         return rows
 
     @classmethod
     async def transit_list(cls, session: AsyncSession, tenant_id: str, status: str | None = None) -> list[dict]:
-        rows = await YarnCRUD.transit_list(session, tenant_id, status)
+        rows = await YarnCRUD.transit_list(session, tenant_id)
+        plans_by_id = await PurchaseArrivals.plans(session, tenant_id, [r.id for r, _ in rows])
         result: list[dict] = []
         for transit, material in rows:
-            status_map = {"SHIPPED": "shipping", "PART_RECEIVED": "shipping", "RECEIVED": "received", "DELAYED": "delayed"}
-            front_status = status_map.get((transit.status or "").upper(), "shipping")
+            source_status = (transit.status or '').upper()
+            if source_status in {'CANCELLED', 'CANCELED', '已取消'}:
+                continue
+            batches, stale = PurchaseArrivals.split(transit, plans_by_id.get(transit.id, []))
+            arrival_confirmed = PurchaseArrivals.confirmed(transit, plans_by_id.get(transit.id, []))
+            received = transit.actual_received_qty or Decimal(0)
+            pending = max(Decimal(0), transit.quantity - received)
+            today = datetime.now(cls.LOCAL_TZ).date().isoformat()
+            late = arrival_confirmed and any(b['remaining'] > 0 and b['eta'] < today for b in batches)
+            front_status = ('received' if pending == 0 else 'delayed' if late or source_status == 'DELAYED'
+                            else 'partial' if received > 0 else 'shipping')
+            if status and status.lower() not in {front_status, source_status.lower()}:
+                continue
+            eta = next((b['eta'] for b in batches if b['remaining'] > 0), batches[-1]['eta'])
             result.append(
                 YarnTransitOutSchema(
                     id=transit.id,
                     po=transit.purchase_order_no,
-                    line=str(transit.id).zfill(2),
+                    line=None,
                     code=material.material_code,
-                    supplier=transit.supplier_code or material.source_system,
+                    supplier=transit.supplier_code,
                     qty=transit.quantity,
+                    remaining=pending,
                     received=transit.actual_received_qty or Decimal("0"),
-                    eta=cls._date(transit.expected_arrival_at),
-                    latestDate=cls._date(transit.expected_arrival_at),
+                    eta=eta if arrival_confirmed else None,
+                    latestDate=batches[-1]['eta'] if arrival_confirmed else None,
                     status=front_status,
                     orderNo=transit.order_no,
+                    supplyScope='order' if transit.order_no else 'general',
+                    batches=batches, plansStale=stale, arrivalConfirmed=arrival_confirmed,
                 ).model_dump(mode="json")
             )
         return result
@@ -239,12 +278,12 @@ class YarnService:
                 qty=leftover.quantity,
                 available=(
                     leftover.quantity
-                    if usable and (leftover.quality_level or "A").upper() in {"A", "QUALIFIED", "合格"}
+                    if usable and leftover.status == 'AVAILABLE' and (leftover.quality_level or '').upper() in {"A", "QUALIFIED", "合格"}
                     else Decimal("0")
                 ),
-                result="合格" if (leftover.quality_level or "A").upper() in {"A", "QUALIFIED", "合格"} else leftover.quality_level or "待检",
-                snapshotAt=cls._date(leftover.snapshot_at),
-                order=None,
+                result="合格" if (leftover.quality_level or '').upper() in {"A", "QUALIFIED", "合格"} else leftover.quality_level or "待检",
+                snapshotAt=cls._date(leftover.snapshot_at) if leftover.snapshot_at else None,
+                order=leftover.source_order_no,
             ).model_dump(mode="json")
             for leftover, material in rows
         ]
@@ -252,43 +291,64 @@ class YarnService:
     @classmethod
     async def purchase_plan_list(cls, session: AsyncSession, tenant_id: str) -> list[dict]:
         rows = await YarnCRUD.purchase_plan_list(session, tenant_id)
+        receipts = await YarnCRUD.purchase_receipts(session, tenant_id)
+        erp_links = await load_erp_purchase_links(session, tenant_id, [p.requirement_no for p, _ in rows])
+        suggestions = await YarnCRUD.supplier_suggestions(session, tenant_id)
         result: list[dict] = []
         for plan, material in rows:
             status = YarnCRUD.to_front_status(plan.status)
-            # 已发采购单且要求到货日已过，前端需要明确显示为逾期，
-            # 不能继续把它伪装成普通“采购中”。
-            if status == "ordered" and plan.required_at and plan.required_at < datetime.now(timezone.utc):
+            batches = sorted(plan.delivery_schedules or [], key=lambda item: (item["date"], item["id"]))
+            outstanding = [item for item in batches if Decimal(str(item["qty"])) > Decimal(str(item.get("received_qty", 0)))]
+            if status == "ordered" and outstanding and date.fromisoformat(outstanding[0]["date"]) < cls.today():
                 status = "overdue"
             qty = plan.suggested_purchase_qty or Decimal("0")
-            unit_price = Decimal("20")
+            unit_price = plan.unit_price
             result.append(
                 PurchasePlanOutSchema(
                     id=plan.id,
                     planNo=plan.requirement_no,
-                    purchaseOrderNo=f"PO{plan.requirement_no[-8:]}" if status in {"ordered", "partial", "received"} else "",
-                    documentDate=cls._date(plan.suggested_order_at) if status in {"ordered", "partial", "received"} else "",
-                    generatedAt=cls._date(plan.suggested_order_at),
+                    purchaseOrderNo=plan.purchase_order_no,
+                    documentDate=plan.document_date.isoformat() if plan.document_date else None,
+                    generatedAt=plan.created_time.isoformat() if plan.created_time else None,
+                    operator=(plan.change_logs or [{}])[0].get("operator"),
+                    changeLogs=plan.change_logs or [],
+                    version=plan.version,
                     code=material.material_code,
                     name=material.material_name,
                     spec=material.specification,
                     type=cls._front_yarn_type(material.material_code),
-                    source="后端采购需求",
-                    horizon=14,
+                    source=plan.source,
+                    horizon=plan.horizon,
                     demand=plan.gross_required_qty,
                     gap=plan.shortage_qty,
                     qty=qty,
                     received=plan.received_qty or Decimal("0"),
-                    supplier=material.source_system or "未维护供应商",
+                    supplier=plan.supplier_code,
+                    supplierSuggestions=suggestions.get(material.id, []),
+                    deliverySchedules=batches,
+                    receipts=receipts.get(plan.requirement_no, []),
                     unitPrice=unit_price,
-                    amount=qty * unit_price,
-                    expectedDate=cls._date(plan.required_at),
-                    latestDate=cls._date(plan.required_at),
-                    orderDate=cls._date(plan.suggested_order_at),
+                    amount=qty * unit_price if unit_price is not None else None,
+                    expectedDate=batches[0]["date"] if batches else None,
+                    latestDate=cls._date(plan.required_at) if plan.required_at else None,
+                    orderDate=plan.document_date.isoformat() if plan.document_date else None,
                     status=status,
-                    urgency="urgent" if plan.shortage_qty > 0 else "normal",
-                    remark="由库存缺口和采购需求表生成",
+                    urgency=plan.urgency,
+                    remark=plan.remark,
                 ).model_dump(mode="json")
             )
+        # ERP links are a projection of existing staging records, never inventory movements.
+        for output in result:
+            info = erp_links.get(output["planNo"])
+            if not info or any(d["material_code"] != output["code"].strip().upper() for d in info["sourceDetails"]):
+                continue
+            info = dict(info)
+            source_name, source_spec = info.pop("name"), info.pop("spec")
+            output.update(PurchasePlanOutSchema(**{**output, **info}).model_dump(mode="json"))
+            if not output.get("name"):
+                output["name"] = source_name
+            if not output.get("spec"):
+                output["spec"] = source_spec
         return result
 
     @classmethod
@@ -317,8 +377,8 @@ class YarnService:
         }
 
     @classmethod
-    async def upsert_purchase_plan(cls, session: AsyncSession, tenant_id: str, data: PurchasePlanUpsertSchema) -> dict:
-        row = await YarnCRUD.upsert_purchase_plan(session, tenant_id, data)
+    async def upsert_purchase_plan(cls, session: AsyncSession, tenant_id: str, data: PurchasePlanUpsertSchema, actor: dict) -> dict:
+        row = await YarnCRUD.upsert_purchase_plan(session, tenant_id, data, actor)
         # 写入后重新按列表格式返回，避免前端拿到半成品字段。
         plans = await cls.purchase_plan_list(session, tenant_id)
         return next((plan for plan in plans if plan["planNo"] == row.requirement_no), {})
@@ -330,8 +390,9 @@ class YarnService:
         tenant_id: str,
         plan_no: str,
         data: PurchasePlanUpdateSchema,
+        actor: dict,
     ) -> dict | None:
-        row = await YarnCRUD.update_purchase_plan(session, tenant_id, plan_no, data)
+        row = await YarnCRUD.update_purchase_plan(session, tenant_id, plan_no, data, actor)
         if row is None:
             return None
         plans = await cls.purchase_plan_list(session, tenant_id)
@@ -344,6 +405,7 @@ class YarnService:
         tenant_id: str,
         plan_no: str,
         data: PurchaseReceiptCreateSchema,
+        actor: dict,
     ) -> dict | None:
         """把一次到货同时写入采购计划和库存批次。"""
         plan = await YarnCRUD.receipt_purchase_plan(
@@ -353,9 +415,21 @@ class YarnService:
             data.quantity,
             data.warehouse_code,
             data.location_code,
+            data.request_id,
+            actor,
+            data.receipt_no,
+            data.received_at,
+            data.schedule_id,
+            data.quality_status,
+            data.lot_no,
         )
         if plan is None:
             return None
+        row, receipt, replayed = plan
         plans = await cls.purchase_plan_list(session, tenant_id)
         front_plan = next((item for item in plans if item["planNo"] == plan_no), None)
-        return {"plan": front_plan, "received_qty": data.quantity}
+        return {"plan": front_plan, "receivedQty": receipt.quantity, "received_qty": receipt.quantity,
+                "requestId": receipt.request_id, "lotNo": receipt.lot_no, "replayed": replayed,
+                "receiptNo": receipt.receipt_no, "receivedAt": receipt.received_at.isoformat(),
+                "scheduleId": receipt.schedule_id, "actualLotNo": receipt.actual_lot_no,
+                "qualityStatus": receipt.quality_status}
