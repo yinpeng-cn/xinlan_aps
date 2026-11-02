@@ -2784,6 +2784,196 @@ class ScheduleService:
         return pledges
 
     @classmethod
+    async def _material_ids_by_yarn_code(
+        cls,
+        session: AsyncSession,
+        tenant_id: str,
+        order_yarns: list[dict],
+    ) -> dict[str, int]:
+        """把订单工艺卡里的纱线编码解析成物料 ID（编码大小写与空格不敏感）。"""
+        codes = sorted({code for row in order_yarns for code in (cls._yarn_material_code(row),) if code})
+        if not codes:
+            return {}
+        return {
+            str(row["material_code"]).strip().casefold(): int(row["id"])
+            for row in (
+                await session.execute(
+                    text(
+                        """
+                        SELECT id, material_code
+                        FROM public.xinlan_material
+                        WHERE tenant_id = :tenant_id
+                          AND lower(trim(material_code)) = ANY(CAST(:material_codes AS text[]))
+                        """
+                    ),
+                    {"tenant_id": tenant_id, "material_codes": [code.casefold() for code in codes]},
+                )
+            ).mappings().all()
+        }
+
+    @classmethod
+    async def _bom_items_by_product(
+        cls,
+        session: AsyncSession,
+        tenant_id: str,
+        product_ids: list[int],
+    ) -> dict[int, list[dict]]:
+        """取产品的纱线 BOM 定额行；订单工艺卡缺失用纱时的兼容回退。"""
+        bom_items_by_product: dict[int, list[dict]] = {}
+        if not product_ids:
+            return bom_items_by_product
+        for row in (
+            await session.execute(
+                text(
+                    """
+                    SELECT bom.product_id, bom.material_id, bom.base_quantity,
+                           bom.quantity_per, bom.loss_rate
+                    FROM public.xinlan_bom_item bom
+                    JOIN public.xinlan_material material
+                      ON material.tenant_id = bom.tenant_id AND material.id = bom.material_id
+                    WHERE bom.tenant_id = :tenant_id
+                      AND bom.product_id = ANY(:product_ids)
+                      AND COALESCE(bom.status, 'ACTIVE') = 'ACTIVE'
+                      AND (UPPER(COALESCE(material.material_type, '')) = 'YARN' OR material.material_type = '纱线')
+                    ORDER BY bom.product_id, bom.material_id, bom.id
+                    """
+                ),
+                {"tenant_id": tenant_id, "product_ids": sorted(set(product_ids))},
+            )
+        ).mappings().all():
+            bom_items_by_product.setdefault(int(row["product_id"]), []).append(dict(row))
+        return bom_items_by_product
+
+    @classmethod
+    async def _load_yarn_supply(
+        cls,
+        session: AsyncSession,
+        tenant_id: str,
+        material_ids: list[int],
+        *,
+        leftover_usable: bool,
+        purchase_inbound_usable: bool,
+    ) -> dict:
+        """按物料一次性取回纱线供给口径的全部输入。
+
+        染色资源批量接口与插单试算共用这一段实现，避免两处口径漂移：
+        现货排除 WMS-PICKED，筒脚料与采购待到受系统设置开关控制，
+        预占取「已拆合缸建链的批次（含试排/未排）」的毛需求折算量。
+        """
+        material_by_id: dict[int, dict] = {}
+        stock_by_material: dict[int, Decimal] = {}
+        inventory_rows_by_material: dict[int, int] = {}
+        leftover_by_material: dict[int, Decimal] = {}
+        inbound_rows_by_material: dict[int, list[dict]] = {}
+        reserved_rows_by_material: dict[int, list[dict]] = {}
+        if material_ids:
+            material_params = {"tenant_id": tenant_id, "material_ids": sorted(set(material_ids))}
+            material_by_id = {
+                int(row["id"]): dict(row)
+                for row in (
+                    await session.execute(
+                        text(
+                            """
+                            SELECT id, material_code, material_name, specification,
+                                   quantity_unit, material_type, status
+                            FROM public.xinlan_material
+                            WHERE tenant_id = :tenant_id AND id = ANY(:material_ids)
+                            """
+                        ),
+                        material_params,
+                    )
+                ).mappings().all()
+            }
+            stock_by_material = {
+                int(row["material_id"]): row["quantity"]
+                for row in (
+                    await session.execute(
+                        text(
+                            """
+                            SELECT material_id,
+                                   COALESCE(SUM(
+                                       CASE WHEN COALESCE(quality_status, 'QUALIFIED') IN ('QUALIFIED', '合格')
+                                               AND COALESCE(status, 'AVAILABLE') IN ('AVAILABLE', 'ACTIVE', '可用', '在库')
+                                               AND COALESCE(source_system, 'WMS') <> 'WMS-PICKED'
+                                            THEN on_hand_qty ELSE 0 END
+                                   ), 0) AS quantity
+                            FROM public.xinlan_inventory_lot
+                            WHERE tenant_id = :tenant_id AND material_id = ANY(:material_ids)
+                            GROUP BY material_id
+                            """
+                        ),
+                        material_params,
+                    )
+                ).mappings().all()
+            }
+            inventory_rows_by_material = {
+                int(row["material_id"]): int(row["row_count"] or 0)
+                for row in (
+                    await session.execute(
+                        text(
+                            """
+                            SELECT material_id, COUNT(*) AS row_count
+                            FROM public.xinlan_inventory_lot
+                            WHERE tenant_id = :tenant_id AND material_id = ANY(:material_ids)
+                            GROUP BY material_id
+                            """
+                        ),
+                        material_params,
+                    )
+                ).mappings().all()
+            }
+            leftover_by_material = {
+                int(row["material_id"]): row["quantity"]
+                for row in (
+                    await session.execute(
+                        text(
+                            """
+                            SELECT material_id, COALESCE(SUM(quantity), 0) AS quantity
+                            FROM public.xinlan_leftover_yarn_lot
+                            WHERE tenant_id = :tenant_id AND material_id = ANY(:material_ids)
+                              AND quality_level IN ('QUALIFIED', '合格', 'A')
+                              AND COALESCE(source_system, '') <> 'WMS_BALANCE'
+                              AND COALESCE(status, 'AVAILABLE') IN ('AVAILABLE', 'ACTIVE', '可用', '在库')
+                            GROUP BY material_id
+                            """
+                        ),
+                        material_params,
+                    )
+                ).mappings().all()
+            }
+            if not leftover_usable:
+                leftover_by_material = {}
+            for row in (
+                await session.execute(
+                    text(
+                        """
+                        SELECT material_id, expected_arrival_at,pending_qty,order_no
+                        FROM public.xinlan_purchase_supply
+                        WHERE tenant_id = :tenant_id AND material_id = ANY(:material_ids)
+                          AND COALESCE(status, 'IN_TRANSIT') NOT IN
+                              ('CANCELLED', 'CANCELED', '已取消', 'COMPLETED', '已完成')
+                        """
+                    ),
+                    material_params,
+                )
+            ).mappings().all():
+                if purchase_inbound_usable:
+                    inbound_rows_by_material.setdefault(int(row["material_id"]), []).append(dict(row))
+            # 预占口径与总览链路一致：已拆合缸建链的批次（含试排/未排）都占住现货，
+            # 历史演示台账和采购需求不属于预占。
+            reserved_rows_by_material = await YarnCRUD.scheme_reservations_by_material(
+                session, tenant_id
+            )
+        return {
+            "material_by_id": material_by_id,
+            "stock_by_material": stock_by_material,
+            "inventory_rows_by_material": inventory_rows_by_material,
+            "leftover_by_material": leftover_by_material,
+            "inbound_rows_by_material": inbound_rows_by_material,
+            "reserved_rows_by_material": reserved_rows_by_material,
+        }
+
+    @classmethod
     async def get_dye_resources_batch(
         cls,
         session: AsyncSession,
@@ -2915,29 +3105,7 @@ class ScheduleService:
                 if context["product_id"] is not None
             }
         )
-        bom_items_by_product: dict[int, list[dict]] = {}
-        if product_ids:
-            bom_item_rows = (
-                await session.execute(
-                    text(
-                        """
-                        SELECT bom.product_id, bom.material_id, bom.base_quantity,
-                               bom.quantity_per, bom.loss_rate
-                        FROM public.xinlan_bom_item bom
-                        JOIN public.xinlan_material material
-                          ON material.tenant_id = bom.tenant_id AND material.id = bom.material_id
-                        WHERE bom.tenant_id = :tenant_id
-                          AND bom.product_id = ANY(:product_ids)
-                          AND COALESCE(bom.status, 'ACTIVE') = 'ACTIVE'
-                          AND (UPPER(COALESCE(material.material_type, '')) = 'YARN' OR material.material_type = '纱线')
-                        ORDER BY bom.product_id, bom.material_id, bom.id
-                        """
-                    ),
-                    {"tenant_id": tenant_id, "product_ids": product_ids},
-                )
-            ).mappings().all()
-            for row in bom_item_rows:
-                bom_items_by_product.setdefault(int(row["product_id"]), []).append(dict(row))
+        bom_items_by_product = await cls._bom_items_by_product(session, tenant_id, product_ids)
 
         # 订单工艺卡是原纱的业务来源。它已经由 Oracle 订单明细迁入
         # xinlan_original_order；产品 BOM 只作为历史订单没有工艺卡用纱时的兼容回退。
@@ -2945,33 +3113,9 @@ class ScheduleService:
             task_id: cls._order_yarn_rows(context)
             for task_id, context in context_by_task.items()
         }
-        yarn_codes = sorted(
-            {
-                code
-                for rows in order_yarns_by_task.values()
-                for row in rows
-                for code in (cls._yarn_material_code(row),)
-                if code
-            }
+        material_by_code = await cls._material_ids_by_yarn_code(
+            session, tenant_id, [row for rows in order_yarns_by_task.values() for row in rows]
         )
-        material_by_code: dict[str, int] = {}
-        if yarn_codes:
-            material_by_code = {
-                str(row["material_code"]).strip().casefold(): int(row["id"])
-                for row in (
-                    await session.execute(
-                        text(
-                            """
-                            SELECT id, material_code
-                            FROM public.xinlan_material
-                            WHERE tenant_id = :tenant_id
-                              AND lower(trim(material_code)) = ANY(CAST(:material_codes AS text[]))
-                            """
-                        ),
-                        {"tenant_id": tenant_id, "material_codes": [code.casefold() for code in yarn_codes]},
-                    )
-                ).mappings().all()
-            }
 
         # 没有有效纱线 BOM 时保留原有排产参数物料，以便页面明确提示缺少定额。
         required_by_task: dict[int, dict[int, Decimal]] = {}
@@ -3019,115 +3163,22 @@ class ScheduleService:
 
         # 在途和预占保留明细行，按每个任务各自的开工时间截断后再求和；
         # 其余库存口径与单任务实现完全一致。
-        material_by_id: dict[int, dict] = {}
-        stock_by_material: dict[int, Decimal] = {}
-        inventory_rows_by_material: dict[int, int] = {}
-        leftover_by_material: dict[int, Decimal] = {}
-        inbound_rows_by_material: dict[int, list[dict]] = {}
-        reserved_rows_by_material: dict[int, list[dict]] = {}
         resource_rules = (
             await get_json_param("xinlan_operational_rules", session, tenant_id=tenant_id)
         ).get("resource") or {}
-        leftover_usable = rule_flag(resource_rules.get("leftover_usable", True))
-        purchase_inbound_usable = rule_flag(resource_rules.get("purchase_inbound_usable", True))
-        if needed_material_ids:
-            material_params = {"tenant_id": tenant_id, "material_ids": sorted(needed_material_ids)}
-            material_by_id = {
-                int(row["id"]): dict(row)
-                for row in (
-                    await session.execute(
-                        text(
-                            """
-                            SELECT id, material_code, material_name, specification,
-                                   quantity_unit, material_type, status
-                            FROM public.xinlan_material
-                            WHERE tenant_id = :tenant_id AND id = ANY(:material_ids)
-                            """
-                        ),
-                        material_params,
-                    )
-                ).mappings().all()
-            }
-            stock_by_material = {
-                int(row["material_id"]): row["quantity"]
-                for row in (
-                    await session.execute(
-                        text(
-                            """
-                            SELECT material_id,
-                                   COALESCE(SUM(
-                                       CASE WHEN COALESCE(quality_status, 'QUALIFIED') IN ('QUALIFIED', '合格')
-                                               AND COALESCE(status, 'AVAILABLE') IN ('AVAILABLE', 'ACTIVE', '可用', '在库')
-                                               AND COALESCE(source_system, 'WMS') <> 'WMS-PICKED'
-                                            THEN on_hand_qty ELSE 0 END
-                                   ), 0) AS quantity
-                            FROM public.xinlan_inventory_lot
-                            WHERE tenant_id = :tenant_id AND material_id = ANY(:material_ids)
-                            GROUP BY material_id
-                            """
-                        ),
-                        material_params,
-                    )
-                ).mappings().all()
-            }
-            inventory_rows_by_material = {
-                int(row["material_id"]): int(row["row_count"] or 0)
-                for row in (
-                    await session.execute(
-                        text(
-                            """
-                            SELECT material_id, COUNT(*) AS row_count
-                            FROM public.xinlan_inventory_lot
-                            WHERE tenant_id = :tenant_id AND material_id = ANY(:material_ids)
-                            GROUP BY material_id
-                            """
-                        ),
-                        material_params,
-                    )
-                ).mappings().all()
-            }
-            leftover_by_material = {
-                int(row["material_id"]): row["quantity"]
-                for row in (
-                    await session.execute(
-                        text(
-                            """
-                            SELECT material_id, COALESCE(SUM(quantity), 0) AS quantity
-                            FROM public.xinlan_leftover_yarn_lot
-                            WHERE tenant_id = :tenant_id AND material_id = ANY(:material_ids)
-                              AND quality_level IN ('QUALIFIED', '合格', 'A')
-                              AND COALESCE(source_system, '') <> 'WMS_BALANCE'
-                              AND COALESCE(status, 'AVAILABLE') IN ('AVAILABLE', 'ACTIVE', '可用', '在库')
-                            GROUP BY material_id
-                            """
-                        ),
-                        material_params,
-                    )
-                ).mappings().all()
-            }
-            if not leftover_usable:
-                leftover_by_material = {}
-            for row in (
-                await session.execute(
-                    text(
-                        """
-                        SELECT material_id, expected_arrival_at,pending_qty,order_no
-                        FROM public.xinlan_purchase_supply
-                        WHERE tenant_id = :tenant_id AND material_id = ANY(:material_ids)
-                          AND COALESCE(status, 'IN_TRANSIT') NOT IN
-                              ('CANCELLED', 'CANCELED', '已取消', 'COMPLETED', '已完成')
-                        """
-                    ),
-                    material_params,
-                )
-            ).mappings().all():
-                if purchase_inbound_usable:
-                    inbound_rows_by_material.setdefault(int(row["material_id"]), []).append(dict(row))
-            # 预占口径与总览链路一致：已拆合缸建链的批次（含试排/未排）都占住现货，
-            # 历史演示台账和采购需求不属于预占。
-            reserved_rows_by_material = await YarnCRUD.scheme_reservations_by_material(
-                session, tenant_id
-            )
+        supply = await cls._load_yarn_supply(
+            session,
+            tenant_id,
+            sorted(needed_material_ids),
+            leftover_usable=rule_flag(resource_rules.get("leftover_usable", True)),
+            purchase_inbound_usable=rule_flag(resource_rules.get("purchase_inbound_usable", True)),
+        )
+        material_by_id = supply["material_by_id"]
+        stock_by_material = supply["stock_by_material"]
+        inventory_rows_by_material = supply["inventory_rows_by_material"]
+        leftover_by_material = supply["leftover_by_material"]
+        inbound_rows_by_material = supply["inbound_rows_by_material"]
+        reserved_rows_by_material = supply["reserved_rows_by_material"]
 
         # 采购待到按订单顺位分配成「提前预支」（协议 §7.2），后面每条链路只取自己那份，
         # 不再把同一批未来采购量重复承诺给多个订单。
@@ -6897,6 +6948,219 @@ class ScheduleService:
         return basis
 
     @classmethod
+    async def _check_insert_yarn(
+        cls,
+        session: AsyncSession,
+        tenant_id: str,
+        *,
+        batch_id: int,
+        quantity: Decimal,
+        use_start_at: datetime | None,
+    ) -> dict:
+        """插单试算的纱线供给校验（协议 §4.5）。
+
+        需求：优先按订单工艺卡（含批次冻结的选纱快照）的用纱量折算，没有工艺卡时回退产品
+        BOM 定额，并且一律按**插单数量**折算，而不是按批次原数量。
+        可用：与染色资源接口同一实现——现货 + 筒脚料（受系统设置开关）+ 采购待到按 §7.2
+        顺位预支 − 截止计划用料时间的其他订单预占；本订单自身的备纱预占不重复扣减。
+        """
+        result: dict = {
+            "items": [],
+            "status": "NO_BASIS",
+            "blocked": False,
+            "basis": None,
+            "required_qty": Decimal(0),
+            "available_qty": Decimal(0),
+            "gap_qty": Decimal(0),
+            "reasons": [],
+            "warnings": [],
+        }
+        context = (
+            await session.execute(
+                text(
+                    """
+                    SELECT DISTINCT ON (pb.id)
+                           pb.id AS batch_id, pb.batch_no, pb.quantity AS batch_quantity,
+                           pb.selected_yarns, pb.route_id,
+                           po.production_order_no,
+                           sol.product_id, sol.line_no,
+                           sol.quantity AS sales_order_line_quantity,
+                           so.sales_order_no,
+                           card.production_quantity AS order_card_quantity,
+                           card.warp_yarns, card.weft_yarns,
+                           param.warp_material_id, param.weft_material_id
+                    FROM public.xinlan_production_batch AS pb
+                    JOIN public.xinlan_production_order AS po
+                      ON po.tenant_id = pb.tenant_id AND po.id = pb.production_order_id
+                    LEFT JOIN public.xinlan_sales_order_line AS sol
+                      ON sol.tenant_id = po.tenant_id AND sol.id = po.sales_order_line_id
+                    LEFT JOIN public.xinlan_sales_order AS so
+                      ON so.tenant_id = sol.tenant_id AND so.id = sol.sales_order_id
+                    LEFT JOIN public.xinlan_product AS p
+                      ON p.tenant_id = sol.tenant_id AND p.id = sol.product_id
+                    LEFT JOIN LATERAL (
+                        SELECT oo.production_quantity, oo.warp_yarns, oo.weft_yarns
+                        FROM public.xinlan_original_order oo
+                        WHERE oo.tenant_id = po.tenant_id
+                          AND oo.order_no = so.sales_order_no
+                          AND (oo.seq_no = sol.line_no OR oo.seq_no IS NULL)
+                          AND (
+                              p.product_code IS NULL
+                              OR upper(trim(COALESCE(oo.production_product_no,
+                                                      oo.order_product_no)))
+                                 = upper(trim(p.product_code))
+                          )
+                        ORDER BY (oo.seq_no = sol.line_no) DESC NULLS LAST,
+                                 oo.seq_no NULLS LAST, oo.id
+                        LIMIT 1
+                    ) card ON TRUE
+                    LEFT JOIN public.xinlan_product_scheduling_parameter AS param
+                      ON param.tenant_id = pb.tenant_id
+                     AND param.product_id = sol.product_id
+                     AND param.route_id = pb.route_id
+                     AND param.status = 'ACTIVE'
+                    WHERE pb.tenant_id = :tenant_id AND pb.id = :batch_id
+                    ORDER BY pb.id, param.effective_from DESC NULLS LAST, param.id DESC
+                    """
+                ),
+                {"tenant_id": tenant_id, "batch_id": batch_id},
+            )
+        ).mappings().first()
+        if context is None:
+            result["warnings"].append("未找到插单批次的订单与用纱主数据，本次未做纱线校验。")
+            return result
+        context = dict(context)
+        # 需求一律按插单数量折算：两个定额函数都按 context["batch_quantity"] 线性放大。
+        context["batch_quantity"] = quantity
+
+        order_yarns = cls._order_yarn_rows(context)
+        material_by_code = await cls._material_ids_by_yarn_code(session, tenant_id, order_yarns)
+        material_roles: dict[int, list[str]] = {}
+        for yarn in order_yarns:
+            if yarn.get("material_id") is None:
+                resolved = material_by_code.get(cls._yarn_material_code(yarn).casefold())
+                if resolved is not None:
+                    yarn["material_id"] = resolved
+            if yarn.get("material_id") is not None:
+                role = "经纱" if str(yarn.get("role") or "").upper() == "WARP" else "纬纱"
+                material_roles.setdefault(int(yarn["material_id"]), []).append(role)
+
+        required_by_material = cls._order_card_required_by_material(context, order_yarns, material_by_code)
+        basis = "订单工艺卡用纱"
+        if not required_by_material:
+            product_id = int(context["product_id"] or 0)
+            bom_items = (await cls._bom_items_by_product(session, tenant_id, [product_id])).get(product_id, [])
+            required_by_material = cls._yarn_required_by_material(context, bom_items)
+            basis = "产品 BOM 定额"
+        if not required_by_material:
+            result["warnings"].append(
+                "该批次既没有订单工艺卡用纱，也没有有效的纱线 BOM 定额，本次未做纱线校验。"
+            )
+            return result
+
+        material_ids = sorted(set(required_by_material))
+        resource_rules = (
+            await get_json_param("xinlan_operational_rules", session, tenant_id=tenant_id)
+        ).get("resource") or {}
+        supply = await cls._load_yarn_supply(
+            session,
+            tenant_id,
+            material_ids,
+            leftover_usable=rule_flag(resource_rules.get("leftover_usable", True)),
+            purchase_inbound_usable=rule_flag(resource_rules.get("purchase_inbound_usable", True)),
+        )
+        reserved_rows_by_material = supply["reserved_rows_by_material"]
+        pledges = cls._pledge_purchase_inbound(
+            inbound_rows_by_material=supply["inbound_rows_by_material"],
+            reserved_rows_by_material=reserved_rows_by_material,
+            stock_by_material=supply["stock_by_material"],
+            leftover_by_material=supply["leftover_by_material"],
+        )
+        own_reservation_keys = cls._own_reservation_keys(context["production_order_no"])
+        own_root = cls._order_root_key(context["production_order_no"])
+        cutoff = use_start_at or datetime.now(timezone.utc)
+
+        items: list[dict] = []
+        gap_total = Decimal(0)
+        available_total = Decimal(0)
+        required_total = Decimal(0)
+        blocked = False
+        for material_id in material_ids:
+            material = supply["material_by_id"].get(material_id) or {}
+            unit = str(material.get("quantity_unit") or "kg")
+            stock = Decimal(str(supply["stock_by_material"].get(material_id, 0) or 0))
+            leftover = Decimal(str(supply["leftover_by_material"].get(material_id, 0) or 0))
+            inbound = Decimal(str(pledges.get((material_id, own_root), Decimal(0)) or 0))
+            reserved = sum(
+                (
+                    Decimal(str(row["reserved_qty"] or 0))
+                    for row in reserved_rows_by_material.get(material_id, [])
+                    if row.get("planned_use_at") is not None
+                    and row["planned_use_at"] <= cutoff
+                    and str(row.get("production_order_no") or "").strip().casefold()
+                    not in own_reservation_keys
+                ),
+                Decimal(0),
+            )
+            required_qty = Decimal(str(required_by_material[material_id]))
+            net = max(stock + leftover + inbound - reserved, Decimal(0))
+            shortage = max(Decimal(0), required_qty - net)
+            synced = supply["inventory_rows_by_material"].get(material_id, 0) > 0
+            row = {
+                "material_id": material_id,
+                "material_code": material.get("material_code"),
+                "material_name": material.get("material_name") or "原纱",
+                "specification": material.get("specification"),
+                "quantity_unit": unit,
+                "roles": sorted(set(material_roles.get(material_id, []))),
+                "required_qty": required_qty,
+                "available_qty": net,
+                "stock_qty": stock,
+                "leftover_qty": leftover,
+                "inbound_qty": inbound,
+                "reserved_qty": reserved,
+                "gap_qty": shortage,
+                "coverage_percent": (
+                    float(min(Decimal(100), net / required_qty * Decimal(100)))
+                    if required_qty > 0
+                    else None
+                ),
+                "status": "NO_DATA" if not synced else "BLOCKED" if is_effective_shortage(shortage, required_qty) else "OK",
+            }
+            row["basis"] = (
+                f"需求 {required_qty:.2f} {unit}（{basis}×{quantity} 米折算）；"
+                f"可用 = 现货 {stock:.2f} + 筒脚 {leftover:.2f} + 待到预支 {inbound:.2f}"
+                f" − 他单预占 {reserved:.2f} = {net:.2f} {unit}"
+            )
+            items.append(row)
+            required_total += required_qty
+            available_total += net
+            if not synced:
+                result["warnings"].append(
+                    f"{row['material_name']}（{row['material_code'] or '编码待维护'}）没有库存快照，"
+                    "本次未做该物料的纱线硬校验。"
+                )
+                continue
+            gap_total += shortage
+            if row["status"] == "BLOCKED":
+                blocked = True
+                result["reasons"].append(
+                    f"纱线不足：{row['material_name']}（{row['material_code'] or '编码待维护'}）"
+                    f"需求 {required_qty:.2f} {unit}，试算时窗内可用 {net:.2f} {unit}，缺口 {shortage:.2f} {unit}"
+                )
+
+        result["items"] = items
+        result["basis"] = basis
+        result["required_qty"] = required_total
+        result["available_qty"] = available_total
+        result["gap_qty"] = gap_total
+        result["blocked"] = blocked
+        result["status"] = "BLOCKED" if blocked else "NO_DATA" if not items or all(
+            item["status"] == "NO_DATA" for item in items
+        ) else "OK"
+        return result
+
+    @classmethod
     async def _check_insert_resources(
         cls,
         session: AsyncSession,
@@ -7103,6 +7367,193 @@ class ScheduleService:
         return result
 
     @classmethod
+    def _simulate_insert_steps(
+        cls,
+        *,
+        operations: list,
+        operation_names: dict[int, tuple[str | None, str | None]],
+        mappings: list,
+        machines: list,
+        precedence_rows: list,
+        frozen_tasks: list,
+        machine_reservations: list,
+        calendars: list,
+        earliest: datetime,
+        due_at: datetime,
+        quantity: Decimal,
+        product_id: int,
+        capacity_basis: str,
+        forced_machine: dict[int, int] | None = None,
+    ) -> dict:
+        """逐工序在已锁计划之外找连续时窗（纯内存，不落库）。
+
+        时长与优先台当量都沿用正式排产口径：每台候选设备按产能矩阵各自折算，
+        非优先台按「晚一天开工」当量参与排序。forced_machine 用于备选方案，把指定
+        工序钉到某台设备上；该设备在该工序时窗内排不下时整套方案判不可行。
+        """
+        simulated: list = []
+        operation_tasks: dict[int, SimpleNamespace] = {}
+        steps: list[dict] = []
+        insert_windows: list[tuple[int, datetime, datetime]] = []
+        option_pools: list[tuple[object, list[dict]]] = []
+        cursor = earliest
+        for operation in operations:
+            operation_code, operation_name = operation_names.get(operation.operation_id, (None, None))
+            operation_mappings = [
+                mapping
+                for mapping in mappings
+                if mapping.operation_id == operation.operation_id
+            ]
+            eligible_machines = [
+                machine
+                for machine in machines
+                if cls._machine_matches_operation(machine, operation, operation_mappings)
+            ]
+            if not eligible_machines:
+                if not cls._has_machine_capability(operation, product_id, mappings):
+                    steps.append({
+                        "process_operation_id": operation.id,
+                        "seq_no": operation.seq_no,
+                        "operation_name": operation_name,
+                        "operation_role": cls._operation_role(operation_code, operation_name),
+                        "status": "SKIPPED",
+                        "reason": "该工序在 ERP 中没有对应机台，不占用设备，试算时跳过",
+                    })
+                    continue
+                steps.append({
+                    "process_operation_id": operation.id,
+                    "seq_no": operation.seq_no,
+                    "operation_name": operation_name,
+                    "status": "INFEASIBLE",
+                    "reason": "映射的设备当前不可用，不能进行插单试算",
+                })
+                break
+            # 与正式排产同一口径：每台候选设备按产能矩阵各自折算时长。
+            durations = {
+                machine.id: cls._machine_minutes(
+                    operation, machine, quantity, operation_mappings, capacity_basis,
+                )
+                for machine in eligible_machines
+            }
+            cursor = cls._dependency_earliest(
+                operation,
+                operation_tasks,
+                precedence_rows,
+                cursor,
+                min(durations.values()),
+            )
+            candidates = []
+            # 与正式排产同一口径：优先机台（PREFERRED）按「晚一天开工」当量参与排序，
+            # 优先台排得下就用它，排不下仍落到其他相符设备。
+            preferred_ids = cls._preferred_machine_ids(operation_mappings, eligible_machines)
+            for machine in eligible_machines:
+                window = cls._find_available_window(
+                    machine, cursor, durations[machine.id],
+                    frozen_tasks + simulated, machine_reservations, calendars,
+                )
+                if window:
+                    deviation = (
+                        cls.PREFERRED_MACHINE_DEVIATION_MINUTES
+                        if preferred_ids and machine.id not in preferred_ids
+                        else 0
+                    )
+                    candidates.append((
+                        window[0] + timedelta(minutes=deviation), machine.priority_no or 999999, machine, window,
+                        durations[machine.id],
+                    ))
+            if not candidates:
+                steps.append({
+                    "process_operation_id": operation.id,
+                    "seq_no": operation.seq_no,
+                    "operation_name": operation_name,
+                    "status": "INFEASIBLE",
+                    "reason": "在已锁计划、设备预占和停机日历之外没有找到连续时间窗",
+                })
+                break
+            ranked = sorted(candidates, key=lambda item: (item[0], item[1], item[2].id))
+            option_pools.append((operation, [
+                {
+                    "machine_id": item[2].id,
+                    "machine_code": item[2].machine_code,
+                    "machine_name": item[2].machine_name,
+                    "start_at": item[3][0],
+                    "end_at": item[3][1],
+                    "duration_minutes": item[4],
+                }
+                for item in ranked
+            ]))
+            forced_id = (forced_machine or {}).get(operation.id)
+            if forced_id is not None:
+                chosen = next((item for item in ranked if item[2].id == forced_id), None)
+                if chosen is None:
+                    steps.append({
+                        "process_operation_id": operation.id,
+                        "seq_no": operation.seq_no,
+                        "operation_name": operation_name,
+                        "status": "INFEASIBLE",
+                        "reason": "备选设备在本工序的可行时窗内已被占用，这套方案排不下",
+                    })
+                    break
+            else:
+                chosen = ranked[0]
+            _, _, machine, (start_at, end_at), duration = chosen
+            steps.append({
+                "process_operation_id": operation.id,
+                "seq_no": operation.seq_no,
+                "operation_name": operation_name,
+                "operation_role": cls._operation_role(operation_code, operation_name),
+                "machine_id": machine.id,
+                "machine_code": machine.machine_code,
+                "start_at": start_at,
+                "end_at": end_at,
+                "duration_minutes": duration,
+                "status": "ON_TIME" if end_at <= due_at else "LATE",
+            })
+            insert_windows.append((machine.id, start_at, end_at))
+            # 仅作为后续工序的内存占用窗口，不会加入 session。
+            placeholder = SimpleNamespace(
+                id=-len(simulated) - 1, machine_id=machine.id, start_at=start_at, end_at=end_at
+            )
+            simulated.append(placeholder)
+            operation_tasks[operation.operation_id] = placeholder
+            # 缓冲由下一道工序自己的 min_transfer_minutes 承担（见 _dependency_earliest），
+            # 与正式排产同口径；在这里按「前道工序」再加一次会双计。
+            cursor = end_at
+
+        feasible = len(steps) == len(operations)
+        # 末道工序可能是被跳过的无设备工序（没有时间窗），取最后一道真正排入的工序。
+        final_end = next((step["end_at"] for step in reversed(steps) if step.get("end_at")), None)
+        return {
+            "steps": steps,
+            "insert_windows": insert_windows,
+            "feasible": feasible,
+            "final_end": final_end,
+            "option_pools": option_pools,
+        }
+
+    @classmethod
+    def _insert_plan_summary(
+        cls,
+        label: str,
+        steps: list[dict],
+        final_end: datetime | None,
+        impacted: list[dict],
+        due_at: datetime,
+    ) -> dict:
+        """把一套工序安排汇总成备选方案对比行。"""
+        machine_codes = [step["machine_code"] for step in steps if step.get("machine_code")]
+        delays = [int(item.get("delay_minutes") or 0) for item in impacted]
+        return {
+            "label": label,
+            "machine_text": " + ".join(dict.fromkeys(machine_codes)) or "未分配设备",
+            "final_end_at": final_end,
+            "on_time": final_end is not None and final_end <= due_at,
+            "impacted_task_count": len(impacted),
+            "max_delay_minutes": max(delays, default=0),
+            "steps": steps,
+        }
+
+    @classmethod
     async def analyze_insert(
         cls,
         session: AsyncSession,
@@ -7117,6 +7568,7 @@ class ScheduleService:
                     SELECT b.id, b.tenant_name, b.batch_no, b.route_id, b.quantity,
                            b.material_ready_at, sol.product_id,
                            pr.product_code, po.production_order_no, so.sales_order_no,
+                           c.customer_level AS customer_level,
                            so.promised_date::timestamptz AS promised_due_at
                     FROM public.xinlan_production_batch AS b
                     JOIN public.xinlan_production_order AS po
@@ -7125,6 +7577,8 @@ class ScheduleService:
                       ON sol.tenant_id = po.tenant_id AND sol.id = po.sales_order_line_id
                     JOIN public.xinlan_sales_order AS so
                       ON so.tenant_id = sol.tenant_id AND so.id = sol.sales_order_id
+                    LEFT JOIN public.xinlan_customer AS c
+                      ON c.tenant_id = so.tenant_id AND c.id = so.customer_id
                     JOIN public.xinlan_product AS pr
                       ON pr.tenant_id = sol.tenant_id AND pr.id = sol.product_id
                     WHERE b.tenant_id = :tenant_id AND b.id = :batch_id
@@ -7136,6 +7590,7 @@ class ScheduleService:
         if batch is None:
             raise CustomException(msg="生产批次不存在", status_code=404)
 
+        operational_rules = await get_json_param("xinlan_operational_rules", session, tenant_id=tenant_id)
         now = datetime.now(timezone.utc)
         if data.earliest_start is not None:
             earliest, earliest_source = cls._as_utc(data.earliest_start, now), "USER_INPUT"
@@ -7153,6 +7608,16 @@ class ScheduleService:
             due_at, due_source = cls._as_utc(batch["promised_due_at"], default_due), "PROMISED_DATE"
         else:
             due_at, due_source = default_due, "DEFAULT_14D"
+        # 客户等级的「允许延期天数」与正式排产共用同一张表：只有交期取自销售订单承诺交期时才放宽。
+        # 页面手填的交期是计划员已经明确的硬要求，+14 天兜底本身已是放宽，两者都不二次放宽；
+        # 优先级选「硬卡承诺交期」时连承诺交期这一档也不动用额度。
+        due_delay_days = 0
+        if due_source == "PROMISED_DATE" and data.priority != "HARD_DUE":
+            due_delay_days = cls._customer_delay_days(operational_rules).get(
+                str(batch["customer_level"] or "").strip().upper(), 0,
+            )
+        if due_delay_days:
+            due_at = due_at + timedelta(days=due_delay_days)
 
         operations = (
             await session.scalars(
@@ -7246,118 +7711,30 @@ class ScheduleService:
             )
         ).all()
 
-        simulated: list = []
-        operation_tasks: dict[int, SimpleNamespace] = {}
-        steps: list[dict] = []
-        insert_windows: list[tuple[int, datetime, datetime]] = []
         # 插单试算的时长口径必须与正式排产一致：按产能矩阵给每台候选设备各自折算。
-        operational_rules = await get_json_param("xinlan_operational_rules", session, tenant_id=tenant_id)
         capacity_basis = cls._planning_objective_params(
             operational_rules.get("policy") or {}
         )["capacity_basis"]
-        cursor = earliest
-        for operation in operations:
-            operation_code, operation_name = operation_names.get(operation.operation_id, (None, None))
-            operation_mappings = [
-                mapping
-                for mapping in mappings
-                if mapping.operation_id == operation.operation_id
-            ]
-            eligible_machines = [
-                machine
-                for machine in machines
-                if cls._machine_matches_operation(machine, operation, operation_mappings)
-            ]
-            if not eligible_machines:
-                if not cls._has_machine_capability(operation, batch["product_id"], mappings):
-                    steps.append({
-                        "process_operation_id": operation.id,
-                        "seq_no": operation.seq_no,
-                        "operation_name": operation_name,
-                        "operation_role": cls._operation_role(operation_code, operation_name),
-                        "status": "SKIPPED",
-                        "reason": "该工序在 ERP 中没有对应机台，不占用设备，试算时跳过",
-                    })
-                    continue
-                steps.append({
-                    "process_operation_id": operation.id,
-                    "seq_no": operation.seq_no,
-                    "operation_name": operation_name,
-                    "status": "INFEASIBLE",
-                    "reason": "映射的设备当前不可用，不能进行插单试算",
-                })
-                break
-            # 与正式排产同一口径：每台候选设备按产能矩阵各自折算时长。
-            durations = {
-                machine.id: cls._machine_minutes(
-                    operation, machine, quantity, operation_mappings, capacity_basis,
-                )
-                for machine in eligible_machines
-            }
-            cursor = cls._dependency_earliest(
-                operation,
-                operation_tasks,
-                precedence_rows,
-                cursor,
-                min(durations.values()),
-            )
-            candidates = []
-            # 与正式排产同一口径：优先机台（PREFERRED）按「晚一天开工」当量参与排序，
-            # 优先台排得下就用它，排不下仍落到其他相符设备。
-            preferred_ids = cls._preferred_machine_ids(operation_mappings, eligible_machines)
-            for machine in eligible_machines:
-                window = cls._find_available_window(
-                    machine, cursor, durations[machine.id],
-                    frozen_tasks + simulated, machine_reservations, calendars,
-                )
-                if window:
-                    deviation = (
-                        cls.PREFERRED_MACHINE_DEVIATION_MINUTES
-                        if preferred_ids and machine.id not in preferred_ids
-                        else 0
-                    )
-                    candidates.append((
-                        window[0] + timedelta(minutes=deviation), machine.priority_no or 999999, machine, window,
-                        durations[machine.id],
-                    ))
-            if not candidates:
-                steps.append({
-                    "process_operation_id": operation.id,
-                    "seq_no": operation.seq_no,
-                    "operation_name": operation_name,
-                    "status": "INFEASIBLE",
-                    "reason": "在已锁计划、设备预占和停机日历之外没有找到连续时间窗",
-                })
-                break
-            _, _, machine, (start_at, end_at), duration = min(
-                candidates, key=lambda item: (item[0], item[1], item[2].id)
-            )
-            steps.append({
-                "process_operation_id": operation.id,
-                "seq_no": operation.seq_no,
-                "operation_name": operation_name,
-                "operation_role": cls._operation_role(operation_code, operation_name),
-                "machine_id": machine.id,
-                "machine_code": machine.machine_code,
-                "start_at": start_at,
-                "end_at": end_at,
-                "duration_minutes": duration,
-                "status": "ON_TIME" if end_at <= due_at else "LATE",
-            })
-            insert_windows.append((machine.id, start_at, end_at))
-            # 仅作为后续工序的内存占用窗口，不会加入 session。
-            placeholder = SimpleNamespace(
-                id=-len(simulated) - 1, machine_id=machine.id, start_at=start_at, end_at=end_at
-            )
-            simulated.append(placeholder)
-            operation_tasks[operation.operation_id] = placeholder
-            # 缓冲由下一道工序自己的 min_transfer_minutes 承担（见 _dependency_earliest），
-            # 与正式排产同口径；在这里按「前道工序」再加一次会双计。
-            cursor = end_at
-
-        feasible = len(steps) == len(operations)
-        # 末道工序可能是被跳过的无设备工序（没有时间窗），取最后一道真正排入的工序。
-        final_end = next((step["end_at"] for step in reversed(steps) if step.get("end_at")), None)
+        insert_kwargs = {
+            "operations": operations,
+            "operation_names": operation_names,
+            "mappings": mappings,
+            "machines": machines,
+            "precedence_rows": precedence_rows,
+            "frozen_tasks": frozen_tasks,
+            "machine_reservations": machine_reservations,
+            "calendars": calendars,
+            "earliest": earliest,
+            "due_at": due_at,
+            "quantity": quantity,
+            "product_id": batch["product_id"],
+            "capacity_basis": capacity_basis,
+        }
+        simulation = cls._simulate_insert_steps(**insert_kwargs)
+        steps = simulation["steps"]
+        insert_windows = simulation["insert_windows"]
+        feasible = simulation["feasible"]
+        final_end = simulation["final_end"]
 
         # 织轴自染色起持续占用到织造结束（§10.2），钢筘只占用织造时窗（§11.2）。
         beam_span: tuple[datetime, datetime] | None = None
@@ -7389,6 +7766,28 @@ class ScheduleService:
             if feasible
             else {"beam": None, "reed": None, "blocked": False, "turnover_buffer_minutes": 0, "warnings": [], "reasons": []}
         )
+        # 协议 §4.5 要求插单同时看纱线供应：需求按插单数量折算，可用量与染色资源同一口径。
+        yarn = (
+            await cls._check_insert_yarn(
+                session,
+                tenant_id,
+                batch_id=batch["id"],
+                quantity=quantity,
+                use_start_at=next(
+                    (step["start_at"] for step in steps if step.get("operation_role") == "DYE"),
+                    earliest,
+                ),
+            )
+            if feasible
+            else {
+                "items": [], "status": "NO_BASIS", "blocked": False, "basis": None,
+                "required_qty": Decimal(0), "available_qty": Decimal(0), "gap_qty": Decimal(0),
+                "reasons": [], "warnings": [],
+            }
+        )
+        resources["blocked"] = bool(resources["blocked"] or yarn["blocked"])
+        resources["reasons"] = resources["reasons"] + yarn["reasons"]
+        resources["warnings"] = resources["warnings"] + yarn["warnings"]
 
         impacted = (
             cls._simulate_pushback(
@@ -7432,6 +7831,39 @@ class ScheduleService:
                 item["operation_name"] = context["operation_name"] if context else None
 
         max_delay_minutes = max((item["delay_minutes"] or 0 for item in impacted), default=0)
+        # 备选方案：把前两道「有多个可行候选设备」的工序各自改到次选设备，其余工序用同一套
+        # 参数与同一口径重算，并跑同一份推挤模拟，让计划员看到换设备的代价（更晚完工或挤动更多任务）。
+        alternatives = [cls._insert_plan_summary("方案A（推荐）", steps, final_end, impacted, due_at)]
+        used_signatures = {tuple(step.get("machine_id") for step in steps)}
+        variant_index = 1
+        if feasible:
+            for operation, options in simulation["option_pools"]:
+                if variant_index > 2 or len(options) < 2:
+                    continue
+                alternative = options[1]
+                operation_name = (
+                    operation_names.get(operation.operation_id, (None, None))[1]
+                    or f"第 {operation.seq_no} 道工序"
+                )
+                variant = cls._simulate_insert_steps(
+                    **insert_kwargs, forced_machine={operation.id: alternative["machine_id"]}
+                )
+                if not variant["feasible"]:
+                    continue
+                signature = tuple(step.get("machine_id") for step in variant["steps"])
+                if signature in used_signatures:
+                    continue
+                used_signatures.add(signature)
+                alternatives.append(cls._insert_plan_summary(
+                    f"方案{chr(65 + variant_index)}（{operation_name} 改用 {alternative['machine_code']}）",
+                    variant["steps"], variant["final_end"],
+                    cls._simulate_pushback(
+                        variant["insert_windows"], movable_tasks, frozen_tasks, frozen_reservations,
+                        calendars, machines_by_id,
+                    ),
+                    due_at,
+                ))
+                variant_index += 1
         can_insert = feasible and not resources["blocked"]
         if resources["reasons"]:
             status = "INFEASIBLE"
@@ -7461,6 +7893,10 @@ class ScheduleService:
             "earliest_start_source": earliest_source,
             "due_at": due_at,
             "due_source": due_source,
+            "due_delay_days": due_delay_days,
+            "customer_level": batch["customer_level"],
+            "priority": data.priority,
+            "remark": data.remark,
             "status": status,
             "can_insert": can_insert,
             "final_end_at": final_end,
@@ -7471,6 +7907,8 @@ class ScheduleService:
             "impacted_tasks": impacted,
             "beam_check": resources["beam"],
             "reed_check": resources["reed"],
+            "yarn_check": yarn,
+            "alternatives": alternatives,
             "turnover_buffer_minutes": resources["turnover_buffer_minutes"],
             "resource_warnings": resources["warnings"],
             "block_reasons": resources["reasons"],
@@ -7520,8 +7958,10 @@ class ScheduleService:
         from_at: datetime | None,
         to_at: datetime | None,
         plan_id: int | None = None,
+        plan_ids: list[int] | None = None,
     ) -> list[dict]:
         """按查询窗口实时计算设备负荷，设备无任务时也返回 0%。"""
+        selected_plan_ids = [int(value) for value in (plan_ids or []) if int(value) > 0] or None
         now = datetime.now(timezone.utc)
         # 默认今日起14个北京时间自然日，保证监控恰好显示14根逐日柱。
         today = now.astimezone(timezone(timedelta(hours=8))).replace(hour=0, minute=0, second=0, microsecond=0)
@@ -7548,9 +7988,12 @@ class ScheduleService:
             ScheduleTaskModel.start_at < window_to,
             ScheduleTaskModel.end_at > window_from,
         )
-        # 前端查看某个排产方案时，负荷必须使用同一方案的任务集合。
-        # 未传 plan_id 时保留原有的跨方案资源总览语义。
-        if plan_id is not None:
+        # 页面查看多方案汇总时，负荷必须与联动排产总览用同一批方案的任务集合；
+        # 只传 plan_id 时保留原有的单方案口径，两者同时传入以 plan_ids 为准。
+        # 未传任何方案时保留原有的跨方案资源总览语义。
+        if selected_plan_ids:
+            task_statement = task_statement.where(ScheduleTaskModel.plan_id.in_(selected_plan_ids))
+        elif plan_id is not None:
             task_statement = task_statement.where(ScheduleTaskModel.plan_id == plan_id)
         tasks = (await session.scalars(task_statement)).all()
         reservations = (

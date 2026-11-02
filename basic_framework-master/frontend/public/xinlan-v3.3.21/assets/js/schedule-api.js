@@ -260,6 +260,8 @@
     },
     // 车间页独立读取真实任务，不能再沿用总览接口的任务顺序桥接。
     tasks: (params = {}) => request(`/xinlan/schedules/tasks${queryString(params)}`),
+    // 车间主数据清单：负荷页要用它补出没有设备的车间，不能只按有任务的设备反推车间。
+    workshops: () => request("/xinlan/workshops"),
     dyeResources: (taskId) => request(`/xinlan/schedules/tasks/${taskId}/dye-resources`),
     confirm: (planId, reason = "") =>
       request(`/xinlan/schedules/plans/${planId}/confirm`, {

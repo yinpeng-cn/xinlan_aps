@@ -12,6 +12,7 @@
 
 import csv
 import io
+import json
 import re
 from datetime import timedelta
 
@@ -605,6 +606,25 @@ class IntegrationService:
             "scanned": len(scanned),
         }
 
+    @staticmethod
+    def _detail_of(row) -> str:
+        """审计详情文本；插单试算把请求负载里的业务说明一并显示出来。"""
+        base = str(row["description"] or row["request_method"] or "")
+        if "insert-analysis" not in str(row["request_path"] or ""):
+            return base
+        payload = row["request_payload"]
+        if isinstance(payload, str):
+            try:
+                payload = json.loads(payload)
+            except ValueError:
+                payload = None
+        if not isinstance(payload, dict):
+            return base
+        # 框架把入参包在 {"body": {...}} 里，兼容直接是本体的情况。
+        body = payload.get("body") if isinstance(payload.get("body"), dict) else payload
+        remark = str(body.get("remark") or "").strip()
+        return f"{base} · 业务说明：{remark[:200]}" if remark else base
+
     @classmethod
     async def audit_page(cls, session: AsyncSession, tenant_id: str, search: dict | None = None) -> dict:
         """审计日志列表：分页 + 模块/风险/结果/关键字筛选 + 业务对象与变更前后值。"""
@@ -630,10 +650,12 @@ class IntegrationService:
                     f"""
                     SELECT l.id, l.created_time, l.request_path, l.request_method, l.description,
                            l.response_code, l.process_time, l.tenant_id, l.created_id,
+                           l.request_payload,
                            coalesce(u.name, u.username) AS operator_name
                     {base}
                     GROUP BY l.id, l.created_time, l.request_path, l.request_method, l.description,
-                             l.response_code, l.process_time, l.tenant_id, l.created_id, u.name, u.username
+                             l.response_code, l.process_time, l.tenant_id, l.created_id,
+                             l.request_payload, u.name, u.username
                     ORDER BY l.created_time DESC
                     LIMIT :limit OFFSET :offset
                     """
@@ -681,7 +703,7 @@ class IntegrationService:
                     "result": cls._result_of(row["response_code"]),
                     "response_code": row["response_code"],
                     "process_time": row["process_time"],
-                    "detail": row["description"] or row["request_method"],
+                    "detail": cls._detail_of(row),
                     "object": target,
                     "before": None,
                     "after": None,

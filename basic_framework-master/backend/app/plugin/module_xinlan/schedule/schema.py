@@ -1,7 +1,20 @@
 from datetime import datetime
+from typing import Literal
 
 from fastapi import Query
 from pydantic import AwareDatetime, BaseModel, Field, model_validator
+
+
+def parse_plan_ids(raw: str | None, limit: int = 100) -> list[int]:
+    """把逗号分隔的 plan_ids 解析成去重后的正整数列表，非法片段忽略。"""
+    ids: list[int] = []
+    for part in str(raw or "").split(","):
+        token = part.strip()
+        if token.isdigit():
+            value = int(token)
+            if value > 0 and value not in ids:
+                ids.append(value)
+    return ids[:limit]
 
 
 class ScheduleQuery:  # noqa: B903 - FastAPI 通过 Depends 收集查询参数
@@ -24,15 +37,7 @@ class ScheduleQuery:  # noqa: B903 - FastAPI 通过 Depends 收集查询参数
         self.include = include
 
     def plan_id_list(self, limit: int = 100) -> list[int]:
-        """把逗号分隔的 plan_ids 解析成去重后的正整数列表，非法片段忽略。"""
-        ids: list[int] = []
-        for part in str(self.plan_ids or "").split(","):
-            token = part.strip()
-            if token.isdigit():
-                value = int(token)
-                if value > 0 and value not in ids:
-                    ids.append(value)
-        return ids[:limit]
+        return parse_plan_ids(self.plan_ids, limit)
 
 
 class ScheduleGenerateSchema(BaseModel):
@@ -111,6 +116,11 @@ class ScheduleInsertAnalysisSchema(BaseModel):
     quantity: float | None = Field(default=None, gt=0, description="插单数量，默认使用批次数量")
     earliest_start: datetime | None = Field(default=None, description="最早允许开工时间")
     due_at: datetime | None = Field(default=None, description="要求完成时间")
+    priority: Literal["GRADE", "HARD_DUE"] = Field(
+        default="GRADE",
+        description="交期额度档：GRADE 按客户等级允许延期天数放宽，HARD_DUE 硬卡承诺交期不放宽",
+    )
+    remark: str | None = Field(default=None, max_length=500, description="业务说明，仅用于操作日志留痕")
 
     @model_validator(mode="after")
     def validate_due(self) -> "ScheduleInsertAnalysisSchema":
@@ -125,9 +135,16 @@ class MachineLoadQuery:  # noqa: B903 - FastAPI 通过 Depends 收集查询参�
     def __init__(
         self,
         plan_id: int | None = Query(default=None, description="排产方案 ID；传入后只统计该方案任务"),
+        plan_ids: str | None = Query(
+            default=None, description="排产方案 ID 列表，逗号分隔；与联动排产总览同口径，优先于 plan_id"
+        ),
         from_at: datetime | None = Query(default=None, description="统计开始时间"),
         to_at: datetime | None = Query(default=None, description="统计结束时间"),
     ) -> None:
         self.plan_id = plan_id
+        self.plan_ids = plan_ids
         self.from_at = from_at
         self.to_at = to_at
+
+    def plan_id_list(self, limit: int = 100) -> list[int]:
+        return parse_plan_ids(self.plan_ids, limit)
