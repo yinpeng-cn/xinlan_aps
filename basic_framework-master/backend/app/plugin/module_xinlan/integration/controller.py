@@ -1,4 +1,5 @@
 from typing import Annotated
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Response
 from fastapi.responses import FileResponse
@@ -12,10 +13,27 @@ from app.core.router_class import OperationLogRoute
 
 from .backup import BackupService
 from .service import IntegrationService
+from .incremental_sync import IncrementalSyncService
 
 IntegrationRouter = APIRouter(route_class=OperationLogRoute, tags=["Xinlan集成观测"])
 
 CSV_HEADERS = {"Content-Disposition": 'attachment; filename="xinlan_table_export.csv"'}
+
+
+@IntegrationRouter.post("/integration/incremental-sync", summary="触发运营数据增量同步")
+async def start_incremental_sync(
+    auth: Annotated[AuthSchema, Depends(AuthPermission(["module_xinlan:sync:execute"]))],
+) -> ResponseSchema[dict]:
+    run = await IncrementalSyncService.start(auth.user.id if auth.user else None)
+    return ResponseSchema(data=run, msg="同步任务已受理，请查询执行结果")
+
+
+@IntegrationRouter.get("/integration/incremental-sync/{run_id}", summary="查询运营数据增量同步任务")
+async def incremental_sync_status(
+    run_id: UUID,
+    auth: Annotated[AuthSchema, Depends(AuthPermission(["module_xinlan:sync:execute"]))],
+) -> ResponseSchema[dict]:
+    return ResponseSchema(data=await IncrementalSyncService.status(run_id), msg="同步任务状态查询成功")
 
 
 class BackupPolicySchema(BaseModel):

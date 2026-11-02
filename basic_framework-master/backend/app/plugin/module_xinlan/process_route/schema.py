@@ -23,6 +23,12 @@ class ProcessRouteOutSchema(BaseModel):
 
     # 对应产品 ID
     product_id: int
+    product_code: str | None = None
+    product_name: str | None = None
+    specification: str | None = None
+    specification_source: str | None = None
+    specification_status: str | None = None
+    specification_orders: list[str] = Field(default_factory=list)
 
     # 生效时间和失效时间
     effective_from: datetime
@@ -200,6 +206,9 @@ class ProcessOperationOutSchema(BaseModel):
     resource_type: str
     can_outsource: bool
     outsource_lead_minutes: int | None = None
+    min_transfer_qty: float | None = None
+    max_batch_qty: float | None = None
+    loss_rate: float | None = None
     status: str
     created_time: datetime
     updated_time: datetime

@@ -1471,7 +1471,7 @@
 </template>
 <template id="process-dataTemplate">
 <section class="process-page">
-<header class="process-head"><div><h1>工艺数据</h1><p>工艺路线、版本和工序参数来源ERP/PLM同步或文件导入；APS仅查看、校验并用于排产，不维护正式工艺。</p></div><div class="process-actions"><button class="btn primary" data-permission="module_xinlan:process_route:update" id="processSyncBtn">同步ERP/PLM工艺</button><button class="btn" data-permission="module_xinlan:process_route:create" id="processImportBtn">导入工艺</button><button class="btn" id="processDownloadTemplateBtn">下载模板</button><button class="btn" id="processValidateBtn">重新校验</button><button class="btn" id="processExportBtn">导出</button><input accept=".json,application/json" class="hidden" id="processImportFile" type="file"/></div></header>
+<header class="process-head"><div><h1>工艺数据</h1><p>工艺路线、版本和工序参数来源ERP/PLM同步或文件导入；APS仅查看、校验并用于排产，不维护正式工艺。</p></div><div class="process-actions"><button class="btn primary" data-permission="module_xinlan:process_route:update" id="processSyncBtn">同步ERP/PLM工艺</button><button class="btn" data-permission="module_xinlan:process_route:create" id="processImportBtn">导入工艺</button><button class="btn" id="processDownloadTemplateBtn">下载模板</button><button class="btn" id="processValidateBtn">重新校验</button><button class="btn" id="processExportBtn">导出</button><input accept=".csv,text/csv" class="hidden" id="processImportFile" type="file"/></div></header>
 <main class="process-body"><section class="panel"><div class="notice" id="processNotice">工艺主数据由ERP/PLM作为唯一来源；文件导入仅用于接口暂未开放或初始化场景。校验不通过的路线不能进入批次确认和联动排产。</div><div class="toolbar"><input id="processSearch" placeholder="搜索产品、路线、版本、规格或工序"/><select id="processSourceFilter"><option value="">全部来源</option><option value="PLM">PLM</option><option value="ERP">ERP</option><option value="文件导入">文件导入</option></select><select id="processStateFilter"><option value="">全部状态</option><option value="active">生效</option><option value="inactive">停用</option></select><select id="processValidationFilter"><option value="">全部校验状态</option><option value="ok">可用于排产</option><option value="error">数据不完整</option></select><span class="spacer"></span><span class="count" id="processCount"></span></div><div class="table-wrap"><table><colgroup><col style="width:12%"/><col style="width:16%"/><col style="width:15%"/><col style="width:12%"/><col style="width:11%"/><col style="width:7%"/><col style="width:8%"/><col style="width:5%"/></colgroup><thead><tr><th>路线/版本</th><th>产品/规格</th><th>工艺路线</th><th>来源/同步批次</th><th>最近同步</th><th>状态</th><th>校验状态</th><th>操作</th></tr></thead><tbody id="processBody"></tbody></table></div></section></main>
 <div class="drawer-mask" id="processDrawerMask"><aside class="drawer"><header class="drawer-head"><div><h2 id="processDrawerTitle">工艺详情</h2><p id="processDrawerSub"></p></div><button class="drawer-close" id="processDrawerClose">×</button></header><main class="drawer-body" id="processDrawerBody"></main><footer class="drawer-foot"><button class="btn" id="processDrawerCancel">关闭</button></footer></aside></div><div class="toast" id="processToast"></div>
 </section>
@@ -1535,7 +1535,7 @@
 <script src="assets/js/master-data.js"></script>
 <script src="assets/js/aps-policy.js"></script>
 <script src="assets/js/yarn-purchase-shared.js"></script>
-<script charset="utf-8" src="assets/js/plan-schedule.js?v=20261027-unlock-sync"></script>
+<script charset="utf-8" src="assets/js/plan-schedule.js?v=20261102-jcolor"></script>
 <script src="assets/js/warp-beam.js"></script>
 <script src="assets/js/equipment-fault.js"></script>
 <script src="assets/js/workshop-calendar.js"></script>
@@ -1550,7 +1550,7 @@
 <script src="assets/js/schedule-api.js?v=20261027-unlock-sync"></script>
 
 
-<script src="assets/js/business-analysis.js"></script>
+<script src="assets/js/business-analysis.js?v=20261102-sync-text"></script>
 <script src="assets/js/message-center.js"></script>
 <script src="assets/js/process-data.js"></script>
 <script src="assets/js/process-admin.js"></script>

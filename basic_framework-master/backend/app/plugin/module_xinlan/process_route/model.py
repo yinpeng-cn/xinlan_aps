@@ -52,6 +52,9 @@ class ProcessRouteModel(MappedBase):
         nullable=False,
     )
 
+    # 文件提供的路线规格；NULL 表示沿用产品主档，空串表示明确未填。
+    specification: Mapped[str | None] = mapped_column(String(255), nullable=True)
+
     # 工艺路线生效时间
     effective_from: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
@@ -316,6 +319,11 @@ class ProcessOperationModel(MappedBase):
         String,
         nullable=True,
     )
+
+    # 原高保真模板的工序参数，独立保存，不覆盖产品×设备产能矩阵。
+    min_transfer_qty: Mapped[Decimal | None] = mapped_column(Numeric(18, 6), nullable=True)
+    max_batch_qty: Mapped[Decimal | None] = mapped_column(Numeric(18, 6), nullable=True)
+    loss_rate: Mapped[Decimal | None] = mapped_column(Numeric(8, 4), nullable=True)
 
 
 class ProcessOperationPrecedenceModel(MappedBase):

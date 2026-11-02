@@ -1,3 +1,4 @@
+import csv
 import json
 from typing import Annotated
 
@@ -11,6 +12,7 @@ from app.core.dependencies import AuthPermission, db_getter
 from app.core.router_class import OperationLogRoute
 
 from .import_schema import ProcessRouteImportItem, ProcessRouteImportResult
+from .csv_import import parse_csv_routes
 from .schema import (
     ProcessOperationCreateSchema,
     ProcessOperationOutSchema,
@@ -39,7 +41,7 @@ ProcessRouteRouter = APIRouter(
     summary="导入工艺路线",
 )
 async def import_process_route_controller(
-    file: Annotated[UploadFile, File(description="工艺路线 JSON 文件")],
+    file: Annotated[UploadFile, File(description="工艺路线 CSV 文件（兼容 JSON）")],
     db: Annotated[AsyncSession, Depends(db_getter)],
     auth: Annotated[
         AuthSchema,
@@ -47,22 +49,25 @@ async def import_process_route_controller(
     ],
 ) -> ResponseSchema[ProcessRouteImportResult]:
     """
-    上传并导入工艺路线 JSON。
+    上传并导入工艺路线 CSV，兼容原 JSON 接口。
 
     工序通过 operation_code 匹配当前租户已有的工序字典，
     前端不能直接传入 tenant_id 或 operation_id。
     """
-    if not file.filename or not file.filename.lower().endswith(".json"):
-        raise HTTPException(status_code=400, detail="目前只支持 JSON 工艺文件")
+    if not file.filename or not file.filename.lower().endswith((".csv", ".json")):
+        raise HTTPException(status_code=400, detail="请上传 CSV 工艺文件")
 
     content = await file.read()
     if len(content) > 5 * 1024 * 1024:
         raise HTTPException(status_code=413, detail="工艺文件不能超过 5 MB")
 
     try:
-        payload = json.loads(content.decode("utf-8-sig"))
-        routes = TypeAdapter(list[ProcessRouteImportItem]).validate_python(payload)
-    except (UnicodeDecodeError, json.JSONDecodeError, ValidationError) as exc:
+        if file.filename.lower().endswith('.csv'):
+            routes = await parse_csv_routes(content, db, auth.tenant_id)
+        else:
+            payload = json.loads(content.decode("utf-8-sig"))
+            routes = TypeAdapter(list[ProcessRouteImportItem]).validate_python(payload)
+    except (UnicodeDecodeError, ValueError, csv.Error, ValidationError) as exc:
         raise HTTPException(status_code=400, detail=f"工艺文件格式错误：{exc}") from exc
 
     if not routes:

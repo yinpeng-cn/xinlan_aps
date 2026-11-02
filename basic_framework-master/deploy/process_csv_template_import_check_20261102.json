@@ -1,0 +1,129 @@
+{
+  "mode": "TRANSACTION_ROLLBACK",
+  "template_name": "工艺数据导入模板.csv",
+  "headers": [
+    "路线编码",
+    "版本",
+    "产品",
+    "规格",
+    "工序顺序",
+    "工序",
+    "标准周期小时",
+    "最小流转量",
+    "最大批量",
+    "损耗率",
+    "工序后等待小时",
+    "生效日期",
+    "状态",
+    "数据来源"
+  ],
+  "sample_rows": [
+    {
+      "路线编码": "ROUTE-NEW-001",
+      "版本": "V1.0",
+      "产品": "示例产品",
+      "规格": "C32×C32 / 128×60",
+      "工序顺序": "1",
+      "工序": "片染",
+      "标准周期小时": "6",
+      "最小流转量": "5000",
+      "最大批量": "6200",
+      "损耗率": "3",
+      "工序后等待小时": "8",
+      "生效日期": "2026-11-02",
+      "状态": "生效",
+      "数据来源": "文件导入"
+    },
+    {
+      "路线编码": "ROUTE-NEW-001",
+      "版本": "V1.0",
+      "产品": "示例产品",
+      "规格": "C32×C32 / 128×60",
+      "工序顺序": "2",
+      "工序": "织造",
+      "标准周期小时": "4",
+      "最小流转量": "1200",
+      "最大批量": "6200",
+      "损耗率": "1.5",
+      "工序后等待小时": "0",
+      "生效日期": "2026-11-02",
+      "状态": "生效",
+      "数据来源": "文件导入"
+    }
+  ],
+  "cases": [
+    {
+      "case": "原样模板",
+      "status": "REJECTED",
+      "http_status": 400,
+      "detail": "工艺文件格式错误：CSV 第 2 行：最小流转量不属于当前路线导入字段，请在产能矩阵维护，不能通过导入静默忽略"
+    },
+    {
+      "case": "仅替换真实产品编码",
+      "status": "REJECTED",
+      "http_status": 400,
+      "detail": "工艺文件格式错误：CSV 第 2 行：最小流转量不属于当前路线导入字段，请在产能矩阵维护，不能通过导入静默忽略"
+    },
+    {
+      "case": "仅清空三个不支持参数",
+      "status": "REJECTED",
+      "http_status": 400,
+      "detail": "工艺文件格式错误：CSV 第 2 行：产品编码不存在：示例产品"
+    },
+    {
+      "case": "真实产品且清空三个不支持参数",
+      "status": "SUCCESS",
+      "result": {
+        "imported_count": 1,
+        "operation_count": 2,
+        "source": "FILE_IMPORT",
+        "import_time": "2026-11-02 04:29:20.743170+00:00"
+      },
+      "stored_steps": [
+        {
+          "seq_no": 1,
+          "operation_name": "片染",
+          "standard_minutes": 360,
+          "min_transfer_minutes": 480,
+          "duration_mode": "FIXED"
+        },
+        {
+          "seq_no": 2,
+          "operation_name": "织造",
+          "standard_minutes": 240,
+          "min_transfer_minutes": 0,
+          "duration_mode": "FIXED"
+        }
+      ]
+    }
+  ],
+  "test_product": {
+    "id": 4118,
+    "product_code": "XF70426CK",
+    "specification": "棉"
+  },
+  "operation_dictionary": [
+    {
+      "operation_code": "OP-001",
+      "operation_name": "织造"
+    },
+    {
+      "operation_code": "OP-101",
+      "operation_name": "片染"
+    }
+  ],
+  "missing_storage_columns": [
+    "min_transfer_qty",
+    "max_batch_qty",
+    "loss_rate"
+  ],
+  "counts_before": [
+    46,
+    189
+  ],
+  "counts_after": [
+    46,
+    189
+  ],
+  "rollback_verified": true
+}

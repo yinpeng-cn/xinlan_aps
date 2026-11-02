@@ -74,7 +74,7 @@
     const rows=filteredRows();
     $("processBody").innerHTML=pager.slice(rows).map(route=>{
       const check=validateRoute(route);
-      return `<tr><td><span class="code">${esc(route.id)}</span><div class="sub">${esc(route.version)} · ${esc(route.effectiveFrom||"—")}</div></td><td><span class="main">${esc(route.product||"—")}</span><div class="sub">${esc(route.spec||"通用规格")}</div></td><td><div class="route">${stepFlow(route)}</div></td><td><span class="main">${esc(route.sourceSystem||route.source||"—")}</span><div class="sub">${esc(route.syncBatch||"—")}</div></td><td>${esc(route.syncedAt||"—")}</td><td>${statusTag(route)}</td><td>${validationTag(route)}${!check.ok?`<div class="sub">${esc(check.issues[0])}</div>`:""}</td><td><span class="link" data-process-view="${esc(route.id)}">查看</span></td></tr>`;
+      return `<tr><td><span class="code">${esc(route.id)}</span><div class="sub">${esc(route.version)} · ${esc(route.effectiveFrom||"—")}</div></td><td><span class="main">${esc(route.product||"—")}</span><div class="sub">${esc(route.spec|| (route.specificationStatus==="CONFLICT"?"订单明细规格不一致":"规格未维护"))}</div></td><td><div class="route">${stepFlow(route)}</div></td><td><span class="main">${esc(route.sourceSystem||route.source||"—")}</span><div class="sub">${esc(route.syncBatch||"—")}</div></td><td>${esc(route.syncedAt||"—")}</td><td>${statusTag(route)}</td><td>${validationTag(route)}${!check.ok?`<div class="sub">${esc(check.issues[0])}</div>`:""}</td><td><span class="link" data-process-view="${esc(route.id)}">查看</span></td></tr>`;
     }).join("")||'<tr><td colspan="8" class="empty">没有符合条件的工艺数据</td></tr>';
   }
   function openDrawer(route){
@@ -84,7 +84,7 @@
     $("processDrawerBody").innerHTML=`
       <section class="detail-card"><div class="detail-title">基本信息</div><div class="detail-grid">
         <div class="detail-label">工艺路线</div><div>${esc(route.id)}</div><div class="detail-label">工艺版本</div><div>${esc(route.version)}</div>
-        <div class="detail-label">适用产品</div><div>${esc(route.product||"—")}</div><div class="detail-label">规格</div><div>${esc(route.spec||"通用规格")}</div>
+        <div class="detail-label">适用产品</div><div>${esc(route.product||"—")}</div><div class="detail-label">规格</div><div>${esc(route.spec|| (route.specificationStatus==="CONFLICT"?"订单明细规格不一致":"规格未维护"))}</div>
         <div class="detail-label">生效日期</div><div>${esc(route.effectiveFrom||"—")}</div><div class="detail-label">上游状态</div><div>${statusTag(route)}</div>
         <div class="detail-label">数据来源</div><div>${esc(route.sourceSystem||route.source||"—")}</div><div class="detail-label">最近同步</div><div>${esc(route.syncedAt||"—")}</div>
         <div class="detail-label">同步批次</div><div>${esc(route.syncBatch||"—")}</div><div class="detail-label">校验结论</div><div>${validationTag(route)}</div>
@@ -159,34 +159,24 @@ async function startSync() {
 
   function csvCell(value){return `"${String(value??"").replaceAll('"','""')}"`;}
   function exportRows(rows){
-    const header=["路线编码","版本","产品","规格","工序顺序","工序","标准周期小时","最大批量","损耗率","工序后等待小时","生效日期","状态","数据来源"];
+    const header=["路线编码","版本","产品","工序顺序","工序","标准周期小时","工序后等待小时","生效日期","状态","数据来源","周期模式","标准数量","计量单位","准备分钟","换型分钟","资源类型","允许外协","外协提前分钟"];
     const data=[header.join(",")];
-    rows.forEach(route=>(route.steps||[]).forEach((step,index)=>data.push([route.id,route.version,route.product,route.spec,index+1,step.process,step.standardHours,step.maxBatchQty,step.lossRate,step.waitAfterHours,route.effectiveFrom,route.active===false?"停用":"生效",route.sourceSystem||route.source].map(csvCell).join(","))));
+    rows.forEach(route=>(route.steps||[]).forEach((step,index)=>data.push([route.id,route.version,route.productCode||route.product,step.seq||index+1,step.process,step.standardHours,step.waitAfterHours,route.effectiveFrom,route.routeStatus==="DRAFT"?"草稿":route.active===false?"停用":"生效",route.sourceSystem||route.source,step.durationMode||"FIXED",step.standardQty??"",step.quantityUnit||"",step.setupMinutes||0,step.changeoverMinutes||0,step.machineGroup||"MACHINE",step.canOutsource?"是":"否",step.outsourceLeadMinutes??""].map(csvCell).join(","))));
     return data.join("\n");
-  }
-  function parseCsvLine(line){const out=[];let value="",quoted=false;for(let i=0;i<line.length;i++){const ch=line[i];if(ch==='"'){if(quoted&&line[i+1]==='"'){value+='"';i++;}else quoted=!quoted;}else if(ch===','&&!quoted){out.push(value);value="";}else value+=ch;}out.push(value);return out;}
-  function parseCsv(text){
-    const lines=String(text||"").replace(/^\ufeff/,"").split(/\r?\n/).filter(Boolean);if(lines.length<2)throw new Error("导入文件没有工艺明细");
-    const heads=parseCsvLine(lines[0]).map(x=>x.trim()),index=name=>heads.indexOf(name),groups=new Map();
-    lines.slice(1).forEach(line=>{const cells=parseCsvLine(line),id=cells[index("路线编码")]?.trim();if(!id)return;let route=groups.get(id);if(!route){route={id,version:cells[index("版本")]||"V1.0",product:cells[index("产品")]||"",spec:cells[index("规格")]||"",effectiveFrom:cells[index("生效日期")]||new Date().toISOString().slice(0,10),active:(cells[index("状态")]||"生效")!=="停用",source:"文件导入",sourceSystem:"文件导入",syncBatch:batchNo("IMPORT"),syncedAt:now(),steps:[]};groups.set(id,route);}route.steps.push({seq:Number(cells[index("工序顺序")]||route.steps.length+1),process:cells[index("工序")]||"",standardHours:Number(cells[index("标准周期小时")]||0),maxBatchQty:Number(cells[index("最大批量")]||0),lossRate:Number(cells[index("损耗率")]||0),waitAfterHours:Number(cells[index("工序后等待小时")]||0)});});
-    return [...groups.values()].map(route=>({...route,steps:route.steps.sort((a,b)=>a.seq-b.seq)}));
-  }
-  async function importFile(file){
-    const text=await file.text();let routes;
-    if(/\.json$/i.test(file.name)){const parsed=JSON.parse(text);routes=Array.isArray(parsed)?parsed:parsed.routes;if(!Array.isArray(routes))throw new Error("JSON中未找到工艺路线数组");routes=routes.map(route=>({...route,source:"文件导入",sourceSystem:"文件导入",syncBatch:batchNo("IMPORT"),syncedAt:now()}));}
-    else routes=parseCsv(text);
-    if(!routes.length)throw new Error("没有识别到可导入的工艺路线");
-    const map=new Map(md.state.processRoutes.map(route=>[route.id,route]));routes.forEach(route=>map.set(route.id,route));md.registerProcessRoutes([...map.values()]);window.XinlanP0Foundation?.persist?.();
-    const errors=routes.reduce((sum,route)=>sum+validateRoute(route).issues.length,0);updateNotice(`文件导入完成：导入${routes.length}条工艺路线，${errors?`发现${errors}项校验问题，请查看校验状态。`:"全部通过完整性校验。"}`,errors?"warn":"success");audit("导入工艺数据",file.name,`${routes.length}条，校验问题${errors}项`);render();
   }
   function bind(){
     ["processSearch"].forEach(id=>$(id)?.addEventListener("input",()=>{pager.reset();render()}));["processSourceFilter","processStateFilter","processValidationFilter"].forEach(id=>$(id)?.addEventListener("change",()=>{pager.reset();render()}));
     $("processSyncBtn").addEventListener("click",startSync);
     $("processValidateBtn").addEventListener("click",()=>{const issues=md.state.processRoutes.flatMap(route=>validateRoute(route).issues.map(issue=>`${route.id}：${issue}`));updateNotice(issues.length?`工艺完整性校验完成：发现${issues.length}项问题，问题路线不能进入排产。`:`工艺完整性校验通过：当前${md.state.processRoutes.length}条路线均可用于排产。`,issues.length?"warn":"success");audit("校验工艺数据",`${md.state.processRoutes.length}条`,issues.length?`${issues.length}项问题`:"全部通过");render();});
-    $("processDownloadTemplateBtn").addEventListener("click",()=>{const sample=[{id:"ROUTE-NEW-001",version:"V1.0",product:"示例产品",spec:"C32×C32 / 128×60",effectiveFrom:new Date().toISOString().slice(0,10),active:true,sourceSystem:"文件导入",steps:[{process:"片染",standardHours:6,maxBatchQty:6200,lossRate:3,waitAfterHours:8},{process:"织造",standardHours:4,maxBatchQty:6200,lossRate:1.5,waitAfterHours:0}]}];download("工艺数据导入模板.csv",exportRows(sample));toast("工艺数据导入模板已生成");});
+    $("processDownloadTemplateBtn").addEventListener("click",()=>{
+      const existing=md.state.processRoutes.find(route=>route.productCode&&route.steps?.length);
+      if(!existing){toast("请先同步工艺数据，再下载含真实产品和工序名称的模板");return;}
+      const sample={...existing,id:"ROUTE-NEW-001",version:"V1",sourceSystem:"FILE_IMPORT",effectiveFrom:new Date().toISOString().slice(0,10)};
+      download("工艺数据导入模板.csv",exportRows([sample]));
+      toast("系统 CSV 模板已生成，工序列填写具体名称");
+    });
     $("processExportBtn").addEventListener("click",()=>{download(`工艺数据_${new Date().toISOString().slice(0,10)}.csv`,exportRows(md.state.processRoutes));audit("导出工艺数据",`${md.state.processRoutes.length}条`);});
     $("processImportBtn").addEventListener("click",()=>$("processImportFile").click());
-    $("processImportFile").addEventListener("change",async e=>{const file=e.target.files?.[0];if(!file)return;try{await importFile(file);toast("工艺数据导入完成");}catch(err){updateNotice(`导入失败：${err.message||"文件格式不正确"}`,"warn");toast("工艺数据导入失败");}finally{e.target.value="";}});
     root.addEventListener("click",e=>{const view=e.target.closest("[data-process-view]");if(view)openDrawer(md.state.processRoutes.find(route=>route.id===view.dataset.processView));});
     $("processDrawerClose").addEventListener("click",closeDrawer);$("processDrawerCancel").addEventListener("click",closeDrawer);$("processDrawerMask").addEventListener("click",e=>{if(e.target===$("processDrawerMask"))closeDrawer();});
     window.addEventListener("xinlan:sync:completed",e=>{if(e.detail?.id==="PLM-ROUTE")applySyncedResult(e.detail);});
@@ -263,8 +253,11 @@ async function startSync() {
     id: route.route_code,
     routeDbId: route.id,
     version: route.route_version,
-    product: `产品 ID：${route.product_id}`,
-    spec: "",
+    product: route.product_code || `产品 ID：${route.product_id}`,
+    productCode: route.product_code || "",
+    spec: route.specification || "",
+    specificationStatus: route.specification_status || "",
+    routeStatus: route.status,
     effectiveFrom: localDate(route.effective_from),
     active: route.status !== "INACTIVE",
     source: route.source_system || "后端数据库",
@@ -275,9 +268,18 @@ async function startSync() {
     steps: (stepsByRoute.get(route.id) || []).map((operation) => ({
       seq: operation.seq_no,
       process: operation.operation_name,
+      operationCode: operation.operation_code,
+      durationMode: operation.duration_mode,
+      standardQty: operation.standard_qty,
+      quantityUnit: operation.quantity_unit,
+      setupMinutes: operation.setup_minutes,
+      changeoverMinutes: operation.changeover_minutes,
+      canOutsource: operation.can_outsource,
+      outsourceLeadMinutes: operation.outsource_lead_minutes,
       standardHours: Number(operation.standard_minutes || 0) / 60,
-      maxBatchQty: 0,
-      lossRate: 0,
+      minTransferQty: operation.min_transfer_qty ?? null,
+      maxBatchQty: operation.max_batch_qty ?? null,
+      lossRate: operation.loss_rate ?? null,
       waitAfterHours:
         Number(operation.min_transfer_minutes || 0) / 60,
       machineGroup: operation.resource_type,
@@ -295,35 +297,6 @@ async function startSync() {
     const input=$("processImportFile");
     if(!input)return;
 
-    const templateButton=$("processDownloadTemplateBtn");
-    templateButton?.addEventListener("click",event=>{
-      event.stopImmediatePropagation();
-      const sample=[{
-        route_code:"ROUTE-NEW-001",
-        route_version:"V1",
-        product_id:1,
-        effective_from:new Date().toISOString(),
-        status:"DRAFT",
-        source_system:"FILE_IMPORT",
-        source_version:"IMPORT-V1",
-        operations:[{
-          operation_code:"WEAVING",
-          seq_no:1,
-          duration_mode:"BY_QUANTITY",
-          standard_qty:100,
-          quantity_unit:"米",
-          standard_minutes:60,
-          setup_minutes:10,
-          changeover_minutes:5,
-          min_transfer_minutes:0,
-          resource_type:"MACHINE",
-          can_outsource:false
-        }]
-      }];
-      download("工艺数据导入模板.json",JSON.stringify(sample,null,2));
-      toast("JSON 工艺导入模板已下载");
-    },true);
-
     // Capture phase runs before the legacy localStorage import handler.
     input.addEventListener("change",async event=>{
       event.stopImmediatePropagation();
@@ -331,7 +304,8 @@ async function startSync() {
       if(!file)return;
 
       try{
-        if(!/\.json$/i.test(file.name))throw new Error("目前只支持 JSON 工艺文件");
+        if(!/\.csv$/i.test(file.name))throw new Error("请使用下载模板填写并上传 CSV 工艺文件");
+        if(file.size>5*1024*1024)throw new Error("工艺文件不能超过 5 MB");
         const formData=new FormData();
         formData.append("file",file);
 

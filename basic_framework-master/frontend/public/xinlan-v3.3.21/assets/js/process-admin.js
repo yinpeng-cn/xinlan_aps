@@ -67,7 +67,13 @@
 
   function productOptions(){
     const ids=[...new Set(state.routes.map(route=>route.product_id).filter(Boolean))];
-    return ids.map(id=>`<option value="${id}" ${String(id)===String(state.productId)?"selected":""}>产品 ID ${id}</option>`).join("");
+    return ids.map(id=>{
+      const route=state.routes.find(row=>row.product_id===id);
+      const code=route?.product_code;
+      const name=route?.product_name;
+      const label=code?(name&&name!==code?`${code} · ${name}`:code):`产品 ID ${id}`;
+      return `<option value="${id}" ${String(id)===String(state.productId)?"selected":""}>${esc(label)}</option>`;
+    }).join("");
   }
 
   async function loadBaseData(){

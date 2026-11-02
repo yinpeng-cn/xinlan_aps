@@ -737,6 +737,8 @@
         warpYarnSpecification: String(scheduling.warp_material_specification ?? scheduling.warp_specification ?? scheduling.yarn_spec ?? ""),
         spec,
         color: String(detail.color_code || product.default_color || ""),
+        // Order cards display ERP JCOLOR (warp_color), never WCOLOR as a fallback.
+        displayColor: String(context.order_process_card?.warp_color || "").trim() || "经色待同步",
         qty: logicalUnplannedQty,
         productionOrderQty: productionQty,
         due: normalizeDate(sales.promised_date),
@@ -2053,7 +2055,7 @@
       a = e.techCard,
       s = xinlanBeamDemandFromHistory({ order: e.order, product: e.product, yarnSpec: a.warpYarn, qty: e.qty });
     return {
-      order: `<section class="review-section order-info-section"><div class="review-section-head"><div class="review-section-title">订单基本信息</div><div class="review-section-tip">数据来源：ERP生产订单</div></div><div class="review-info-grid"><div class="review-info-label">生产订单</div><div class="review-info-value">${e.order}</div><div class="review-info-label">销售订单</div><div class="review-info-value">${e.sales}</div><div class="review-info-label">客户</div><div class="review-info-value">${F(e.customer)}</div><div class="review-info-label">业务员</div><div class="review-info-value">${t.salesperson}</div><div class="review-info-label">产品名称</div><div class="review-info-value">${F(e.product)}</div><div class="review-info-label">产品规格</div><div class="review-info-value">${F(e.spec)}</div><div class="review-info-label">颜色/色号</div><div class="review-info-value">${F(e.color)} / ${String(1100 + Number(e.id.match(/\d+$/)?.[0] || 1))}</div><div class="review-info-label">剩余未排</div><div class="review-info-value"><b>${e.qty.toLocaleString()} ${t.unit}</b></div><div class="review-info-label">客户交期</div><div class="review-info-value"><b>${e.due.replaceAll("-", "/")}</b></div><div class="review-info-label">优先级</div><div class="review-info-value">P${e.priority}</div><div class="review-info-label workshop-label">建议车间</div><div class="review-info-value workshop-value">${F(e.workshopHint)}</div><div class="review-info-label">客户要求</div><div class="review-info-value full">${F(t.customerNote)}</div></div></section><div class="review-rule warn"><b>数据提示：</b>数量、颜色、规格、客户交期与工艺卡不一致时不得建链，应退回业务或技术部修正。</div>`,
+      order: `<section class="review-section order-info-section"><div class="review-section-head"><div class="review-section-title">订单基本信息</div><div class="review-section-tip">数据来源：ERP生产订单</div></div><div class="review-info-grid"><div class="review-info-label">生产订单</div><div class="review-info-value">${e.order}</div><div class="review-info-label">销售订单</div><div class="review-info-value">${e.sales}</div><div class="review-info-label">客户</div><div class="review-info-value">${F(e.customer)}</div><div class="review-info-label">业务员</div><div class="review-info-value">${t.salesperson}</div><div class="review-info-label">产品名称</div><div class="review-info-value">${F(e.product)}</div><div class="review-info-label">产品规格</div><div class="review-info-value">${F(e.spec)}</div><div class="review-info-label">颜色/色号</div><div class="review-info-value">${F(e.displayColor ?? e.color)} / ${String(1100 + Number(e.id.match(/\d+$/)?.[0] || 1))}</div><div class="review-info-label">剩余未排</div><div class="review-info-value"><b>${e.qty.toLocaleString()} ${t.unit}</b></div><div class="review-info-label">客户交期</div><div class="review-info-value"><b>${e.due.replaceAll("-", "/")}</b></div><div class="review-info-label">优先级</div><div class="review-info-value">P${e.priority}</div><div class="review-info-label workshop-label">建议车间</div><div class="review-info-value workshop-value">${F(e.workshopHint)}</div><div class="review-info-label">客户要求</div><div class="review-info-value full">${F(t.customerNote)}</div></div></section><div class="review-rule warn"><b>数据提示：</b>数量、颜色、规格、客户交期与工艺卡不一致时不得建链，应退回业务或技术部修正。</div>`,
       tech: `<section class="review-section"><div class="review-section-head"><div class="review-section-title">工艺信息</div><div class="review-section-tip">数据来源：PLM/技术工艺卡</div></div><div class="tech-card-summary"><div class="tech-card-metric"><div class="tech-card-metric-label">工艺卡编号</div><div class="tech-card-metric-value">${a.cardNo}</div></div><div class="tech-card-metric"><div class="tech-card-metric-label">版本</div><div class="tech-card-metric-value">${a.version}</div></div><div class="tech-card-metric"><div class="tech-card-metric-label">状态</div><div class="tech-card-metric-value" style="color:#67c23a">${a.status}</div></div><div class="tech-card-metric"><div class="tech-card-metric-label">技术负责人</div><div class="tech-card-metric-value">${a.techOwner}</div></div><div class="tech-card-metric"><div class="tech-card-metric-label">绑定时间</div><div class="tech-card-metric-value">${a.bindAt}</div></div></div></section><section class="review-section"><div class="review-section-head"><div class="review-section-title">完整工艺路线</div><div class="review-section-tip">生成染色、织轴与织造任务的依据</div></div><div class="tech-route">${a.routeReady ? a.route.map((e, t) => `${t ? '<span class="tech-route-arrow">→</span>' : ""}<span class="tech-route-node">${e}</span>`).join("") : '<span class="tech-route-node">工艺待录入</span><span style="margin-left:8px;font-size:12px;color:#e6a23c">ERP 未提供该订单的工序明细</span>'}</div></section><section class="review-section"><div class="review-section-head"><div class="review-section-title">关键排产参数</div><div class="review-section-tip">资源匹配与时间测算依据</div></div><div class="review-info-grid"><div class="review-info-label">经纱</div><div class="review-info-value yarn-detail-value">${F(a.warpYarn)}</div><div class="review-info-label">纬纱</div><div class="review-info-value yarn-detail-value">${F(a.weftYarn)}</div><div class="review-info-label">染色方式</div><div class="review-info-value">${a.dyeMode}</div><div class="review-info-label">推荐染色线</div><div class="review-info-value">${a.dyeLine}</div><div class="review-info-label">织轴规格</div><div class="review-info-value">${a.beamSpecText || a.beamType}</div><div class="review-info-label">预计织轴</div><div class="review-info-value">${s.qty || "待测算"}轴 / 历史单轴均值${s.metersPerBeam ? Math.round(s.metersPerBeam).toLocaleString() + "米" : "待维护"} / ${s.historyCount}批样本</div><div class="review-info-label">钢筘</div><div class="review-info-value">${a.reedSpecText || a.reedSpec}</div><div class="review-info-label">织机</div><div class="review-info-value">${a.loomType}</div><div class="review-info-label">准备时间</div><div class="review-info-value full">${a.prepTime}</div></div></section>`,
     };
   }
@@ -2614,7 +2616,7 @@
             e.sales,
             e.customer,
             e.product,
-            e.color,
+            e.displayColor ?? e.color,
             e.beamDemandId || "",
             e.batchNo || "",
             e.linkId || "",
@@ -2662,7 +2664,7 @@
                     ? `<span class="resource-tag ${s}">纱线齐套 ${e.material}%</span><span class="resource-tag ${e.machine ? "ok" : "warn"}">${e.machine ? "染色线已排" : "染色线待排"}</span>${e.conflict ? '<span class="resource-tag bad">资源冲突</span>' : ""}`
                     : `<span class="resource-tag ${ve(e).resultClass}">织轴${ve(e).resultText}</span><span class="resource-tag ${U(e).resultClass}">${U(e).ready ? "钢筘时窗可用" : U(e).resultText}</span><span class="resource-tag ${e.machine ? "ok" : "warn"}">${e.machine ? "织机已排" : "织机待排"}</span>${e.conflict ? '<span class="resource-tag bad">资源冲突</span>' : ""}`;
               return `<article class="order-card ${M.has(e.id) ? "selected" : ""} ${ganttFocusedTaskId === e.id ? "gantt-focused" : ""} ${t ? "risk" : ""}" data-id="${e.id}" title="点击定位甘特任务">
-      <div class="order-top"><input class="order-check" type="checkbox" ${M.has(e.id) ? "checked" : ""}/><div class="order-title-wrap"><div class="order-primary-row"><span class="order-no" data-detail="${e.id}">${e.order}</span><span class="order-split">${e.split}</span><span class="priority-pill">P${e.priority}</span></div><div class="order-product">${F(e.product)} · ${F(e.color)}</div></div><div class="order-top-actions">${xinlanStatusPill(e)}${"unscheduled" === e.status ? `<button class="card-top-action" data-quick="${e.id}">排产</button>` : `<button class="card-top-action" data-detail="${e.id}">查看</button>`}</div></div>
+      <div class="order-top"><input class="order-check" type="checkbox" ${M.has(e.id) ? "checked" : ""}/><div class="order-title-wrap"><div class="order-primary-row"><span class="order-no" data-detail="${e.id}">${e.order}</span><span class="order-split">${e.split}</span><span class="priority-pill">P${e.priority}</span></div><div class="order-product">${F(e.product)} · ${F(e.displayColor ?? e.color)}</div></div><div class="order-top-actions">${xinlanStatusPill(e)}${"unscheduled" === e.status ? `<button class="card-top-action" data-quick="${e.id}">排产</button>` : `<button class="card-top-action" data-detail="${e.id}">查看</button>`}</div></div>
       <div class="order-compact-line"><span><b>${e.qty.toLocaleString()}</b> 米</span><span class="${i < 2 ? "due-risk" : ""}">${"dye" === d && n ? "织轴最晚 " + n.beamNeedAt.replace("2026-", "").replace("-", "/") : "交期 " + e.due.replaceAll("-", "/")}</span></div>
       <div class="order-task-meta">${F(e.operation || e.process)} · ${F(e.backendTaskNo || e.id)}</div>
       <div class="order-resource">${r}</div>
@@ -3908,7 +3910,7 @@
     ((e("planTableBody").innerHTML = planPager().slice(a)
       .map(
         (e) =>
-          `<tr><td><span class="code-link" data-detail="${e.id}">${e.id}</span></td><td>${e.order}<div style="color:#909399;font-size:11px">${e.sales}</div>${Array.isArray(e.mergeMembers) && e.mergeMembers.length >= 2 ? `<div style="color:#e6a23c;font-size:11px" title="合缸共享任务：同一条任务同时覆盖下列批次">合缸：${e.mergeMembers.map((m) => `${F(m.order)}/${F(m.batchNo)} ${Number(m.shareQuantity || 0).toLocaleString()}米`).join(" + ")}</div>` : ""}</td><td>${F(e.product)}<div style="color:#909399;font-size:11px">${F(e.color)}</div></td><td>${e.machine ? `${F(e.workshop)}<div style="color:#909399;font-size:11px">${me(e.machine)?.name || e.machine}</div>` : '<span style="color:#909399">未分配</span>'}</td><td>${e.qty.toLocaleString()}</td><td>${e.start ? xinlanFormatGanttDateTime(xinlanGanttStartDate(e)) : "—"}</td><td>${e.start ? xinlanFormatGanttDateTime(xinlanGanttEndDate(e)) : "—"}</td><td style="color:${be(e) ? "#f56c6c" : "#303133"}">${e.due.replaceAll("-", "/")}</td><td>${e.materialKnown === false ? '<span style="color:#909399">待同步</span>' : `<div class="progress"><div class="progress-track"><div class="progress-bar ${e.material < 80 ? "bad" : e.material < 100 ? "warn" : ""}" style="width:${e.material}%"></div></div><span>${e.material}%</span></div>`}</td><td>${F(e.beam)}<div style="color:#909399;font-size:11px">${"织造" === e.process ? F(U(e).assigned ? e.reed : U(e).ready ? `推荐 ${U(e).recommendedCode}` : U(e).resultText) : F(e.reed)}</div></td><td>${xinlanStatusPill(e)}${e.manualAdjusted ? `<span class="table-manual-tag">${F(e.manualAdjustmentLabel || "人工调整")}</span>` : ""}</td><td><span class="action-link" data-detail="${e.id}">详情</span>${xinlanGanttPlanNeedsUnlock(e) ? `<span class="action-link danger" data-gantt-unlock="${e.id}">解锁调整</span>` : ""}</td></tr>`,
+          `<tr><td><span class="code-link" data-detail="${e.id}">${e.id}</span></td><td>${e.order}<div style="color:#909399;font-size:11px">${e.sales}</div>${Array.isArray(e.mergeMembers) && e.mergeMembers.length >= 2 ? `<div style="color:#e6a23c;font-size:11px" title="合缸共享任务：同一条任务同时覆盖下列批次">合缸：${e.mergeMembers.map((m) => `${F(m.order)}/${F(m.batchNo)} ${Number(m.shareQuantity || 0).toLocaleString()}米`).join(" + ")}</div>` : ""}</td><td>${F(e.product)}<div style="color:#909399;font-size:11px">${F(e.displayColor ?? e.color)}</div></td><td>${e.machine ? `${F(e.workshop)}<div style="color:#909399;font-size:11px">${me(e.machine)?.name || e.machine}</div>` : '<span style="color:#909399">未分配</span>'}</td><td>${e.qty.toLocaleString()}</td><td>${e.start ? xinlanFormatGanttDateTime(xinlanGanttStartDate(e)) : "—"}</td><td>${e.start ? xinlanFormatGanttDateTime(xinlanGanttEndDate(e)) : "—"}</td><td style="color:${be(e) ? "#f56c6c" : "#303133"}">${e.due.replaceAll("-", "/")}</td><td>${e.materialKnown === false ? '<span style="color:#909399">待同步</span>' : `<div class="progress"><div class="progress-track"><div class="progress-bar ${e.material < 80 ? "bad" : e.material < 100 ? "warn" : ""}" style="width:${e.material}%"></div></div><span>${e.material}%</span></div>`}</td><td>${F(e.beam)}<div style="color:#909399;font-size:11px">${"织造" === e.process ? F(U(e).assigned ? e.reed : U(e).ready ? `推荐 ${U(e).recommendedCode}` : U(e).resultText) : F(e.reed)}</div></td><td>${xinlanStatusPill(e)}${e.manualAdjusted ? `<span class="table-manual-tag">${F(e.manualAdjustmentLabel || "人工调整")}</span>` : ""}</td><td><span class="action-link" data-detail="${e.id}">详情</span>${xinlanGanttPlanNeedsUnlock(e) ? `<span class="action-link danger" data-gantt-unlock="${e.id}">解锁调整</span>` : ""}</td></tr>`,
       )
       .join("")),
       document
@@ -5750,7 +5752,7 @@
               ut(e),
               e.product,
               e.spec,
-              e.color,
+              e.displayColor ?? e.color,
               e.techCard?.processCode || "",
               e.techCard?.processName || "",
             ]
@@ -5796,7 +5798,7 @@
                 n = i
                   ? '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17 10V8a5 5 0 0 0-10 0v2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8a2 2 0 0 0-2-2h-1zm-8 0V8a3 3 0 1 1 6 0v2H9z"/></svg>'
                   : '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 10V8a5 5 0 0 1 9.2-2.7l-1.7 1.1A3 3 0 0 0 9 8v2h9a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2h1z"/><path d="M16.2 5.3l2.3-1.5 1.1 1.7-2.3 1.5z"/></svg>';
-              return `<article class="pending-order-card ${"pool" === t || "completed" === t || "confirmedPending" === t ? "ready-card" : ""} ${l === e.id ? "active" : ""}" data-pending-select="${e.id}"><div class="pending-order-main"><div class="pending-order-no"><span>${e.order}</span><span class="pending-order-status ${"pool" === t || "completed" === t || "confirmedPending" === t ? "ready" : "batch-pending"}">${a}</span></div><div class="pending-order-product">${F(e.product)} · ${F(e.color)} · ${(Number.isFinite(e.productionOrderQty) ? e.productionOrderQty : Number(e.qty || 0)).toLocaleString()}米</div><div class="pending-order-business"><span class="pending-order-sales">销售订单 ${e.sales}</span><span class="pending-order-spec" title="${F(e.spec)}">规格 ${F(e.spec)}</span></div><div class="pending-order-bottom"><div class="pending-order-bottom-main"><span>交期 ${e.due.replaceAll("-", "/")}</span><span>P${e.priority}</span><span class="pending-order-customer" title="${F(e.customer)}">${F(e.customer)}</span><div class="pending-order-tech-inline"><span class="pending-process-pill ${i ? "fixed" : "dynamic"}" title="${i ? "固定工艺：固定资源作为排产约束" : "非固定工艺：资源由适配池推荐"}">${n}<span title="${e.techCard.processCode} / ${e.techCard.version}">${e.techCard.processCode} / ${e.techCard.version}</span></span></div></div></div></div></article>`;
+              return `<article class="pending-order-card ${"pool" === t || "completed" === t || "confirmedPending" === t ? "ready-card" : ""} ${l === e.id ? "active" : ""}" data-pending-select="${e.id}"><div class="pending-order-main"><div class="pending-order-no"><span>${e.order}</span><span class="pending-order-status ${"pool" === t || "completed" === t || "confirmedPending" === t ? "ready" : "batch-pending"}">${a}</span></div><div class="pending-order-product">${F(e.product)} · ${F(e.displayColor ?? e.color)} · ${(Number.isFinite(e.productionOrderQty) ? e.productionOrderQty : Number(e.qty || 0)).toLocaleString()}米</div><div class="pending-order-business"><span class="pending-order-sales">销售订单 ${e.sales}</span><span class="pending-order-spec" title="${F(e.spec)}">规格 ${F(e.spec)}</span></div><div class="pending-order-bottom"><div class="pending-order-bottom-main"><span>交期 ${e.due.replaceAll("-", "/")}</span><span>P${e.priority}</span><span class="pending-order-customer" title="${F(e.customer)}">${F(e.customer)}</span><div class="pending-order-tech-inline"><span class="pending-process-pill ${i ? "fixed" : "dynamic"}" title="${i ? "固定工艺：固定资源作为排产约束" : "非固定工艺：资源由适配池推荐"}">${n}<span title="${e.techCard.processCode} / ${e.techCard.version}">${e.techCard.processCode} / ${e.techCard.version}</span></span></div></div></div></div></article>`;
             })
             .join("")
         : '<div class="pending-order-empty"><b>没有符合筛选条件的订单</b>可调整搜索条件或状态筛选。</div>'),
@@ -5982,7 +5984,7 @@
         ? `${a.fixedLoomWorkshop} · ${a.fixedLoomCode} / ${a.loomType}`
         : `${a.loomType}；候选 ${a.candidateLoomCodes}<br/><span style="color:#909399;font-size:11px">系统先给出推荐，联动排产时确定具体织机与时间窗口</span>`;
     return {
-      order: `<section class="review-section order-info-section"><div class="review-section-head"><div class="review-section-title">订单基本信息</div><div class="review-section-tip">数据来源：ERP生产订单</div></div><div class="review-info-grid"><div class="review-info-label">生产订单</div><div class="review-info-value">${e.order}</div><div class="review-info-label">销售订单</div><div class="review-info-value">${e.sales}</div><div class="review-info-label">客户</div><div class="review-info-value">${F(e.customer)}</div><div class="review-info-label">业务员</div><div class="review-info-value">${t.salesperson}</div><div class="review-info-label">产品名称</div><div class="review-info-value">${F(e.product)}</div><div class="review-info-label">产品规格</div><div class="review-info-value">${F(e.spec)}</div><div class="review-info-label">颜色/色号</div><div class="review-info-value">${F(e.color)} / ${String(1100 + Number(e.id.match(/\d+$/)?.[0] || 1))}</div><div class="review-info-label">无批次号未排</div><div class="review-info-value"><b>${s.toLocaleString()} ${t.unit}</b></div><div class="review-info-label">候选池尾量</div><div class="review-info-value"><b>${it(e).toLocaleString()} ${t.unit}</b></div><div class="review-info-label">客户交期</div><div class="review-info-value"><b>${e.due.replaceAll("-", "/")}</b></div><div class="review-info-label">优先级</div><div class="review-info-value">P${e.priority}</div><div class="review-info-label workshop-label">建议车间</div><div class="review-info-value workshop-value">${F(e.workshopHint)}</div><div class="review-info-label">客户要求</div><div class="review-info-value full">${F(t.customerNote)}</div></div></section><div class="review-rule warn"><b>数量口径：</b>下一轮排单只能使用无批次号未排数量；候选池尾量已有正式批次号，始终独立显示且不能再次参与普通排单。</div>`,
+      order: `<section class="review-section order-info-section"><div class="review-section-head"><div class="review-section-title">订单基本信息</div><div class="review-section-tip">数据来源：ERP生产订单</div></div><div class="review-info-grid"><div class="review-info-label">生产订单</div><div class="review-info-value">${e.order}</div><div class="review-info-label">销售订单</div><div class="review-info-value">${e.sales}</div><div class="review-info-label">客户</div><div class="review-info-value">${F(e.customer)}</div><div class="review-info-label">业务员</div><div class="review-info-value">${t.salesperson}</div><div class="review-info-label">产品名称</div><div class="review-info-value">${F(e.product)}</div><div class="review-info-label">产品规格</div><div class="review-info-value">${F(e.spec)}</div><div class="review-info-label">颜色/色号</div><div class="review-info-value">${F(e.displayColor ?? e.color)} / ${String(1100 + Number(e.id.match(/\d+$/)?.[0] || 1))}</div><div class="review-info-label">无批次号未排</div><div class="review-info-value"><b>${s.toLocaleString()} ${t.unit}</b></div><div class="review-info-label">候选池尾量</div><div class="review-info-value"><b>${it(e).toLocaleString()} ${t.unit}</b></div><div class="review-info-label">客户交期</div><div class="review-info-value"><b>${e.due.replaceAll("-", "/")}</b></div><div class="review-info-label">优先级</div><div class="review-info-value">P${e.priority}</div><div class="review-info-label workshop-label">建议车间</div><div class="review-info-value workshop-value">${F(e.workshopHint)}</div><div class="review-info-label">客户要求</div><div class="review-info-value full">${F(t.customerNote)}</div></div></section><div class="review-rule warn"><b>数量口径：</b>下一轮排单只能使用无批次号未排数量；候选池尾量已有正式批次号，始终独立显示且不能再次参与普通排单。</div>`,
       tech: `<section class="review-section compact-head-section"><div class="review-section-head"><div class="review-section-title">工艺信息</div><div class="review-section-tip">数据来源：技术部绑定工艺</div></div><div class="tech-card-summary"><div class="tech-card-metric"><div class="tech-card-metric-label">工艺卡</div><div class="tech-card-metric-value">${a.cardNo}</div></div><div class="tech-card-metric"><div class="tech-card-metric-label">指定工艺</div><div class="tech-card-metric-value">${a.processCode}<br/><span style="font-size:11px;color:#909399">${a.processName}</span></div></div><div class="tech-card-metric"><div class="tech-card-metric-label">工艺属性</div><div class="tech-card-metric-value"><span class="process-type-tag ${n ? "fixed" : "dynamic"}">${a.processType}</span></div></div><div class="tech-card-metric"><div class="tech-card-metric-label">工艺版本</div><div class="tech-card-metric-value">${a.version}</div></div><div class="tech-card-metric"><div class="tech-card-metric-label">技术负责人</div><div class="tech-card-metric-value">${a.techOwner}</div></div><div class="tech-card-metric"><div class="tech-card-metric-label">绑定时间</div><div class="tech-card-metric-value">${a.bindAt}</div></div></div></section>${vt(0, a)}<section class="review-section compact-head-section"><div class="review-section-head"><div class="review-section-title">完整工艺步骤</div><div class="review-section-tip">技术部指定工艺的执行顺序，固定与否不改变工序要求</div></div><div class="tech-route">${a.routeReady ? a.route.map((e, t) => `${t ? '<span class="tech-route-arrow">→</span>' : ""}<span class="tech-route-node">${e}</span>`).join("") : '<span class="tech-route-node">工艺待录入</span><span style="margin-left:8px;font-size:12px;color:#e6a23c">ERP 未提供该订单的工序明细</span>'}</div></section><section class="review-section compact-head-section"><div class="review-section-head"><div class="review-section-title">关键排产参数</div><div class="review-section-tip">资源匹配与时间测算依据</div></div><div class="review-info-grid"><div class="review-info-label">经纱</div><div class="review-info-value yarn-detail-value">${F(a.warpYarn)}</div><div class="review-info-label">纬纱</div><div class="review-info-value yarn-detail-value">${F(a.weftYarn)}</div><div class="review-info-label">染色方式</div><div class="review-info-value">${a.dyeMode}</div><div class="review-info-label">${d}</div><div class="review-info-value">${r}</div><div class="review-info-label">织轴规格</div><div class="review-info-value">${a.beamSpecText || a.beamType}</div><div class="review-info-label">订单预计织轴</div><div class="review-info-value">${i}轴 / 历史单轴均值${beamDemand.metersPerBeam ? Math.round(beamDemand.metersPerBeam).toLocaleString() + "米" : "待维护"} / ${beamDemand.historyCount}批样本</div><div class="review-info-label">钢筘规格</div><div class="review-info-value">${a.reedSpecText || a.reedSpec}</div><div class="review-info-label">${c}</div><div class="review-info-value">${o}</div><div class="review-info-label">准备时间</div><div class="review-info-value full">${a.prepTime}</div></div></section><div class="review-rule"><b>技术部说明：</b>${F(a.notes)}</div>`,
       batch: ot(e),
       tails: ht(e),
@@ -7239,7 +7241,7 @@
               y = ft(e),
               finalConclusionClass = formalIssue ? "bad" : y.className,
               finalConclusionText = formalIssue ? (formalIssue.category || "正式排产阻断") : y.conclusion;
-            return `<article class="linkage-row ${i ? "generated" : ""} ${formalBlocked || !y.lockable ? "risk" : ""} ${$ === e.id ? "new-chain-flash" : ""}" data-chain-row="${e.id}"><div class="linkage-order"><span class="linkage-order-no">${e.order}</span><span class="linkage-order-product">${F(e.product)} · ${F(e.color)}</span><span class="linkage-order-meta">${e.batchNo ? e.batchNo + " · " : ""}${e.qty.toLocaleString()}米 · 交期 ${e.due.replaceAll("-", "/")}</span><div class="chain-maturity-line"><span class="chain-maturity-dot ${formalBlocked ? "bad" : s}"></span>${formalBlocked ? "正式排产阻断" : lifecycle === "mes" ? lifecycleText.title : lifecycle === "formal" ? "已排产·资源硬锁定" : lifecycle === "trial" ? "待正式排产" : "任务链已建立·待排产"}</div></div><div class="linkage-stage"><div class="linkage-stage-head"><span class="linkage-stage-title">${h}</span><span class="linkage-status ${b}">${m}</span></div><div class="linkage-stage-main">${i ? "待排染色线" : t.map((e) => me(e.machine)?.name || "待排染色线").join("、")}</div><div class="linkage-stage-sub">${n ? n.replaceAll("-", "/") + " 至 " + d.replaceAll("-", "/") : `建议时窗 ${String(e.suggestedDyeStart || "待测算").replaceAll("-", "/")}`} · ${t.length}个任务</div></div><div class="linkage-stage"><div class="linkage-stage-head"><span class="linkage-stage-title">${e.beamDemandId}</span><span class="linkage-status ${formalBlocked ? "risk" : i ? "generated" : o}">${formalBlocked ? "不可交接" : i ? "需求已生成" : "risk" === e.status ? "交接异常" : "已计算"}</span></div><div class="linkage-stage-main">需求 ${e.beamQty}轴 · ${u}</div><div class="linkage-stage-sub">最晚到位 ${e.beamNeedAt.replace("2026-", "").replace("-", "/")}<br/>预计交接 ${i ? "待染色排产后计算" : e.handover}</div></div><div class="linkage-stage"><div class="linkage-stage-head"><span class="linkage-stage-title">${weaves.length > 1 ? `${weaves.length}条独立织造任务` : a?.id || "任务待生成"}</span><span class="linkage-status ${g}">${f}</span></div><div class="linkage-stage-main">${weaves.length > 1 ? weaves.map((plan) => `${plan.order}/${plan.batchNo || "批次"}`).join("、") : a?.machine ? me(a.machine)?.name || a.machine : "待分配织机"}</div><div class="linkage-stage-sub">${weaves.length > 1 ? "共享染色后分别安排织机、织轴和钢筘" : a?.start ? a.start.replaceAll("-", "/") + " 至 " + K(a).replaceAll("-", "/") : `建议时窗 ${String(e.suggestedWeaveStart || "待测算").replaceAll("-", "/")}`}<br/>${weaves.length > 1 ? `${weaves.length}条分支独立报工` : a?.reed || "钢筘要求待工艺卡带入"}</div></div><div class="linkage-due"><div class="readiness-conclusion ${finalConclusionClass}">${F(finalConclusionText)}</div>${formalIssue ? `<div class="formal-block-brief"><span title="${F(formalIssue.reason)}">${F(formalIssue.reason)}</span><button type="button" data-formal-block-chain="${e.id}">查看阻断详情 →</button></div>` : ""}${(function (
+            return `<article class="linkage-row ${i ? "generated" : ""} ${formalBlocked || !y.lockable ? "risk" : ""} ${$ === e.id ? "new-chain-flash" : ""}" data-chain-row="${e.id}"><div class="linkage-order"><span class="linkage-order-no">${e.order}</span><span class="linkage-order-product">${F(e.product)} · ${F(e.displayColor ?? e.color)}</span><span class="linkage-order-meta">${e.batchNo ? e.batchNo + " · " : ""}${e.qty.toLocaleString()}米 · 交期 ${e.due.replaceAll("-", "/")}</span><div class="chain-maturity-line"><span class="chain-maturity-dot ${formalBlocked ? "bad" : s}"></span>${formalBlocked ? "正式排产阻断" : lifecycle === "mes" ? lifecycleText.title : lifecycle === "formal" ? "已排产·资源硬锁定" : lifecycle === "trial" ? "待正式排产" : "任务链已建立·待排产"}</div></div><div class="linkage-stage"><div class="linkage-stage-head"><span class="linkage-stage-title">${h}</span><span class="linkage-status ${b}">${m}</span></div><div class="linkage-stage-main">${i ? "待排染色线" : t.map((e) => me(e.machine)?.name || "待排染色线").join("、")}</div><div class="linkage-stage-sub">${n ? n.replaceAll("-", "/") + " 至 " + d.replaceAll("-", "/") : `建议时窗 ${String(e.suggestedDyeStart || "待测算").replaceAll("-", "/")}`} · ${t.length}个任务</div></div><div class="linkage-stage"><div class="linkage-stage-head"><span class="linkage-stage-title">${e.beamDemandId}</span><span class="linkage-status ${formalBlocked ? "risk" : i ? "generated" : o}">${formalBlocked ? "不可交接" : i ? "需求已生成" : "risk" === e.status ? "交接异常" : "已计算"}</span></div><div class="linkage-stage-main">需求 ${e.beamQty}轴 · ${u}</div><div class="linkage-stage-sub">最晚到位 ${e.beamNeedAt.replace("2026-", "").replace("-", "/")}<br/>预计交接 ${i ? "待染色排产后计算" : e.handover}</div></div><div class="linkage-stage"><div class="linkage-stage-head"><span class="linkage-stage-title">${weaves.length > 1 ? `${weaves.length}条独立织造任务` : a?.id || "任务待生成"}</span><span class="linkage-status ${g}">${f}</span></div><div class="linkage-stage-main">${weaves.length > 1 ? weaves.map((plan) => `${plan.order}/${plan.batchNo || "批次"}`).join("、") : a?.machine ? me(a.machine)?.name || a.machine : "待分配织机"}</div><div class="linkage-stage-sub">${weaves.length > 1 ? "共享染色后分别安排织机、织轴和钢筘" : a?.start ? a.start.replaceAll("-", "/") + " 至 " + K(a).replaceAll("-", "/") : `建议时窗 ${String(e.suggestedWeaveStart || "待测算").replaceAll("-", "/")}`}<br/>${weaves.length > 1 ? `${weaves.length}条分支独立报工` : a?.reed || "钢筘要求待工艺卡带入"}</div></div><div class="linkage-due"><div class="readiness-conclusion ${finalConclusionClass}">${F(finalConclusionText)}</div>${formalIssue ? `<div class="formal-block-brief"><span title="${F(formalIssue.reason)}">${F(formalIssue.reason)}</span><button type="button" data-formal-block-chain="${e.id}">查看阻断详情 →</button></div>` : ""}${(function (
               e,
             ) {
               return `<div class="readiness-mini">${ft(e)
@@ -9847,29 +9849,48 @@
       const versionNo = apsCurrentVersion?.versionNo || "未生成版本",
         lifecycle = apsCurrentVersion ? xinlanVersionStateText(apsCurrentVersion.state) : "未下发",
         e = [
-        "计划版本,生命周期状态,批次号,生产订单,产品,颜色,数量,车间,机台,计划开工,计划完工,交期,状态",
+        "计划版本,生命周期状态,批次号,生产订单,产品分类,颜色,数量,车间,机台,计划开工,计划完工,交期,状态",
       ];
-      A.forEach((t) =>
+      // t.id 是数据库任务主键（DB-TASK-xxxx），不是生产批次号；页面显示的是
+      // xinlanBatchDisplay(batch_no)，导出必须走同一个格式化口径才能对上。
+      const mergeMembersOf = (row) =>
+        (row.mergeMembers || []).filter((member) => member.order && member.batchNo);
+      // 产品分类是产品主数据属性（xinlan_product.product_category），缺就是缺，
+      // 不拿产品型号顶替，否则这一列分不清「有分类」和「没同步到」。
+      const productCell = (order) =>
+        O.find((item) => item.order === order)?.productCategory || "分类待维护";
+      const pushRow = (row, batchNo, order, qty) =>
         e.push(
           [
             versionNo,
             lifecycle,
-            t.id,
-            t.order,
-            t.product,
-            t.color,
-            t.qty,
-            t.workshop,
-            me(t.machine)?.name || "",
-            t.start,
-            K(t),
-            t.due,
-            J(t),
+            batchNo,
+            order,
+            productCell(order),
+            row.color,
+            qty,
+            row.workshop,
+            me(row.machine)?.name || "",
+            row.start,
+            K(row),
+            row.due,
+            J(row),
           ]
-            .map((e) => `"${String(e).replaceAll('"', '""')}"`)
+            .map((cell) => `"${String(cell).replaceAll('"', '""')}"`)
             .join(","),
-        ),
-      );
+        );
+      A.forEach((t) => {
+        const members = mergeMembersOf(t);
+        if (members.length > 1) {
+          // 合缸共享任务覆盖多个生产批次，按批次拆成多行，与未合缸链路同形态；
+          // 数量取该成员在缸内的份额，份额缺失时退回整缸任务量。
+          members.forEach((member) =>
+            pushRow(t, xinlanBatchDisplay(member.batchNo), member.order, member.shareQuantity || t.qty),
+          );
+          return;
+        }
+        pushRow(t, xinlanBatchDisplay(t.batchNo || t.split || t.id), t.order, t.qty);
+      });
       const t = new Blob(["\ufeff" + e.join("\n")], {
           type: "text/csv;charset=utf-8",
         }),
@@ -12133,6 +12154,9 @@
     }
     try {
       Pt();
+      // 就绪性结论到位后卡片才判得出「不可排产」；重试候选集现在依赖同一份结论，
+      // 必须跟着刷新，否则首屏按钮会停在同步完成前的旧状态。
+      xinlanRenderExecutionBar();
     } catch (error) {
       console.warn("总览重绘失败", error);
     }
@@ -14569,7 +14593,7 @@
                       return `<div class="merged-order-item ${member.order === e.order ? "current" : ""}"><div class="merged-order-top"><span class="merged-order-no">${F(member.order)}</span><span class="merged-order-sales">| ${F(member.sales)}</span><span class="merged-order-due">${F(due)}</span></div><div class="merged-order-detail"><span>本缸 ${Number(member.qty || 0).toLocaleString()}米</span><i>·</i><span class="merged-order-batches">${F(batches.join("、") || "织造批次待生成")}</span></div></div>`;
                     })
                     .join("")}</div><div class="merged-order-footer"><span>共享染色 ${mergedOrderTotalQty.toLocaleString()}米 · ${mergedOrderBatchCount || e.chains.length}个织造批次</span>${mergedOrderHiddenRows.length ? `<b title="${F(mergedOrderHiddenRows.map((member) => member.order).join("、"))}">另${mergedOrderHiddenRows.length}单</b>` : ""}</div></div>`
-                : `<div class="linkage-order-title-row"><div class="scheme-group-title"><span class="linkage-order-no">${e.order}</span></div><span class="linkage-order-card-due">${F(xinlanFormatOrderCardDate(e.due))}</span></div><span class="linkage-order-product">${F(e.product)} · ${F(e.color)} · ${e.qty.toLocaleString()}米</span><div class="linkage-order-meta-row"><span class="linkage-order-meta"><span class="linkage-sales-no">${F(e.sales)}</span>${e.customer && e.customer !== "—" ? ` · ${F(e.customer)}` : ""}</span></div>`;
+                : `<div class="linkage-order-title-row"><div class="scheme-group-title"><span class="linkage-order-no">${e.order}</span></div><span class="linkage-order-card-due">${F(xinlanFormatOrderCardDate(e.due))}</span></div><span class="linkage-order-product">${F(e.product)} · ${F(e.displayColor ?? e.color)} · ${e.qty.toLocaleString()}米</span><div class="linkage-order-meta-row"><span class="linkage-order-meta"><span class="linkage-sales-no">${F(e.sales)}</span>${e.customer && e.customer !== "—" ? ` · ${F(e.customer)}` : ""}</span></div>`;
             return `<article class="linkage-row status-${t} ${a.className === "bad" || toolClass === "bad" || d.className === "bad" ? "chain-risk" : a.className === "warn" || toolClass === "warn" || d.className === "warn" ? "chain-warning" : "chain-ready"} ${o ? "generated" : ""} ${s ? "chain-selected" : ""} ${e.chains.some((chain) => $ === chain.id) ? "new-chain-flash" : ""}" data-chain-row="${l.id}" data-scheme-row="${e.id}" draggable="${overviewAdjustMode && c === "pending" && !overviewOrderSaving ? "true" : "false"}">
        <div class="linkage-seq" title="${overviewAdjustMode && c === "pending" ? "拖动整条链路调整订单顺序" : "选择当前方案并查看链路排序序号"}"><input class="linkage-order-checkbox linkage-seq-checkbox" type="checkbox" data-scheme-select="${e.id}" ${s ? "checked" : ""} ${i ? `title="${rowSelectableChains.every((chain) => xinlanChainLifecycleState(chain) === "formal") ? "勾选已排产链路后可下发MES" : `勾选${rowSelectableChains.length}条可排产链路；硬阻断链路不会被选中`}"` : `disabled title="当前方案没有可操作链路；硬阻断链路不可选择"`}/><span class="linkage-order-drag-handle" aria-hidden="true">::</span><span class="linkage-seq-label">链路</span><b class="linkage-seq-number">${(overviewSchemeIndex.get(e.id) ?? h) + 1}</b></div><div class="linkage-order"><div class="linkage-order-main ${mergedOrderMembers.length > 1 ? "has-merged-orders" : ""}">${mergedOrderCard}${mergedOrderMembers.length > 1 ? "" : `<div class="scheme-batch-summary compact"><span class="scheme-batch-plain">${batchPreview || "待生成"}${batchMore}</span></div>`}</div></div>
       <div class="linkage-stage yarn-stage clickable ${yarnCompactReady ? "yarn-ready-compact" : ""}" data-scheme-node="yarn" data-scheme-id="${e.id}"><div class="linkage-stage-head"><span class="linkage-stage-title">方案原纱齐套</span><span class="linkage-status ${yarnDisplayClass}" title="备纱状态由后台数据回传，本页面仅展示">${F(yarnDisplayStatus)}</span></div><div class="overview-yarn-grid">${yarnGridHtml}</div><div class="overview-yarn-conclusion ${yarnDisplayClass}" title="${F(yarnInfo.conclusion)}">结论：${F(yarnInfo.conclusion)}</div><button class="overview-yarn-bridge" type="button" data-scheme-yarn-warning="${e.id}" title="进入纱线库存预警并定位当前方案最紧急的原纱需求"><span>${F(yarnInfo.footer)}</span><b class="${yarnInfo.action === "查看预占明细" ? "normal-weight" : ""}">${F(yarnInfo.action)} →</b></button></div>
@@ -14838,7 +14862,7 @@
     const i = (function (e) {
       const t = zt(e),
         a = ta(e);
-      return `<div class="linked-chain-box"><div class="scheme-group-title"><strong>${e.order} · ${F(e.product)} · ${F(e.color)}</strong></div><div class="scheme-group-summary"><div class="node-detail-card"><span>方案总量</span><b>${e.qty.toLocaleString()}米</b></div><div class="node-detail-card"><span>现货分配</span><b>${t.known ? t.stockAllocatedKg.toLocaleString() + "kg" : "待同步"}</b></div><div class="node-detail-card"><span>采购保障量</span><b>${t.known ? t.inTransitKg.toLocaleString() + "kg" : "待同步"}</b></div><div class="node-detail-card"><span>纱线总需求</span><b>${t.demandKg.toLocaleString()}kg</b></div><div class="node-detail-card"><span>联动进度</span><b>${a.done}/${a.total}批次</b></div></div></div>`;
+      return `<div class="linked-chain-box"><div class="scheme-group-title"><strong>${e.order} · ${F(e.product)} · ${F(e.displayColor ?? e.color)}</strong></div><div class="scheme-group-summary"><div class="node-detail-card"><span>方案总量</span><b>${e.qty.toLocaleString()}米</b></div><div class="node-detail-card"><span>现货分配</span><b>${t.known ? t.stockAllocatedKg.toLocaleString() + "kg" : "待同步"}</b></div><div class="node-detail-card"><span>采购保障量</span><b>${t.known ? t.inTransitKg.toLocaleString() + "kg" : "待同步"}</b></div><div class="node-detail-card"><span>纱线总需求</span><b>${t.demandKg.toLocaleString()}kg</b></div><div class="node-detail-card"><span>联动进度</span><b>${a.done}/${a.total}批次</b></div></div></div>`;
     })(s);
     let n = "方案链路详情",
       d = "";
@@ -15891,8 +15915,10 @@
     const retryableFailedIds = xinlanRetryableFailedChainIds(version);
     confirmBtn && (confirmBtn.disabled = mesReadonly || !directFormalIds.length || version?.state === "PUBLISHED");
     confirmBtn && (confirmBtn.title = mesReadonly ? "当前链路已下发MES，仅允许导出排产计划" : directFormalIds.length ? `对已勾选的${directFormalIds.length}条待排产链路直接执行正式排产` : "请先勾选待排产链路");
-    retryBtn && (retryBtn.disabled = mesReadonly || !version || !retryableFailedIds.length || version.state === "PUBLISHED");
-    retryBtn && (retryBtn.title = mesReadonly ? "当前链路已下发MES，仅允许导出排产计划" : retryableFailedIds.length ? `重新校验${retryableFailedIds.length}条失败或阻断链路` : "当前版本没有失败或阻断批次");
+    // 不再要求本轮存在执行版本：刷新页面后 apsCurrentVersion 为 null，但实时硬阻断
+    // 链路仍然需要「重试失败」这个入口去复核。
+    retryBtn && (retryBtn.disabled = mesReadonly || !retryableFailedIds.length || version?.state === "PUBLISHED");
+    retryBtn && (retryBtn.title = mesReadonly ? "当前链路已下发MES，仅允许导出排产计划" : retryableFailedIds.length ? `重新校验${retryableFailedIds.length}条失败或不可排产链路` : "当前没有失败或不可排产批次");
     generateBtn && mesReadonly && (generateBtn.disabled = true, generateBtn.title = "当前链路已下发MES，仅允许导出排产计划");
     const mesBtn = e("mesDispatchDrawerBtn"), dispatchableIds = xinlanSelectedDispatchChainIds();
     mesBtn && (mesBtn.disabled = !dispatchableIds.length || mesReadonly);
@@ -16351,14 +16377,26 @@
   });
 
   function xinlanRetryableFailedChainIds(version) {
-    return [...new Set([
+    const recorded = [
       ...(version?.failedChainIds || []),
       ...(version?.formalBlockedChainIds || []),
       ...(version?.formalFailedChainIds || []),
       // 正式排产失败记录属于链路自身的当前状态；即使版本记录被刷新，
       // 仍应允许“重试失败”找到该链路。
       ...E.filter((chain) => chain?.formalScheduleException).map((chain) => chain.id),
-    ])].filter((chainId) => E.some((chain) => chain.id === chainId && !chain.linkedScheduled));
+    ];
+    // 卡片「不可排产」还有第二条来源：后端就绪性的实时结论（设备时窗重叠、缺机台/
+    // 织轴/钢筘、任务不完整等）。执行记录只存在内存里，刷新页面就清零，会出现
+    // “卡片红着、按钮说没有失败批次”的两套真值。这里把实时硬阻断一并纳入，
+    // 判据与卡片的 !precheck.runnable 同口径；原纱缺口和交期风险是 warn，不进这里。
+    const recordedIds = new Set(recorded);
+    const liveBlocked = E.filter((chain) => {
+      if (!chain?.id || chain.linkedScheduled || recordedIds.has(chain.id)) return false;
+      return !xinlanChainPreScheduleCheck(chain).runnable;
+    }).map((chain) => chain.id);
+    return [...new Set([...recorded, ...liveBlocked])].filter(
+      (chainId) => E.some((chain) => chain.id === chainId && !chain.linkedScheduled),
+    );
   }
   function xinlanYieldToBrowser() {
     return new Promise((resolve) => setTimeout(resolve, 0));
@@ -16366,7 +16404,7 @@
   function xinlanRetryFailedVersion() {
     const version = apsCurrentVersion;
     const retryableIds = xinlanRetryableFailedChainIds(version);
-    if (!version || !retryableIds.length) return he("当前版本没有失败或阻断批次", "error");
+    if (!retryableIds.length) return he("当前没有失败或不可排产批次", "error");
     const runnable = [], blocked = [];
     retryableIds.forEach((chainId) => {
       const chain = E.find((row) => row.id === chainId);
@@ -16376,7 +16414,7 @@
       else blocked.push({ chain, issue: check.blockers[0] || check.blockingWarnings?.[0] || check.warnings[0] });
     });
     if (!runnable.length) {
-      return Je("失败批次仍不可重试", `<div class="modal-tip">系统已重新执行前置检查，当前失败批次仍存在硬阻断。</div><div class="conflict-list">${blocked.map(({chain, issue}) => `<div class="conflict-item"><div class="conflict-title">${F(chain.order)} / ${F(xinlanChainBatchNo(chain))}</div><div class="conflict-desc">${F(issue?.label || "前置条件")}：${F(issue?.status || "未通过")}；${F(issue?.detail || "请处理后重试")}</div></div>`).join("")}</div>`, () => true, "关闭");
+      return Je("重试批次仍不可排产", `<div class="modal-tip">系统已重新执行前置检查，这些批次仍存在硬阻断。</div><div class="conflict-list">${blocked.map(({chain, issue}) => `<div class="conflict-item"><div class="conflict-title">${F(chain.order)} / ${F(xinlanChainBatchNo(chain))}</div><div class="conflict-desc">${F(issue?.label || "前置条件")}：${F(issue?.status || "未通过")}；${F(issue?.detail || "请处理后重试")}</div></div>`).join("")}</div>`, () => true, "关闭");
     }
     wt.clear();
     runnable.forEach((chain) => {

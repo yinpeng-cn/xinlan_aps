@@ -1,0 +1,10 @@
+=== app-shell.js len=8395 ===
+label=客户主数据
+label=工艺数据
+label=织轴管理
+label=钢筘管理
+label=车间日历
+label=设备状态与停机记录
+label=消息与待办
+label=系统设置
+name=plan
