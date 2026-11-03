@@ -457,7 +457,8 @@ class ProductResourceMappingService:
     ) -> list[dict]:
         """返回产品类别 × 工序 × 设备能力矩阵。
 
-        页面按产品类别合并展示，同一类别下的产品映射保留在 mapping_ids/product_ids
+        页面按产品类别合并展示；分类缺失的记录不进入矩阵展示和统计。
+        同一类别下的产品映射按 mapping.id 对齐保留在 mapping_ids/product_ids
         中，编辑和停用时逐条回写。正式排产仍按产品级映射读取，不因页面合并改变
         产品级设备兼容关系。有效产能按类别内产品设备映射的平均有效产能展示：
         实际产能大于 0 时使用实际产能，否则使用标准产能，再乘效率系数。
@@ -468,7 +469,7 @@ class ProductResourceMappingService:
                 SELECT
                     min(mapping.id)                                    AS id,
                     array_agg(mapping.id ORDER BY mapping.id)           AS mapping_ids,
-                    array_agg(DISTINCT mapping.product_id ORDER BY mapping.product_id)
+                    array_agg(mapping.product_id ORDER BY mapping.id)
                                                                        AS product_ids,
                     COALESCE(
                       NULLIF(btrim(product.product_category), ''),
@@ -535,6 +536,7 @@ class ProductResourceMappingService:
                 WHERE mapping.tenant_id = :tenant_id
                   AND mapping.status = 'ACTIVE'
                   AND mapping.resource_type = 'MACHINE'
+                  AND NULLIF(btrim(product.product_category), '') IS NOT NULL
                 GROUP BY
                     COALESCE(
                       NULLIF(btrim(product.product_category), ''),

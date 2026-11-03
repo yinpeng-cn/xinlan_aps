@@ -19,6 +19,7 @@ from .schema import (
     ScheduleUnlockBatchSchema,
     ScheduleQuery,
     ScheduleDispatchReceiptSchema,
+    MesReceiptSchema,
 )
 from .service import ScheduleService
 
@@ -39,6 +40,56 @@ async def dispatch_resource_receipts_controller(
 ) -> ResponseSchema[dict]:
     from .dispatch_receipt import database_dispatch_receipts
     return ResponseSchema(data=await database_dispatch_receipts(db, auth.tenant_id, data.batch_nos))
+
+
+@ScheduleRouter.post("/mes-export", summary="导出Oracle排产任务CSV（不写Oracle、不产生MES回执）")
+async def export_mes_csv_controller(
+    data: ScheduleDispatchReceiptSchema,
+    db: Annotated[AsyncSession, Depends(db_getter)],
+    auth: Annotated[AuthSchema, Depends(AuthPermission(["module_xinlan:schedule:dispatch"]))],
+    preview: bool = False,
+) -> ResponseSchema[dict]:
+    from .mes_export import export_mes_csv
+    return ResponseSchema(data=await export_mes_csv(db, auth.tenant_id, data.batch_nos, preview, auth.user.id if auth.user else None))
+
+
+@ScheduleRouter.get("/mes-dispatches", summary="查询持久化MES下发包及真实回执")
+async def mes_dispatch_history_controller(
+    db: Annotated[AsyncSession, Depends(db_getter)],
+    auth: Annotated[AuthSchema, Depends(AuthPermission(_QUERY))],
+) -> ResponseSchema[list[dict]]:
+    from .mes_dispatch import history
+    return ResponseSchema(data=await history(db,auth.tenant_id))
+
+
+@ScheduleRouter.post("/mes-preparation-status", summary="查询备纱整经回执，缺省按完成展示")
+async def mes_preparation_status_controller(
+    data: ScheduleDispatchReceiptSchema,
+    db: Annotated[AsyncSession, Depends(db_getter)],
+    auth: Annotated[AuthSchema, Depends(AuthPermission(_QUERY))],
+) -> ResponseSchema[dict]:
+    from .mes_dispatch import preparation_status
+    return ResponseSchema(data=await preparation_status(db,auth.tenant_id,data.batch_nos))
+
+
+@ScheduleRouter.post("/mes-receipts", summary="预留备纱/整经真实状态回执接口")
+async def mes_receipt_controller(
+    data: MesReceiptSchema,
+    db: Annotated[AsyncSession, Depends(db_getter)],
+    auth: Annotated[AuthSchema, Depends(AuthPermission(["module_xinlan:schedule:dispatch"]))],
+) -> ResponseSchema[dict]:
+    from .mes_dispatch import receive
+    return ResponseSchema(data=await receive(db,auth.tenant_id,data,auth.user.id if auth.user else None))
+
+
+@ScheduleRouter.post("/mes-dispatches/{dispatch_no}/retry", summary="重新导出原派工CSV或重试失败项，保持派工标识")
+async def mes_retry_controller(
+    dispatch_no: str,
+    db: Annotated[AsyncSession, Depends(db_getter)],
+    auth: Annotated[AuthSchema, Depends(AuthPermission(["module_xinlan:schedule:dispatch"]))],
+) -> ResponseSchema[dict]:
+    from .mes_dispatch import retry
+    return ResponseSchema(data=await retry(db,auth.tenant_id,dispatch_no,auth.user.id if auth.user else None))
 
 
 @ScheduleRouter.post("/generate", summary="生成试排方案")

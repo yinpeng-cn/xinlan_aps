@@ -65,6 +65,8 @@
     window.XinlanP0Foundation?.persist?.();
   }
   function routeText(route){return (route.steps||[]).map(step=>step.process).join(" → ");}
+  // OD is an exact-detail identity, not a business revision supplied by ERP.
+  function routeVersionText(route){return /^OD-[0-9a-f]{24}$/i.test(String(route.version||"")) ? "订单明细版" : route.version||"—";}
   function stepFlow(route){return (route.steps||[]).map((step,index)=>`${index?'<span class="arrow">→</span>':''}<span class="step">${esc(step.process)}</span>`).join("");}
   function statusTag(route){const status=route.active===false?"已停用":route.upstreamStatus||"生效";return `<span class="tag ${status==="生效"?"active":"inactive"}">${esc(status)}</span>`;}
   function validationTag(route){const result=validateRoute(route);return `<span class="tag ${result.ok?"ok":"error"}">${result.ok?"可用于排产":`${result.issues.length}项问题`}</span>`;}
@@ -80,16 +82,17 @@
     const rows=filteredRows();
     $("processBody").innerHTML=pager.slice(rows).map(route=>{
       const check=validateRoute(route);
-      return `<tr><td><span class="code">${esc(route.id)}</span><div class="sub">${esc(route.version)} · ${esc(route.effectiveFrom||"—")}</div></td><td><span class="main">${esc(route.product||"—")}</span><div class="sub">${esc(route.spec|| (route.specificationStatus==="CONFLICT"?"订单明细规格不一致":"规格未维护"))}</div></td><td><div class="route">${stepFlow(route)}</div></td><td><span class="main">${esc(route.sourceSystem||route.source||"—")}</span><div class="sub">${esc(route.syncBatch||"—")}</div></td><td>${esc(route.syncedAt||"—")}</td><td>${statusTag(route)}</td><td>${validationTag(route)}${!check.ok?`<div class="sub">${esc(check.issues[0])}</div>`:""}</td><td><span class="link" data-process-view="${esc(route.id)}">查看</span></td></tr>`;
+      return `<tr><td><span class="code">${esc(route.id)}</span><div class="sub">${esc(routeVersionText(route))} · ${esc(route.effectiveFrom||"—")}</div></td><td><span class="main">${esc(route.product||"—")}</span><div class="sub">${esc(route.spec|| (route.specificationStatus==="CONFLICT"?"订单明细规格不一致":"规格未维护"))}</div></td><td><div class="route">${stepFlow(route)}</div></td><td><span class="main">${esc(route.sourceSystem||route.source||"—")}</span><div class="sub">${esc(route.syncBatch||"—")}</div></td><td>${esc(route.syncedAt||"—")}</td><td>${statusTag(route)}</td><td>${validationTag(route)}${!check.ok?`<div class="sub">${esc(check.issues[0])}</div>`:""}</td><td><span class="link" data-process-view="${esc(route.id)}">查看</span></td></tr>`;
     }).join("")||'<tr><td colspan="8" class="empty">没有符合条件的工艺数据</td></tr>';
   }
   function openDrawer(route){
     if(!route)return;const check=validateRoute(route);
-    $("processDrawerTitle").textContent=`${route.id} · ${route.version}`;
+    $("processDrawerTitle").textContent=`${route.id} · ${routeVersionText(route)}`;
     $("processDrawerSub").textContent=`${route.product}${route.spec?` / ${route.spec}`:""}`;
     $("processDrawerBody").innerHTML=`
       <section class="detail-card"><div class="detail-title">基本信息</div><div class="detail-grid">
-        <div class="detail-label">工艺路线</div><div>${esc(route.id)}</div><div class="detail-label">工艺版本</div><div>${esc(route.version)}</div>
+        <div class="detail-label">工艺路线</div><div>${esc(route.id)}</div><div class="detail-label">版本说明</div><div>${esc(routeVersionText(route))}</div>
+        <div class="detail-label">路线版本原值</div><div>${esc(route.version||"—")}</div><div class="detail-label">${/^OD-[0-9a-f]{24}$/i.test(String(route.version||""))?"来源明细标识（IDKEY）":"来源版本"}</div><div>${esc(route.sourceVersion||"—")}</div>
         <div class="detail-label">适用产品</div><div>${esc(route.product||"—")}</div><div class="detail-label">规格</div><div>${esc(route.spec|| (route.specificationStatus==="CONFLICT"?"订单明细规格不一致":"规格未维护"))}</div>
         <div class="detail-label">生效日期</div><div>${esc(route.effectiveFrom||"—")}</div><div class="detail-label">上游状态</div><div>${statusTag(route)}</div>
         <div class="detail-label">数据来源</div><div>${esc(route.sourceSystem||route.source||"—")}</div><div class="detail-label">最近同步</div><div>${esc(route.syncedAt||"—")}</div>
@@ -255,7 +258,9 @@ async function startSync() {
     active: route.status !== "INACTIVE",
     source: route.source_system || "后端数据库",
     sourceSystem: route.source_system || "后端数据库",
-    syncBatch: route.source_version || "",
+    // source_version is Oracle IDKEY for order-detail routes, never an ETL batch.
+    sourceVersion: route.source_version || "",
+    syncBatch: route.sync_batch_no ?? route.sync_batch_id ?? "",
     syncedAt: localStamp(route.updated_time),
 
     steps: (stepsByRoute.get(route.id) || []).map((operation) => ({

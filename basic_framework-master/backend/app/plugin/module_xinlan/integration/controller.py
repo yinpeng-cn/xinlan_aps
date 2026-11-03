@@ -171,7 +171,7 @@ async def download_backup(
     )
 
 
-@IntegrationRouter.post("/integration/backup/{backup_id}/verify", summary="校验备份归档（不执行恢复）")
+@IntegrationRouter.post("/integration/backup/{backup_id}/verify", summary="启动隔离数据库真实恢复演练")
 async def verify_backup(
     backup_id: int,
     db: Annotated[AsyncSession, Depends(db_getter)],
@@ -183,5 +183,4 @@ async def verify_backup(
         backup_id,
         operator_name=(auth.user.name or auth.user.username) if auth.user else "—",
     )
-    return ResponseSchema(data=record, success=record["drill_status"] == "OK",
-        msg="归档校验通过（未执行数据库恢复）" if record["drill_status"] == "OK" else f"归档校验失败：{record['drill_message']}")
+    return ResponseSchema(data=record, success=True, msg="恢复演练已受理，正在隔离数据库恢复，请查询执行进度")

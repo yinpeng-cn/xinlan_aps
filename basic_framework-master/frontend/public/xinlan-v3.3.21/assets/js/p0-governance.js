@@ -29,35 +29,43 @@
     return {row,rules:JSON.parse(row.config_value)};
   }
   const publishedDoc=(rules)=>rules?.published&&typeof rules.published==="object"?rules.published:(rules||{});
-  async function persistBackendPolicy(config,settingsPayload=null){
+  async function persistBackendPolicy(config,settingsPayload=null,replace=false){
     const current=await readBackendRules();
     const currentRules=current?.rules||{};
+    const remoteVersion=publishedDoc(currentRules).policy?.version;
+    if(remoteVersion&&remoteVersion!==state.activeVersion)throw new Error("生效规则已被其他会话修改，请重新进入系统设置后操作");
     const draftPayload=settingsPayload||{};
-    const published={...publishedDoc(currentRules),...draftPayload,policy:clone(config)};
+    const published={...(replace?{}:publishedDoc(currentRules)),...draftPayload,policy:clone(config)};
     // 系统设置表单使用驼峰字段，后端运行规则使用下划线字段；发布时统一转换，
     // 防止草稿能在页面显示但固定映射、客户等级等没有进入 published。
     if(Array.isArray(draftPayload.fixedMappings))published.fixed_mappings=clone(draftPayload.fixedMappings);
     if(Array.isArray(draftPayload.customerRegions))published.customer_regions=clone(draftPayload.customerRegions);
     if(Array.isArray(draftPayload.customerLevels))published.customer_levels=clone(draftPayload.customerLevels);
     ["batch","lock","resource"].forEach(section=>{if(draftPayload[section])published[section]=clone(draftPayload[section]);});
-    const rules={...currentRules,published};
+    // 历史快照写服务器；跨设备回滚必须恢复全部运行区段，不能只复制policy。
+    const previous=publishedDoc(currentRules),history=[...(currentRules.history||[])];
+    if(previous.policy&&!history.some(row=>row.version===previous.policy.version))history.push({version:previous.policy.version,config:clone(previous.policy),settingsPayload:clone(previous),publishedAt:previous.policy.savedAt||now(),publishedBy:"系统设置",source:"发布前完整快照"});
+    history.push({version:config.version,config:clone(config),settingsPayload:clone(published),publishedAt:config.savedAt||now(),publishedBy:"系统管理员",source:"规则发布或回滚"});
+    const rules={...currentRules,published,history:history.slice(-50)};
     delete rules.draft;
     delete rules.policy;
     const headers={"Content-Type":"application/json"},token=authToken();if(token)headers.Authorization=`Bearer ${token}`;
     const payload={config_name:"鑫兰排产运行规则",config_key:"xinlan_operational_rules",config_value:JSON.stringify(rules),config_type:false,status:"0",description:"系统设置中的拆并缸、计划锁定和资源预警规则"};
     const response=await fetch(current?.row?.id?`/api/v1/system/param/update/${current.row.id}`:"/api/v1/system/param/create",{method:current?.row?.id?"PUT":"POST",headers,credentials:"include",body:JSON.stringify(payload)});
     if(!response.ok)throw new Error("排产策略保存到服务器失败");
+    return published;
   }
   async function loadBackendState(){
     try{
       const result=await readBackendRules(),raw=result?.rules||{},active=publishedDoc(raw),config=active.policy;
       backendReady=true;
       if(!config){state.draft=null;render();return;}
+      if(Array.isArray(raw.history))state.versions=raw.history.filter(row=>row.config&&row.settingsPayload).map(row=>({...clone(row),status:"RETIRED"})).reverse();
       const activeConfig=window.XinlanAPSPolicy.persist(config,{commit:false,silent:true});
       state.versions.forEach(row=>{if(row.status==="PUBLISHED")row.status="RETIRED"});
       const existing=state.versions.find(row=>row.version===activeConfig.version);
-      if(existing){existing.status="PUBLISHED";existing.config=clone(activeConfig);existing.publishedAt=activeConfig.savedAt?new Date(activeConfig.savedAt).toLocaleString("zh-CN",{hour12:false}):now();existing.publishedBy="系统设置";}
-      else state.versions.unshift({version:activeConfig.version,status:"PUBLISHED",publishedAt:activeConfig.savedAt?new Date(activeConfig.savedAt).toLocaleString("zh-CN",{hour12:false}):now(),publishedBy:"系统设置",source:"后端已发布策略",config:clone(activeConfig),trial:null});
+      if(existing){existing.status="PUBLISHED";existing.config=clone(activeConfig);existing.settingsPayload=clone(active);existing.publishedAt=activeConfig.savedAt?new Date(activeConfig.savedAt).toLocaleString("zh-CN",{hour12:false}):now();existing.publishedBy="系统设置";}
+      else state.versions.unshift({version:activeConfig.version,status:"PUBLISHED",publishedAt:activeConfig.savedAt?new Date(activeConfig.savedAt).toLocaleString("zh-CN",{hour12:false}):now(),publishedBy:"系统设置",source:"后端已发布策略",config:clone(activeConfig),settingsPayload:clone(active),trial:null});
       if(raw.draft?.policy){
         state.draft={...(raw.draft||{}),config:clone(raw.draft.policy),status:raw.draft.status||"DRAFT"};
         state.seq=Math.max(Number(state.seq||1),Number(String(state.draft.draftNo||"").split("-").pop()||0)+1);
@@ -90,8 +98,9 @@
     window.XinlanAPSPolicy.persist(active,{commit:false,silent:true});
     return rows;
   }
-  function runTrial(){
+  async function runTrial(){
     if(!state.draft)return dialog("规则试算","<div class='gov-empty'>请先修改规则并点击“保存草稿”。</div>");
+    try{await window.XinlanScheduleApi?.sync?.(true)}catch(error){return dialog("规则试算失败",`<div class='gov-warning'>${esc(error.message||"读取真实方案失败")}</div>`)}
     const schemes=trialData();
     if(!schemes.length)return dialog("规则试算","<div class='gov-empty'>当前没有可用于试算的真实排产链路，请先同步或生成后端排产方案。</div>");
     const active=rankWith(activeRecord().config,schemes),draft=rankWith(state.draft.config,schemes);
@@ -109,7 +118,7 @@
     const config=window.XinlanAPSPolicy.persist(state.draft.config,{commit:true});
     try{await persistBackendPolicy(config,state.draft.settingsPayload)}catch(error){window.XinlanAPSPolicy.persist(previous,{commit:false,silent:true});window.XinlanAPSPolicy.applyToSettings(root);dialog("规则发布失败",`<div class='gov-warning'>${esc(error.message||"服务器保存失败")}，草稿仍保留。</div>`);return;}
     state.versions.forEach(row=>{if(row.status==="PUBLISHED")row.status="RETIRED"});
-    const record={version:config.version,status:"PUBLISHED",publishedAt:now(),publishedBy:"系统管理员 admin",source:`由${state.draft.draftNo}发布`,baseVersion:state.draft.baseVersion,config:clone(config),trial:clone(state.draft.trial)};
+    const record={version:config.version,status:"PUBLISHED",publishedAt:now(),publishedBy:"系统管理员 admin",source:`由${state.draft.draftNo}发布`,baseVersion:state.draft.baseVersion,config:clone(config),settingsPayload:clone(state.draft.settingsPayload),trial:clone(state.draft.trial)};
     state.versions.unshift(record);state.activeVersion=config.version;state.draft=null;save();
     window.XinlanAPSPolicy.applyToSettings(root);
     window.dispatchEvent(new CustomEvent("xinlan:rule-version-published",{detail:clone(record)}));
@@ -117,11 +126,12 @@
   }
   async function rollback(version){
     const source=state.versions.find(row=>row.version===version);if(!source)return;
+    if(!source.settingsPayload)return dialog("无法回滚","<div class='gov-warning'>该历史版本没有完整运行规则快照，无法安全回滚。</div>");
     const previous=window.XinlanAPSPolicy.getConfig();
     const config=window.XinlanAPSPolicy.persist(source.config,{commit:true});
-    try{await persistBackendPolicy(config)}catch(error){window.XinlanAPSPolicy.persist(previous,{commit:false,silent:true});window.XinlanAPSPolicy.applyToSettings(root);dialog("规则回滚失败",`<div class='gov-warning'>${esc(error.message||"服务器保存失败")}。</div>`);return;}
+    try{await persistBackendPolicy(config,source.settingsPayload,true)}catch(error){window.XinlanAPSPolicy.persist(previous,{commit:false,silent:true});window.XinlanAPSPolicy.applyToSettings(root);dialog("规则回滚失败",`<div class='gov-warning'>${esc(error.message||"服务器保存失败")}。</div>`);return;}
     state.versions.forEach(row=>{if(row.status==="PUBLISHED")row.status="RETIRED"});
-    const record={version:config.version,status:"PUBLISHED",publishedAt:now(),publishedBy:"系统管理员 admin",source:`回滚自${version}`,baseVersion:state.activeVersion,config:clone(config),trial:null};
+    const record={version:config.version,status:"PUBLISHED",publishedAt:now(),publishedBy:"系统管理员 admin",source:`回滚自${version}`,baseVersion:state.activeVersion,config:clone(config),settingsPayload:clone(source.settingsPayload),trial:null};
     state.versions.unshift(record);state.activeVersion=config.version;state.draft=null;save();window.XinlanAPSPolicy.applyToSettings(root);
     window.dispatchEvent(new CustomEvent("xinlan:rule-version-published",{detail:clone(record)}));
     dialog("规则回滚完成",`<div class='gov-success'><b>${esc(config.version)}</b><span>已按${esc(version)}的参数生成新的生效版本，历史版本未被覆盖。</span></div>`);
@@ -164,10 +174,9 @@
     }
     const lockPanel=root.getElementById("panel-lock");
     if(lockPanel&&!root.getElementById("govUnlockControlCard")){
-      const card=document.createElement("div");card.id="govUnlockControlCard";card.className="section-card gov-unlock-card";card.innerHTML=`<div class='section-head'><span class='section-title'>解锁审批流程</span><span class='section-tip'>申请未批准前继续保持资源硬占用</span></div><div class='section-body'><div class='setting-row'><div><div class='setting-name'>启用解锁审批</div><div class='setting-help'>计划员只能提交申请，由指定角色批准后释放资源。</div></div><div class='control'><div class='switch config-switch' id='govUnlockApprovalSwitch'></div><span class='switch-label'>启用</span></div></div><div class='setting-row'><div><div class='setting-name'>审批角色</div><div class='setting-help'>默认由计划主管审批；管理员可在权限管理中调整。</div></div><div class='control'><select class='select config-input' id='govUnlockApproverRole'><option>计划主管</option><option>生产经理</option><option>系统管理员</option></select></div></div><div class='setting-row'><div><div class='setting-name'>审批时限</div><div class='setting-help'>超过时限的申请标记为超时，但不会自动解锁。</div></div><div class='control'><input class='input number config-input' id='govUnlockExpiry' type='number' min='1' max='72'/><span class='unit'>小时</span></div></div><div class='setting-row'><div><div class='setting-name'>批准后事务释放</div><div class='setting-help'>机台、纱线、织轴或钢筘规格数量时窗预占任一释放失败时整体回滚。</div></div><div class='control'><div class='switch config-switch' id='govResourceReleaseSwitch'></div><span class='switch-label'>启用</span></div></div></div>`;
+      const card=document.createElement("div");card.id="govUnlockControlCard";card.className="notice info";
+      card.textContent="MES下发后的任务须由有权限的人员填写原因后解锁；不经过APS审批。生产中及已完成任务不可调整，资源释放由服务端事务统一完成。";
       lockPanel.appendChild(card);
-      ["govUnlockApprovalSwitch","govResourceReleaseSwitch"].forEach(id=>root.getElementById(id).onclick=()=>{root.getElementById(id).classList.toggle("on");collectLockPolicy()});
-      ["govUnlockApproverRole","govUnlockExpiry"].forEach(id=>root.getElementById(id).onchange=collectLockPolicy);
     }
     applyLockPolicy();if(state.draft)applyDraftToForm(state.draft.config);render();
   }
@@ -205,7 +214,7 @@
     if(trial)trial.disabled=!(state.draft&&["DRAFT","TESTED"].includes(state.draft.status));
     if(publish)publish.disabled=!(state.draft&&state.draft.status==="TESTED");
   }
-  window.XinlanRuleGovernance={saveDraft,discardDraft,runTrial,publishDraft,showHistory,getState:()=>clone(state),getLockPolicy:()=>clone(lockPolicy),rollback,syncActionButtons};
+  window.XinlanRuleGovernance={saveDraft,discardDraft,runTrial,publishDraft,showHistory,getState:()=>clone(state),getLockPolicy:()=>({approvalEnabled:false,resourceRelease:true,reasonRequired:true}),rollback,syncActionButtons};
   inject();
   loadBackendState();
 })();

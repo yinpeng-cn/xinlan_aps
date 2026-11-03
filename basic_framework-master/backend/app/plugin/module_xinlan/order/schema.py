@@ -250,10 +250,11 @@ class MarketingImportResultSchema(BaseModel):
 class OriginalOrderConfirmRequestSchema(BaseModel):
     """前端/同步侧调用 POST /orders/original-orders/confirm 时的请求体。"""
 
+    row_ids: list[int] = Field(default_factory=list, max_length=1000, description="已成功转发的原始订单行ID")
     order_nos: list[str] = Field(
-        min_length=1,
+        default_factory=list,
         max_length=1000,
-        description="要标记为已推送（sync_status=2）的订单号，可批量",
+        description="旧客户端兼容字段；仅允许单明细订单，多明细请传row_ids",
     )
 
 

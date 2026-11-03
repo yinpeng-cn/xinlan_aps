@@ -129,7 +129,8 @@
   }
   function upsertCalendarException(row){return registerCalendarExceptions([row]).find(item=>item.id===(row.id||item.id))||null;}
   function removeCalendarException(id){maps.calendarExceptions.delete(id);state.calendarExceptions=[...maps.calendarExceptions.values()];emit("master:calendar-exceptions",{rows:state.calendarExceptions});return true;}
-  function registerFixedMappings(rows){
+  function registerFixedMappings(rows,{replace=true}={}){
+    if(replace)maps.fixedMappings.clear();
     (rows||[]).forEach((row,index)=>{
       if(!row)return;
       const id=row.id||`MAP-${String(index+1).padStart(3,"0")}`;
@@ -138,12 +139,12 @@
     });
     state.fixedMappings=[...maps.fixedMappings.values()];emit("master:fixed-mappings",{rows:state.fixedMappings});return state.fixedMappings;
   }
-  function upsertFixedMapping(row){registerFixedMappings([row]);return maps.fixedMappings.get(row.id)||state.fixedMappings.at(-1)||null;}
+  function upsertFixedMapping(row){registerFixedMappings([row],{replace:false});return maps.fixedMappings.get(row.id)||state.fixedMappings.at(-1)||null;}
   function removeFixedMapping(id){maps.fixedMappings.delete(id);state.fixedMappings=[...maps.fixedMappings.values()];emit("master:fixed-mappings",{rows:state.fixedMappings});return true;}
   function getFixedMapping(plan){
     if(!plan)return null;
     const product=String(plan.product||"").trim(),spec=String(plan.spec||"").trim();
-    return state.fixedMappings.filter(row=>row.active&&(!row.product||product===row.product||product.includes(row.product)||row.product.includes(product))&&(!row.spec||!spec||spec===row.spec)).sort((a,b)=>b.priority-a.priority)[0]||null;
+    return state.fixedMappings.filter(row=>row.active&&product===row.product&&(!row.spec||spec===row.spec)).sort((a,b)=>b.priority-a.priority)[0]||null;
   }
   function getMappedMachineId(plan){const mapping=getFixedMapping(plan);if(!mapping)return "";return plan.process==="织造"?mapping.weaveMachineId:mapping.dyeMachineId;}
   function registerProcessRoutes(rows){

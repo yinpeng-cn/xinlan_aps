@@ -31,6 +31,7 @@ def test_cp_sat_assigns_batches_without_machine_overlap():
         operation_id=100,
         resource_type="WEAVING",
         resource_code="WEAVE-01",
+        mapping_type="ALLOWED",
         status="ACTIVE",
     )
 

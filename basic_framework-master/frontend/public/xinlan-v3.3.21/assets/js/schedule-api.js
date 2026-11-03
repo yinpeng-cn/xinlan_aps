@@ -233,6 +233,13 @@
   }
 
   window.XinlanScheduleApi = {
+    mesDispatchHistory: () => request("/xinlan/schedules/mes-dispatches"),
+    mesPreparationStatus: (batchNos) => request("/xinlan/schedules/mes-preparation-status", {method:"POST",body:JSON.stringify({batch_nos:batchNos})}),
+    retryMesCsv: (dispatchNo) => request("/xinlan/schedules/mes-dispatches/"+encodeURIComponent(dispatchNo)+"/retry",{method:"POST"}),
+
+    exportMesCsv: (batchNos, preview = false) => request("/xinlan/schedules/mes-export?preview=" + preview, {
+      method: "POST", body: JSON.stringify({batch_nos: batchNos})
+    }),
     dispatchResourceReceipts: (batchNos) => request("/xinlan/schedules/dispatch-resource-receipts", {
       method: "POST", body: JSON.stringify({ batch_nos: batchNos }),
     }),
@@ -376,9 +383,13 @@
   });
   bindBackendActions();
   window.addEventListener("xinlan:module-changed", (event) => {
-    // 计划页内部切换由 plan-schedule.js 处理；进入总览或车间页时会按一次
-    // 用户操作重新读取后端，避免正式排产后继续显示旧方案缓存。
     if (event.detail?.name !== "plan") return;
+    // 从首页首次进入时，原型内部 mode 已是 overview，le() 会直接返回。
+    // 外部模块入口必须启动查询；随后同一次点击触发的 le() 由在途请求去重。
+    const mode = event.detail.mode || document.body.dataset.planMode || "overview";
+    if (mode === "pending") return;
+    const workshop = mode === "weaving" ? "织造" : mode === "dye" ? "染色" : "";
+    void syncOverview(true, workshop ? { workshop } : {});
   });
   // The workshop submenu is handled inside the prototype, so it emits its
   // own event instead of relying on the outer module navigation mode.

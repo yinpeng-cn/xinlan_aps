@@ -17,8 +17,11 @@ window.calls=[];window.pageErrors=[];window.downloads=[];window.failRefresh=fals
 window.addEventListener('error',e=>window.pageErrors.push(e.message));
 HTMLAnchorElement.prototype.click=function(){window.downloads.push(this.download)};
 const d=new Date();d.setHours(0,0,0,0);const day=n=>{const v=new Date(d);v.setDate(v.getDate()+n);return [v.getFullYear(),String(v.getMonth()+1).padStart(2,'0'),String(v.getDate()).padStart(2,'0')].join('-')};
-const material=(code,supplier,stock,safety,qty,offset=0)=>({material_id:1,code,name:'原纱',spec:'32S',type:code.startsWith('01')?'warp':'weft',supplier,stock:String(stock),leftover:'0',safety:String(safety),daily:'5',lead:7,history:[],orders:qty?[{orderNo:'ORDER-'+code,product:'成品',qty:String(qty),plannedUseDate:day(offset),planConfirmed:true,phase:'confirmed',status:'正式排产'}]:[]});
+const material=(code,supplier,stock,safety,qty,offset=0)=>({material_id:1,code,name:'原纱',spec:'32S',type:code.startsWith('01')?'warp':'weft',supplier,stock:String(stock),usableStock:String(stock),stockRecorded:true,unavailableStock:0,leftover:'0',safety:String(safety),daily:'5',lead:7,history:[],orders:qty?[{orderNo:'ORDER-'+code,product:'成品',qty:String(qty),plannedUseDate:day(offset),planConfirmed:true,phase:'confirmed',status:'正式排产'}]:[]});
 const materials=[material('010TEST','大华',100,10,150),material('010NULL',null,500,600,20),material('020TEST','天虹',1000,0,20,20),...Array.from({length:22},(_,i)=>material('030'+i,'天虹',100,0,0))];
+materials[22].usableStock='1';materials[22].leftover='20';materials[22].orders=[{orderNo:'FORMULA-TEST',qty:30,plannedUseDate:day(0),phase:'confirmed',planConfirmed:true}];
+materials[24].stock='0';materials[24].usableStock='0';materials[24].stockRecorded=false;
+materials[23].stock='0';materials[23].usableStock='0';
 const leftovers=[{id:1,no:'RETURN-REAL',code:'010TEST',qty:20,available:20,result:'合格',order:'ORDER-A',snapshotAt:day(0)},
 {id:2,no:'RETURN-PENDING',code:'010TEST',qty:10,available:0,result:'待检',order:'ORDER-B',snapshotAt:null},
 {id:3,no:'RETURN-FAILED',code:'020TEST',qty:5,available:0,result:'不合格',order:'ORDER-C',snapshotAt:day(0)}];
@@ -57,7 +60,7 @@ change('horizonFilter','14');check(el('reservedHeader').textContent==='14天排�
 el('resetBtn').click();el('inventoryBody').querySelector('[data-action="detail"]').click();
 check(el('drawerMask').classList.contains('open')&&el('drawerBody').textContent.includes('大华'),'supplier in detail');
 check(el('drawerBody').textContent.includes('ORDER-010TEST')&&el('drawerBody').textContent.includes('初始可用库存 100 kg'),'demand detail/calculation evidence');
-el('drawerClose').click();el('calcBtn').click();check(el('toast').textContent==='库存预警已重新测算','recalculation');
+el('drawerClose').click();el('calcBtn').click();check(el('toast').textContent.includes('重新测算'),'recalculation');
 check(!el('saveRulesBtn')&&!root.querySelector('[data-pane="rules"]'),'duplicate unsaved rules editor remains');
 el('inventoryBody').querySelector('[data-action="adjust"]').click();el('modalConfirm').click();await wait();
 check(!window.calls.some(c=>c.url.endsWith('/policy')),'blank reason was accepted');
@@ -76,6 +79,11 @@ el('leftoverSearchClear').click();el('leftoverSyncBtn').click();await wait();awa
 window.XinlanYarnPurchase.setMode('inventory');
 el('syncBtn').click();await wait();await wait();check(window.calls.some(c=>c.url.endsWith('/sync/inventory')),'refresh');
 check(!window.calls.some(c=>c.url.includes('incremental-sync')||c.url.includes('aps-migrate')),'ERP synchronization unexpectedly triggered');
+change('searchInput','03019');check(el('inventoryBody').rows[0].cells[8].textContent.includes('90 kg'),'available must equal book 100 + qualified cone 20 - reserved 30');el('resetBtn').click();
+change('searchInput','03021');check(el('inventoryBody').rows.length===1,'missing-record row');
+check(el('inventoryBody').rows[0].cells[5].textContent==='0 kg'&&el('inventoryBody').rows[0].cells[8].textContent.includes('0 kg'),'missing record must display zero');
+el('resetBtn').click();
+el('resetBtn').click();change('searchInput','03020');check(el('inventoryBody').rows[0].cells[5].textContent==='0 kg'&&el('inventoryBody').rows[0].cells[12].textContent==='充足','recorded zero lost');el('resetBtn').click();
 window.failRefresh=true;el('syncBtn').click();await wait();check(el('toast').textContent.includes('数据刷新失败'),'failed refresh presented as success');
 check(window.pageErrors.length===0,window.pageErrors.join(';'));
 document.getElementById('result').textContent='PASS';

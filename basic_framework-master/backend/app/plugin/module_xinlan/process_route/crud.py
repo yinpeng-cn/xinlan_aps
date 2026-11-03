@@ -1,5 +1,6 @@
 from collections.abc import Sequence
 from datetime import datetime, timezone
+from math import isfinite
 
 from sqlalchemy import and_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -869,37 +870,15 @@ class ProductResourceMappingCRUD:
         efficiency_factor: float | None,
         min_batch_qty: float | None,
     ) -> None:
-        """校验最小连续量不得超过该产品设备映射的有效产能。"""
+        """连续批量是数量，不可与米/日的产能直接比较；上限由max_batch_qty校验。"""
         if resource_type != "MACHINE" or min_batch_qty is None:
             return
         try:
             minimum = float(min_batch_qty)
-            factor = float(efficiency_factor if efficiency_factor is not None else 1)
         except (TypeError, ValueError):
-            return
-        if minimum <= 0:
-            return
-        machine = await session.execute(
-            select(MachineModel.actual_capacity, MachineModel.batch_capacity).where(
-                MachineModel.tenant_id == tenant_id,
-                MachineModel.machine_code == resource_code,
-            )
-        )
-        row = machine.one_or_none()
-        if row is None:
-            return
-        actual = float(row.actual_capacity or 0)
-        standard = float(row.batch_capacity or 0)
-        base = actual if actual > 0 else standard
-        effective = base * factor
-        if minimum > effective:
-            raise CustomException(
-                msg=(
-                    f"最小连续量 {minimum:g} 不能大于有效产能 {effective:g}；"
-                    "有效产能按实际产能（缺失时回退标准产能）×效率计算"
-                ),
-                status_code=400,
-            )
+            raise CustomException(msg="最小连续量必须为非负有限数量", status_code=400)
+        if not isfinite(minimum) or minimum < 0:
+            raise CustomException(msg="最小连续量必须为非负有限数量", status_code=400)
 
     @staticmethod
     async def get_list(

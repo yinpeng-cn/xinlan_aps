@@ -148,3 +148,24 @@ class MachineLoadQuery:  # noqa: B903 - FastAPI 通过 Depends 收集查询参�
 
     def plan_id_list(self, limit: int = 100) -> list[int]:
         return parse_plan_ids(self.plan_ids, limit)
+
+
+class MesReceiptSchema(BaseModel):
+    dispatch_no: str = Field(min_length=1, max_length=64)
+    receipt_no: str = Field(min_length=1, max_length=100)
+    source: str = Field(min_length=1, max_length=100)
+    stage: Literal['YARN','WARP']
+    status: Literal['PENDING','IN_PROGRESS','COMPLETED','FAILED']
+    actual_at: AwareDatetime
+    message: str = Field(default='', max_length=1000)
+
+    @model_validator(mode='after')
+    def validate_receipt_identity(self) -> 'MesReceiptSchema':
+        for name in ('dispatch_no', 'receipt_no', 'source'):
+            value = getattr(self, name).strip()
+            if not value:
+                raise ValueError(f'{name}不能为空')
+            setattr(self, name, value)
+        if self.actual_at > datetime.now(self.actual_at.tzinfo):
+            raise ValueError('回执实际时间不能晚于当前时间')
+        return self

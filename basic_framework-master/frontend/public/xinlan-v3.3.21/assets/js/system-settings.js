@@ -115,6 +115,7 @@
     if(e.target.matches('.config-input, input[type="checkbox"], input[type="radio"]')){setDirty(true);updateWeight();}
   });
   qsa('.config-switch').forEach(sw=>sw.addEventListener('click',()=>{
+    if(sw.getAttribute('aria-disabled')==='true')return;
     sw.classList.toggle('on');
     const label=sw.nextElementSibling;
     if(label) label.textContent=sw.classList.contains('on')?(label.textContent==='严格校验'?'严格校验':'启用'):'停用';
@@ -428,22 +429,24 @@
   }
   function buildConfigMap(selector,kind){
     const map=new Map();
-    qsa(selector).forEach(el=>map.set(getConfigElementKey(el,kind),el));
+    policyControls(selector).forEach(el=>map.set(getConfigElementKey(el,kind),el));
     return map;
   }
+  function policyControls(selector){return qsa(selector).filter(el=>el.closest('#panel-schedule,#panel-batch,#panel-lock,#panel-resource,#panel-customer'));}
   function collectConfig(){
     return {
       version:'3.3',savedAt:new Date().toISOString(),
-      inputs:qsa('.config-input').map(el=>({key:getConfigElementKey(el,'input'),value:el.value})),
-      switches:qsa('.config-switch').map(el=>({key:getConfigElementKey(el,'switch'),on:el.classList.contains('on')})),
-      checks:qsa('input[type="checkbox"],input[type="radio"]').map(el=>({key:getConfigElementKey(el,'check'),checked:el.checked})),
+      inputs:policyControls('.config-input').map(el=>({key:getConfigElementKey(el,'input'),value:el.value})),
+      switches:policyControls('.config-switch').map(el=>({key:getConfigElementKey(el,'switch'),on:el.classList.contains('on')})),
+      checks:policyControls('input[type="checkbox"],input[type="radio"]').map(el=>({key:getConfigElementKey(el,'check'),checked:el.checked})),
       erp:JSON.parse(JSON.stringify(erpConfig)),
       fixedMappings:JSON.parse(JSON.stringify(window.XinlanMasterData?.state?.fixedMappings||[])),
       customerRegions:readCustomerRegions(),
       customerLevels:readCustomerLevels(),
       shiftTemplates:JSON.parse(JSON.stringify(window.XinlanMasterData?.state?.shiftTemplates||[])),
       resourceCalendars:JSON.parse(JSON.stringify(window.XinlanMasterData?.state?.resourceCalendars||[])),
-      policyVersion:window.XinlanAPSPolicy?.getConfig?.().version||"默认规则"
+      policyVersion:window.XinlanAPSPolicy?.getConfig?.().version||"默认规则",
+      policy:window.XinlanAPSPolicy?.readFromSettings?.(root)||window.XinlanAPSPolicy?.getConfig?.()
     };
   }
   function authToken(){
@@ -508,7 +511,7 @@
       const value=doc[field.section]?.[field.field];
       if(value===undefined||value===null)return;
       const el=runtimeControl(field);if(!el)return;
-      if(field.kind==='switch'){el.classList.toggle('on',Boolean(value));runtimeSwitchLabel(el,Boolean(value));}
+      if(field.kind==='switch'){const on=field.field==='beam_type_strict_check'||Boolean(value);el.classList.toggle('on',on);runtimeSwitchLabel(el,on);}
       else el.value=String(value);
     });
   }
@@ -516,7 +519,7 @@
     const rules={};
     RUNTIME_FIELDS.forEach(field=>{
       const el=runtimeControl(field);if(!el)return;
-      if(field.kind==='switch'){(rules[field.section]??={})[field.field]=el.classList.contains('on');return}
+      if(field.kind==='switch'){(rules[field.section]??={})[field.field]=field.field==='beam_type_strict_check'||el.classList.contains('on');return}
       if(field.kind==='number'){
         const value=Number(el.value);
         if(Number.isFinite(value))(rules[field.section]??={})[field.field]=value;
@@ -568,8 +571,9 @@
       if(Array.isArray(rules.fixed_mappings))window.XinlanMasterData?.registerFixedMappings?.(rules.fixed_mappings);
       const draftPayload=raw.draft?.settingsPayload;
       if(draftPayload)applyConfig(draftPayload);
-      if(Array.isArray(rules.customer_regions)){
-        const byRegion=new Map(rules.customer_regions.map(item=>[String(item.region),item]));
+      const customerRegions=draftPayload?.customerRegions||draftPayload?.customer_regions||rules.customer_regions;
+      if(Array.isArray(customerRegions)){
+        const byRegion=new Map(customerRegions.map(item=>[String(item.region),item]));
         qsa('#customerRegionTable tbody tr').forEach(tr=>{
           const region=cleanKeyText(tr.children[0]?.textContent),item=byRegion.get(region),fields=[...tr.querySelectorAll('input')];
           if(!item||!fields.length)return;
@@ -580,7 +584,8 @@
       }
       // 等级规则优先读 customer_levels；旧版把 S/A/B/C 混存在 customer_regions 里，
       // 只回填优先系数，延期天数保持页面默认（那时还没有这个口径）。
-      const levelRows=Array.isArray(rules.customer_levels)?rules.customer_levels
+      const customerLevels=draftPayload?.customerLevels||draftPayload?.customer_levels||rules.customer_levels;
+      const levelRows=Array.isArray(customerLevels)?customerLevels
         :(Array.isArray(rules.customer_regions)?rules.customer_regions.filter(item=>['S','A','B','C'].includes(String(item?.region))).map(item=>({grade:String(item.region),factor:item.default_days})):[]);
       levelRows.forEach(item=>{
         const grade=String(item?.grade||'').toUpperCase();
@@ -596,6 +601,7 @@
   // 每次进入系统设置都重读一遍，保证页面显示就是排产引擎实际读取的值。
   window.addEventListener('xinlan:module-changed',event=>{if(event.detail?.name==='system-settings')loadOperationalRules()});
   function applyConfig(data){
+    if(data.policy&&window.XinlanAPSPolicy){window.XinlanAPSPolicy.persist(data.policy,{commit:false,silent:true});window.XinlanAPSPolicy.applyToSettings(root);}
     // 旧版按数组序号保存的配置会在页面结构变化后错位，因此不再导入其普通表单字段。
     const keyed=Array.isArray(data.inputs)&&data.inputs.every(x=>x&&typeof x.key==='string');
     if(keyed){
@@ -603,7 +609,7 @@
       const switchMap=buildConfigMap('.config-switch','switch');
       const checkMap=buildConfigMap('input[type="checkbox"],input[type="radio"]','check');
       (data.inputs||[]).forEach(x=>{const el=inputMap.get(x.key);if(el)el.value=x.value});
-      (data.switches||[]).forEach(x=>{const el=switchMap.get(x.key);if(el)el.classList.toggle('on',!!x.on)});
+      (data.switches||[]).forEach(x=>{const el=switchMap.get(x.key);if(el)el.classList.toggle('on',el.getAttribute('aria-disabled')==='true'||!!x.on)});
       (data.checks||[]).forEach(x=>{const el=checkMap.get(x.key);if(el)el.checked=!!x.checked});
     }
     if(data.erp){erpConfig=normalizeErpConfig(data.erp)}
@@ -615,6 +621,8 @@
     setDirty(false);
   }
   qs('#saveBtn').addEventListener('click',async()=>{
+    const invalid=policyControls('input[type="number"]').find(el=>!el.checkValidity());
+    if(invalid){showToast('数值超出允许范围，请检查各设置页的数值与单位','error');return;}
     const orderTotal=Number(qs('#weightTotal strong').textContent.replace('%','')),
       deviceTotal=Number(qs('#deviceWeightTotal strong').textContent.replace('%',''));
     if(orderTotal!==100){showToast('订单及链路权重合计必须为 100%','error');return;}
@@ -629,12 +637,10 @@
     safeStorage.removeItem(LEGACY_SETTINGS_STORAGE_KEY);
     setDirty(false);showToast(draft?`规则草稿 ${draft.draftNo} 已保存，请先试算再发布`:'系统设置草稿已保存');
   });
+  const pageDefaults={...collectConfig(),policy:window.XinlanAPSPolicy?.defaults};
   qs('#restoreBtn').addEventListener('click',()=>{
     if(!confirm('确认恢复页面默认配置？当前未保存修改将丢失。'))return;
-    safeStorage.removeItem(SETTINGS_STORAGE_KEY);
-    safeStorage.removeItem(LEGACY_SETTINGS_STORAGE_KEY);
-    safeStorage.removeItem(window.XinlanAPSPolicy?.STORAGE_KEY||'xinlan-aps-policy-v1');
-    location.reload();
+    applyConfig(pageDefaults);setDirty(true);showToast('页面默认值已恢复，请保存草稿、试算后发布');
   });
   qs('#exportBtn').addEventListener('click',()=>{
     const blob=new Blob([JSON.stringify(collectConfig(),null,2)],{type:'application/json'});
@@ -693,14 +699,20 @@
     modalMode=mode;editRow=row;mask.classList.add('open');
     const md=window.XinlanMasterData, machines=md?.state?.machines||[];
     const options=(filter,value='')=>machines.filter(filter).map(machine=>`<option value="${machine.id}" ${machine.id===value?'selected':''}>${machine.id} · ${machine.name} · ${machine.workshop}</option>`).join('');
-    if(mode==='mapping'){
+    if(mode==='customer'){
+      const grade=row?.querySelector('.pill')?.textContent.trim()||'S';
+      qs('#modalTitle').textContent='维护客户等级';
+      qs('#modalForm').innerHTML=`<div class="form-label">等级</div><div class="form-control"><select class="select" id="fGrade">${['S','A','B','C'].map(g=>`<option ${g===grade?'selected':''}>${g}</option>`).join('')}</select></div><div class="form-label">优先系数</div><div class="form-control"><input class="input" id="fFactor" type="number" min="0" step="0.01"></div><div class="form-label">允许延期天数</div><div class="form-control"><input class="input" id="fDelay" type="number" min="0" step="1"></div>`;
+      const fill=()=>{const g=qs('#fGrade').value;qs('#fFactor').value=qs(`#apsCustomerFactor${g}`).value;qs('#fDelay').value=qs(`#apsCustomerDelay${g}`).value;};
+      qs('#fGrade').onchange=fill;fill();
+    }else if(mode==='mapping'){
       const mappingId=row?.dataset?.mappingId||'', mapping=md?.state?.fixedMappings?.find(item=>item.id===mappingId)||{};
       qs('#modalTitle').textContent=row?'编辑固定工艺映射':'新增固定工艺映射';
       qs('#modalForm').innerHTML=`
         <div class="form-label">产品</div><div class="form-control"><input class="input" id="fProduct" value="${mapping.product||''}" placeholder="请输入与生产订单一致的产品名称"></div>
         <div class="form-label">规格</div><div class="form-control"><input class="input" id="fSpec" value="${mapping.spec||''}" placeholder="可留空，留空表示产品级规则"></div>
         <div class="form-label">染色工艺</div><div class="form-control"><select class="select" id="fProcess"><option ${mapping.dyeProcess==='束染'?'selected':''}>束染</option><option ${mapping.dyeProcess==='片染'?'selected':''}>片染</option><option ${mapping.dyeProcess==='委外'?'selected':''}>委外</option></select></div>
-        <div class="form-label">固定染色设备</div><div class="form-control"><select class="select" id="fLine"><option value="">不指定</option>${options(machine=>/染/.test(machine.type||'')||/^PD|^SD/.test(machine.id),mapping.dyeMachineId)}</select></div>
+        <div class="form-label">固定染色设备</div><div class="form-control"><select class="select" id="fLine"><option value="">不指定</option>${options(machine=>String(machine.type).toUpperCase()==='DYEING'||/染/.test(machine.type||'')||/^PD|^SD/.test(machine.id),mapping.dyeMachineId)}</select></div>
         <div class="form-label">固定织造设备</div><div class="form-control"><select class="select" id="fMachine"><option value="">不指定</option>${options(machine=>String(machine.workshop||'').startsWith('织造'),mapping.weaveMachineId)}</select></div>
         <div class="form-label">优先级</div><div class="form-control"><input class="input" id="fPriority" type="number" value="${mapping.priority||90}"></div>`;
     }else{
@@ -719,6 +731,12 @@
   qs('#modalClose').onclick=qs('#modalCancel').onclick=closeModal;
   mask.addEventListener('click',e=>{if(e.target===mask)closeModal()});
   qs('#addMappingBtn').addEventListener('click',()=>openModal('mapping'));
+  qs('#customerLevelManageBtn')?.addEventListener('click',()=>openModal('customer'));
+  root.querySelectorAll('#panel-customer .link').forEach(link=>link.addEventListener('click',()=>{
+    const row=link.closest('tr');
+    if(row.closest('#customerRegionTable')){row.querySelector('input')?.focus();showToast('可直接修改本行，完成后保存草稿');}
+    else openModal('customer',row);
+  }));
   document.addEventListener('click',e=>{
     if(e.target.classList.contains('delete-row')){
       if(confirm('确认删除该配置？')){
@@ -739,6 +757,12 @@
   });
   qs('#modalConfirm').addEventListener('click',()=>{
     const md=window.XinlanMasterData;
+    if(modalMode==='customer'){
+      const grade=qs('#fGrade').value,factor=Number(qs('#fFactor').value),delay=Number(qs('#fDelay').value);
+      if(qs('#fFactor').value===''||qs('#fDelay').value===''||!Number.isFinite(factor)||factor<0||!Number.isInteger(delay)||delay<0){showToast('系数须为非负数，延期须为非负整数','error');return;}
+      qs(`#apsCustomerFactor${grade}`).value=String(factor);qs(`#apsCustomerDelay${grade}`).value=String(delay);
+      closeModal();setDirty(true);showToast('等级规则已更新，请保存草稿并试算发布');return;
+    }
     if(modalMode==='mapping'){
       const product=qs('#fProduct').value.trim(),spec=qs('#fSpec').value.trim(),dyeMachineId=qs('#fLine').value,weaveMachineId=qs('#fMachine').value;
       if(!product||(!dyeMachineId&&!weaveMachineId)){showToast('请填写产品，并至少选择一台固定设备','error');return}
@@ -958,9 +982,15 @@
     if(typeof showToast==='function')showToast(`已应用到 ${set.size} 个日期`);else alert(`已应用到 ${set.size} 个日期`);
     renderWorkshopCalendar();
   });
-  document.getElementById('calendarSyncBtn').addEventListener('click',()=>{
-    if(typeof showToast==='function')showToast(`${workshopSelect.options[workshopSelect.selectedIndex].text}日历已同步至排产引擎`);
-    else alert('日历设置已同步至排产引擎');
+  document.getElementById('calendarSyncBtn').addEventListener('click',async()=>{
+    const button=document.getElementById('calendarSyncBtn');button.disabled=true;
+    try{
+      await calendarApi('/xinlan/workshop-calendars/sync',{method:'POST'});
+      await loadUnifiedCalendar();
+      if(typeof showToast==='function')showToast(`${workshopSelect.options[workshopSelect.selectedIndex].text}日历已同步至排产引擎`);
+      window.dispatchEvent(new CustomEvent('xinlan:calendar-synced'));
+    }catch(error){if(typeof showToast==='function')showToast(`日历同步失败：${error.message}`,'error');}
+    finally{button.disabled=false;}
   });
   updateImpactOptions();updateShifts();renderWorkshopCalendar();loadUnifiedCalendar();
 })();

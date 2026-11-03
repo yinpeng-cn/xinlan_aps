@@ -2,6 +2,7 @@ from collections.abc import Sequence
 
 from app.api.v1.module_system.auth.schema import AuthSchema
 from app.core.base_crud import CRUDBase
+from app.utils.system_identity import next_system_id
 
 from .model import ParamsModel
 from .schema import ParamsCreateSchema, ParamsUpdateSchema
@@ -9,6 +10,13 @@ from .schema import ParamsCreateSchema, ParamsUpdateSchema
 
 class ParamsCRUD(CRUDBase[ParamsModel, ParamsCreateSchema, ParamsUpdateSchema]):
     """配置管理数据层"""
+
+    async def create(self, data):
+        payload = dict(data) if isinstance(data, dict) else data.model_dump()
+        allocated = await next_system_id(self.auth.db, "sys_param")
+        if allocated is not None:
+            payload["id"] = allocated
+        return await super().create(payload)
 
     def __init__(self, auth: AuthSchema) -> None:
         """

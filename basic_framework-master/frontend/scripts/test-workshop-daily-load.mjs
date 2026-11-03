@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 const source = readFileSync(new URL("../public/xinlan-v3.3.21/assets/js/business-analysis.js",import.meta.url),"utf8");
 const start = source.indexOf("  function buildWorkshops(){");
 const end = source.indexOf("  function buildShortages(){",start);
-const run = new Function("devices","esc", source.slice(start,end)+";return {rows:buildWorkshops(),renderDailyBars};");
+const run = new Function("devices","esc", "const allWorkshopNames=[];"+source.slice(start,end)+";return {rows:buildWorkshops(),renderDailyBars};");
 const result = run([
   {workshop:"test",available:48,occupied:24,daily:[
     {date:"2026-10-29",available_minutes:1440,planned_minutes:1440},

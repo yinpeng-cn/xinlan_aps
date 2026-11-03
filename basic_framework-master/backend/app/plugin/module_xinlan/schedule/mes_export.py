@@ -1,0 +1,211 @@
+"""APS dispatch CSV. Export audit only: never updates MES/execution/lock states."""
+import csv
+import hashlib
+import io
+import json
+from datetime import datetime
+from decimal import Decimal, InvalidOperation
+from uuid import UUID, uuid5
+from zoneinfo import ZoneInfo
+
+from sqlalchemy import text
+from app.core.exceptions import CustomException
+
+COLUMNS = "IDKEY GONXUHAOS ORDERNO PONO ORDERID ITEMNO ITEMBIANHAO GONGYIBIANMA GUIGE ZUZHI JIAOQI JIHUALIANG STARTTIME ENDTIME SHENGCHANJINDU STATUS MEMO PLANTIME PLANNAME GONGXUNAME ZHOULEI CHEJIAN JITAI DANWEI YEWUYUAN RANSELEIXING PEIBUAMOUNT PLANSTATUS PLANSEQ GONGXUCHANLIANG GONGXUCHANLIANGFEN1 GONGXUCHANLIANGFEN2 GONGXUCHANLIANGFEN3 GONGXUCHANLIANGFEN4 GONGXUCHANLIANGFEN5 JIHUAZHUANGTAI ZHIZAOJIAGONGHU ZHENGLICHEJIAN GANGHAO CHANGDU RUKO PEIBUMENFU KOHAO KOFU DAILIIDKEY GANGCI BANBENHAO JIANGRANLENGTH GONGDANID GONGDANDTLID 批次号".split()
+NAMESPACE = UUID('d229c10e-c8f0-5d7f-9dc3-2278ae68d95d')
+STAGES = {'片染': '片染工序', '束染': '束染工序', '织造': '织造工序'}
+INITIAL_STAGE_STATUS = {'片染': '计划整经', '束染': '计划球经', '织造': '织造工艺'}
+CHINA = ZoneInfo('Asia/Shanghai')
+CSV_RULE_VERSION = 'APS-MES-CSV-20261103-03'
+
+# Associations take precedence: a shared task's representative batch is not an extra member.
+SQL = """
+WITH members AS (
+ SELECT t.id task_id,tb.batch_id,tb.quantity member_qty FROM public.xinlan_schedule_task t
+ JOIN public.xinlan_schedule_task_batch tb ON tb.task_id=t.id AND tb.tenant_id=t.tenant_id
+ WHERE t.tenant_id=:tenant_id
+ UNION ALL
+ SELECT t.id,t.batch_id,b.quantity FROM public.xinlan_schedule_task t
+ JOIN public.xinlan_production_batch b ON b.id=t.batch_id AND b.tenant_id=t.tenant_id
+ WHERE t.tenant_id=:tenant_id AND NOT EXISTS
+ (SELECT 1 FROM public.xinlan_schedule_task_batch tb WHERE tb.tenant_id=t.tenant_id AND tb.task_id=t.id)
+)
+SELECT b.id batch_id,b.batch_no,b.quantity batch_qty,t.id task_id,t.version task_version,t.plan_id,
+ p.version plan_version,p.manual_change_seq,p.status plan_status,p.plan_name,t.status task_status,t.lock_state,
+ t.start_at,t.end_at,mem.member_qty,op.operation_name,op.operation_code,
+ m.machine_code,w.workshop_name,
+ (SELECT string_agg(DISTINCT bm.beam_type, '、' ORDER BY bm.beam_type) FROM public.xinlan_beam bm
+ WHERE bm.tenant_id=t.tenant_id AND (bm.id=t.beam_id OR bm.id IN
+ (SELECT value::bigint FROM jsonb_array_elements_text(coalesce(t.beam_ids,'[]'::jsonb))))) selected_beam_type,
+ so.sales_order_no,pd.product_code,sol.source_detail_key,to_jsonb(d) detail,h.salesname salesperson
+FROM members mem JOIN public.xinlan_schedule_task t ON t.id=mem.task_id AND t.tenant_id=:tenant_id
+JOIN public.xinlan_schedule_plan p ON p.id=t.plan_id AND p.tenant_id=t.tenant_id
+JOIN public.xinlan_production_batch b ON b.id=mem.batch_id AND b.tenant_id=t.tenant_id
+JOIN public.xinlan_production_order o ON o.id=b.production_order_id AND o.tenant_id=b.tenant_id
+JOIN public.xinlan_sales_order_line sol ON sol.id=o.sales_order_line_id AND sol.tenant_id=o.tenant_id
+JOIN public.xinlan_sales_order so ON so.id=sol.sales_order_id AND so.tenant_id=sol.tenant_id
+JOIN public.xinlan_product pd ON pd.id=sol.product_id AND pd.tenant_id=sol.tenant_id
+JOIN public.xinlan_process_operation pop ON pop.id=t.process_operation_id AND pop.tenant_id=t.tenant_id
+JOIN public.xinlan_operation op ON op.id=pop.operation_id AND op.tenant_id=pop.tenant_id
+LEFT JOIN public.xinlan_machine m ON m.id=t.machine_id AND m.tenant_id=t.tenant_id
+LEFT JOIN public.xinlan_workshop w ON w.id=m.workshop_id AND w.tenant_id=m.tenant_id
+LEFT JOIN stg.aps_order_detail d ON trim(d.idkey)=sol.source_detail_key
+ AND upper(trim(d.orderid))=upper(trim(so.sales_order_no)) AND upper(trim(d.itemno))=upper(trim(pd.product_code))
+LEFT JOIN stg.stg_raw_x_customorder h ON upper(trim(h.orderno))=upper(trim(d.orderid))
+WHERE b.batch_no=ANY(:batch_nos) AND t.status NOT IN ('CANCELLED','CANCELED')
+ AND p.status='CONFIRMED'
+ORDER BY b.batch_no,t.id
+FOR SHARE OF t,p,b
+"""
+
+
+def number(value):
+    try:
+        n = Decimal(str(value))
+        return n if n.is_finite() else None
+    except (InvalidOperation, TypeError, ValueError):
+        return None
+
+
+def date_text(value):
+    if not value:
+        return ''
+    if isinstance(value, datetime):
+        return value.astimezone(CHINA).strftime('%Y-%m-%d %H:%M:%S')
+    return str(value).strip()
+
+
+def validate_rows(rows, batch_nos):
+    groups = {no: [] for no in batch_nos}
+    for row in rows:
+        groups[row['batch_no']].append(dict(row))
+    for no, tasks in groups.items():
+        if not tasks or len({t['plan_id'] for t in tasks}) != 1:
+            raise ValueError(f'{no} 缺少唯一正式排产方案，请刷新或处理重复方案')
+        if len({t['task_id'] for t in tasks}) != len(tasks):
+            raise ValueError(f'{no} 来源明细/订单主表/任务关联不唯一')
+        for t in tasks:
+            if t['plan_status'] != 'CONFIRMED' or t['lock_state'] != 'LOCKED' or t['task_status'] != 'SCHEDULED':
+                raise ValueError(f'{no} 含非锁定待执行任务，不能生成首次派工CSV')
+            if not t['start_at'] or not t['end_at'] or t['end_at'] <= t['start_at']:
+                raise ValueError(f'{no} 任务计划时窗无效')
+            d = t.get('detail') or {}
+            if not t.get('source_detail_key') or str(d.get('idkey','')).strip() != t['source_detail_key']:
+                raise ValueError(f'{no} 缺少有订单主表的精确订单明细，不能派工')
+        if any(t['operation_name'] not in ('整经','球经','片染','束染','分经','浆纱','穿综','上机','织造') for t in tasks):
+            raise ValueError(f'{no} 含本次织造边界之外的工序，请先处理旧路线')
+        if not any(t['operation_name'] == '织造' for t in tasks):
+            raise ValueError(f'{no} 没有织造任务，无法确定完整批次窗口')
+        weaving_end = max(t['end_at'] for t in tasks if t['operation_name']=='织造')
+        if any(t['end_at'] > weaving_end for t in tasks):
+            raise ValueError(f'{no} 前置工序晚于织造结束，请检查正式方案')
+        batch_qty = number(tasks[0]['batch_qty'])
+        if batch_qty is None or batch_qty <= 0:
+            raise ValueError(f'{no} 批次生产数量无效')
+        for stage in STAGES:
+            stage_tasks = [t for t in tasks if t['operation_name'] == stage]
+            if stage_tasks and sum((number(t['member_qty']) or Decimal(0) for t in stage_tasks), Decimal(0)) != batch_qty:
+                raise ValueError(f'{no} {stage}成员任务数量与批次生产数量不守恒')
+    return groups
+
+
+def fingerprint(tasks):
+    # Extraction timestamps/batch counters are not business dispatch revisions.
+    canonical = []
+    for task in tasks:
+        row = dict(task)
+        row['detail'] = {k: v for k, v in task['detail'].items()
+                         if not k.startswith('etl_') and k not in ('ora_rowscn',)}
+        canonical.append(row)
+    return hashlib.sha256(json.dumps(
+        {'rule_version': CSV_RULE_VERSION, 'tasks': canonical},
+        ensure_ascii=False, sort_keys=True, default=str,
+    ).encode()).hexdigest()
+
+
+def build_csv(groups, revisions):
+    result, warnings = [], []
+    for no, tasks in groups.items():
+        base = tasks[0]; d = base['detail']; rev, exported_at = revisions[no]
+        start = min(t['start_at'] for t in tasks)
+        end = max(t['end_at'] for t in tasks)
+        # Beam selection belongs to the member batch, including its weaving tasks.
+        # Repeat the same selected models on every MES stage row for that batch.
+        batch_beam_types = '、'.join(sorted({
+            beam_type.strip()
+            for task in tasks
+            for beam_type in (task.get('selected_beam_type') or '').split('、')
+            if beam_type.strip()
+        }))
+        weaving_workshops = '、'.join(sorted({
+            task['workshop_name'].strip() for task in tasks
+            if task['operation_name'] == '织造' and task.get('workshop_name')
+            and task['workshop_name'].strip()
+        }))
+        for stage, stage_name in STAGES.items():
+            members = [t for t in tasks if t['operation_name'] == stage]
+            if not members:
+                continue
+            row = dict.fromkeys(COLUMNS, '')
+            row.update(IDKEY=str(uuid5(NAMESPACE, f"{base['tenant_id']}|{base['plan_id']}|{no}|{base['source_detail_key']}|{stage}|{rev}")),
+                       ORDERNO=base['sales_order_no'], ITEMNO=base['product_code'], ORDERID=str(d.get('batchno') or '').strip(),
+                       PONO=d.get('pono') or '', GONGYIBIANMA=d.get('craftcode') or '', GUIGE=d.get('item_c_spec') or '',
+                       ZUZHI=d.get('shangjizuzhi') or '', JIAOQI=date_text(d.get('deliverydate1')),
+                       JIHUALIANG='' if d.get('orderqty') is None else str(d['orderqty']), PEIBUAMOUNT='' if d.get('peibuamount') is None else str(d['peibuamount']), STARTTIME=date_text(start), ENDTIME=date_text(end),
+                       STATUS='正常', PLANSTATUS='排产中', PLANTIME=date_text(exported_at), PLANNAME=base['plan_name'],
+                       GONGXUNAME=stage_name,
+                       JITAI=','.join(sorted({t['machine_code'] for t in members if t.get('machine_code')})),
+                       CHEJIAN=','.join(sorted({t['workshop_name'] for t in members if t.get('workshop_name')})),
+                       ZHOULEI=batch_beam_types,
+                       JIHUAZHUANGTAI=INITIAL_STAGE_STATUS[stage],
+                       ZHIZAOJIAGONGHU=weaving_workshops,
+                       CHANGDU='' if d.get('jingchangamount') is None else str(d['jingchangamount']),
+                       DANWEI=d.get('orderunit') or '', YEWUYUAN=base.get('salesperson') or '', RANSELEIXING=d.get('fyproductcode') or '',
+                       RUKO=d.get('ruko') or '', PEIBUMENFU=d.get('peibumenfu') or '', KOHAO=d.get('kohao') or '', KOFU=d.get('kofu') or '',
+                       BANBENHAO=str(rev))
+            row['批次号'] = no
+            for col in ('GONXUHAOS','JIHUAZHUANGTAI','ITEMBIANHAO','GONGYIBIANMA','GUIGE','ZUZHI','JIHUALIANG','PEIBUAMOUNT','ZHOULEI','JITAI','CHEJIAN','ZHIZAOJIAGONGHU','CHANGDU'):
+                if row[col] == '':
+                    warnings.append(f'{no}/{stage_name}: {col}缺失，已留空')
+            result.append(row)
+    buf = io.StringIO(newline=''); writer = csv.DictWriter(buf, fieldnames=COLUMNS, lineterminator='\r\n')
+    writer.writeheader(); writer.writerows(result)
+    return '\ufeff' + buf.getvalue(), result, warnings
+
+
+async def export_mes_csv(session, tenant_id, batch_nos, preview=False, operator_id=None):
+    from .mes_preflight import assert_dispatch_ready
+    from .mes_dispatch import register_exports
+    await session.execute(text("SELECT pg_advisory_xact_lock(hashtext(:key))"),
+                          {"key": f"formal-schedule:{tenant_id}"})
+    batch_nos = list(dict.fromkeys(batch_nos))
+    rows = [dict(r, tenant_id=str(tenant_id)) for r in (await session.execute(text(SQL),
+             {'tenant_id': tenant_id, 'batch_nos': batch_nos})).mappings().all()]
+    try:
+        groups = validate_rows(rows, batch_nos)
+    except ValueError as exc:
+        raise CustomException(msg=str(exc)) from exc
+    await assert_dispatch_ready(session, tenant_id, groups)
+    if preview:
+        return {'ready': True, 'batch_nos': batch_nos, 'mes_connected': False}
+    # Serialize revisions per tenant. Audit entries do not freeze plans or acknowledge MES.
+    await session.execute(text('SELECT pg_advisory_xact_lock(hashtextextended(:key,0))'), {'key': 'aps-mes-csv:'+str(tenant_id)})
+    revisions = {}
+    for no, tasks in groups.items():
+        digest = fingerprint(tasks)
+        last = (await session.execute(text('''SELECT revision,fingerprint,exported_at FROM public.xinlan_mes_csv_export
+            WHERE tenant_id=:tenant AND batch_no=:batch ORDER BY revision DESC LIMIT 1'''),
+            {'tenant': tenant_id, 'batch': no})).mappings().first()
+        if last and last['fingerprint'] == digest:
+            revisions[no] = (last['revision'], last['exported_at'])
+        else:
+            rev = last['revision']+1 if last else 1
+            at = datetime.now(CHINA)
+            await session.execute(text('''INSERT INTO public.xinlan_mes_csv_export
+                (tenant_id,batch_no,revision,fingerprint,exported_at) VALUES (:tenant,:batch,:rev,:digest,:at)'''),
+                {'tenant': tenant_id, 'batch': no, 'rev': rev, 'digest': digest, 'at': at})
+            revisions[no] = (rev, at)
+    content, exported, warnings = build_csv(groups, revisions)
+    records=await register_exports(session,tenant_id,groups,revisions,exported,warnings,operator_id)
+    return {'dispatch_records':records,'csv': content, 'filename': 'APS_MES_'+datetime.now(CHINA).strftime('%Y%m%d_%H%M%S')+'.csv',
+            'row_count': len(exported), 'warnings': warnings, 'mes_connected': False, 'export_only': True}

@@ -8563,7 +8563,17 @@ button.scheme-batch-more {
 .drawer.conclusion-detail-drawer .conclusion-check-list-table th:nth-child(4),
 .drawer.conclusion-detail-drawer .conclusion-check-list-table td:nth-child(4) { width: 27%; min-width: 0; }
 .drawer.conclusion-detail-drawer .conclusion-check-list-table th:nth-child(5),
-.drawer.conclusion-detail-drawer .conclusion-check-list-table td:nth-child(5) { width: 41%; min-width: 0; }
+.drawer.conclusion-detail-drawer .conclusion-check-list-table td:nth-child(5) { width: 33%; min-width: 0; }
+.drawer.conclusion-detail-drawer .conclusion-check-list-table th:nth-child(6),
+.drawer.conclusion-detail-drawer .conclusion-check-list-table td:nth-child(6) { width: 8%; min-width: 0; }
+.drawer.conclusion-detail-drawer .conclusion-check-list-table td,
+.drawer.conclusion-detail-drawer .scheme-conclusion-banner small {
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  overflow-wrap: anywhere;
+  -webkit-line-clamp: unset;
+}
 .drawer.conclusion-detail-drawer .scheme-audit-header,
 .drawer.conclusion-detail-drawer .scheme-audit-record {
   min-width: 0 !important;

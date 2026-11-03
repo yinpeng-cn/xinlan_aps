@@ -317,7 +317,7 @@
           .filter((el) => el.checked)
           .map((el) => el.dataset.noticeChannel);
         try {
-          await saveParam(PARAM_KEYS.noticeChannels, next.join(",") || "inapp");
+          await saveParam(PARAM_KEYS.noticeChannels, next.join(","));
           toast(root, `通知渠道已保存：${next.map(codeText).join("、") || "无"}`);
           window.dispatchEvent(new CustomEvent("xinlan:params-changed", { detail: { key: PARAM_KEYS.noticeChannels } }));
         } catch (error) {

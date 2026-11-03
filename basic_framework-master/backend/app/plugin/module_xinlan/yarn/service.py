@@ -167,7 +167,7 @@ class YarnService:
         # 预占口径与联动排产总览一致：已拆合缸建链的批次（含未正式排产的试排链路）
         # 都按毛需求占住现货；历史演示台账和采购需求不扣减现货。
         reservations = await YarnCRUD.scheme_reservations_by_material(session, tenant_id)
-        stock_sums = await YarnCRUD.stock_sums(session, tenant_id)
+        stock_balances = await YarnCRUD.stock_balances(session, tenant_id)
         leftover_sums = await YarnCRUD.leftover_sums(session, tenant_id)
         if not await cls.leftover_usable(session, tenant_id):
             leftover_sums = {}
@@ -178,7 +178,9 @@ class YarnService:
         zero = Decimal("0")
         rows: list[dict] = []
         for material in materials:
-            stock = stock_sums.get(material.id, zero)
+            balance = stock_balances.get(material.id)
+            stock = Decimal(balance['book'] or 0) if balance else zero
+            usable_stock = Decimal(balance['usable'] or 0) if balance else zero
             leftover = leftover_sums.get(material.id, zero)
             supply7, supply14, supply30 = demand_sums.get(material.id, (zero, zero, zero))
             # 日均需求量与毛需求同源（协议 §14.1）：取排产预占的 30 天窗口，不取采购需求表。
@@ -196,15 +198,25 @@ class YarnService:
                 safety = daily * safety_days * risk_factor
             # ERP 档案属性由同步流程保存在 daily_history 对象中；数值历史数组不含厂家。
             supplier = cls._supplier_name(profile)
+            name = (material.material_name or '').strip()
+            name_missing = not name or name == material.material_code
+            spec = (material.specification or '').strip()
+            if name_missing and spec and spec.replace('.', '', 1).isdigit():
+                spec = f'原始规格 {spec}（待核对）'
             row = YarnInventoryOutSchema(
                 material_id=material.id,
                 code=material.material_code,
-                name=material.material_name,
-                spec=material.specification,
+                name='品名待补' if name_missing else name,
+                spec=spec or '规格待补',
                 type=cls._front_yarn_type(material.material_code),
                 supplier=supplier,
                 supplierSuggestions=suggestions.get(material.id, []),
                 stock=stock,
+                usableStock=usable_stock,
+                stockRecorded=balance is not None,
+                returnedStock=Decimal(balance['returned'] or 0) if balance else zero,
+                unavailableStock=max(zero, stock - usable_stock),
+                materialInfoComplete=not name_missing and bool(spec),
                 reserved=demand7,
                 demand7=demand7,
                 demand14=demand14,
@@ -281,7 +293,7 @@ class YarnService:
                     if usable and leftover.status == 'AVAILABLE' and (leftover.quality_level or '').upper() in {"A", "QUALIFIED", "合格"}
                     else Decimal("0")
                 ),
-                result="合格" if (leftover.quality_level or '').upper() in {"A", "QUALIFIED", "合格"} else leftover.quality_level or "待检",
+                result={"A":"合格","QUALIFIED":"合格","PENDING":"待检","UNQUALIFIED":"不合格"}.get((leftover.quality_level or "").upper(),leftover.quality_level or "待检"),
                 snapshotAt=cls._date(leftover.snapshot_at) if leftover.snapshot_at else None,
                 order=leftover.source_order_no,
             ).model_dump(mode="json")

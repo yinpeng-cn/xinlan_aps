@@ -101,6 +101,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[Any, Any]:
         # 整库自动备份：启动时登记；页面保存策略后在事务提交时重新登记。
         from app.plugin.module_xinlan.integration.backup import BackupService
 
+        await BackupService.recover_drills()
         backup_policy = await BackupService.policy(None)
         BackupService.register_schedule(backup_policy)
         log.info(

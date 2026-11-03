@@ -29,6 +29,11 @@ class YarnInventoryOutSchema(BaseModel):
     type: str = "both"
     supplier: str | None = None
     stock: Decimal = Decimal("0")
+    usableStock: Decimal = Decimal("0")
+    stockRecorded: bool = False
+    returnedStock: Decimal = Decimal("0")
+    unavailableStock: Decimal = Decimal("0")
+    materialInfoComplete: bool = True
     frozen: Decimal = Decimal("0")
     bad: Decimal = Decimal("0")
     customer: Decimal = Decimal("0")

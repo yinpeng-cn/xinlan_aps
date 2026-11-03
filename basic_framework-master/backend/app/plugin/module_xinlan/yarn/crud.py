@@ -3,7 +3,7 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from uuid import uuid4
 
-from sqlalchemy import func, or_, select, text
+from sqlalchemy import case, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.module_system.tenant.model import TenantModel
@@ -31,6 +31,19 @@ class YarnCRUD:
     """纱线管理的数据访问层，只负责查表和写表。"""
 
     @staticmethod
+    async def yarn_source_codes(session: AsyncSession) -> list[str]:
+        """Four yarn pages share yarn-domain sources, never sales-order details."""
+        tables = ('stg_raw_d_yarnprofile', 'stg_raw_srm_wms_yarnindtl',
+                  'stg_raw_srm_wms_yarnoutdtl', 'stg_raw_srm_buy_yarnreqdtl',
+                  'stg_raw_srm_prod_yarnuse')
+        queries = []
+        for name in tables:
+            if await session.scalar(text('SELECT to_regclass(:name) IS NOT NULL'), {'name': 'stg.'+name}):
+                seed_filter = " AND coalesce(to_jsonb(d)->>'memo','') NOT LIKE '辅助排程测试：备货入库%'" if name == 'stg_raw_srm_wms_yarnindtl' else ''
+                queries.append(f"SELECT upper(trim(yarnstyle)) code FROM stg.{name} d WHERE nullif(trim(yarnstyle),'') IS NOT NULL{seed_filter}")
+        return list((await session.scalars(text(' UNION '.join(queries)))).all()) if queries else []
+
+    @staticmethod
     async def tenant_name(session: AsyncSession, tenant_id: str) -> str:
         try:
             tenant_pk = int(tenant_id)
@@ -50,6 +63,8 @@ class YarnCRUD:
         statement = select(MaterialModel).where(
             MaterialModel.tenant_id == tenant_id,
             MaterialModel.material_type == "YARN",
+            MaterialModel.material_code.in_(await YarnCRUD.yarn_source_codes(session)),
+            func.upper(func.trim(func.coalesce(MaterialModel.source_system, ''))).not_in(('MOCK', 'DEMO', 'SIMULATION')),
         )
         if keyword:
             word = f"%{keyword.strip()}%"
@@ -78,6 +93,26 @@ class YarnCRUD:
         )
 
     @staticmethod
+    async def stock_balances(session: AsyncSession, tenant_id: str) -> dict[int, dict]:
+        """Warehouse book balance includes pending/frozen stock; usable does not."""
+        lot = InventoryLotModel
+        returned = func.upper(func.trim(func.coalesce(lot.source_system, ''))) == 'WMS-RETURN'
+        usable = (lot.status == 'AVAILABLE') & (lot.quality_status == 'QUALIFIED') & ~returned
+        rows = (await session.execute(select(
+            lot.material_id, func.count().label('records'),
+            func.sum(case((~returned, lot.on_hand_qty), else_=0)).label('book'),
+            func.sum(case((returned, lot.on_hand_qty), else_=0)).label('returned'),
+            func.sum(case((usable, lot.on_hand_qty), else_=0)).label('usable'),
+        ).where(
+            lot.tenant_id == tenant_id,
+            lot.status.in_(('AVAILABLE', 'FROZEN', 'EXHAUSTED')),
+            func.upper(func.trim(func.coalesce(lot.source_system, ''))).not_in(
+                ('MOCK', 'DEMO', 'SIMULATION', 'WMS-PICKED')),
+            ~func.upper(lot.lot_no).endswith('-MOCK'),
+        ).group_by(lot.material_id))).mappings().all()
+        return {r['material_id']: dict(r) for r in rows}
+
+    @staticmethod
     async def stock_sums(session: AsyncSession, tenant_id: str) -> dict[int, Decimal]:
         statement = (
             select(
@@ -88,6 +123,9 @@ class YarnCRUD:
                 InventoryLotModel.tenant_id == tenant_id,
                 InventoryLotModel.status == "AVAILABLE",
                 InventoryLotModel.quality_status == "QUALIFIED",
+                func.coalesce(InventoryLotModel.source_system, '') != 'WMS-RETURN',
+                func.coalesce(InventoryLotModel.source_system, '').not_in(('MOCK', 'DEMO', 'SIMULATION')),
+                ~InventoryLotModel.lot_no.endswith('-MOCK'),
                 # “账面库存”严格反映 WMS 入库减出库结存。
                 # WMS-PICKED 是已从仓库发出的车间领料量，不属于仓库账面结存，
                 # 不能混加到库存预警页的账面库存列。
@@ -111,6 +149,12 @@ class YarnCRUD:
             .where(
                 LeftoverYarnLotModel.tenant_id == tenant_id,
                 LeftoverYarnLotModel.status == "AVAILABLE",
+                # LY-<material code> is the legacy migration's warehouse balance,
+                # not an independently returned cone lot; never add it again.
+                ~select(MaterialModel.id).where(
+                    MaterialModel.id == LeftoverYarnLotModel.material_id,
+                    LeftoverYarnLotModel.leftover_lot_no == 'LY-' + MaterialModel.material_code,
+                ).exists(),
                 func.coalesce(LeftoverYarnLotModel.source_system, '') != 'WMS_BALANCE',
                 LeftoverYarnLotModel.quality_level.in_(("QUALIFIED", "合格", "A")),
             )
@@ -267,10 +311,9 @@ class YarnCRUD:
                             FROM public.xinlan_original_order oo
                             WHERE oo.tenant_id = po.tenant_id
                               AND oo.order_no = so.sales_order_no
-                              AND (oo.seq_no = sol.line_no OR oo.seq_no IS NULL)
+                              AND oo.source_detail_key = sol.source_detail_key
                               AND (
-                                  p.product_code IS NULL
-                                  OR upper(trim(COALESCE(oo.production_product_no,
+                                  upper(trim(COALESCE(oo.production_product_no,
                                                           oo.order_product_no)))
                                      = upper(trim(p.product_code))
                               )
@@ -361,6 +404,7 @@ class YarnCRUD:
                 InTransitStockModel.tenant_id == tenant_id,
                 MaterialModel.tenant_id == tenant_id,
                 MaterialModel.material_type == "YARN",
+                MaterialModel.material_code.in_(await YarnCRUD.yarn_source_codes(session)),
             )
         )
         if status:
@@ -381,6 +425,7 @@ class YarnCRUD:
                 LeftoverYarnLotModel.tenant_id == tenant_id,
                 MaterialModel.tenant_id == tenant_id,
                 MaterialModel.material_type == "YARN",
+                MaterialModel.material_code.in_(await YarnCRUD.yarn_source_codes(session)),
             )
             .where(func.coalesce(LeftoverYarnLotModel.source_system, '') != 'WMS_BALANCE')
             .order_by(LeftoverYarnLotModel.snapshot_at.desc(), LeftoverYarnLotModel.id)
@@ -400,6 +445,7 @@ class YarnCRUD:
                 PurchaseRequirementModel.tenant_id == tenant_id,
                 MaterialModel.tenant_id == tenant_id,
                 MaterialModel.material_type == "YARN",
+                MaterialModel.material_code.in_(await YarnCRUD.yarn_source_codes(session)),
             )
             .order_by(PurchaseRequirementModel.required_at, PurchaseRequirementModel.id)
         )

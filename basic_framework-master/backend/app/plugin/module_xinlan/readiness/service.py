@@ -63,6 +63,18 @@ STANDARD_NOTE = "【口径同后端“锁定/确认”校验（_task_support_res
 class ReadinessService:
     """排产就绪性业务层：按方案逐批次做 9 项检查。"""
 
+    @staticmethod
+    def _formal_route_id(plan: dict | None, relations: list[dict]) -> int | None:
+        """Only an already formal chain may retain its historical route version."""
+        tasks = [t for t in relations if t.get("kind") in {"dye", "weave"}]
+        statuses = {"SCHEDULED", "CONFIRMED", "RUNNING", "IN_PROGRESS", "COMPLETED", "FINISHED"}
+        routes = {t.get("task_route_id") for t in tasks}
+        if (plan and plan["status"] == "CONFIRMED" and tasks
+                and all(str(t.get("status", "")).upper() in statuses for t in tasks)
+                and len(routes) == 1 and None not in routes):
+            return next(iter(routes))
+        return None
+
     # ------------------------------------------------------------------
     # 通用小工具
     # ------------------------------------------------------------------
@@ -136,6 +148,20 @@ class ReadinessService:
     @classmethod
     async def _check_tech(cls, session: AsyncSession, tenant_id: str, row: dict) -> dict:
         """订单必须存在 ACTIVE 的工艺卡绑定，且绑定路线本身有效。"""
+        # Existing formal task versions are historical facts, independent of the
+        # order's current binding. This does not authorize a new confirmation.
+        if row.get("formal_route_id") is not None:
+            route = (await session.execute(text("""
+                SELECT route_code, route_version, status FROM public.xinlan_process_route
+                WHERE tenant_id=:tenant_id AND id=:route_id
+            """), {"tenant_id": tenant_id, "route_id": row["formal_route_id"]})).mappings().first()
+            if route is None:
+                return cls._check("tech", "技术工艺卡", "hard", "bad", "历史工艺版本缺失",
+                                  "正式任务引用的工艺版本已不存在，需核对历史数据，不能自动替换。")
+            return cls._check("tech", "技术工艺卡", "hard", "ok",
+                              f"{route['route_code']} / {route['route_version']}（正式计划版本）",
+                              "沿用已正式排产任务引用的工艺版本；后续版本停用不追溯撤销正式计划。"
+                              "设备、数量、库存和实际冲突仍独立校验；新排产必须绑定有效工艺。")
         binding = (
             await session.execute(
                 text(
@@ -437,15 +463,16 @@ class ReadinessService:
                         "hard",
                         "bad",
                         "原纱供给数据未同步",
-                        f"任务 {task['task_no']} 的纱线 {code}（{yarn.get('material_name')}）"
-                        "在 xinlan_inventory_lot 中没有同步记录，不能确认当前原纱供给状态。",
+                        f"纱线 {code} 尚无库存同步记录，无法确认供给状态，请同步后重新检查。",
                     )
-                if yarn.get("has_shortage"):
+                if yarn.get("has_shortage") or yarn.get("has_spot_shortage"):
                     parts.append(
                         f"任务 {task['task_no']}：{code}（{yarn.get('material_name')}）需求 "
                         f"{cls._fmt(yarn.get('required_qty'))}{unit}，现货可用 "
-                        f"{cls._fmt(yarn.get('net_available_qty'))}{unit}，缺口 "
-                        f"{cls._fmt(shortage)}{unit}；供给数据已同步，按协议仅形成最晚备齐风险"
+                        f"{cls._fmt(yarn.get('spot_available_qty', yarn.get('net_available_qty')))}{unit}，现货缺口 "
+                        f"{cls._fmt(yarn.get('spot_shortage_qty', shortage))}{unit}；"
+                        f"计划到货保障 {cls._fmt(yarn.get('inbound_qty'))}{unit}，"
+                        "开工前须实际齐套，当前保留为最晚备齐风险"
                     )
                     continue
                 parts.append(
@@ -1015,7 +1042,7 @@ class ReadinessService:
             "combs": [dict(item) for item in combs],
             "held_reservations": [dict(item) for item in reservations],
             "beam_buffer_hours": resource_rules.get("beam_turnaround_hours"),
-            "beam_strict_type": rule_flag(resource_rules.get("beam_type_strict_check")),
+            "beam_strict_type": True,  # Protocol: compatibility cannot be disabled.
             "selected": [],
         }
 
@@ -1311,52 +1338,10 @@ class ReadinessService:
                 "无织造任务可校验",
                 "本方案内没有覆盖该批次的织造任务，无法校验经纬纱物料与库存。",
             )
-        param = row.get("param") or {}
-        details: list[str] = []
-        for label, code, name, available in (
-            ("经纱", param.get("warp_code"), param.get("warp_name"), param.get("warp_available_qty")),
-            ("纬纱", param.get("weft_code"), param.get("weft_name"), param.get("weft_available_qty")),
-        ):
-            if code is None:
-                return cls._check(
-                    "material_weave",
-                    "经纬纱库存",
-                    "hard",
-                    "bad",
-                    "缺少经纬纱线物料",
-                    f"任务 {task['task_no']} 的排产参数缺少{label}物料"
-                    "（warp_material_id / weft_material_id 为空）。",
-                )
-            quantity = cls._num(available) or Decimal(0)
-            row_count_key = "warp_inventory_row_count" if label == "经纱" else "weft_inventory_row_count"
-            if int(param.get(row_count_key) or 0) <= 0:
-                return cls._check(
-                    "material_weave",
-                    "经纬纱库存",
-                    "hard",
-                    "bad",
-                    "原纱供给数据未同步",
-                    f"任务 {task['task_no']} 的{label} {code}（{name}）在 xinlan_inventory_lot 中没有同步记录。",
-                )
-            if quantity <= 0:
-                return cls._check(
-                    "material_weave",
-                    "经纬纱库存",
-                    "soft",
-                    "warn",
-                    f"纱线 {code} 数量缺口",
-                    f"任务 {task['task_no']} 的{label} {code}（{name}）已有库存同步记录，"
-                    "但当前合格可用量为 0，仅形成最晚备齐风险，不阻断正式排产。",
-                )
-            details.append(f"{label} {code}（{name}）合格在库 {cls._fmt(quantity)}")
-        return cls._check(
-            "material_weave",
-            "经纬纱库存",
-            "hard",
-            "ok",
-            "、".join(item.split("（")[0] for item in details),
-            f"任务 {task['task_no']} 经纬纱物料齐备且均有合格库存：" + "；".join(details) + "。",
-        )
+        from app.plugin.module_xinlan.schedule.yarn_contract import assess_yarn_supply
+        verdict = assess_yarn_supply(row.get("weave_yarns") or [])
+        return cls._check("material_weave", "经纬纱库存", verdict["level"], verdict["state"],
+                          verdict["status"], verdict["detail"])
 
     # ------------------------------------------------------------------
     # 检查 9：交期基础（soft，绝不阻断）
@@ -1713,7 +1698,7 @@ class ReadinessService:
                     WITH plan_task AS (
                         SELECT DISTINCT st.id AS task_id, st.task_no, st.batch_id, st.machine_id,
                                st.start_at, st.end_at, st.status, st.plan_id,
-                               po.id AS process_operation_id,
+                               po.id AS process_operation_id, po.route_id AS task_route_id,
                                po.operation_id,
                                o.operation_code,
                                po.resource_type AS operation_resource_type,
@@ -1900,7 +1885,7 @@ class ReadinessService:
             int(task["task_id"])
             for tasks in relations.values()
             for task in tasks
-            if task.get("kind") == "dye" and task.get("task_id") is not None
+            if task.get("kind") in {"dye", "weave"} and task.get("task_id") is not None
         ]
         dye_resources_by_task, dye_resource_errors = await cls._dye_resources_batch(
             session,
@@ -1922,6 +1907,12 @@ class ReadinessService:
                 # 织造任务没有落在织造类设备上时，织造专有资源（织轴/钢筘/经纬纱）
                 # 与后端 _task_support_resources 的 gate 一致：不进入校验分支。
                 weave_task = None
+            formal_route_id = cls._formal_route_id(plan, batch_relations)
+            if formal_route_id is not None:
+                row["formal_route_id"] = formal_route_id
+            if weave_task is not None:
+                resource = dye_resources_by_task.get(int(weave_task["task_id"]))
+                row["weave_yarns"] = resource.get("yarns", []) if resource else []
             # 编号级占用从该批次染色开始持续到织造结束，与正式确认同一窗口。
             beam_task = dict(weave_task) if weave_task is not None else None
             if beam_task is not None:
@@ -1991,6 +1982,13 @@ class ReadinessService:
                     "ready": not blocked_by,
                     "blocked_by": blocked_by,
                     "checks": checks,
+                    "formally_scheduled": formal_route_id is not None and not missing_dye and not missing_weave,
+                    "yarn_task_id": next((int(t["task_id"]) for t in batch_relations
+                                          if t.get("kind") == "dye"),
+                                         int(weave_task["task_id"]) if weave_task else None),
+                    "yarns": (next((dye_resources_by_task.get(int(t["task_id"]), {}).get("yarns", [])
+                                    for t in batch_relations if t.get("kind") == "dye"), [])
+                              or row.get("weave_yarns", [])),
                 }
             )
 

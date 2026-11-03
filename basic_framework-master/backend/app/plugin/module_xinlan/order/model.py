@@ -42,6 +42,7 @@ class SalesOrderLineModel(MappedBase):
     tenant_id: Mapped[str] = mapped_column(String(32), nullable=False)
     tenant_name: Mapped[str] = mapped_column(String(64), nullable=False)
     sales_order_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    source_detail_key: Mapped[str | None] = mapped_column(String(100), nullable=True, comment="Oracle订单明细IDKEY")
     line_no: Mapped[int] = mapped_column(Integer, nullable=False)
     product_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
     color_code: Mapped[str | None] = mapped_column(String(32), nullable=True)

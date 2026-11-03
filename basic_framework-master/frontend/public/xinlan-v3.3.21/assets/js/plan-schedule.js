@@ -4572,7 +4572,7 @@
       (g = null));
   }
   function xinlanUnlockPolicy(){
-    return window.XinlanRuleGovernance?.getLockPolicy?.() || {approvalEnabled:true,approverRole:"计划主管",requestExpiryHours:24,resourceRelease:true};
+    return {approvalEnabled:false,resourceRelease:true,reasonRequired:true};
   }
   function xinlanFindChainsByPlanIds(planIds){
     return E.filter(chain=>Ct(chain).some(plan=>planIds.includes(plan.id)));
@@ -4686,16 +4686,21 @@
     }
     tasks=chainTasks.filter(plan=>plan.status==="locked");
     const policy=xinlanUnlockPolicy();
-    Je("提交异常解锁申请",`<div class="modal-tip">申请提交后不会立即释放资源。由${F(policy.approverRole)}审批通过后，系统以事务方式同步释放机台、织轴、原纱以及钢筘规格数量时窗预占，并将批次恢复为待排产状态。</div><div class="form-grid"><div class="form-label">解锁批次</div><div class="form-control full"><input value="${chains.map(xinlanChainBatchNo).join("、")}" disabled/></div><div class="form-label">解锁原因</div><div class="form-control full"><select id="unlockReason"><option value="">请选择</option><option>设备故障</option><option>急单插队</option><option>工艺变更</option><option>上游交期更新</option><option>物料异常</option><option>质量异常</option><option>上游订单取消</option><option>其他</option></select></div><div class="form-label">补充说明</div><div class="form-control full"><textarea id="unlockNote" placeholder="请输入具体原因，至少5个字"></textarea></div><div class="form-label">审批时限</div><div class="form-control full"><input value="${policy.requestExpiryHours}小时内" disabled/></div></div>`,()=>{
-      const reason=e("unlockReason").value,note=e("unlockNote").value.trim();
-      if(!reason||note.length<5){he("请选择原因并填写至少5个字的说明","error");return false;}
-      const backendTaskIds=tasks.map(plan=>Number(plan.backendTaskId)).filter(id=>Number.isInteger(id)&&id>0);
-      if(backendTaskIds.length!==tasks.length){he("提交失败：部分正式任务尚未同步到服务器，请刷新排产数据后重试","error");return false;}
-      const request={requestNo:`ULR-${xinlanExecutionCompactDate()}-${String(apsUnlockRequestSeq++).padStart(3,"0")}`,versionNo:apsCurrentVersion?.versionNo||"未关联版本",chainIds:chains.map(row=>row.id),chainNos:chains.length?chains.map(xinlanChainBatchNo):tasks.map(row=>row.id),taskIds:chains.length?chains.flatMap(chain=>Ct(chain).map(plan=>plan.id)):tasks.map(row=>row.id),backendTaskIds,reason,note,requestedAt:xinlanExecutionNow(),requestedBy:xinlanCurrentGanttUser(),approverRole:policy.approverRole,status:"PENDING"};
-      apsUnlockRequests.unshift(request);apsExecutionAudit.unshift({at:request.requestedAt,action:"提交解锁申请",versionNo:request.versionNo,operator:request.requestedBy,detail:`${request.requestNo} · ${request.chainNos.length}项计划等待${policy.approverRole}审批`});
-      M.clear();xinlanRenderExecutionBar();Fe();he(`已提交${request.requestNo}，审批前资源保持锁定`,"success");return true;
-    },"提交审批");
+    Je("解锁计划",`<div class="modal-tip">有权限人员填写原因后直接解锁，不经过APS审批；服务端校验整条链路，事务释放全部预占资源。</div><div class="form-grid"><div class="form-label">解锁批次</div><div class="form-control full"><input value="${chains.map(xinlanChainBatchNo).join("、")}" disabled/></div><div class="form-label">解锁原因</div><div class="form-control full"><textarea id="unlockNote" placeholder="请填写具体原因，至少5个字"></textarea></div></div>`,async()=>{
+      const reason=e("unlockNote").value.trim();
+      if(reason.length<5){he("请填写至少5个字的解锁原因","error");return false;}
+      const ids=[...new Set(tasks.map(plan=>Number(plan.backendTaskId)))];
+      if(!ids.length||ids.some(id=>!Number.isInteger(id)||id<=0)){he("缺少正式任务编号，请刷新后重试","error");return false;}
+      try{
+        const api=window.XinlanScheduleApi;
+        if(!api?.unlockMany)throw Error("解锁接口尚未加载");
+        const result=await api.unlockMany(ids,reason);
+        if(result?.released!==true||ids.some(id=>!(result.task_ids||[]).includes(id)))throw Error("服务端未确认完整释放，请刷新核对");
+        M.clear();await api.sync(true);xinlanRenderExecutionBar();Fe();he("计划已解锁，资源已由服务端释放","success");return true;
+      }catch(error){he(`解锁失败：${error.message}`,"error");return false;}
+    },"确认解锁");
   }
+
   function Ve() {
     if (!apsCurrentVersion || apsCurrentVersion.state !== "CONFIRMED") {
       return void he("请先完成正式排产", "error");
@@ -7973,7 +7978,11 @@
   }
   function xinlanYarnBase(e) {
     window.__cnt = window.__cnt || { alloc: 0, needAt: 0, gt: 0, base: 0 }; window.__cnt.base++;
-    const plans = e.dyeIds.map((id) => A.find((row) => row.id === id)).filter(Boolean),
+    const authoritative = window.XinlanReadinessBridge?.get(e?.order, e?.batchNo);
+    const sourcePlan = A.find(plan => Number(plan.backendTaskId) === Number(authoritative?.yarn_task_id));
+    const plans = Array.isArray(authoritative?.yarns) && authoritative.yarns.length
+      ? [{...sourcePlan, id: sourcePlan?.id || e.id, batchNo: sourcePlan?.batchNo || e.batchNo, dyeResources: {yarns: authoritative.yarns}}]
+      : e.dyeIds.map((id) => A.find((row) => row.id === id)).filter(Boolean),
       backendYarn = xinlanBackendYarnBase(plans, e),
       material = window.XinlanMasterData?.getMaterialForOrder(e.order, e.product, e.spec, e.color) || null,
       // 合缸共享染色按实际执行总量测算原纱；普通批次仍按本订单贡献量测算。
@@ -8689,7 +8698,39 @@
     );
     return { pools, allocations, materialAllocations };
   }
+  function xinlanAuthoritativeYarn(chain) {
+    const row = window.XinlanReadinessBridge?.get(chain?.order, chain?.batchNo);
+    const yarns = row?.yarns;
+    if (!Array.isArray(yarns) || !yarns.length) return null;
+    const sourcePlan = A.find(plan => Number(plan.backendTaskId) === Number(row.yarn_task_id));
+    const share = sourcePlan ? xinlanMergeShareRatio(sourcePlan, chain) : 1;
+    const sum = (key) => yarns.reduce((total, yarn) => total + Math.max(0, Number(yarn[key]) || 0), 0);
+    const known = yarns.every(yarn => yarn.material_code && yarn.requirement_known && yarn.inventory_data_synced);
+    const spotOf = yarn => Math.max(0, Number(yarn.spot_available_qty ?? (Number(yarn.net_available_qty || 0) - Number(yarn.inbound_qty || 0))) || 0);
+    const spotGap = yarn => Math.max(0, Number(yarn.spot_shortage_qty ?? (Number(yarn.required_qty || 0) - spotOf(yarn))) || 0);
+    const shortage = yarns.reduce((total, yarn) => total + ((yarn.has_spot_shortage ?? yarn.has_shortage) ? spotGap(yarn) : 0), 0) * share;
+    const supplyShortage = yarns.reduce((total, yarn) => total + (yarn.has_shortage ? Math.max(0, Number(yarn.shortage_qty) || 0) : 0), 0) * share;
+    const demand = sum("required_qty") * share, stock = yarns.reduce((total, yarn) => total + spotOf(yarn), 0);
+    const planned = row.formally_scheduled === true || chain.linkedScheduled === true;
+    const status = !known ? "待同步" : supplyShortage > 0 ? "供应待落实" : shortage > 0 ? "采购保障" : planned ? "已预占" : "现货满足";
+    const rate = known ? Math.min(100, demand ? Math.round(100 * stock / demand) : 100) : null;
+    const inbound = sum("inbound_qty");
+    return {
+      known, demandKg: demand, stockAllocatedKg: stock, availableKg: stock + inbound,
+      shortage, supplyShortage, preShortage: shortage, inTransitKg: inbound, purchaseGuardKg: inbound,
+      rate, currentRate: rate, ready: known && !shortage, finalReady: known && !shortage,
+      selectable: known, expected: inbound > 0, transitRisk: known && shortage > 0,
+      purchaseDelayRisk: false, purchaseBufferRisk: false, status,
+      className: known ? shortage ? "warn" : "ok" : "warn",
+      spec: yarns.map(y => y.material_code).join("、"), specCount: yarns.length,
+      materialRows: yarns.map(y => ({code: y.material_code, required: (Number(y.required_qty) || 0) * share})),
+      latestAt: chain.yarnLatestAt || "—", estimatedUseAt: chain.yarnLatestAt || "—", etaAt: "—",
+      supplier: "—", formal: planned, phase: planned ? "final" : "rolling", transitAllocations: [], source: "backend",
+    };
+  }
   function St(chain) {
+    const authoritative = xinlanAuthoritativeYarn(chain);
+    if (authoritative) return authoritative;
     const base = xinlanYarnBase(chain),
       allocation = xinlanYarnAllocation().allocations.get(chain.id);
     if (!base.known || !allocation)
@@ -11450,6 +11491,10 @@
     return lifecycle;
   }
   function xinlanYarnPrepFeedback(chain) {
+    const received=chain?.preparationFeedback?.YARN;
+    if(received)return {status:received.defaulted?'':({COMPLETED:'completed',IN_PROGRESS:'preparing',PENDING:'pending',FAILED:'failed'})[received.status],
+      realtime:!received.defaulted,assumedCompleted:received.defaulted===true,preparedKg:null,
+      updatedAt:received.defaulted?'':received.actual_at,completedAt:!received.defaulted&&received.status==='COMPLETED'?received.actual_at:''};
     const raw = String(chain?.yarnPrepStatus || chain?.yarnPreparationStatus || "").trim().toLowerCase();
     const status = ["completed", "done", "备纱完成"].includes(raw)
       ? "completed"
@@ -11480,7 +11525,7 @@
       stockReady = known && results.every((row) => Number(row.preShortage || 0) === 0),
       ready = known && results.every((row) => row.finalReady),
       supplyReady = known && results.every((row) => Number(row.supplyShortage || 0) === 0),
-      formal = e.chains.length > 0 && e.chains.every((chain) => gt(chain) === "locked" || Boolean(chain.resourceReservations)),
+      formal = e.chains.length > 0 && e.chains.every((chain) => xinlanChainPlanned(chain)),
       // 总览卡片必须与“原纱采购与到货”抽屉使用同一份订单工艺卡明细。
       // 旧逻辑只累加 St() 的主纱分配，导致一单同时有经纱和纬纱时显示成 1 种。
       schemeMaterialRows = e.chains.flatMap((chain) => {
@@ -11536,14 +11581,30 @@
           supplyShortage: rows.reduce((sum, row) => sum + Math.max(0, row.demand - row.stock - row.transit), 0),
         };
       })(),
+      authoritativeSupply = results.every(row => row.source === "backend") ? (() => {
+        const materials = new Map();
+        e.chains.forEach(chain => {
+          const row = window.XinlanReadinessBridge?.get(chain.order, chain.batchNo);
+          (row?.yarns || []).forEach(yarn => {
+            const code = String(yarn.material_code || "");
+            if (!code || materials.has(code)) return;
+            const inbound = Math.max(0, Number(yarn.inbound_qty) || 0);
+            materials.set(code, {stock: Math.max(0, Number(yarn.spot_available_qty ?? (Number(yarn.net_available_qty || 0) - inbound)) || 0), inbound});
+          });
+        });
+        return {stock: [...materials.values()].reduce((total, row) => total + row.stock, 0),
+          inbound: [...materials.values()].reduce((total, row) => total + row.inbound, 0)};
+      })() : null,
       demandKg = schemeMaterialRows.length
         ? schemeMaterialRows.reduce((sum, row) => sum + (Number(row.required) || 0), 0)
         : results.reduce((sum, row) => sum + (row.demandKg || 0), 0),
       stockAllocatedKg = known
-        ? (schemeMaterialCodes.size ? schemeSupply.stock : results.reduce((sum, row) => sum + (row.stockAllocatedKg || 0), 0))
+        ? (authoritativeSupply ? authoritativeSupply.stock
+          : schemeMaterialCodes.size ? schemeSupply.stock : results.reduce((sum, row) => sum + (row.stockAllocatedKg || 0), 0))
         : null,
       inTransitKg = known
-        ? (schemeMaterialCodes.size ? schemeSupply.transit : results.reduce((sum, row) => sum + (row.inTransitKg || 0), 0))
+        ? (authoritativeSupply ? authoritativeSupply.inbound
+          : schemeMaterialCodes.size ? schemeSupply.transit : results.reduce((sum, row) => sum + (row.inTransitKg || 0), 0))
         : null,
       availableKg = known ? stockAllocatedKg + inTransitKg : null,
        // 顶部统计、方案原纱卡和链路正式排产必须复用同一份链路分配结果。
@@ -11587,9 +11648,11 @@
       anyPrepFeedback = prepFeedback.some((row) => row.feedback.status),
       allPrepCompleted = prepFeedback.length > 0 && prepFeedback.every((row) => row.feedback.status === "completed"),
       anyPrepStarted = prepFeedback.some((row) => ["preparing", "completed"].includes(row.feedback.status)),
+      prepQuantityKnown = prepFeedback.length > 0 && prepFeedback.every(row => row.feedback.preparedKg != null && row.feedback.realtime),
       preparedKg = prepFeedback.reduce((sum, row) => {
         const demand = Number(row.yarn?.demandKg || 0);
-        if (row.feedback.status === "completed") return sum + demand;
+        if (row.feedback.preparedKg == null) return sum;
+        if (row.feedback.status === "completed") return sum + Math.min(demand, Math.max(0, Number(row.feedback.preparedKg)));
         if (row.feedback.status === "preparing") return sum + Math.min(demand, Math.max(0, Number(row.feedback.preparedKg || 0)));
         return sum;
       }, 0),
@@ -11617,7 +11680,7 @@
       displayClassName = !known
         ? "warn"
         : displayStatus === "采购延期" || displayStatus === "缺料"
-          ? "bad"
+          ? "warn"
           : displayStatus === "备纱中" || displayStatus === "采购保障"
             ? "warn"
             : "ok";
@@ -11648,6 +11711,7 @@
       displayStatus,
       displayClassName,
       prepPreparedKg: Math.min(demandKg, preparedKg),
+      prepQuantityKnown,
       prepPendingKg: Math.max(0, demandKg - preparedKg),
       prepUpdatedAt,
       prepCompletedAt,
@@ -11793,8 +11857,9 @@
       weaveFirst = warpWindow.weaveFirst,
       prepStart = warpWindow.start ? new Date(new Date(warpWindow.start).getTime() - xinlanYarnSupplyLeadConfig().prepDays * 86400000).toISOString() : '',
       yarnStatus = yarn.displayStatus || yarn.status || "待同步",
-      yarnState = feedback.status === "completed"
+      yarnState = feedback.assumedCompleted || feedback.status === "completed"
         ? { text: "已完成", className: "ok" }
+        : feedback.status === "failed" ? { text: "失败", className: "bad" }
         : feedback.status === "preparing"
           ? { text: "备纱中", className: "warn" }
           : /缺料|采购延期|供应待落实|待同步/.test(yarnStatus)
@@ -11808,7 +11873,8 @@
       batchBeamQty = Number(chain.beamQty),
       requiredBeamQty = Number.isSafeInteger(batchBeamQty) && batchBeamQty > 0
         ? batchBeamQty : warp.requiredQtyKnown ? warp.requiredQty : null,
-      warpState = warp.status === "整经完成"
+      warpState = warp.status === "整经失败" ? { text: "失败", className: "bad" }
+        : warp.status === "整经完成"
         ? { text: "已完成", className: "ok" }
         : warp.status === "整经中"
           ? { text: "整经中", className: "warn" }
@@ -11822,23 +11888,23 @@
         taskId: `YARN-${orderPart}-${keyPart}`,
         label: "备纱任务",
         status: planned ? yarnState.text : "待正式排产",
-        statusEnabled: planned && feedback.realtime,
-        className: planned && feedback.realtime ? yarnState.className : "scheduled",
+        statusEnabled: planned && (feedback.realtime || feedback.assumedCompleted),
+        className: planned && (feedback.realtime || feedback.assumedCompleted) ? yarnState.className : "scheduled",
         quantity: `${Number(yarn.demandKg || 0).toLocaleString()}kg`,
-        progressText: planned && feedback.realtime ? `已备 ${Number(feedback.preparedKg || 0).toLocaleString()}kg` : "",
+        progressText: planned && feedback.realtime && feedback.preparedKg != null ? `已备 ${Number(feedback.preparedKg || 0).toLocaleString()}kg` : "",
         window: planned ? (prepStart && warpWindow.start ? `计划 ${xinlanCompactResourceDate(prepStart)}—${xinlanCompactResourceDate(warpWindow.start)}` : "备纱计划窗口待计算") : "正式排产后倒算",
-        prerequisite: planned && feedback.realtime ? `第三方回传：${yarnState.text}` : planned ? `逻辑倒算：${yarnStatus}` : "待正式排产后倒算",
+        prerequisite: planned && feedback.assumedCompleted ? "无回执默认完成" : planned && feedback.realtime ? `第三方回传：${yarnState.text}` : planned ? `逻辑倒算：${yarnStatus}` : "待正式排产后倒算",
       },
       warping: {
         taskId: `WARP-${orderPart}-${keyPart}`,
         label: "整经交接",
         status: planned ? warpState.text : "待正式排产",
-        statusEnabled: planned && warp.realtime,
-        className: planned && warp.realtime ? warpState.className : "scheduled",
+        statusEnabled: planned && (warp.realtime || warp.assumedCompleted),
+        className: planned && (warp.realtime || warp.assumedCompleted) ? warpState.className : "scheduled",
         quantity: requiredBeamQty != null ? `${requiredBeamQty}轴` : "需求轴数待核对",
         progressText: warp.completedQtyKnown ? `已完成 ${warp.completedQty}轴` : "",
         window: planned ? (beamWindow.start && beamWindow.end ? `织轴时窗 ${xinlanCompactResourceDate(beamWindow.start)}—${xinlanCompactResourceDate(beamWindow.end)}` : "织轴时窗待同步") : "织轴时窗正式排产后生成",
-        prerequisite: planned && warp.realtime ? `第三方回传：${warpState.text}` : planned ? (warp.yarnGateBlocked ? `逻辑倒算：前置原纱${yarnStatus}` : weaveFirst ? (weaves.length ? `逻辑倒算：${weaves.map((plan) => plan.id).join("、")}开工前完成整经` : "逻辑倒算：织造任务待生成") : dyes.length ? `逻辑倒算：${dyes.map((plan) => plan.id).join("、")}开工前完成整经` : "逻辑倒算：染色任务待生成") : "待正式排产后倒算",
+        prerequisite: planned && warp.assumedCompleted ? "无回执默认完成" : planned && warp.realtime ? `第三方回传：${warpState.text}` : planned ? (warp.yarnGateBlocked ? `逻辑倒算：前置原纱${yarnStatus}` : weaveFirst ? (weaves.length ? `逻辑倒算：${weaves.map((plan) => plan.id).join("、")}开工前完成整经` : "逻辑倒算：织造任务待生成") : dyes.length ? `逻辑倒算：${dyes.map((plan) => plan.id).join("、")}开工前完成整经` : "逻辑倒算：染色任务待生成") : "待正式排产后倒算",
       },
     };
   }
@@ -12081,11 +12147,10 @@
     // 正式方案必须优先，不能被旧试排方案的“任务缺失”覆盖。
     return status === "CONFIRMED" ? 2 : status === "TRIAL" ? 1 : 0;
   }
-  function xinlanRegisterBackendReadiness(rows) {
+  function xinlanRegisterBackendReadiness(rows, previousExceptions = null) {
     (Array.isArray(rows) ? rows : []).forEach((row) => {
-      if (!row) return;
+      if (!row?.production_order_no || !row?.batch_no || !Array.isArray(row.checks) || !row.checks.length) return;
       const key = xinlanReadinessKey(row.production_order_no, row.batch_no);
-      if (key === "::") return;
       const existing = xinlanBackendReadiness.get(key);
       const currentPriority = xinlanReadinessPriority(row);
       const existingPriority = xinlanReadinessPriority(existing);
@@ -12097,6 +12162,21 @@
         (currentPriority === existingPriority && currentPlanId >= existingPlanId)
       ) {
         xinlanBackendReadiness.set(key, row);
+        // 只有被接受的本批次权威检查才能废弃旧执行失败；当前阻断仍由 checks 给出。
+        // 仅显式的已正式排产事实同步展示状态；不执行确认、资源锁定或 MES 操作。
+        E.forEach((chain) => {
+          if (xinlanReadinessKey(chain.order, chain.batchNo) !== key) return;
+          if (previousExceptions && (!previousExceptions.has(chain) ||
+              previousExceptions.get(chain) !== chain.formalScheduleException)) return;
+          delete chain.formalScheduleException;
+          // Reflect committed server facts; a successful precheck alone never confirms a plan.
+          if (row.formally_scheduled === true && String(row.plan_status).toUpperCase() === "CONFIRMED") {
+            chain.linkedScheduled = true;
+            chain.planConfirmed = true;
+            chain.trialScheduled = false;
+            chain.stage = "linkedScheduled";
+          }
+        });
       }
     });
     return xinlanBackendReadiness.size;
@@ -12166,6 +12246,8 @@
     xinlanOverviewSyncFailedPlans = event.detail?.failedPlanIds || [];
     xinlanOverviewSyncReadinessDone = true;
     xinlanFinishOverviewSyncIfReady();
+    // 单独刷新车间任务也可能触发 readiness 请求，失败时同样覆盖旧卡片。
+    if (!xinlanOverviewSyncActive && xinlanOverviewSyncFailedPlans.length && "overview" === d) ce();
   });
   // 桥只定义了订阅端，还必须有人喂数据：总览/车间任务每次从后端刷新后，按任务
   // 携带的 plan_id 拉 /xinlan/readiness/plans/{id}，把每个批次的权威结论注册回桥。
@@ -12227,6 +12309,7 @@
         const failedPlanIds = [];
         await xinlanMapLimited(mergedIds, 4, async (planId) => {
           if (epoch !== xinlanOverviewSyncEpoch) return;
+          const previousExceptions = new Map(E.map((chain) => [chain, chain.formalScheduleException]));
           try {
             const data = await api.readiness(planId);
             if (epoch !== xinlanOverviewSyncEpoch) return;
@@ -12239,7 +12322,12 @@
                 plan_id: row?.plan_id || Number(planId),
                 plan_status: row?.plan_status || data?.plan_status || "",
               }));
-            if (rows.length && window.XinlanReadinessBridge?.register(rows)) changed = true;
+            if (!rows.length || rows.some((row) => !row.production_order_no || !row.batch_no ||
+                !Array.isArray(row.checks) || !row.checks.length)) {
+              failedPlanIds.push(planId);
+              return;
+            }
+            if (window.XinlanReadinessBridge?.register(rows, previousExceptions)) changed = true;
           } catch (error) {
             failedPlanIds.push(planId);
             console.warn("排产就绪性同步失败", planId, error);
@@ -12337,6 +12425,7 @@
       );
       const checks = backendVerdict.checks.map((item) => ({
         key: item.key,
+        level: item.level,
         label: item.label,
         state: item.state === "ok" ? "ok" : item.state === "warn" ? "warn" : "bad",
         status: item.status || "",
@@ -12352,7 +12441,7 @@
           : checks.filter((item) => item.state === "bad" && !item.cascade),
         warnings = checks.filter((item) => item.state === "warn"),
         dueRisks = warnings.filter((item) => item.key === "due"),
-        blockingWarnings = warnings.filter((item) => !["due", "yarn", "beam"].includes(item.key));
+        blockingWarnings = warnings.filter((item) => item.level !== "soft" && !["due", "yarn", "material_weave", "beam"].includes(item.key));
       return {
         ready: blockers.length === 0 && warnings.length === 0,
         runnable: blockers.length === 0 && blockingWarnings.length === 0,
@@ -12469,7 +12558,7 @@
     const blockers = checks.filter((item) => item.state === "bad"),
       warnings = checks.filter((item) => item.state === "warn"),
       dueRisks = warnings.filter((item) => item.key === "due"),
-      blockingWarnings = warnings.filter((item) => !["due", "yarn", "beam"].includes(item.key));
+      blockingWarnings = warnings.filter((item) => item.level !== "soft" && !["due", "yarn", "material_weave", "beam"].includes(item.key));
     return {
       ready: blockers.length === 0 && warnings.length === 0,
       runnable: blockers.length === 0 && blockingWarnings.length === 0,
@@ -12563,17 +12652,29 @@
     const reedGap = clean.match(/(?:钢筘|钢扣)[^。；]*?缺口\s*([\d,.]+)\s*(把|件)?/);
     if (reedGap) return `钢筘缺口 ${reedGap[1]}${reedGap[2] || "把"}`;
     const gap = clean.match(/缺口\s*([\d,.]+)\s*([A-Za-z㎏kgKG克]*)/);
-    if (gap) return `原纱缺口 ${gap[1]}${gap[2] || ""}`;
+    if (gap) return `原纱缺口 ${xinlanDisplayQuantity(gap[1].replaceAll(",", ""))}${gap[2] || ""}`;
     // 兜底只按句读切，绝不从括号或时间串中间截断。
     const first = clean.split(/[。；]/)[0] || clean;
-    return first.length > 64 ? `${first.slice(0, 64)}…` : first;
+    return first;
   }
   // 后端判定原文不能直接进表：任务编号、DB 记录号、取证尾巴会把一屏撑满却看不出该干什么。
   // 这里按高保真页面的密度压成一句话——只删实现细节，数值与结论一律保留；
   // 原文仍可在「失败计算过程与处理建议」和后端接口里取证，不在此处加折叠。
   const XINLAN_CHECK_TASK_CODE = "[A-Z]{2,}-\\d{14}-[0-9a-f]{6}-T\\d{4}";
+  function xinlanDisplayQuantity(value) {
+    const number = Number(value);
+    return Number.isFinite(number) ? number.toLocaleString("zh-CN", {maximumFractionDigits: 3}) : "—";
+  }
   function xinlanCheckProseClean(text) {
     return String(text || "")
+      .replace(/\d+\.\d{4,}/g, value => xinlanDisplayQuantity(value))
+      .replace(/[（(][^（）()]*(?:模拟|演示|数据库)[^（）()]*[）)]/g, "")
+      .replace(/在\s*xinlan_inventory_lot\s*中没有同步记录/g, "尚无库存同步记录")
+      .replace(/material_code\s*为空/g, "纱线编码缺失")
+      .replace(/(?:织轴|钢筘|设备)?记录号\s*[a-z_]+(?:_id)?\s*[=:]\s*\d+[；，]?/g, "")
+      .replace(/\b[a-z_]+_id\s*[=:]\s*\d+[；，]?/g, "")
+      .replace(/\bINACTIVE\b/g, "已停用")
+      .replace(/\b(?:ACTIVE\s*\/\s*EFFECTIVE|ACTIVE|EFFECTIVE)\b/g, "有效")
       .replace(/【[^】]*】/g, "")
       .replace(/（后端按[^）]*）/g, "")
       .replace(/（通过\s*xinlan_schedule_task_batch[^）]*）/g, "")
@@ -12619,22 +12720,8 @@
     let text = xinlanCheckProseClean(item?.detail);
     if (!text) return "";
     // 阻断项走专门口径：传原文而不是清洗后的文本，否则 comb_id 这类判据会被提前抹掉。
-    if (item.state === "bad") text = xinlanFormalBlockDigest(item?.detail);
+
     text = xinlanCheckProseClean(text);
-    const clauses = text.split(/(?<=[。；])/).map((part) => part.trim()).filter(Boolean);
-    const unique = [];
-    clauses.forEach((clause) => {
-      const key = clause.replace(/[\d.,]+/g, "#");
-      if (!unique.some((row) => row.key === key)) unique.push({ clause, key });
-    });
-    text = unique.map((row) => row.clause).join("");
-    if (text.length > 96) {
-      const cut = text.slice(0, 96);
-      const sentence = Math.max(cut.lastIndexOf("。"), cut.lastIndexOf("；"));
-      const comma = cut.lastIndexOf("，");
-      const stop = sentence > 40 ? sentence : comma > 55 ? comma : -1;
-      text = stop > 0 ? text.slice(0, stop + 1) : `${cut.replace(/[，。；、：:\s]+$/, "")}…`;
-    }
     return F(text);
   }
   function xinlanChainFormalReadinessCheck(chain) {
@@ -12709,7 +12796,7 @@
       blockers = checks.filter((item) => item.state === "bad"),
       warnings = checks.filter((item) => item.state === "warn"),
       dueRisks = warnings.filter((item) => item.key === "due"),
-      blockingWarnings = warnings.filter((item) => !["due", "yarn", "beam"].includes(item.key));
+      blockingWarnings = warnings.filter((item) => item.level !== "soft" && !["due", "yarn", "material_weave", "beam"].includes(item.key));
     const result = {
       ready: blockers.length === 0 && warnings.length === 0,
       runnable: blockers.length === 0 && blockingWarnings.length === 0,
@@ -12823,15 +12910,15 @@
     // 生命周期展示；否则页面会用生命周期状态覆盖“不可排产”。
     if (firstBlockingRow)
       return {
-        stateCode: "BLOCKED",
-        text: "不可排产",
+        stateCode: progress.all ? "FORMAL_EXCEPTION" : "BLOCKED",
+        text: progress.all ? "已排产异常" : "不可排产",
         sub: `${xinlanChainBatchNo(firstBlockingRow.chain)} · ${firstBlockingItem?.label || "正式排产阻断"}：${firstBlockingDigest}${/请延长|先生成|建议|重新生成/.test(firstBlockingDigest) ? "" : "；请处理后重新复核"}`,
         className: "bad",
         linkedQty,
         pendingQty,
         precheck,
         stepNo: 4,
-        stepLabel: "不可排产",
+        stepLabel: progress.all ? "已排产异常" : "不可排产",
         nextLabel: "处理阻断项",
       };
     if (allCompleted)
@@ -12926,9 +13013,9 @@
     if (progress.all)
       return {
         stateCode: "FORMAL",
-        text: "已排产",
-        sub: `方案${Number(scheme.qty || 0).toLocaleString()}米已完成最终时窗复核，机台与织轴已锁定、钢筘时窗可用，原纱最迟到仓约束已建立`,
-        className: "ok",
+        text: precheck.warnings.length ? "已排产（有风险）" : "已排产",
+        sub: `方案${Number(scheme.qty || 0).toLocaleString()}米已完成正式排产${precheck.warnings.length ? "；存在供料或交期风险，请持续跟踪，开工前须实际齐套" : "，机台与织轴已锁定、钢筘时窗可用"}`,
+        className: precheck.warnings.length ? "warn" : "ok",
         linkedQty,
         pendingQty,
         precheck,
@@ -13318,6 +13405,19 @@
       progressText = `${requiredQtyKnown ? `需求 ${requiredQty}轴` : '需求轴数待生成'} · ${completedQtyKnown ? `已完成 ${completedQty}轴` : '完成量未回传'}`,
       className = realtime ? (status === '整经完成' ? 'ok' : 'warn') : 'scheduled',
       summaryText = `${progressText} · ${timeText}`;
+    const reservedFeedback=chains.map(chain=>chain.preparationFeedback?.WARP);
+    if(formal&&reservedFeedback.length&&reservedFeedback.every(Boolean)){
+      const allDone=reservedFeedback.every(f=>f.status==='COMPLETED');
+      const failed=reservedFeedback.some(f=>f.status==='FAILED');
+      const active=reservedFeedback.some(f=>f.status==='IN_PROGRESS');
+      const assumedCompleted=allDone&&reservedFeedback.every(f=>f.defaulted);
+      return {status:allDone?'整经完成':failed?'整经失败':active?'整经中':'待整经',
+        className:allDone?'ok':failed?'bad':'warn',requiredQty,requiredQtyKnown,
+        completedQty:null,completedQtyKnown:false,timeText,
+        progressText:assumedCompleted?'无回执默认完成':'完成数量未回传',
+        summaryText:assumedCompleted?'无回执默认完成':timeText,yarnGateBlocked,yarnDisplayStatus,
+        realtime:reservedFeedback.some(f=>!f.defaulted),assumedCompleted};
+    }
     return { status, className, requiredQty, requiredQtyKnown, completedQty, completedQtyKnown,
       timeText, progressText, summaryText, yarnGateBlocked, yarnDisplayStatus, realtime };
   }
@@ -14277,6 +14377,15 @@
       : `全选当前筛选下${targets.length}条${statusName}可操作链路`;
   }
   function ce(scopeSchemeIds = null) {
+    // 筛选、异步回调也会直接重绘；读取失败后必须保留待重试态，不能复活旧结论。
+    if ("overview" === d) {
+      if (xinlanOverviewSyncActive) return;
+      if (xinlanOverviewSyncFailedPlans.length) {
+        const list = e("linkageList");
+        if (list) list.innerHTML = '<div class="linkage-empty">部分方案就绪性读取失败，请点击同步重试。</div>';
+        return;
+      }
+    }
     if ("pending" === d) pt();
     xinlanSyncTaskWindowFilterUI();
     const t = O.filter((e) => "pending" === e.status).length,
@@ -14505,7 +14614,7 @@
               // 所以把逐链路·逐物料的构成放进 title，协议要求的五个字段一位不动。
               yarnDemandBreakdown = a.demandBreakdown,
               yarnDemandText = a.known
-                ? `${a.specCount || e.chains.length}种 · ${a.demandKg.toLocaleString()}kg`
+                ? `${a.specCount || e.chains.length}种 · ${xinlanDisplayQuantity(a.demandKg)}kg`
                 : "待同步",
               yarnDemandTitle = a.known
                 ? yarnDemandBreakdown
@@ -14518,8 +14627,8 @@
                 : "",
               yarnGridHtml = yarnPrepActive
                 ? yarnDisplayStatus === "备纱完成"
-                  ? `<span><i>需求</i><b title="${yarnDemandTitle}">${yarnDemandText}</b></span><span><i>已备</i><b>${a.known ? `${Number(a.prepPreparedKg || a.demandKg || 0).toLocaleString()}kg` : "待同步"}</b></span><span><i>备纱结果</i><b>全部完成</b></span><span><i>完成时间</i><b>${F(a.prepCompletedAt ? xinlanFormatYarnTime(a.prepCompletedAt) : "后台已反馈")}</b></span>`
-                  : `<span><i>需求</i><b title="${yarnDemandTitle}">${yarnDemandText}</b></span><span><i>已备</i><b>${a.known && a.hasPrepFeedback ? `${Number(a.prepPreparedKg || 0).toLocaleString()}kg` : "后台未回数量"}</b></span><span><i>待备</i><b>${a.known && a.hasPrepFeedback ? `${Number(a.prepPendingKg || 0).toLocaleString()}kg` : "—"}</b></span><span><i>状态更新</i><b>${F(a.prepUpdatedAt ? xinlanFormatYarnTime(a.prepUpdatedAt) : "后台已反馈")}</b></span>`
+                  ? `<span><i>需求</i><b title="${yarnDemandTitle}">${yarnDemandText}</b></span><span><i>已备</i><b>${a.known && a.prepQuantityKnown ? `${Number(a.prepPreparedKg || 0).toLocaleString()}kg` : "数量未回传"}</b></span><span><i>备纱结果</i><b>全部完成</b></span><span><i>完成时间</i><b>${F(a.prepCompletedAt ? xinlanFormatYarnTime(a.prepCompletedAt) : "后台已反馈")}</b></span>`
+                  : `<span><i>需求</i><b title="${yarnDemandTitle}">${yarnDemandText}</b></span><span><i>已备</i><b>${a.known && a.prepQuantityKnown ? `${Number(a.prepPreparedKg || 0).toLocaleString()}kg` : "数量未回传"}</b></span><span><i>待备</i><b>${a.known && a.prepQuantityKnown ? `${Number(a.prepPendingKg || 0).toLocaleString()}kg` : "—"}</b></span><span><i>状态更新</i><b>${F(a.prepUpdatedAt ? xinlanFormatYarnTime(a.prepUpdatedAt) : "后台已反馈")}</b></span>`
                 : yarnCompactReady
                   ? `<span><i>需求</i><b title="${yarnDemandTitle}">${yarnDemandText}</b></span><span><i>现货</i><b>${a.known ? `${a.stockAllocatedKg.toLocaleString()}kg` : "待同步"}</b></span><span><i>最迟到仓</i><b>${F(yarnLatestAt)}</b></span><span><i>现货覆盖</i><b>${a.known ? `${a.rate}%` : "—"}</b></span>`
                   : `<span><i>需求</i><b title="${yarnDemandTitle}">${yarnDemandText}</b></span><span><i>现货</i><b>${a.known ? `${a.stockAllocatedKg.toLocaleString()}kg` : "待同步"}</b></span><span><i>采购保障量</i><b>${a.known ? `${a.inTransitKg.toLocaleString()}kg` : "待同步"}</b></span><span class="${a.shortage ? "bad" : "ok"}"><i>即时现货缺口</i><b>${a.known ? `${Number(a.shortage || 0).toLocaleString()}kg` : "—"}</b></span><span><i>净缺口</i><b>${a.known ? `${Number(a.supplyShortage || 0).toLocaleString()}kg` : "—"}</b></span><span><i>最迟到仓</i><b>${F(yarnLatestAt)}</b></span><span><i>现货覆盖</i><b>${a.known ? `${a.rate}%` : "—"}</b></span>`,
@@ -14594,7 +14703,7 @@
                     })
                     .join("")}</div><div class="merged-order-footer"><span>共享染色 ${mergedOrderTotalQty.toLocaleString()}米 · ${mergedOrderBatchCount || e.chains.length}个织造批次</span>${mergedOrderHiddenRows.length ? `<b title="${F(mergedOrderHiddenRows.map((member) => member.order).join("、"))}">另${mergedOrderHiddenRows.length}单</b>` : ""}</div></div>`
                 : `<div class="linkage-order-title-row"><div class="scheme-group-title"><span class="linkage-order-no">${e.order}</span></div><span class="linkage-order-card-due">${F(xinlanFormatOrderCardDate(e.due))}</span></div><span class="linkage-order-product">${F(e.product)} · ${F(e.displayColor ?? e.color)} · ${e.qty.toLocaleString()}米</span><div class="linkage-order-meta-row"><span class="linkage-order-meta"><span class="linkage-sales-no">${F(e.sales)}</span>${e.customer && e.customer !== "—" ? ` · ${F(e.customer)}` : ""}</span></div>`;
-            return `<article class="linkage-row status-${t} ${a.className === "bad" || toolClass === "bad" || d.className === "bad" ? "chain-risk" : a.className === "warn" || toolClass === "warn" || d.className === "warn" ? "chain-warning" : "chain-ready"} ${o ? "generated" : ""} ${s ? "chain-selected" : ""} ${e.chains.some((chain) => $ === chain.id) ? "new-chain-flash" : ""}" data-chain-row="${l.id}" data-scheme-row="${e.id}" draggable="${overviewAdjustMode && c === "pending" && !overviewOrderSaving ? "true" : "false"}">
+            return `<article class="linkage-row status-${t} ${d.className === "bad" ? "chain-risk" : a.className === "bad" || a.className === "warn" || toolClass === "bad" || toolClass === "warn" || d.className === "warn" ? "chain-warning" : "chain-ready"} ${o ? "generated" : ""} ${s ? "chain-selected" : ""} ${e.chains.some((chain) => $ === chain.id) ? "new-chain-flash" : ""}" data-chain-row="${l.id}" data-scheme-row="${e.id}" draggable="${overviewAdjustMode && c === "pending" && !overviewOrderSaving ? "true" : "false"}">
        <div class="linkage-seq" title="${overviewAdjustMode && c === "pending" ? "拖动整条链路调整订单顺序" : "选择当前方案并查看链路排序序号"}"><input class="linkage-order-checkbox linkage-seq-checkbox" type="checkbox" data-scheme-select="${e.id}" ${s ? "checked" : ""} ${i ? `title="${rowSelectableChains.every((chain) => xinlanChainLifecycleState(chain) === "formal") ? "勾选已排产链路后可下发MES" : `勾选${rowSelectableChains.length}条可排产链路；硬阻断链路不会被选中`}"` : `disabled title="当前方案没有可操作链路；硬阻断链路不可选择"`}/><span class="linkage-order-drag-handle" aria-hidden="true">::</span><span class="linkage-seq-label">链路</span><b class="linkage-seq-number">${(overviewSchemeIndex.get(e.id) ?? h) + 1}</b></div><div class="linkage-order"><div class="linkage-order-main ${mergedOrderMembers.length > 1 ? "has-merged-orders" : ""}">${mergedOrderCard}${mergedOrderMembers.length > 1 ? "" : `<div class="scheme-batch-summary compact"><span class="scheme-batch-plain">${batchPreview || "待生成"}${batchMore}</span></div>`}</div></div>
       <div class="linkage-stage yarn-stage clickable ${yarnCompactReady ? "yarn-ready-compact" : ""}" data-scheme-node="yarn" data-scheme-id="${e.id}"><div class="linkage-stage-head"><span class="linkage-stage-title">方案原纱齐套</span><span class="linkage-status ${yarnDisplayClass}" title="备纱状态由后台数据回传，本页面仅展示">${F(yarnDisplayStatus)}</span></div><div class="overview-yarn-grid">${yarnGridHtml}</div><div class="overview-yarn-conclusion ${yarnDisplayClass}" title="${F(yarnInfo.conclusion)}">结论：${F(yarnInfo.conclusion)}</div><button class="overview-yarn-bridge" type="button" data-scheme-yarn-warning="${e.id}" title="进入纱线库存预警并定位当前方案最紧急的原纱需求"><span>${F(yarnInfo.footer)}</span><b class="${yarnInfo.action === "查看预占明细" ? "normal-weight" : ""}">${F(yarnInfo.action)} →</b></button></div>
       <div class="linkage-stage preparation-task-stage" data-stage-expand="${e.id}" aria-expanded="false" title="点击展开完整任务清单；任务状态仅在第三方系统实时回传时显示，未接入回传时仅展示逻辑倒算时间窗"><div class="linkage-stage-head"><span class="linkage-stage-title">任务清单</span><span class="linkage-status generated">${e.chains.length}批</span></div><div class="overview-preparation-task-list">${preparationTaskHtml || '<div class="overview-preparation-empty">任务待生成</div>'}</div></div>
@@ -14881,7 +14990,7 @@
       const schemeRows = s.chains
         .map((chain) => {
           const result = St(chain);
-          return `<tr><td><b>${F(chain.id)}·${F(xinlanChainBatchNo(chain))}</b></td><td>${chain.due.replaceAll("-", "/")}<div class="material-source">预计用纱 ${F(result.estimatedUseAt).replaceAll("-", "/")}</div></td><td><b>${F(result.spec)}</b><div class="material-source">${F(result.supplier)} · 技术工艺卡</div></td><td>${result.demandKg.toLocaleString()}kg</td><td>${result.known ? result.stockAllocatedKg.toLocaleString() + "kg" : "待同步"}</td><td>${result.known ? result.inTransitKg.toLocaleString() + "kg" : "待同步"}</td><td>${result.inTransitKg ? `${F(result.etaAt).replaceAll("-", "/")}<div class="material-source">${result.transitAllocations.map((row) => F(row.poNo)).join("、")}</div>` : "—"}</td><td>${result.known ? result.availableKg.toLocaleString() + "kg" : "—"}<div class="material-source">即时现货缺口 ${result.known ? result.shortage.toLocaleString() + "kg" : "—"}</div><div class="material-source ${result.supplyShortage ? "allocation-shortage" : ""}">采购保障后净缺口 ${result.known ? result.supplyShortage.toLocaleString() + "kg" : "—"}</div></td><td><span class="allocation-type ${result.formal ? "formal" : result.shortage ? "short" : "rolling"}">${F(result.allocationType || "待同步")}</span><div class="material-source">顺位 ${result.rank || "—"}</div></td><td><span class="linkage-status ${result.className}">${result.status}</span></td></tr>`;
+          return `<tr><td><b>${F(xinlanChainBatchNo(chain))}</b></td><td>${chain.due.replaceAll("-", "/")}<div class="material-source">预计用纱 ${F(result.estimatedUseAt).replaceAll("-", "/")}</div></td><td><b>${F(result.spec)}</b><div class="material-source">${F(result.supplier)} · 技术工艺卡</div></td><td>${result.demandKg.toLocaleString()}kg</td><td>${result.known ? result.stockAllocatedKg.toLocaleString() + "kg" : "待同步"}</td><td>${result.known ? result.inTransitKg.toLocaleString() + "kg" : "待同步"}</td><td>${result.inTransitKg ? `${F(result.etaAt).replaceAll("-", "/")}<div class="material-source">${result.transitAllocations.map((row) => F(row.poNo)).join("、")}</div>` : "—"}</td><td>${result.known ? result.availableKg.toLocaleString() + "kg" : "—"}<div class="material-source">即时现货缺口 ${result.known ? result.shortage.toLocaleString() + "kg" : "—"}</div><div class="material-source ${result.supplyShortage ? "allocation-shortage" : ""}">采购保障后净缺口 ${result.known ? result.supplyShortage.toLocaleString() + "kg" : "—"}</div></td><td><span class="allocation-type ${result.formal ? "formal" : result.shortage ? "short" : "rolling"}">${F(result.allocationType || "待同步")}</span><div class="material-source">顺位 ${result.rank || "—"}</div></td><td><span class="linkage-status ${result.className}">${result.status}</span></td></tr>`;
         })
         .join("");
       const allocationSections = yarnKeys
@@ -14978,7 +15087,7 @@
                   ? "good"
                   : "stable";
           }
-          return `<div class="yarn-change-item ${changeClass}"><div class="yarn-change-main"><b>${F(chain.id)}·${F(xinlanChainBatchNo(chain))}</b><span>${F(trigger)}</span></div><div class="yarn-change-result">${F(change)}</div></div>`;
+          return `<div class="yarn-change-item ${changeClass}"><div class="yarn-change-main"><b>${F(xinlanChainBatchNo(chain))}</b><span>${F(trigger)}</span></div><div class="yarn-change-result">${F(change)}</div></div>`;
         })
         .join("") || `<div class="yarn-change-item stable"><div class="yarn-change-main"><b>本次无分配变化</b><span>顺位、现货、采购保障量与缺口均保持不变</span></div></div>`;
       w(snapshotKey, JSON.stringify(currentSnapshot));
@@ -15065,7 +15174,7 @@
             dueRiskCount = result.checks.filter((item) => item.key === "due" && item.state === "warn").length,
             otherWarnCount = Math.max(0, warnCount - dueRiskCount),
             tabClass = blockerCount ? "bad" : warnCount ? "warn" : "ok",
-            tabText = blockerCount ? `${blockerCount}项阻断` : dueRiskCount && !otherWarnCount ? `${dueRiskCount}项交期风险` : warnCount ? `${warnCount}项待确认` : "全部通过";
+            tabText = blockerCount ? `${blockerCount}项阻断` : dueRiskCount && !otherWarnCount ? `${dueRiskCount}项交期风险` : warnCount ? `${warnCount}项风险` : "全部通过";
           return `<button class="conclusion-batch-tab ${index === 0 ? "active" : ""} ${tabClass}" type="button" data-conclusion-batch-tab="${index}"><b>${F(xinlanChainBatchNo(chain))}</b><span>${tabText}</span></button>`;
         })
         .join("");
@@ -15078,15 +15187,17 @@
             dueRiskCount = result.checks.filter((item) => item.key === "due" && item.state === "warn").length,
             otherWarnCount = Math.max(0, warnCount - dueRiskCount),
             summaryClass = blockerCount ? "bad" : warnCount ? "warn" : "ok",
-            summaryText = blockerCount ? "存在硬阻断，不可正式排产" : dueRiskCount && !otherWarnCount ? "存在交期风险，确认后可正式排产" : warnCount ? "存在风险项，确认后可正式排产" : "正式排产条件全部通过",
+            summaryText = xinlanChainPlanned(chain)
+              ? blockerCount ? "已排产，当前检查存在异常" : warnCount ? "已排产，存在风险项需持续跟踪" : "已排产，当前检查全部通过"
+              : blockerCount ? "存在硬阻断，不可正式排产" : dueRiskCount && !otherWarnCount ? "存在交期风险，确认后可正式排产" : warnCount ? "有风险可排产，需确认风险" : "正式排产条件全部通过",
             listRows = result.checks.map((item) => {
               const cascade = Boolean(item.cascade);
               const conclusionText = cascade ? "连带" : item.state === "ok" ? "通过" : item.state === "warn" ? "风险" : "阻断";
-              const constraintKind = cascade ? "连带项" : item.key === "due" ? "优化风险" : "硬约束";
+              const constraintKind = cascade ? "连带项" : item.level === "soft" || item.state === "warn" ? "优化风险" : "硬约束";
       const action = item.state === "ok" || cascade ? "—" : `<button class="conclusion-repair-action" type="button" data-conclusion-adjust-chain="${F(chain.id)}">调整链路</button>`;
-      return `<tr class="conclusion-check-row ${item.state}${cascade ? " cascade" : ""}"><td><span class="constraint-kind ${cascade ? "cascade" : item.key === "due" ? "soft" : "hard"}">${constraintKind}</span></td><td><b>${F(item.label)}</b></td><td><span class="linkage-status ${cascade ? "warn" : item.state}">${conclusionText}</span></td><td>${F(item.status)}</td><td>${xinlanCheckDetailBrief(item)}</td><td>${action}</td></tr>`;
+      return `<tr class="conclusion-check-row ${item.state}${cascade ? " cascade" : ""}"><td><span class="constraint-kind ${cascade ? "cascade" : item.level === "soft" || item.state === "warn" ? "soft" : "hard"}">${constraintKind}</span></td><td><b>${F(item.label)}</b></td><td><span class="linkage-status ${cascade ? "warn" : item.state}">${conclusionText}</span></td><td>${F(xinlanCheckProseClean(item.status))}</td><td>${xinlanCheckDetailBrief(item)}</td><td>${action}</td></tr>`;
             }).join("");
-      return `<section class="conclusion-batch-pane ${index === 0 ? "active" : ""}" data-conclusion-batch-pane="${index}"><div class="conclusion-batch-summary ${summaryClass}"><div><b>${F(chain.id)}·${F(xinlanChainBatchNo(chain))}</b><span>${F(chain.batchType || "生产批次")} · 本订单${contribution.toLocaleString()}米${executionQty !== contribution ? ` · 共享执行${executionQty.toLocaleString()}米` : ""}</span></div><strong>${summaryText}</strong></div><div class="conclusion-check-list-wrap"><table class="scheme-detail-table conclusion-check-list-table"><thead><tr><th>规则层级</th><th>检查项</th><th>结论</th><th>当前数据</th><th>判断说明</th><th>处理</th></tr></thead><tbody>${listRows}</tbody></table></div></section>`;
+      return `<section class="conclusion-batch-pane ${index === 0 ? "active" : ""}" data-conclusion-batch-pane="${index}"><div class="conclusion-batch-summary ${summaryClass}"><div><b>${F(xinlanChainBatchNo(chain))}</b><span>${F(chain.batchType || "生产批次")} · 本订单${contribution.toLocaleString()}米${executionQty !== contribution ? ` · 共享执行${executionQty.toLocaleString()}米` : ""}</span></div><strong>${summaryText}</strong></div><div class="conclusion-check-list-wrap"><table class="scheme-detail-table conclusion-check-list-table"><thead><tr><th>规则层级</th><th>检查项</th><th>结论</th><th>当前数据</th><th>判断说明</th><th>处理</th></tr></thead><tbody>${listRows}</tbody></table></div></section>`;
         })
         .join("");
       const orderedResultChains = [...s.chains].sort(
@@ -15169,7 +15280,7 @@
                   : resourceGroups.length && resourceGroups.every((group) => group.className === "ok")
                     ? "可按时交接"
                     : "待正式排产";
-            return `<section class="batch-result-pane ${index === 0 ? "active" : ""}" data-result-batch-pane="${index}"><div class="batch-result-head"><div><b>${F(chain.id)}·${F(xinlanChainBatchNo(chain))}</b><span>${F(chain.batchType || "生产批次")} · ${qtyText}</span></div><span class="linkage-status ${stateClass}">${F(state)}</span></div><div class="batch-result-flow"><article class="batch-result-stage yarn"><div class="batch-result-stage-head"><span>01</span><b>原纱齐套</b><em class="${yarn.className}">${F(yarn.status)}</em></div><div class="batch-result-stage-body batch-yarn-stage-body"><strong>${F(yarn.spec || "原纱规格待维护")}</strong><div class="batch-yarn-metrics"><span><i>需求原纱</i><b>${yarn.specCount || 1}种 · ${Number(yarn.demandKg || 0).toLocaleString()}kg</b></span><span><i>现货可用</i><b>${yarn.known ? Number(yarn.stockAllocatedKg || 0).toLocaleString() + "kg" : "待同步"}</b></span><span><i>采购保障</i><b>${yarn.known ? Number((yarn.purchaseGuardKg ?? yarn.inTransitKg) || 0).toLocaleString() + "kg" : "待同步"}</b></span><span class="${Number(yarn.shortage || 0) ? "bad" : "ok"}"><i>现货缺口</i><b>${yarn.known ? Number(yarn.shortage || 0).toLocaleString() + "kg" : "—"}</b></span></div><p class="batch-yarn-deadline">最迟到仓：${F(yarnLatestAt)}</p><p class="batch-yarn-conclusion ${yarn.className}" title="${F(yarnInfo.conclusion)}">结论：${F(yarnInfo.conclusion)}</p><button class="batch-yarn-bridge" type="button" data-chain-yarn-warning="${chain.id}" title="进入纱线库存预警并定位当前批次原纱需求"><span>${F(yarnInfo.footer)}</span><b>${F(yarnInfo.action)} →</b></button></div></article>${xinlanConclusionPrerequisiteStageHtml(chain)}<article class="batch-result-stage dye"><div class="batch-result-stage-head"><span>03</span><b>${planned ? "染色任务与时窗" : "染色任务（正式排产后计算时窗）"}</b></div><div class="batch-result-stage-body task-list">${dyeBlocks}</div></article><article class="batch-result-stage beam"><div class="batch-result-stage-head"><span>04</span><b>织造资源需求与交接</b><em class="${resourceHeaderClass}">${resourceHeaderText}</em></div><div class="batch-result-stage-body resource-pair resource-group-pair">${resourceGroupsHtml}</div></article><article class="batch-result-stage weave"><div class="batch-result-stage-head"><span>05</span><b>${planned ? "织造任务与时窗" : "织造任务（正式排产后计算时窗）"}</b></div><div class="batch-result-stage-body task-list">${weaveBlock}</div></article></div><div class="batch-result-outcome"><div><span>预计完工</span><b>${finish}</b></div><div><span>客户交期</span><b>${F(chain.due).replaceAll("-", "/")}</b></div><div><span>交期判断</span><b class="${dueResultClass}">${F(dueBufferText)}</b></div><div class="batch-result-final"><span>批次结论</span><b class="${stateClass}">${F(state)}</b></div></div></section>`;
+            return `<section class="batch-result-pane ${index === 0 ? "active" : ""}" data-result-batch-pane="${index}"><div class="batch-result-head"><div><b>${F(xinlanChainBatchNo(chain))}</b><span>${F(chain.batchType || "生产批次")} · ${qtyText}</span></div><span class="linkage-status ${stateClass}">${F(state)}</span></div><div class="batch-result-flow"><article class="batch-result-stage yarn"><div class="batch-result-stage-head"><span>01</span><b>原纱齐套</b><em class="${yarn.className}">${F(yarn.status)}</em></div><div class="batch-result-stage-body batch-yarn-stage-body"><strong>${F(yarn.spec || "原纱规格待维护")}</strong><div class="batch-yarn-metrics"><span><i>需求原纱</i><b>${yarn.specCount || 1}种 · ${Number(yarn.demandKg || 0).toLocaleString()}kg</b></span><span><i>现货可用</i><b>${yarn.known ? Number(yarn.stockAllocatedKg || 0).toLocaleString() + "kg" : "待同步"}</b></span><span><i>采购保障</i><b>${yarn.known ? Number((yarn.purchaseGuardKg ?? yarn.inTransitKg) || 0).toLocaleString() + "kg" : "待同步"}</b></span><span class="${Number(yarn.shortage || 0) ? "bad" : "ok"}"><i>现货缺口</i><b>${yarn.known ? Number(yarn.shortage || 0).toLocaleString() + "kg" : "—"}</b></span></div><p class="batch-yarn-deadline">最迟到仓：${F(yarnLatestAt)}</p><p class="batch-yarn-conclusion ${yarn.className}" title="${F(yarnInfo.conclusion)}">结论：${F(yarnInfo.conclusion)}</p><button class="batch-yarn-bridge" type="button" data-chain-yarn-warning="${chain.id}" title="进入纱线库存预警并定位当前批次原纱需求"><span>${F(yarnInfo.footer)}</span><b>${F(yarnInfo.action)} →</b></button></div></article>${xinlanConclusionPrerequisiteStageHtml(chain)}<article class="batch-result-stage dye"><div class="batch-result-stage-head"><span>03</span><b>${planned ? "染色任务与时窗" : "染色任务（正式排产后计算时窗）"}</b></div><div class="batch-result-stage-body task-list">${dyeBlocks}</div></article><article class="batch-result-stage beam"><div class="batch-result-stage-head"><span>04</span><b>织造资源需求与交接</b><em class="${resourceHeaderClass}">${resourceHeaderText}</em></div><div class="batch-result-stage-body resource-pair resource-group-pair">${resourceGroupsHtml}</div></article><article class="batch-result-stage weave"><div class="batch-result-stage-head"><span>05</span><b>${planned ? "织造任务与时窗" : "织造任务（正式排产后计算时窗）"}</b></div><div class="batch-result-stage-body task-list">${weaveBlock}</div></article></div><div class="batch-result-outcome"><div><span>预计完工</span><b>${finish}</b></div><div><span>客户交期</span><b>${F(chain.due).replaceAll("-", "/")}</b></div><div><span>交期判断</span><b class="${dueResultClass}">${F(dueBufferText)}</b></div><div class="batch-result-final"><span>批次结论</span><b class="${stateClass}">${F(state)}</b></div></div></section>`;
           })
           .join("");
       const xinlanFormalEvidenceTableHtml = (columns, rows, emptyText = "暂无可追溯占用记录") => {
@@ -15475,7 +15586,7 @@
       })();
       d = `<div class="conclusion-detail-layout"><div class="conclusion-scroll-content"><div class="scheme-conclusion-banner ${statusClass}"><div><span>方案级排产结论</span><b>${F(statusText)}</b><small>${F(conclusion.sub)}</small></div><strong>${linkedCount}/${s.chains.length}</strong></div>
       <div class="scheme-conclusion-metrics"><div><span>方案数量</span><b>${schemeQty.toLocaleString()}米</b></div>${linkedQty ? `<div class="ok"><span>已联动排产</span><b>${linkedQty.toLocaleString()}米</b></div>` : ""}${pendingQty ? `<div class="warn"><span>待排产</span><b>${pendingQty.toLocaleString()}米</b></div>` : ""}${allLinked ? `<div class="${dueBuffer >= 0 ? "ok" : "bad"}"><span>整单预计完工</span><b>${F(wholeFinish).replaceAll("-", "/")}</b></div>` : `<div><span>已排部分最晚完工</span><b>${F(partialFinish).replaceAll("-", "/")}</b></div><div class="warn"><span>整单预计完工</span><b>${F(wholeFinish).replaceAll("-", "/")}</b></div>`}<div class="${allLinked ? (dueBuffer >= 0 ? "ok" : "bad") : "warn"}"><span>整单交期结论</span><b>${allLinked ? (dueBuffer >= 0 ? `满足 · 缓冲${dueBuffer}天` : `延期${Math.abs(dueBuffer)}天`) : "尚未确认"}</b></div></div>
-      ${s.apsPriorityTrace ? `<div class="aps-conclusion-trace"><div class="aps-priority-head"><div><span>本次优化排序依据</span><b>第${s.apsPriorityTrace.rank}位 · 综合分 ${s.apsPriorityTrace.score}</b></div><em>${F(window.XinlanAPSPolicy?.getConfig()?.version || "默认规则")}</em></div><div class="aps-score-grid">${Object.entries(s.apsPriorityTrace.weighted || {}).map(([key,value]) => `<div><span>${({due:"交期",color:"同色",customer:"客户",continuity:"跨工序等待"})[key] || key}</span><b>${value}</b></div>`).join("")}</div><p>${(s.apsPriorityTrace.reasons || []).map(F).join("；")}</p></div>` : `<div class="aps-conclusion-trace pending"><b>尚未执行规则排序</b><span>执行正式排产后，系统将记录综合评分、排序名次和设备选择依据。</span></div>`}
+      ${s.apsPriorityTrace ? `<div class="aps-conclusion-trace"><div class="aps-priority-head"><div><span>本次优化排序依据</span><b>第${s.apsPriorityTrace.rank}位 · 综合分 ${s.apsPriorityTrace.score}</b></div><em>${F(window.XinlanAPSPolicy?.getConfig()?.version || "默认规则")}</em></div><div class="aps-score-grid">${Object.entries(s.apsPriorityTrace.weighted || {}).map(([key,value]) => `<div><span>${({due:"交期",color:"同色",customer:"客户",continuity:"跨工序等待"})[key] || key}</span><b>${value}</b></div>`).join("")}</div><p>${(s.apsPriorityTrace.reasons || []).map(F).join("；")}</p></div>` : `<div class="aps-conclusion-trace pending"><b>${allLinked ? "已完成正式排产" : "尚未执行规则排序"}</b><span>${allLinked ? "当前方案未保存规则评分记录，排产状态以正式任务为准。" : "执行正式排产后，系统将记录综合评分、排序名次和设备选择依据。"}</span></div>`}
       <div class="section-title">${allLinked ? "正式排产条件检查记录" : "正式排产前置条件检查"}</div><div class="conclusion-precheck-shell"><div class="conclusion-batch-tabs" role="tablist" aria-label="按批次查看正式排产前置条件">${precheckTabs}</div><div class="conclusion-batch-panes">${precheckPanes}</div></div>
       <div class="section-title">批次联动结果与任务时窗</div><div class="batch-result-shell"><div class="batch-result-tabs" role="tablist" aria-label="按批次查看联动结果">${resultTabs}</div><div class="batch-result-panes">${resultPanes}</div></div>
       ${mergeCards ? `<div class="section-title">合缸共享执行关系</div><div class="merge-execution-list">${mergeCards}</div>` : ""}
@@ -15493,7 +15604,7 @@
     "conclusion" === a && drawer?.classList.add("conclusion-detail-drawer");
     (e("drawerTitle").textContent = n),
       (e("drawerSub").textContent =
-        `${s.order} · ${s.id} · ${"yarn" === a ? "原纱需求与滚动占用" : "跨车间排产方案"}`),
+        `${s.order} · ${s.chains.map(chain => xinlanChainBatchNo(chain)).join("、")} · ${"yarn" === a ? "原纱需求与滚动占用" : "跨车间排产方案"}`),
       (e("drawerBody").innerHTML = d),
       (e("drawerCancel").textContent = "关闭"),
       (e("drawerCancel").style.display = "conclusion" === a ? "none" : ""),
@@ -16433,8 +16544,8 @@
     E.forEach((chain) => {
       if (scopedIds && !scopedIds.has(chain.id)) return;
       if (!chain.trialScheduled || chain.linkedScheduled) return;
-      // 正式排产失败记录是上一轮真实执行结果，必须保留到下一次正式排产开始。
-      // 新一轮开始时才清除，避免页面重绘/打开详情时被前置检查误删。
+      // 正式排产失败记录保留到本批次新的权威 readiness 成功，或下一次正式排产开始。
+      // 页面重绘/打开详情的本地前置检查不能清除它。
       delete chain.formalScheduleException;
       chain.trialScheduled = false;
       chain.planConfirmed = false;

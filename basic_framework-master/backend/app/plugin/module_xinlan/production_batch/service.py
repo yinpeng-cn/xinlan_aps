@@ -14,6 +14,7 @@ from app.plugin.module_xinlan.schedule.service import ScheduleService
 
 from .schema import ProductionBatchConfirmSchema, ProductionBatchPlanSchema
 from .quantity_budget import assert_order_budget
+from .order_card import ORDER_CARD_SELECT
 
 
 _BATCH_SELECT = text(
@@ -1699,13 +1700,11 @@ class ProductionBatchService:
                   ON r.tenant_id = po.tenant_id AND r.id = :route_id
                 -- 订单工艺卡（ERP 订单明细口径）：卡片上「钢筘 … 入」用的穿入数与成品规格，
                 -- 以及「指定纱线」用的经/纬纱线明细（每位含纱支与类型）。
-                -- 同一订单号可能有多行（一个订单多个序号），取序号最小的一行。
+                -- 优先按 Oracle 明细 IDKEY 取卡；旧数据只允许同订单同产品唯一匹配。
                 LEFT JOIN LATERAL (
-                    SELECT oo.product_spec, oo.ends_per_dent, oo.warp_color, oo.warp_yarns, oo.weft_yarns
-                    FROM public.xinlan_original_order oo
-                    WHERE oo.tenant_id = po.tenant_id AND oo.order_no = so.sales_order_no
-                    ORDER BY oo.seq_no, oo.id
-                    LIMIT 1
+"""
+                + ORDER_CARD_SELECT
+                + """
                 ) card ON true
                 WHERE po.tenant_id = :tenant_id AND po.id = :order_id
                 """
