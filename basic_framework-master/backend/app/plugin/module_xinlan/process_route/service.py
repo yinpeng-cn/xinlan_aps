@@ -69,10 +69,40 @@ class ProcessRouteService:
             JOIN public.xinlan_process_route r ON r.id=b.route_id AND r.tenant_id=b.tenant_id
               AND r.product_id=sol.product_id
             WHERE b.tenant_id=:tenant'''), {'tenant': tenant_id})).mappings().all()
+        scheduling = (await session.execute(text('''
+            WITH route_batches AS (
+                SELECT r.route_code, r.product_id,
+                       array_agg(DISTINCT b.batch_no ORDER BY b.batch_no) AS batch_nos
+                FROM public.xinlan_production_batch b
+                JOIN public.xinlan_process_route r
+                  ON r.tenant_id=b.tenant_id AND r.id=b.route_id
+                JOIN public.xinlan_production_order po ON po.tenant_id=b.tenant_id AND po.id=b.production_order_id
+                JOIN public.xinlan_sales_order_line sol ON sol.tenant_id=po.tenant_id AND sol.id=po.sales_order_line_id
+                WHERE b.tenant_id=:tenant GROUP BY r.route_code, r.product_id
+            ), route_plans AS (
+                SELECT x.route_code, x.product_id, x.schedule_version FROM (
+                    SELECT r.route_code, r.product_id, 'V' || pl.version::text AS schedule_version,
+                           row_number() OVER (PARTITION BY r.route_code, r.product_id
+                                              ORDER BY pl.generated_at DESC NULLS LAST, pl.id DESC) AS rn
+                    FROM public.xinlan_production_batch b
+                    JOIN public.xinlan_process_route r
+                      ON r.tenant_id=b.tenant_id AND r.id=b.route_id
+                    JOIN public.xinlan_schedule_task t ON t.tenant_id=b.tenant_id AND t.batch_id=b.id
+                    JOIN public.xinlan_schedule_plan pl ON pl.tenant_id=t.tenant_id AND pl.id=t.plan_id
+                    WHERE b.tenant_id=:tenant AND t.status NOT IN ('CANCELLED','CANCELED')
+                      AND pl.status NOT IN ('CANCELLED','CANCELED')
+                ) x WHERE x.rn=1
+            ) SELECT rb.route_code, rb.product_id, rp.schedule_version, rb.batch_nos
+            FROM route_batches rb LEFT JOIN route_plans rp
+              ON rp.route_code=rb.route_code AND rp.product_id=rb.product_id
+        '''), {'tenant': tenant_id})).mappings().all()
+        scheduling_by_route = {(row['route_code'], row['product_id']): row for row in scheduling}
         specs = resolve_specifications(routes, product_by_id, originals, bindings)
         return [dict(ProcessRouteOutSchema.model_validate(route).model_dump(mode='json'),
                      product_code=product_by_id.get(route.product_id, {}).get('product_code'),
                      product_name=product_by_id.get(route.product_id, {}).get('product_name'),
+                     schedule_version=scheduling_by_route.get((route.route_code, route.product_id), {}).get('schedule_version'),
+                     production_batch_nos=list(scheduling_by_route.get((route.route_code, route.product_id), {}).get('batch_nos') or []),
                      **specs[route.id]) for route in routes]
 
     @staticmethod

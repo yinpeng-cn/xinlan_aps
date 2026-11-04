@@ -467,9 +467,11 @@
      ＝日均需求量×安全天数×风险修正系数）；旧的 yarn_* 天数档已按技术协议 §3 从设置页
      移除，看板不再读取；其余字段只落库留痕，改它们不影响任何结果。 */
   const RUNTIME_RULES_KEY='xinlan_operational_rules';
-  const RUNTIME_SECTIONS=['batch','lock','resource'];
-  const RUNTIME_PANELS=['panel-batch','panel-lock','panel-resource'];
+  const RUNTIME_SECTIONS=['batch','lock','resource','schedule'];
+  const RUNTIME_PANELS=['panel-batch','panel-lock','panel-resource','panel-schedule'];
   const RUNTIME_FIELDS=[
+    {section:'schedule',field:'yarn_prep_lead_days',id:'yarnPrepLeadDays',panel:'panel-schedule',label:'备纱提前天数',kind:'number'},
+    {section:'schedule',field:'warping_lead_days',id:'warpingLeadDays',panel:'panel-schedule',label:'整经提前天数',kind:'number'},
     {section:'batch',field:'max_batch_qty',panel:'panel-batch',label:'染缸最大批量',kind:'number'},
     {section:'batch',field:'auto_generate',panel:'panel-batch',label:'拆缸建议自动生成',kind:'switch'},
     {section:'batch',field:'min_batch_count',panel:'panel-batch',label:'最小缸数限制',kind:'number'},
@@ -522,6 +524,7 @@
       if(field.kind==='switch'){(rules[field.section]??={})[field.field]=field.field==='beam_type_strict_check'||el.classList.contains('on');return}
       if(field.kind==='number'){
         const value=Number(el.value);
+        if(field.section==='schedule'&&(!el.value.trim()||!Number.isFinite(value)||value<0||value>15))throw new Error(`${field.label}必须为0至15之间的天数`);
         if(Number.isFinite(value))(rules[field.section]??={})[field.field]=value;
         return;
       }

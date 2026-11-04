@@ -86,7 +86,9 @@ def validate_rows(rows, batch_nos):
             raise ValueError(f'{no} 来源明细/订单主表/任务关联不唯一')
         for t in tasks:
             if t['plan_status'] != 'CONFIRMED' or t['lock_state'] != 'LOCKED' or t['task_status'] != 'SCHEDULED':
-                raise ValueError(f'{no} 含非锁定待执行任务，不能生成首次派工CSV')
+                operation = str(t.get('operation_name') or t.get('operation_code') or '未知工序')
+                state = f"任务状态={t.get('task_status') or '空'}，锁定状态={t.get('lock_state') or '空'}"
+                raise ValueError(f'{no} 的{operation}工序不满足派工条件（{state}），不能生成首次派工CSV')
             if not t['start_at'] or not t['end_at'] or t['end_at'] <= t['start_at']:
                 raise ValueError(f'{no} 任务计划时窗无效')
             d = t.get('detail') or {}

@@ -8,13 +8,16 @@ const context = vm.createContext({
   xinlanYarnSupplyLeadConfig: () => ({prepDays:1,warpingDays:1}), xinlanChainPlanned: chain => chain.linkedScheduled === true,
   xinlanChainWeaves: chain => context.A.filter(row => (chain.weaveIds || []).includes(row.id)),
   xinlanGanttStartDate: row => row.start ? new Date(row.start) : null,
+  xinlanGanttEndDate: row => row.end ? new Date(row.end) : null,
   xinlanCompactResourceDate: value => value,
 });
+vm.runInContext(fs.readFileSync(new URL('../public/xinlan-v3.3.21/assets/js/preparation-window-contract.js', import.meta.url),'utf8'),context);
+context.window={XinlanPreparationWindows:context.XinlanPreparationWindows};
 vm.runInContext(pick('xinlanChainWarpingWindow', 'xinlanChainBeamWindow') + pick('xinlanOverviewWarpHandover', 'xinlanOverviewDyeCard'), context);
 const c1 = {id:'C1', order:'PO1', batchNo:'B1', beamQty:3, dyeIds:['D1'], weaveIds:['W1'], linkedScheduled:true};
 const c2 = {id:'C2', order:'PO1', batchNo:'B2', beamQty:2, dyeIds:['D2'], weaveIds:['W2'], linkedScheduled:true};
-const d1 = {id:'D1', backendTaskId:1, backendBatchId:11, order:'PO1', batchNo:'B1', status:'running'};
-const d2 = {id:'D2', backendTaskId:2, backendBatchId:12, order:'PO1', batchNo:'B2', status:'scheduled'};
+const d1 = {id:'D1', backendTaskId:1, backendBatchId:11, backendOperationCode:'OP-102', order:'PO1', batchNo:'B1', status:'running',start:'2026-10-31T00:00:00Z',end:'2026-10-31T02:00:00Z'};
+const d2 = {id:'D2', backendTaskId:2, backendBatchId:12, backendOperationCode:'OP-102', order:'PO1', batchNo:'B2', status:'scheduled',start:d1.start,end:d1.end};
 const feedback = (row, qty) => ({...row, warpStatusSource:'MES', warpCompletedQty:qty});
 const run = (chains, rows, yarn={stockReady:true,displayStatus:'现货满足'}) => context.xinlanOverviewWarpHandover({chains}, rows, yarn);
 let count=0;
@@ -46,11 +49,14 @@ const shared={...d1,id:'SHARED',backendTaskId:9,mergeMembers:[{order:'PO1',batch
 check(() => {const r=run([{...c1,dyeIds:['SHARED']},{...c2,dyeIds:['SHARED']}],[feedback(shared,5),feedback(shared,5)]);assert.equal(r.requiredQty,5);assert.equal(r.completedQty,5);assert.equal(r.status,'整经完成');});
 check(() => {const r=run([{...c1,dyeIds:['SHARED']}],[feedback(shared,3)]);assert.equal(r.completedQtyKnown,false);assert.equal(r.realtime,false);});
 const w = {batch_id:11,operation_code:'OP-105',source:'ROUTE_STANDARD_PLANNED',start_at:'2026-10-30T00:00:00Z',end_at:'2026-10-30T02:00:00Z'};
-context.A=[{...d1,logicalOperationWindows:[w,{...w,batch_id:12,start_at:'2026-01-01T00:00:00Z'}]}];
+const prep={batch_id:11,dye_task_id:1,source:'CONFIRMED_PREPARATION_WINDOW',
+ warping_start_at:w.start_at,warping_end_at:d1.end,preparation_start_at:'2026-10-29T00:00:00Z',
+ preparation_end_at:w.start_at,dye_start_at:d1.start,dye_end_at:d1.end};
+context.A=[{...d1,preparationWindows:[prep,{...prep,batch_id:12,warping_start_at:'2026-01-01T00:00:00Z'}]}];
 check(() => assert.equal(context.xinlanChainWarpingWindow(c1).start,w.start_at));
 check(() => assert.equal(context.xinlanChainWarpingWindow({...c1,linkedScheduled:false}).start,''));
 check(() => assert.match(run([c1],[d1]).timeText,/计划交接/));
-context.A=[{...shared,mergeMembers:[{order:'PO1',batchNo:'B2',batchId:12}],logicalOperationWindows:[{...w,batch_id:12}]}];
+context.A=[{...shared,mergeMembers:[{order:'PO1',batchNo:'B2',batchId:12}],preparationWindows:[{...prep,batch_id:12,dye_task_id:9}]}];
 check(() => assert.equal(context.xinlanChainWarpingWindow({...c2,dyeIds:['SHARED'],weaveIds:[]}).start,w.start_at));
 context.A=[d1];
 check(() => {const r=context.xinlanChainWarpingWindow(c1);assert.equal(r.start,'');assert.equal(r.end,'');});
@@ -59,7 +65,7 @@ check(() => assert.doesNotMatch(pick('xinlanOverviewPreparationTasks','xinlanOve
 vm.runInContext(pick('xinlanPlannedMomentText','xinlanBeamLedgerType'), context);
 check(() => assert.match(context.xinlanPlannedMomentText('2026-10-29T23:30:00Z'), /2026\/10\/30 07:30/));
 context.A=[{...d1,backendPlanStatus:'CONFIRMED',backendLockState:'LOCKED',start:'2026-10-24T08:00:00+08:00'}];
-check(() => {const r=context.xinlanChainWarpingWindow(c1);assert.equal(r.start,'2026-10-23T00:00:00.000Z');assert.equal(r.end,'2026-10-24T00:00:00.000Z');});
+check(() => {const r=context.xinlanChainWarpingWindow(c1);assert.equal(r.start,'');assert.equal(r.end,'');});
 context.A=[{...d1,backendPlanStatus:'CONFIRMED',backendLockState:'UNLOCKED',start:'2026-10-24T08:00:00+08:00'}];
 check(() => assert.equal(context.xinlanChainWarpingWindow(c1).start,''));
 vm.runInContext(pick('xinlanChainBeamWindow','xinlanChainPreparationTasks'),context);

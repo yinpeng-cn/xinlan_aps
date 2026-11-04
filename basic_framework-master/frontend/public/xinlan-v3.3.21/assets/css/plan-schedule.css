@@ -2185,6 +2185,11 @@ body[data-plan-mode="dye"] .module-head {
   opacity: 0;
   pointer-events: none;
   transition: 0.2s;
+  max-width: min(900px, calc(100vw - 48px));
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.55;
+  text-align: left;
 }
 .toast.show {
   opacity: 1;

@@ -62,6 +62,7 @@ from .schema import (
     ScheduleUnlockBatchSchema,
 )
 from .quantity_validation import assert_plan_quantities
+from .preparation_windows import preparation_rules, preparation_windows
 from .backward import place_backward
 from .policy import device_cost_penalties, solve_policy_stages
 from .dependency_validation import assert_dependency_windows
@@ -1329,6 +1330,91 @@ class ScheduleService:
         return earliest + timedelta(minutes=handover_minutes)
 
     @classmethod
+    async def _preparation_context(cls, session, tenant_id, batches, rules, now):
+        """Candidate-only bounds. Never change production batches or locked tasks."""
+        from .logical_operations import logical_leads
+        routes = sorted({b["route_id"] for b in batches})
+        if not routes:
+            return
+        operations = (await session.execute(text("""SELECT po.*,o.operation_code
+            FROM public.xinlan_process_operation po JOIN public.xinlan_operation o
+              ON o.tenant_id=po.tenant_id AND o.id=po.operation_id
+            WHERE po.tenant_id=:tenant AND po.route_id=ANY(:routes) AND po.status='ACTIVE'
+        """), {"tenant": tenant_id, "routes": routes})).mappings().all()
+        lead = timedelta(days=rules["yarn_prep_lead_days"] + rules["warping_lead_days"])
+        for index, batch in enumerate(batches):
+            # generate_plan 传进来的是 SQLAlchemy RowMapping（只读），这里要回写
+            # _logical_leads / earliest_by_*，必须先转成普通 dict 并替换回原列表，
+            # 否则调用方拿到的批次行没有这些派生字段，赋值也会直接抛 TypeError。
+            if not isinstance(batch, dict):
+                batch = dict(batch)
+                batches[index] = batch
+            route = [r for r in operations if r["route_id"] == batch["route_id"]]
+            gaps = logical_leads(route, batch["quantity"], cls._operation_minutes)
+            batch["_logical_leads"] = gaps
+            base = max(now, batch.get("material_ready_at") or now)
+            dye_steps = [r for r in route if r["operation_code"] in {"OP-101", "OP-102"}]
+            # Zero configured lead never removes the physical route prefix.
+            bounds = {r["id"]: base + max(lead, timedelta(minutes=gaps.get(r["id"], 0)))
+                      for r in dye_steps}
+            batch["earliest_by_step"] = bounds
+            batch["earliest_by_operation"] = {r["operation_id"]: bounds[r["id"]] for r in dye_steps}
+
+    @classmethod
+    async def _preparation_snapshot(cls, session, tenant_id, plan_id, batch_ids, rules):
+        steps = (await session.execute(text("""
+            WITH members AS (
+              SELECT id task_id,batch_id FROM public.xinlan_schedule_task
+              WHERE tenant_id=:tenant AND plan_id=:plan
+              UNION SELECT tb.task_id,tb.batch_id FROM public.xinlan_schedule_task_batch tb
+              JOIN public.xinlan_schedule_task t ON t.tenant_id=tb.tenant_id AND t.id=tb.task_id
+              WHERE t.tenant_id=:tenant AND t.plan_id=:plan
+            )
+            SELECT mb.batch_id,t.id task_id,t.start_at,t.end_at,o.operation_code
+            FROM members mb JOIN public.xinlan_schedule_task t ON t.id=mb.task_id AND t.tenant_id=:tenant
+            JOIN public.xinlan_process_operation po ON po.id=t.process_operation_id AND po.tenant_id=t.tenant_id
+            JOIN public.xinlan_operation o ON o.id=po.operation_id AND o.tenant_id=t.tenant_id
+            WHERE mb.batch_id=ANY(:bids) AND t.status NOT IN ('CANCELLED','CANCELED')
+            ORDER BY mb.batch_id,t.start_at,t.id
+        """), {"tenant":tenant_id,"plan":plan_id,"bids":sorted(batch_ids)})).mappings().all()
+        return preparation_windows(steps, rules)
+
+    @classmethod
+    async def _refresh_preparation_after_adjustment(cls, session, tenant_id, tasks):
+        for plan_id in sorted({t.plan_id for t in tasks}):
+            plan = await cls._get_plan(session, tenant_id, plan_id)
+            if plan.status != "CONFIRMED":
+                continue
+            ids = [t.id for t in tasks if t.plan_id == plan_id]
+            links = (await session.execute(text("""SELECT batch_id FROM public.xinlan_schedule_task_batch
+                WHERE tenant_id=:tenant AND task_id=ANY(:ids)"""),
+                {"tenant":tenant_id,"ids":ids})).scalars().all()
+            bids = set(links) | {t.batch_id for t in tasks if t.plan_id == plan_id and t.batch_id}
+            old = (plan.summary or {}).get("preparation_windows", [])
+            # Adjustments preserve the confirmed rule version. Publishing new rules
+            # must not silently rewrite an existing plan, including weave-only edits.
+            # Historical plans without a snapshot remain pending until replanned.
+            current = await cls._preparation_snapshot(session, tenant_id, plan_id, bids, preparation_rules({}))
+            anchors = {(w["batch_id"], w["dye_task_id"]): w for w in current}
+            windows = []
+            for prior in old:
+                if prior.get("batch_id") not in bids:
+                    continue
+                anchor = anchors.get((prior.get("batch_id"), prior.get("dye_task_id")))
+                stored = prior.get("rules")
+                if not anchor or not isinstance(stored, dict) or not all(
+                    key in stored for key in ("yarn_prep_lead_days", "warping_lead_days")
+                ):
+                    continue
+                rules = preparation_rules({"schedule": stored})
+                windows.extend(preparation_windows([dict(
+                    batch_id=anchor["batch_id"], task_id=anchor["dye_task_id"],
+                    operation_code="OP-102", start_at=anchor["dye_start_at"], end_at=anchor["dye_end_at"],
+                )], rules))
+            plan.summary = {**(plan.summary or {}), "preparation_windows":
+                [w for w in old if w.get("batch_id") not in bids] + windows}
+
+    @classmethod
     def _weaving_handover_minutes(
         cls,
         batch: dict,
@@ -1349,7 +1435,7 @@ class ScheduleService:
             or "织造" in str(getattr(machine, "machine_type", "") or "")
             for machine in eligible_machines
         ):
-            return None
+            return (batch.get("_logical_leads") or {}).get(operation.id)
         raw_preparation = None
         if preparation_by_product_route:
             raw_preparation = preparation_by_product_route.get(
@@ -1358,7 +1444,7 @@ class ScheduleService:
         from .fallback_rules import configured_minutes
         preparation, _ = configured_minutes(raw_preparation, cls.DEFAULT_BEAM_PREPARATION_MINUTES, "备纱准备时间")
         transfer, _ = configured_minutes(getattr(operation, "min_transfer_minutes", None), cls.DEFAULT_WEAVING_TRANSFER_MINUTES, "工序交接缓冲")
-        return preparation + transfer
+        return max(preparation + transfer, (batch.get("_logical_leads") or {}).get(operation.id, 0))
 
     @staticmethod
     async def _load_preparation_minutes(
@@ -2174,8 +2260,11 @@ class ScheduleService:
                         model.Add(wait >= start - previous_end - transfer_minutes)
                         order_terms.append(wait * continuity_weight)
                 ready_at = batch["material_ready_at"]
+                step_ready = (batch.get("earliest_by_step") or {}).get(operation.id)
+                if step_ready:
+                    ready_at = max(ready_at, step_ready) if ready_at else step_ready
                 if ready_at:
-                    model.Add(start >= minute(ready_at))
+                    model.Add(start >= max(0, ceil((ready_at - epoch).total_seconds() / 60)))
                 variables[(batch["id"], operation.id)] = {
                     "start": start, "end": end, "choices": choices, "segment_vars": segment_vars,
                 }
@@ -2516,6 +2605,7 @@ class ScheduleService:
                         st.id, st.task_no, st.plan_id, st.batch_id,
                         sp.status AS plan_status,
                         sp.summary->'logical_operation_windows' AS logical_operation_windows,
+                        sp.summary->'preparation_windows' AS preparation_windows,
                         (SELECT coalesce(json_agg(json_build_object(
                             'beam_code', rr.resource_code, 'reserved_from', rr.reserved_from,
                             'reserved_to', rr.reserved_to, 'status', rr.status)), '[]'::json)
@@ -2633,6 +2723,28 @@ class ScheduleService:
             )
         await cls._attach_beam_details(session, workshop_rows, tenant_id)
         await cls._attach_task_links(session, workshop_rows, tenant_id)
+        # Read all output operations in one query, including tasks omitted by
+        # the selected workshop/status filter. Dye completion is not beam output.
+        output_rows = (await session.execute(text("""
+            WITH members AS (
+              SELECT id task_id, plan_id, batch_id FROM public.xinlan_schedule_task
+              WHERE tenant_id=:tenant AND plan_id=ANY(:plans)
+              UNION
+              SELECT t.id,t.plan_id,tb.batch_id FROM public.xinlan_schedule_task_batch tb
+              JOIN public.xinlan_schedule_task t ON t.id=tb.task_id AND t.tenant_id=tb.tenant_id
+              WHERE t.tenant_id=:tenant AND t.plan_id=ANY(:plans)
+            )
+            SELECT mb.plan_id,mb.batch_id,t.id task_id,o.operation_code,t.start_at,t.end_at
+            FROM members mb JOIN public.xinlan_schedule_task t ON t.id=mb.task_id AND t.tenant_id=:tenant
+            JOIN public.xinlan_process_operation po ON po.id=t.process_operation_id AND po.tenant_id=t.tenant_id
+            JOIN public.xinlan_operation o ON o.id=po.operation_id AND o.tenant_id=t.tenant_id
+            WHERE o.operation_code IN ('OP-107','OP-108')
+              AND t.status NOT IN ('CANCELLED','CANCELED')
+            ORDER BY mb.plan_id,mb.batch_id,t.end_at,t.id
+        """), {"tenant": tenant_id, "plans": sorted({r["plan_id"] for r in workshop_rows})})).mappings().all() if workshop_rows else []
+        output_by_member = {}
+        for output in output_rows:
+            output_by_member.setdefault((output["plan_id"], output["batch_id"]), []).append(dict(output))
         # Expose only this task's member batches; these windows are plans, not feedback.
         for row in workshop_rows:
             windows = row.get("logical_operation_windows") or []
@@ -2643,6 +2755,19 @@ class ScheduleService:
                 window for window in windows
                 if isinstance(window, dict) and window.get("batch_id") in batch_ids
             ] if row.get("plan_status") == "CONFIRMED" else []
+        for row in workshop_rows:
+            windows = row.get("preparation_windows") or []
+            if isinstance(windows, str):
+                windows = json.loads(windows)
+            own = {int(value) for value in row.get("batch_ids", [])}
+            if row.get("batch_id") is not None:
+                own.add(int(row["batch_id"]))
+            row["beam_production_windows"] = [
+                output for bid in sorted(own)
+                for output in output_by_member.get((row["plan_id"], bid), [])
+            ]
+            row["preparation_windows"] = [w for w in windows if isinstance(w, dict)
+                and w.get("batch_id") in own] if row.get("plan_status") == "CONFIRMED" else []
         # 车间页的甘特图要按生产片段绘制才能看出跨假期的空档，这条查询路径同样要挂 segments。
         await cls._attach_task_segments(session, workshop_rows, tenant_id)
         if include in {"dye_resources", "dye_summary"} and workshop_rows:
@@ -3112,6 +3237,60 @@ class ScheduleService:
         material_by_code = await cls._material_ids_by_yarn_code(
             session, tenant_id, [row for rows in order_yarns_by_task.values() for row in rows]
         )
+
+        # 某些历史订单工艺卡曾被测试数据写入 MOCK 物料。它们不能覆盖
+        # 当前产品已经同步的 ERP BOM，否则会把真实链路误判成“原纱未同步”。
+        # 只剔除明确标记为 MOCK/DEMO/SIMULATION 的物料；真实订单工艺卡仍优先。
+        resolved_material_ids = {
+            int(row["material_id"])
+            for rows in order_yarns_by_task.values()
+            for row in rows
+            if row.get("material_id") is not None
+        }
+        resolved_material_ids.update(
+            int(material_id)
+            for rows in order_yarns_by_task.values()
+            for row in rows
+            for material_id in [material_by_code.get(cls._yarn_material_code(row).casefold())]
+            if material_id is not None
+        )
+        demo_material_ids: set[int] = set()
+        if resolved_material_ids:
+            material_sources = (
+                await session.execute(
+                    text(
+                        """
+                        SELECT id, source_system, material_name, remark
+                        FROM public.xinlan_material
+                        WHERE tenant_id = :tenant_id AND id = ANY(:material_ids)
+                        """
+                    ),
+                    {"tenant_id": tenant_id, "material_ids": sorted(resolved_material_ids)},
+                )
+            ).mappings().all()
+            for material in material_sources:
+                marker = " ".join(
+                    str(material.get(key) or "") for key in ("source_system", "material_name", "remark")
+                ).upper()
+                if any(token in marker for token in ("MOCK", "DEMO", "SIMULATION", "演示", "模拟")):
+                    demo_material_ids.add(int(material["id"]))
+        for task_id, rows in order_yarns_by_task.items():
+            cleaned: list[dict] = []
+            for row in rows:
+                material_id = row.get("material_id")
+                if material_id is None:
+                    material_id = material_by_code.get(cls._yarn_material_code(row).casefold())
+                    if material_id is not None:
+                        row["material_id"] = material_id
+                if material_id is not None and int(material_id) in demo_material_ids:
+                    continue
+                cleaned.append(row)
+            order_yarns_by_task[task_id] = cleaned
+            # 让后续角色展示与需求计算也使用清理后的订单工艺卡；为空时自然回退产品 BOM。
+            context = context_by_task[task_id]
+            context["selected_yarns"] = cleaned
+            context["warp_yarns"] = [row for row in cleaned if str(row.get("role") or "").upper() == "WARP"]
+            context["weft_yarns"] = [row for row in cleaned if str(row.get("role") or "").upper() == "WEFT"]
 
         # 没有有效纱线 BOM 时保留原有排产参数物料，以便页面明确提示缺少定额。
         required_by_task: dict[int, dict[int, Decimal]] = {}
@@ -4336,6 +4515,11 @@ class ScheduleService:
         if not scope_order_nos and data.production_order_no:
             scope_order_nos = [data.production_order_no]
         scope_batch_ids = [int(batch_id) for batch_id in (data.batch_ids or []) if int(batch_id) > 0]
+        # 历史解锁只把任务改成 UNLOCKED，没有回收方案/批次状态（自动回收是 2026-10-27
+        # 才补进 unlock_tasks 的）。这类方案仍是 CONFIRMED、批次停在 SCHEDULED，
+        # 重新正式排产连 READY 批次都选不到，页面也会一直显示“已排产”。这里在选批次
+        # 之前按解锁口径回收一次；已经没有任何锁定或执行任务，不影响真正在执行的方案。
+        await cls._release_unlocked_formal_state(session, tenant_id, scope_batch_ids, scope_order_nos)
         batch_rows = (
             await session.execute(
                 text(
@@ -4819,6 +5003,8 @@ class ScheduleService:
         horizon = 365 * 24 * 60
         availability = cls._calendar_availability(machines, calendars, shift_templates, epoch, horizon)
         operational_rules = await get_json_param("xinlan_operational_rules", session, tenant_id=tenant_id)
+        window_rules = preparation_rules(operational_rules)
+        await cls._preparation_context(session, tenant_id, batch_rows, window_rules, now)
         policy_config = operational_rules.get("policy") or {}
         # 顺序回退与合缸排产也要按产能矩阵折算时长，口径必须与 CP-SAT 完全一致。
         capacity_basis = cls._planning_objective_params(policy_config)["capacity_basis"]
@@ -4958,6 +5144,9 @@ class ScheduleService:
 
         def _assign_window(batch: dict, operation: ProcessOperationModel, earliest, durations: dict[int, int],
                            eligible_machines: list, allow_cp: bool = True):
+            step_ready = (batch.get("earliest_by_step") or {}).get(operation.id)
+            if step_ready:
+                earliest = max(earliest, step_ready)
             cp_assignment = (
                 cp_solution.get((batch["id"], operation.id))
                 if cp_solution and allow_cp else None
@@ -5089,6 +5278,9 @@ class ScheduleService:
                     "映射的设备当前不可用，未生成任务"
                 )
                 return None
+            step_ready = (batch.get("earliest_by_step") or {}).get(operation.id)
+            if step_ready:
+                earliest = max(earliest, step_ready)
             durations = _durations_for(batch, operation, eligible_machines)
             # 织造与 readiness 同口径：回轴质检准备 + 交接缓冲一次加在织造开工前。
             weaving_handover = cls._weaving_handover_minutes(
@@ -5199,7 +5391,9 @@ class ScheduleService:
                     dye_process_op, operation_tasks, operation_precedence,
                     earliest, shared_duration,
                 )
-                dye_earliest = max(dye_earliest, member_dye_earliest)
+                # Merged members can have distinct route-step IDs for the same dye operation.
+                dye_bounds = list((batch.get("earliest_by_step") or {}).values())
+                dye_earliest = max([dye_earliest, member_dye_earliest] + dye_bounds)
             assignment = _assign_window(
                 first_batch, dye_process_op, dye_earliest, dye_durations,
                 eligible_dye_machines, allow_cp=False,
@@ -5456,7 +5650,7 @@ class ScheduleService:
         return {task_id: tuple(batch_ids) for task_id, batch_ids in grouped.items()}
 
     @classmethod
-    async def _refresh_formal_candidate(cls, session, tenant_id, plan, tasks):
+    async def _refresh_formal_candidate(cls, session, tenant_id, plan, tasks, *, window_rules=None):
         """正式确认重读交期、日历、占用并倒排；不移动人工版本或正式任务。"""
         if not tasks or any(t.lock_state == "LOCKED" or t.status != "PLANNED"
                             or (t.version or 1) > 1 for t in tasks):
@@ -5510,6 +5704,10 @@ class ScheduleService:
              ON o.tenant_id=po.tenant_id AND o.id=po.operation_id
             WHERE po.tenant_id=:tenant AND po.route_id=ANY(:routes) AND po.status='ACTIVE'"""),
             {"tenant":tenant_id,"routes":list({b['route_id'] for b in batches.values()})})).mappings().all()
+        if window_rules is None:
+            window_rules = preparation_rules(await get_json_param(
+                "xinlan_operational_rules", session, tenant_id=tenant_id))
+        await cls._preparation_context(session, tenant_id, list(batches.values()), window_rules, now)
         logical_gaps = {}
         for bid,batch in batches.items():
             route = [r for r in logical_route_rows if r['route_id']==batch['route_id']]
@@ -5560,12 +5758,25 @@ class ScheduleService:
         result = place_backward(tasks, allocations,
             batches, by_operation, relations, now, free, gap)
         if any(r["strategy"] != "BACKWARD" for r in result):
-            # Fresh duration cannot be fitted before due date; do not silently
-            # persist mismatched old envelopes with newly calculated segments.
+            # A missed due date is a soft risk, not proof that resources cannot
+            # be scheduled. Rebuild windows using the NEW durations; never accept
+            # a stale trial envelope just because backward placement fell back.
+            from .forward import place_forward
+            fallback_bids = {bid for r in result if r["strategy"] != "BACKWARD" for bid in r["batch_ids"]}
+            forward = place_forward(tasks, allocations, batches, by_operation,
+                relations, now, free, gap, fallback_bids)
+            if not forward or any(r["strategy"] != "FORWARD" for r in forward):
+                for task in tasks:
+                    task.start_at, task.end_at, task._calendar_segments = original[task.id]
+                raise CustomException(msg="正式排产未得到可执行窗口：" + "；".join(
+                    r["reason"] for r in forward if r["reason"]), status_code=400)
+            result = [r for r in result if r["strategy"] == "BACKWARD"] + forward
+            warning = "交期风险：交期前倒排未满足，已按最新产能和日历重新计算顺排窗口"
+            risk_bids = {bid for r in forward if r.get("due_risk") for bid in r["batch_ids"]}
             for task in tasks:
-                task.start_at, task.end_at, task._calendar_segments = original[task.id]
-            raise CustomException(msg="正式倒排未得到可执行窗口：" + "；".join(
-                r["reason"] for r in result if r["reason"]), status_code=400)
+                if any(t.id == task.id and bid in risk_bids for t,bid,_ in allocations):
+                    prior = str(task.warning_text or "")
+                    task.warning_text = prior if warning in prior else "；".join(filter(None, [prior, warning]))
         # Replacement is within the same confirmation transaction as resource locks.
         await session.execute(delete(ScheduleTaskSegmentModel).where(
             ScheduleTaskSegmentModel.tenant_id == tenant_id, ScheduleTaskSegmentModel.task_id.in_(ids)))
@@ -5686,7 +5897,9 @@ class ScheduleService:
         await session.flush()
         await assert_plan_quantities(session, tenant_id, plan_id,
                                      batch_ids=scope_batch_ids or None)
-        await cls._refresh_formal_candidate(session, tenant_id, plan, tasks)
+        window_rules = preparation_rules(await get_json_param(
+            "xinlan_operational_rules", session, tenant_id=tenant_id))
+        await cls._refresh_formal_candidate(session, tenant_id, plan, tasks, window_rules=window_rules)
         affected_batches = {int(t.batch_id) for t in tasks if t.batch_id is not None}
         for task in tasks:
             affected_batches.update(task_batch_ids.get(int(task.id), ()))
@@ -5697,6 +5910,11 @@ class ScheduleService:
         plan.summary = {**(plan.summary or {}), "logical_operation_windows":
             [r for r in prior if r.get("batch_id") not in affected_batches] +
             [{k: v.isoformat() if isinstance(v, datetime) else v for k,v in row.items()} for row in logical]}
+
+        prepared = await cls._preparation_snapshot(session, tenant_id, plan_id, affected_batches, window_rules)
+        old_prepared = (plan.summary or {}).get("preparation_windows", [])
+        plan.summary = {**(plan.summary or {}), "preparation_windows":
+            [w for w in old_prepared if w.get("batch_id") not in affected_batches] + prepared}
 
         # 排产硬门槛：资源齐套与设备完备必须全部通过才允许正式排产。判定直接复用
         # readiness 服务——它与界面显示、锁定校验是同一份口径，从根上避免
@@ -6307,6 +6525,99 @@ class ScheduleService:
         return {"task_ids": task_ids, "tasks": results, "released": True}
 
     @classmethod
+    async def _release_unlocked_formal_state(
+        cls,
+        session: AsyncSession,
+        tenant_id: str,
+        batch_ids: list[int],
+        order_nos: list[str],
+    ) -> None:
+        """回收“方案仍 CONFIRMED、任务却已全部解锁”的历史中间态。
+
+        2026-10-27 之前 unlock 只改 task.lock_state，方案仍 CONFIRMED、批次仍
+        SCHEDULED：重新正式排产选不到 READY 批次，页面也一直判成已排产。
+        这里把这类任务退回 PLANNED，再按同一解锁口径回退方案（TRIAL）与批次（READY）。
+        仍有锁定或执行任务的方案不会被选中。
+        """
+        if not batch_ids and not order_nos:
+            return
+        task_ids = [
+            int(task_id)
+            for task_id in (
+                await session.execute(
+                    text(
+                        """
+                        SELECT t.id
+                        FROM public.xinlan_schedule_task AS t
+                        JOIN public.xinlan_schedule_plan AS p
+                          ON p.tenant_id = t.tenant_id AND p.id = t.plan_id
+                        JOIN public.xinlan_production_batch AS b
+                          ON b.tenant_id = t.tenant_id AND b.id = t.batch_id
+                        JOIN public.xinlan_production_order AS po
+                          ON po.tenant_id = b.tenant_id AND po.id = b.production_order_id
+                        WHERE t.tenant_id = :tenant_id
+                          AND p.status = 'CONFIRMED'
+                          AND COALESCE(t.status, '') NOT IN ('CANCELLED', 'CANCELED')
+                          AND (
+                                (cardinality(CAST(:batch_ids AS BIGINT[])) > 0
+                                 AND b.id = ANY(CAST(:batch_ids AS BIGINT[])))
+                                OR
+                                (cardinality(CAST(:batch_ids AS BIGINT[])) = 0
+                                 AND cardinality(CAST(:order_nos AS VARCHAR[])) > 0
+                                 AND po.production_order_no = ANY(CAST(:order_nos AS VARCHAR[])))
+                          )
+                          AND NOT EXISTS (
+                                SELECT 1
+                                FROM public.xinlan_schedule_task AS active
+                                WHERE active.tenant_id = t.tenant_id
+                                  AND active.plan_id = p.id
+                                  AND (
+                                    active.lock_state = 'LOCKED'
+                                    OR active.status IN
+                                       ('RUNNING', 'IN_PROGRESS', 'COMPLETED', 'DONE', 'FINISHED')
+                                  )
+                          )
+                        """
+                    ),
+                    {
+                        "tenant_id": tenant_id,
+                        "batch_ids": list(batch_ids),
+                        "order_nos": list(order_nos),
+                    },
+                )
+            ).scalars().all()
+        ]
+        if not task_ids:
+            return
+        await session.execute(
+            text(
+                """
+                UPDATE public.xinlan_resource_reservation
+                SET status = 'RELEASED'
+                WHERE tenant_id = :tenant_id
+                  AND status = 'HELD'
+                  AND task_id = ANY(:task_ids)
+                """
+            ),
+            {"tenant_id": tenant_id, "task_ids": task_ids},
+        )
+        await session.execute(
+            text(
+                """
+                UPDATE public.xinlan_schedule_task
+                SET status = 'PLANNED', lock_state = 'UNLOCKED', updated_time = CURRENT_TIMESTAMP
+                WHERE tenant_id = :tenant_id
+                  AND id = ANY(:task_ids)
+                  AND lock_state <> 'LOCKED'
+                  AND status = 'SCHEDULED'
+                """
+            ),
+            {"tenant_id": tenant_id, "task_ids": task_ids},
+        )
+        await cls._restore_schedule_state_after_unlock(session, tenant_id, task_ids)
+        print(f"[schedule] 回收 {len(task_ids)} 个已解锁历史任务所属的正式方案状态")
+
+    @classmethod
     async def _restore_schedule_state_after_unlock(
         cls,
         session: AsyncSession,
@@ -6518,6 +6829,7 @@ class ScheduleService:
             """), {"tenant": tenant_id, "ids": ids})
             if invalid:
                 raise CustomException(msg="调整后工序先后顺序冲突，整批未保存", status_code=400)
+            await cls._refresh_preparation_after_adjustment(session, tenant_id, tasks)
             return {"tasks": results}
 
     @classmethod
@@ -6649,6 +6961,8 @@ class ScheduleService:
             )
         )
         await session.flush()
+        if not _manual_locked:
+            await cls._refresh_preparation_after_adjustment(session, tenant_id, [task])
         # 审计存储格式不改变任务接口原有的数值、时间类型。
         return cls._task_out(task)
 

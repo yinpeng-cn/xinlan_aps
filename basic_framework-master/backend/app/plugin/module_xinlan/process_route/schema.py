@@ -40,6 +40,8 @@ class ProcessRouteOutSchema(BaseModel):
     # 来源系统和来源版本
     source_system: str | None = None
     source_version: str | None = None
+    schedule_version: str | None = None
+    production_batch_nos: list[str] = Field(default_factory=list)
 
     # 创建和修改时间
     created_time: datetime

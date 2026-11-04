@@ -100,7 +100,7 @@ FROM (
             'warp_material_code', warp.material_code, 'warp_material_name', warp.material_name,
             'weft_material_code', weft.material_code, 'weft_material_name', weft.material_name,
             'beam_code', beam.beam_code, 'beam_specification', beam.specification,
-            'beam_type', beam.beam_type, 'beam_width', beam.width,
+            'beam_type', coalesce(beam.beam_type, sp.beam_type), 'beam_width', beam.width,
             'comb_code', comb.comb_code, 'comb_specification', comb.specification,
             'comb_no', comb.comb_no, 'comb_width', comb.width) AS value
         FROM public.xinlan_product_scheduling_parameter sp

@@ -65,8 +65,8 @@
     window.XinlanP0Foundation?.persist?.();
   }
   function routeText(route){return (route.steps||[]).map(step=>step.process).join(" → ");}
-  // OD is an exact-detail identity, not a business revision supplied by ERP.
-  function routeVersionText(route){return /^OD-[0-9a-f]{24}$/i.test(String(route.version||"")) ? "订单明细版" : route.version||"—";}
+  // 列表版本跟随排产方案；路线内部版本仅用于详情追溯。
+  function routeVersionText(route){return route.scheduleVersion||"—";}
   function stepFlow(route){return (route.steps||[]).map((step,index)=>`${index?'<span class="arrow">→</span>':''}<span class="step">${esc(step.process)}</span>`).join("");}
   function statusTag(route){const status=route.active===false?"已停用":route.upstreamStatus||"生效";return `<span class="tag ${status==="生效"?"active":"inactive"}">${esc(status)}</span>`;}
   function validationTag(route){const result=validateRoute(route);return `<span class="tag ${result.ok?"ok":"error"}">${result.ok?"可用于排产":`${result.issues.length}项问题`}</span>`;}
@@ -92,11 +92,11 @@
     $("processDrawerBody").innerHTML=`
       <section class="detail-card"><div class="detail-title">基本信息</div><div class="detail-grid">
         <div class="detail-label">工艺路线</div><div>${esc(route.id)}</div><div class="detail-label">版本说明</div><div>${esc(routeVersionText(route))}</div>
-        <div class="detail-label">路线版本原值</div><div>${esc(route.version||"—")}</div><div class="detail-label">${/^OD-[0-9a-f]{24}$/i.test(String(route.version||""))?"来源明细标识（IDKEY）":"来源版本"}</div><div>${esc(route.sourceVersion||"—")}</div>
+        <div class="detail-label">排产版本</div><div>${esc(route.scheduleVersion||"—")}</div><div class="detail-label">路线版本原值</div><div>${esc(route.version||"—")}</div><div class="detail-label">来源明细标识（IDKEY）</div><div>${esc(route.sourceVersion||"—")}</div>
         <div class="detail-label">适用产品</div><div>${esc(route.product||"—")}</div><div class="detail-label">规格</div><div>${esc(route.spec|| (route.specificationStatus==="CONFLICT"?"订单明细规格不一致":"规格未维护"))}</div>
         <div class="detail-label">生效日期</div><div>${esc(route.effectiveFrom||"—")}</div><div class="detail-label">上游状态</div><div>${statusTag(route)}</div>
         <div class="detail-label">数据来源</div><div>${esc(route.sourceSystem||route.source||"—")}</div><div class="detail-label">最近同步</div><div>${esc(route.syncedAt||"—")}</div>
-        <div class="detail-label">同步批次</div><div>${esc(route.syncBatch||"—")}</div><div class="detail-label">校验结论</div><div>${validationTag(route)}</div>
+        <div class="detail-label">生产批次</div><div>${esc((route.productionBatchNos||[]).join("、")||"—")}</div><div class="detail-label">校验结论</div><div>${validationTag(route)}</div>
       </div></section>
       <section class="detail-card"><div class="detail-title">工序路线</div><div class="table-wrap"><table class="step-table"><thead><tr><th>顺序</th><th>工序</th><th>标准周期</th><th>最大批量</th><th>损耗率</th><th>工序后等待</th><th>设备能力来源</th></tr></thead><tbody>${(route.steps||[]).map((step,index)=>`<tr><td>${index+1}</td><td><b>${esc(step.process)}</b></td><td>${Number(step.standardHours||0)}小时</td><td>${Number(step.maxBatchQty||0).toLocaleString()}米</td><td>${Number(step.lossRate||0)}%</td><td>${Number(step.waitAfterHours||0)}小时</td><td>${esc(step.machineGroup||"产品×设备产能矩阵")}</td></tr>`).join("")}</tbody></table></div></section>
       <section class="detail-card"><div class="detail-title">完整性校验</div>${check.ok?'<div class="notice success">✓ 当前工艺路线、版本、工序、标准周期和流转参数完整，可进入批次确认与联动排产。</div>':`<div class="notice warn"><b>发现 ${check.issues.length} 项问题：</b><ul class="issue-list">${check.issues.map(item=>`<li>${esc(item)}</li>`).join("")}</ul></div>`}</section>`;
@@ -155,9 +155,11 @@ async function startSync() {
 
   function csvCell(value){return `"${String(value??"").replaceAll('"','""')}"`;}
   function exportRows(rows){
-    const header=["路线编码","版本","产品","工序顺序","工序","标准周期小时","工序后等待小时","生效日期","状态","数据来源","周期模式","标准数量","计量单位","准备分钟","换型分钟","资源类型","允许外协","外协提前分钟"];
+    // 下载模板和导出表只保留高保真业务字段；工序资源扩展字段
+    // 仍保留在 PG 和后端兼容解析中，但不再出现在文件中。
+    const header=["路线编码","版本","产品","规格","工序顺序","工序","标准周期小时","工序后等待小时","生效日期","状态","数据来源"];
     const data=[header.join(",")];
-    rows.forEach(route=>(route.steps||[]).forEach((step,index)=>data.push([route.id,route.version,route.productCode||route.product,step.seq||index+1,step.process,step.standardHours,step.waitAfterHours,route.effectiveFrom,route.routeStatus==="DRAFT"?"草稿":route.active===false?"停用":"生效",route.sourceSystem||route.source,step.durationMode||"FIXED",step.standardQty??"",step.quantityUnit||"",step.setupMinutes||0,step.changeoverMinutes||0,step.machineGroup||"MACHINE",step.canOutsource?"是":"否",step.outsourceLeadMinutes??""].map(csvCell).join(","))));
+    rows.forEach(route=>(route.steps||[]).forEach((step,index)=>data.push([route.id,route.scheduleVersion||"",route.productCode||route.product,route.spec||"",step.seq||index+1,step.process,step.standardHours,step.waitAfterHours,route.effectiveFrom,route.routeStatus==="DRAFT"?"草稿":route.active===false?"停用":"生效",route.sourceSystem||route.source].map(csvCell).join(","))));
     return data.join("\n");
   }
   function bind(){
@@ -260,7 +262,9 @@ async function startSync() {
     sourceSystem: route.source_system || "后端数据库",
     // source_version is Oracle IDKEY for order-detail routes, never an ETL batch.
     sourceVersion: route.source_version || "",
-    syncBatch: route.sync_batch_no ?? route.sync_batch_id ?? "",
+    scheduleVersion: route.schedule_version || "",
+    productionBatchNos: Array.isArray(route.production_batch_nos) ? route.production_batch_nos : [],
+    syncBatch: Array.isArray(route.production_batch_nos) ? route.production_batch_nos.join("、") : "",
     syncedAt: localStamp(route.updated_time),
 
     steps: (stepsByRoute.get(route.id) || []).map((operation) => ({

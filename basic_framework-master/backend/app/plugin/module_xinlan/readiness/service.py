@@ -68,8 +68,17 @@ class ReadinessService:
         """Only an already formal chain may retain its historical route version."""
         tasks = [t for t in relations if t.get("kind") in {"dye", "weave"}]
         statuses = {"SCHEDULED", "CONFIRMED", "RUNNING", "IN_PROGRESS", "COMPLETED", "FINISHED"}
+        executing = {"RUNNING", "IN_PROGRESS", "COMPLETED", "FINISHED"}
+        # 任务被单独解锁后 status 仍是 SCHEDULED，只看任务状态会把“方案已确认、
+        # 任务已解锁”的中间态继续算成已排产。正式事实必须要求资源仍在锁定，
+        # 或任务已经进入执行；否则页面会一直显示已排产却无法申请解锁。
+        locked = all(
+            str(t.get("lock_state", "")).upper() == "LOCKED"
+            or str(t.get("status", "")).upper() in executing
+            for t in tasks
+        )
         routes = {t.get("task_route_id") for t in tasks}
-        if (plan and plan["status"] == "CONFIRMED" and tasks
+        if (plan and plan["status"] == "CONFIRMED" and tasks and locked
                 and all(str(t.get("status", "")).upper() in statuses for t in tasks)
                 and len(routes) == 1 and None not in routes):
             return next(iter(routes))
@@ -1697,7 +1706,7 @@ class ReadinessService:
                     """
                     WITH plan_task AS (
                         SELECT DISTINCT st.id AS task_id, st.task_no, st.batch_id, st.machine_id,
-                               st.start_at, st.end_at, st.status, st.plan_id,
+                               st.start_at, st.end_at, st.status, st.lock_state, st.plan_id,
                                po.id AS process_operation_id, po.route_id AS task_route_id,
                                po.operation_id,
                                o.operation_code,

@@ -7,7 +7,7 @@ const base=new URL('../public/xinlan-v3.3.21/',import.meta.url),dir=new URL('../
 const template=readFileSync(new URL('index.html',base),'utf8').split('<template id="system-settingsTemplate">')[1].split('</template>')[0];
 // Synthetic fixture only; no credentials or factory records are required.
 const policy={version:'APS-POLICY-3.0-R001',weights:{due:50,color:20,customer:15,continuity:15},deviceWeights:{completion:40,capacity:30,setup:20,load:10},general:{earlyDays:10,horizonDays:90},customerFactors:{S:1.5,A:1.2,B:1.1,C:1}};
-const initialParams=[{id:1,config_key:'xinlan_operational_rules',config_value:JSON.stringify({published:{policy,resource:{beam_turnaround_hours:2,beam_type_strict_check:false},customer_levels:['S','A','B','C'].map(grade=>({grade,factor:1,delay_days:0}))}})},{id:2,config_key:'xinlan_notice_channels',config_value:'inapp'}];
+const initialParams=[{id:1,config_key:'xinlan_operational_rules',config_value:JSON.stringify({published:{policy,schedule:{yarn_prep_lead_days:1,warping_lead_days:1},resource:{beam_turnaround_hours:2,beam_type_strict_check:false},customer_levels:['S','A','B','C'].map(grade=>({grade,factor:1,delay_days:0}))}})},{id:2,config_key:'xinlan_notice_channels',config_value:'inapp'}];
 const capacity={id:1,mapping_ids:[1],product_ids:[1],product_code:'TEST',product_name:'测试产品',product_category:'测试类别',operation_id:1,operation_name:'染色',resource_type:'MACHINE',resource_code:'P1',mapping_type:'ALLOWED',efficiency_factor:1,min_batch_qty:6756,max_batch_qty:10000,status:'ACTIVE',machine_id:1,machine_code:'P1',machine_name:'测试染机',machine_type:'DYEING',batch_capacity:1680,actual_capacity:1680,capacity_unit:'米/日',effective_capacity:1680,workshop_name:'染色一车间'};
 const fixtures={'/api/v1/system/param/list?page_no=1&page_size=100':{data:{items:initialParams}},'/api/v1/xinlan/process-routes/capacity-matrix':{data:[capacity]}};
 let params=structuredClone(fixtures['/api/v1/system/param/list?page_no=1&page_size=100'].data.items),calls=[],failSync=false;
@@ -47,10 +47,14 @@ try{
  await check('13 settings pages rendered',()=>document.getElementById('host').shadowRoot.querySelectorAll('.setting-nav-item:not([style*="display:none"])').length===13);
  await check('five device objectives present',()=>document.getElementById('host').shadowRoot.querySelectorAll('.weight-row[data-scope="device"]').length===5);
  await ev(()=>{const r=document.getElementById('host').shadowRoot;for(const key of ['completion','capacity','setup','load','energy']){const el=r.querySelector(`.weight-row[data-scope="device"][data-key="${key}"] .weight-input`);el.value={completion:35,capacity:30,setup:20,load:10,energy:5}[key];el.dispatchEvent(new Event('input',{bubbles:true}));}const el=r.getElementById('apsCustomerDelayS');el.value='7';el.dispatchEvent(new Event('input',{bubbles:true}));});
+ await ev(()=>{const r=document.getElementById('host').shadowRoot;r.getElementById('yarnPrepLeadDays').value='2';r.getElementById('warpingLeadDays').value='3';});
  await click('saveBtn');
+ assert.deepEqual(JSON.parse(runtime().config_value).draft.settingsPayload.schedule,{yarn_prep_lead_days:2,warping_lead_days:3});
+ assert.deepEqual(JSON.parse(runtime().config_value).published.schedule,{yarn_prep_lead_days:1,warping_lead_days:1});passed.push('preparation draft persists without changing published rules');
  assert.equal(JSON.parse(runtime().config_value).draft.settingsPayload.customerLevels.find(r=>r.grade==='S').delay_days,7,'draft customer delay');passed.push('customer draft persists server payload');
  await page.context().close();await open();
  await check('customer draft survives new session',()=>document.getElementById('host').shadowRoot.getElementById('apsCustomerDelayS').value==='7');
+ await check('preparation draft survives new browser session',()=>{const r=document.getElementById('host').shadowRoot;return r.getElementById('yarnPrepLeadDays').value==='2'&&r.getElementById('warpingLeadDays').value==='3'});
  await click('customerLevelManageBtn');
  await check('customer maintenance only S/A/B/C',()=>[...document.getElementById('host').shadowRoot.querySelector('#fGrade').options].map(r=>r.value).join(',')==='S,A,B,C');
  await click('modalCancel');
@@ -61,10 +65,12 @@ try{
  const previous=structuredClone(JSON.parse(runtime().config_value).published);
  await click('govRulePublishBtn');
  assert.notEqual(JSON.parse(runtime().config_value).published.policy.version,previous.policy.version,'publication');passed.push('publication stores complete server history');
+ assert.deepEqual(JSON.parse(runtime().config_value).published.schedule,{yarn_prep_lead_days:2,warping_lead_days:3});passed.push('publishing activates both preparation controls');
  const oldVersion=previous.policy.version;
  await page.context().close();await open();
  await page.evaluate(v=>window.XinlanRuleGovernance.rollback(v),oldVersion);await page.waitForTimeout(150);
  const reverted=JSON.parse(runtime().config_value).published;
+ assert.deepEqual(reverted.schedule,previous.schedule);passed.push('rollback restores preparation controls');
  assert.deepEqual(reverted.resource,previous.resource);assert.deepEqual(reverted.customer_levels,previous.customer_levels);passed.push('new session rollback restores full resources and customers');
  await click('p0SyncCalendar');assert.ok(calls.some(c=>c.method==='POST'&&c.path==='/api/v1/xinlan/workshop-calendars/sync'));passed.push('calendar synchronization calls backend POST');
  failSync=true;await click('p0SyncCalendar');await check('calendar failure shown without success',()=>document.getElementById('host').shadowRoot.getElementById('toast').textContent.includes('失败'));failSync=false;

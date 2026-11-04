@@ -56,6 +56,12 @@ def test_trial_still_requires_active_bound_route():
     ('CONFIRMED',[],[],None),
 ])
 def test_only_consistent_formal_tasks_retain_route(plan_status,task_statuses,routes,expected):
-    tasks=[dict(kind=kind,status=status,task_route_id=route)
+    tasks=[dict(kind=kind,status=status,task_route_id=route,lock_state='LOCKED')
            for kind,status,route in zip(['dye','weave'],task_statuses,routes)]
     assert ReadinessService._formal_route_id(dict(status=plan_status),tasks)==expected
+
+
+def test_unlocked_scheduled_task_does_not_retain_formal_route():
+    tasks = [dict(kind='dye',status='SCHEDULED',task_route_id=7,lock_state='UNLOCKED'),
+             dict(kind='weave',status='RUNNING',task_route_id=7,lock_state='LOCKED')]
+    assert ReadinessService._formal_route_id(dict(status='CONFIRMED'),tasks) is None

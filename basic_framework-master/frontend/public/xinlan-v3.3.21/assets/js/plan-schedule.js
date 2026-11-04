@@ -3515,13 +3515,14 @@
       earliestWeaveStart = weaves.map(xinlanGanttStartDate).filter(Boolean).sort((x,y) => x-y)[0], latestWeaveFinish = weaves.map(xinlanGanttEndDate).filter(Boolean).sort((x,y) => y-x)[0];
     if (!latestDyeEnd || !earliestDyeStart || !earliestWeaveStart || !latestWeaveFinish) return;
     const handoverMinutes = Math.max(0, ...dyes.map((plan) => xinlanHandoverPolicy(plan).totalMinutes).filter((value) => Number.isFinite(value))),
-      beamNeedMoment = new Date(earliestWeaveStart.getTime() - handoverMinutes * 6e4), yarnLatestMoment = new Date(earliestDyeStart.getTime() - 24 * 36e5),
-      buffer = Math.round((beamNeedMoment - latestDyeEnd) / 36e5);
+      beamNeedMoment = new Date(earliestWeaveStart.getTime() - handoverMinutes * 6e4), yarnLatestMoment = xinlanChainWarpingWindow(chain).preparationStart,
+      beamOutput = xinlanChainBeamOutput(chain),
+      buffer = beamOutput ? Math.round((beamNeedMoment - beamOutput) / 36e5) : null;
     chain.beamNeedAt = xinlanFormatGanttDateTime(beamNeedMoment).replaceAll("/", "-");
-    chain.handover = xinlanFormatGanttDateTime(latestDyeEnd).replaceAll("/", "-");
+    chain.handover = beamOutput ? xinlanFormatGanttDateTime(beamOutput).replaceAll("/", "-") : "待确认";
     chain.buffer = buffer;
-    chain.status = buffer >= 0 ? (buffer < 12 ? "tight" : "normal") : "risk";
-    chain.yarnLatestAt = xinlanFormatGanttDateTime(yarnLatestMoment).replaceAll("/", "-");
+    chain.status = buffer !== null && buffer >= 0 ? (buffer < 12 ? "tight" : "normal") : "risk";
+    chain.yarnLatestAt = yarnLatestMoment || "";
     chain.expectedFinish = H(latestWeaveFinish);
     chain.expectedFinishAt = xinlanFormatGanttDateTime(latestWeaveFinish).replaceAll("/", "-");
     chain.stage = chain.mesDispatched ? "mesDispatched" : "linkedScheduled";
@@ -3533,7 +3534,7 @@
     chain.ganttAdjustedAt = adjustedAt;
     chain.ganttAdjustedBy = xinlanCurrentGanttUser();
     chain.ganttAdjustedTasks = changedPlans.filter((plan) => xinlanGanttFindChain(plan.id)?.id === chain.id).map((plan) => plan.id);
-    chain.scheduleTrace = { ...(chain.scheduleTrace || {}), beamNeedAt: chain.beamNeedAt, handover: chain.handover, bufferHours: chain.buffer, weaveFinish: chain.expectedFinishAt, latestDyeFinishAt: chain.handover, weaveStartAt: xinlanFormatGanttDateTime(earliestWeaveStart), yarnLatestAt: chain.yarnLatestAt, adjustmentSource: "车间甘特图人工调整", adjustedAt, adjustedBy: chain.ganttAdjustedBy };
+    chain.scheduleTrace = { ...(chain.scheduleTrace || {}), beamNeedAt: chain.beamNeedAt, handover: chain.handover, bufferHours: chain.buffer, weaveFinish: chain.expectedFinishAt, latestDyeFinishAt: xinlanFormatGanttDateTime(latestDyeEnd), weaveStartAt: xinlanFormatGanttDateTime(earliestWeaveStart), yarnLatestAt: chain.yarnLatestAt, adjustmentSource: "车间甘特图人工调整", adjustedAt, adjustedBy: chain.ganttAdjustedBy };
   }
   async function xinlanFinalizeGanttAdjustments(reason, selectedSuggestionIds = []) {
     const { suggestions } = xinlanGanttBuildSuggestions();
@@ -7108,7 +7109,10 @@
     const version = [apsPublishedVersion, apsCurrentVersion, ...apsPlanVersions].find(
       (row) => row && !["UNLOCKED", "CANCELLED", "BLOCKED"].includes(row.state) && row.successChainIds?.includes(chain.id),
     );
-    const lockedInVersion = Boolean(chain.linkedScheduled || version?.lockedChainIds?.includes(chain.id));
+    const lockedInVersion = Boolean(
+      (chain.linkedScheduled && xinlanChainLockedOnServer(chain))
+      || version?.lockedChainIds?.includes(chain.id),
+    );
     const dispatchStatus = chain.dispatchStatus || (lockedInVersion ? version?.dispatchStatus : "") || "";
     if (
       chain.published ||
@@ -8056,7 +8060,7 @@
     });
   }
   function xinlanYarnSupplyLeadConfig() {
-    const defaults = { prepDays: 1, warpingDays: 1, bufferDays: 2 };
+    const defaults = { bufferDays: 2 };
     const raw = window.localStorage?.getItem("xinlan-system-settings-v3") || "{}";
     if (xinlanRenderMemo.leadRaw === raw && xinlanRenderMemo.leadCfg) return xinlanRenderMemo.leadCfg;
     try {
@@ -8066,7 +8070,7 @@
         const value = values.get(`input:id:${id}`);
         return Number.isFinite(value) ? Math.max(0, value) : fallback;
       };
-      const cfg = { prepDays: get("yarnPrepLeadDays", defaults.prepDays), warpingDays: get("warpingLeadDays", defaults.warpingDays), bufferDays: get("purchaseArrivalBufferDays", defaults.bufferDays) };
+      const cfg = { bufferDays: get("purchaseArrivalBufferDays", defaults.bufferDays) };
       xinlanRenderMemo.leadRaw = raw;
       xinlanRenderMemo.leadCfg = cfg;
       return cfg;
@@ -8077,51 +8081,7 @@
     }
   }
   function xinlanEstimatedYarnNeedAt(chain) {
-    const key = chain && chain.id;
-    if (key !== undefined && xinlanRenderMemo.needAt.has(key)) return xinlanRenderMemo.needAt.get(key);
-    const value = xinlanEstimatedYarnNeedAtCompute(chain);
-    if (key !== undefined) {
-      xinlanRenderMemo.needAt.set(key, value);
-      xinlanRenderMemoExpireSoon();
-    }
-    return value;
-  }
-  function xinlanEstimatedYarnNeedAtCompute(chain) {
-    window.__cnt = window.__cnt || { alloc: 0, needAt: 0, gt: 0, base: 0 }; window.__cnt.needAt++;
-    if (chain.yarnLatestAt && chain.yarnLatestAt !== "—")
-      return String(chain.yarnLatestAt).replaceAll("/", "-");
-    const due = j(chain.due);
-    if (!due) return "—";
-    const siblings = E
-      .filter((row) => Ft(row) === Ft(chain))
-      .sort((left, right) => xinlanBatchSequence(left) - xinlanBatchSequence(right));
-    const index = Math.max(0, siblings.findIndex((row) => row.id === chain.id));
-    const dyeDurations = siblings.map((row) => {
-      const rows = row.dyeIds.map((id) => A.find((plan) => plan.id === id)).filter(Boolean);
-      return Math.max(1, ...rows.map((plan) => Number(plan.duration) || 1));
-    });
-    const weaveDurations = siblings.map((row) => {
-      const rows = xinlanChainWeaves(row);
-      return rows.reduce((sum, plan) => sum + Math.max(1, Number(plan?.duration) || 1), 0) || 1;
-    });
-    const totalWork = dyeDurations.reduce((sum, value) => sum + value, 0) +
-      weaveDurations.reduce((sum, value) => sum + value, 0) + 5;
-    const priority = Math.max(0, ...Ct(chain).map((plan) => Number(plan.priority) || 0));
-    const minimumStart = priority >= 10 ? new Date(a) : W(a, 1);
-    const backwardStart = W(due, -totalWork);
-    const groupStart = backwardStart < minimumStart ? minimumStart : backwardStart;
-    const priorDyeDays = dyeDurations.slice(0, index).reduce((sum, value) => sum + value, 0);
-    const priorLinkedDyeEnds = siblings
-      .slice(0, index)
-      .flatMap((row) => row.dyeIds.map((id) => A.find((plan) => plan.id === id)).filter(Boolean))
-      .filter((plan) => plan.start)
-      .map((plan) => W(j(plan.start), Number(plan.duration) || 1))
-      .sort((left, right) => left - right);
-    const estimatedDyeStart = priorLinkedDyeEnds.length
-      ? priorLinkedDyeEnds.at(-1)
-      : W(groupStart, priorDyeDays);
-    const lead = xinlanYarnSupplyLeadConfig();
-    return `${H(W(estimatedDyeStart, -(lead.prepDays + lead.warpingDays)))} 18:00`;
+    return chain ? xinlanChainWarpingWindow(chain).preparationStart || '' : '';
   }
   function xinlanYarnTransitLots() {
     const rows = window.XinlanMasterData?.state?.transits || [], now = new Date();
@@ -8711,7 +8671,11 @@
     const shortage = yarns.reduce((total, yarn) => total + ((yarn.has_spot_shortage ?? yarn.has_shortage) ? spotGap(yarn) : 0), 0) * share;
     const supplyShortage = yarns.reduce((total, yarn) => total + (yarn.has_shortage ? Math.max(0, Number(yarn.shortage_qty) || 0) : 0), 0) * share;
     const demand = sum("required_qty") * share, stock = yarns.reduce((total, yarn) => total + spotOf(yarn), 0);
-    const planned = row.formally_scheduled === true || chain.linkedScheduled === true;
+    // 这里的 yarns 只来自后端就绪性，「是否已预占」以服务器任务锁状态为准。
+    // 不能调 xinlanChainPlanned：它内部的 gt() 会反向触发织轴/钢筘资源校验，
+    // 资源校验又通过 yarn getState 回到本函数，任务解锁后会形成无限递归。
+    const planned = row.formally_scheduled === true
+      || Boolean(chain?.linkedScheduled && xinlanChainLockedOnServer(chain));
     const status = !known ? "待同步" : supplyShortage > 0 ? "供应待落实" : shortage > 0 ? "采购保障" : planned ? "已预占" : "现货满足";
     const rate = known ? Math.min(100, demand ? Math.round(100 * stock / demand) : 100) : null;
     const inbound = sum("inbound_qty");
@@ -9518,21 +9482,21 @@
         handoverMinutes = Math.max(0, ...dyes.map((dye) => xinlanHandoverPolicy(dye).totalMinutes).filter((value) => Number.isFinite(value))),
         beamNeedMoment = new Date(earliestWeave.getTime() - handoverMinutes * 6e4),
         earliestDyeStart = dyes.map((dye) => j(dye.start)).sort((x, y) => x - y)[0],
-        supplyLead = xinlanYarnSupplyLeadConfig(),
-        yarnLatestMoment = W(earliestDyeStart, -(supplyLead.prepDays + supplyLead.warpingDays)),
+        yarnLatestMoment = xinlanChainWarpingWindow(e).preparationStart,
         weaveFinish = weaves.map((plan) => K(plan)).sort().at(-1);
       e.beamNeedAt = xinlanFormatGanttDateTime(beamNeedMoment).replaceAll("/", "-");
-      e.handover = xinlanFormatGanttDateTime(latestDyeEnd).replaceAll("/", "-");
-      e.buffer = Math.round((beamNeedMoment - latestDyeEnd) / 36e5);
-      e.status = e.buffer >= 0 && !trace.dueRisk ? "normal" : "risk";
+      const beamOutput = xinlanChainBeamOutput(e);
+      e.handover = beamOutput ? xinlanFormatGanttDateTime(beamOutput).replaceAll("/", "-") : "待确认";
+      e.buffer = beamOutput ? Math.round((beamNeedMoment - beamOutput) / 36e5) : null;
+      e.status = e.buffer !== null && e.buffer >= 0 && !trace.dueRisk ? "normal" : "risk";
       e.stage = "scheduled";
-      e.yarnLatestAt = xinlanFormatGanttDateTime(yarnLatestMoment).replaceAll("/", "-");
+      e.yarnLatestAt = yarnLatestMoment || "";
       trace.beamNeedAt = e.beamNeedAt;
       trace.handover = e.handover;
       trace.bufferHours = e.buffer;
       trace.due = e.due;
       trace.weaveFinish = weaveFinish;
-      trace.latestDyeFinishAt = e.handover;
+      trace.latestDyeFinishAt = xinlanFormatGanttDateTime(latestDyeEnd);
       trace.dyeDisplayRule = "任务时窗使用实际开始与结束时间，交接时间读取工艺参数和织造工序配置";
       trace.weaveStartAt = xinlanFormatGanttDateTime(earliestWeave);
       trace.weaveFinishAt = xinlanFormatGanttDateTime(j(weaveFinish));
@@ -9540,7 +9504,7 @@
       const processEarliestWeave = new Date(latestDyeEnd.getTime() + handoverMinutes * 6e4);
       trace.processEarliestWeaveAt = xinlanFormatGanttDateTime(processEarliestWeave);
       trace.weaveQueueHours = Math.max(0, Math.round((earliestWeave - processEarliestWeave) / 36e5));
-      trace.dyeToBeamHours = Math.max(0, Math.round((beamNeedMoment - latestDyeEnd) / 36e5));
+      trace.dyeToBeamHours = e.buffer;
       trace.candidateAvailability = xinlanCandidateAvailabilityRows(
         weave,
         xinlanCandidateMachines(weave),
@@ -11787,12 +11751,11 @@
       action: "查看库存预警",
     };
   }
-  // 已排产时优先用排产倒算出的最迟到仓节点（整经开工日），与备纱/整经窗口保持同一口径；
-  // 没有锚点时才退回交期倒算的估算值。
+  // 最迟到仓严格取后端备纱开始快照；历史方案缺失时明确待确认。
   function xinlanYarnCardLatestAt(yarn, planned = false, scheduleLatestAt = "") {
     if (!planned) return "正式排产后倒算";
     const anchor = scheduleLatestAt && scheduleLatestAt !== "—" ? scheduleLatestAt : "";
-    const value = anchor || (yarn?.latestAt && yarn.latestAt !== "—" ? yarn.latestAt : yarn?.estimatedUseAt);
+    const value = anchor;
     return value && value !== "—" ? xinlanPlannedMomentText(value) : "待正式排产倒算";
   }
   // V3.3.49：方案级批次结果按“原纱齐套 → 前置任务 → 染色 → 资源 → 织造”展示。
@@ -11806,35 +11769,38 @@
       return value !== undefined && value !== null && String(value).trim() !== "";
     });
   }
-  // 协议8.2：只读取正式方案按完整路线生成的整经计划窗口。
-  // 旧正式方案无窗口快照时，按原有提前量从正式开工锚点倒算计划窗口，不作为执行实绩。
+  // 计划跟踪窗由后端快照提供；不得把它当作物理工序实绩或织轴预占窗。
+  function xinlanChainBeamOutput(chain) {
+    const plans = [...(chain.dyeIds || []), ...(chain.weaveIds || [])]
+      .map(id => A.find(plan => plan.id === id)).filter(Boolean),
+      own = new Set([chain.batchId, ...plans.filter(plan => plan.order === chain.order && plan.batchNo === chain.batchNo).map(plan => plan.backendBatchId),
+        ...plans.flatMap(plan => plan.mergeMembers || []).filter(member => member.order === chain.order && member.batchNo === chain.batchNo).map(member => member.batchId)]
+        .filter(value => value != null).map(String)),
+      outputs = plans.flatMap(plan => plan.beamProductionWindows || [])
+        .filter(row => own.has(String(row.batch_id)) && ['OP-107','OP-108'].includes(row.operation_code));
+    if (!own.size || [...own].some(id => !outputs.some(row => String(row.batch_id) === id)) ||
+        outputs.some(row => !row.start_at || !row.end_at || !Number.isFinite(Date.parse(row.start_at)) ||
+          !Number.isFinite(Date.parse(row.end_at)) || Date.parse(row.end_at) < Date.parse(row.start_at))) return null;
+    return new Date(Math.max(...outputs.map(row => Date.parse(row.end_at))));
+  }
   function xinlanChainWarpingWindow(chain) {
-    if (!chain || !xinlanChainPlanned(chain)) return { start: "", end: "", weaveFirst: false };
-    const dyes = (chain.dyeIds || []).map(id => A.find(plan => plan.id === id)).filter(Boolean),
+    if (!chain || !xinlanChainPlanned(chain)) return {start:'',end:'',preparationStart:'',weaveFirst:false};
+    const dyes = (chain.dyeIds || []).map(id => A.find(plan => plan.id === id))
+        .filter(plan => plan && ['OP-101','OP-102'].includes(plan.backendOperationCode)),
       weaves = xinlanChainWeaves(chain),
-      own = new Set([chain.batchId, ...[...dyes, ...weaves]
-        .filter(plan => plan.batchNo === chain.batchNo && plan.order === chain.order)
-        .map(plan => plan.backendBatchId), ...[...dyes, ...weaves]
-        .flatMap(plan => plan.mergeMembers || [])
-        .filter(member => member.order === chain.order && member.batchNo === chain.batchNo)
-        .map(member => member.batchId)].filter(value => value != null).map(String)),
-      windows = [...dyes, ...weaves].flatMap(plan => plan.logicalOperationWindows || [])
-        .filter(row => row.operation_code === "OP-105" && own.has(String(row.batch_id))
-          && row.source === "ROUTE_STANDARD_PLANNED" && row.start_at && row.end_at),
-      starts = windows.map(row => row.start_at).sort((a, b) => new Date(a) - new Date(b)),
-      ends = windows.map(row => row.end_at).sort((a, b) => new Date(a) - new Date(b)),
-      dyeStart = dyes.map(xinlanGanttStartDate).filter(Boolean).sort((a, b) => a - b)[0],
-      weaveStart = weaves.map(xinlanGanttStartDate).filter(Boolean).sort((a, b) => a - b)[0];
-    const weaveFirst = Boolean(dyeStart && weaveStart && weaveStart < dyeStart);
-    if (starts.length && ends.length) return {start: starts[0], end: ends.at(-1), weaveFirst};
-    const formalTasks = [...dyes, ...weaves].filter(plan => plan.backendTaskId != null ?
-        xinlanFormalTaskForDue(plan) : xinlanChainPlanned(chain)),
-      anchors = formalTasks.map(plan => xinlanGanttStartDate(plan)).filter(date => date && Number.isFinite(date.getTime())),
-      anchor = anchors.sort((a,b) => a-b)[0];
-    if (!anchor) return {start:'',end:'',weaveFirst};
-    const lead = xinlanYarnSupplyLeadConfig(),
-      start = new Date(anchor.getTime() - lead.warpingDays * 86400000);
-    return {start:start.toISOString(),end:anchor.toISOString(),weaveFirst,source:'FORMAL_SCHEDULE_BACKWARD_COMPAT'};
+      own = new Set([chain.batchId, ...[...dyes,...weaves]
+        .filter(plan => plan.batchNo === chain.batchNo && plan.order === chain.order).map(plan => plan.backendBatchId),
+        ...[...dyes,...weaves].flatMap(plan => plan.mergeMembers || [])
+        .filter(member => member.order === chain.order && member.batchNo === chain.batchNo).map(member => member.batchId)]
+        .filter(value => value != null).map(String)),
+      window = windowSelectPreparation([...dyes,...weaves].flatMap(plan => plan.preparationWindows || []), own,
+        new Map(dyes.map(plan => [String(plan.backendTaskId), {start:xinlanGanttStartDate(plan),end:xinlanGanttEndDate(plan)}]))),
+      dyeStart = dyes.map(xinlanGanttStartDate).filter(Boolean).sort((a,b)=>a-b)[0],
+      weaveStart = weaves.map(xinlanGanttStartDate).filter(Boolean).sort((a,b)=>a-b)[0];
+    return {...window,weaveFirst:Boolean(dyeStart && weaveStart && weaveStart<dyeStart)};
+  }
+  function windowSelectPreparation(rows, own, anchors) {
+    return window.XinlanPreparationWindows.select(rows, own, anchors);
   }
   function xinlanChainBeamWindow(chain) {
     if (!xinlanChainPlanned(chain)) return {start:'',end:''};
@@ -11855,7 +11821,8 @@
       beamWindow = xinlanChainBeamWindow(chain),
       warpWindow = xinlanChainWarpingWindow(chain),
       weaveFirst = warpWindow.weaveFirst,
-      prepStart = warpWindow.start ? new Date(new Date(warpWindow.start).getTime() - xinlanYarnSupplyLeadConfig().prepDays * 86400000).toISOString() : '',
+      prepStart = warpWindow.preparationStart || '',
+      prepEnd = warpWindow.preparationEnd || '',
       yarnStatus = yarn.displayStatus || yarn.status || "待同步",
       yarnState = feedback.assumedCompleted || feedback.status === "completed"
         ? { text: "已完成", className: "ok" }
@@ -11892,7 +11859,7 @@
         className: planned && (feedback.realtime || feedback.assumedCompleted) ? yarnState.className : "scheduled",
         quantity: `${Number(yarn.demandKg || 0).toLocaleString()}kg`,
         progressText: planned && feedback.realtime && feedback.preparedKg != null ? `已备 ${Number(feedback.preparedKg || 0).toLocaleString()}kg` : "",
-        window: planned ? (prepStart && warpWindow.start ? `计划 ${xinlanCompactResourceDate(prepStart)}—${xinlanCompactResourceDate(warpWindow.start)}` : "备纱计划窗口待计算") : "正式排产后倒算",
+        window: planned ? (prepStart && prepEnd ? `计划 ${xinlanCompactResourceDate(prepStart)}—${xinlanCompactResourceDate(prepEnd)}` : "备纱计划窗口待计算") : "正式排产后倒算",
         prerequisite: planned && feedback.assumedCompleted ? "无回执默认完成" : planned && feedback.realtime ? `第三方回传：${yarnState.text}` : planned ? `逻辑倒算：${yarnStatus}` : "待正式排产后倒算",
       },
       warping: {
@@ -11903,7 +11870,7 @@
         className: planned && (warp.realtime || warp.assumedCompleted) ? warpState.className : "scheduled",
         quantity: requiredBeamQty != null ? `${requiredBeamQty}轴` : "需求轴数待核对",
         progressText: warp.completedQtyKnown ? `已完成 ${warp.completedQty}轴` : "",
-        window: planned ? (beamWindow.start && beamWindow.end ? `织轴时窗 ${xinlanCompactResourceDate(beamWindow.start)}—${xinlanCompactResourceDate(beamWindow.end)}` : "织轴时窗待同步") : "织轴时窗正式排产后生成",
+        window: planned ? `${warpWindow.start && warpWindow.end ? `整经计划 ${xinlanCompactResourceDate(warpWindow.start)}—${xinlanCompactResourceDate(warpWindow.end)}` : "整经计划窗口待确认"} · ${beamWindow.start && beamWindow.end ? `织轴时窗 ${xinlanCompactResourceDate(beamWindow.start)}—${xinlanCompactResourceDate(beamWindow.end)}` : "织轴时窗待同步"}` : "正式排产后生成时间窗",
         prerequisite: planned && warp.assumedCompleted ? "无回执默认完成" : planned && warp.realtime ? `第三方回传：${warpState.text}` : planned ? (warp.yarnGateBlocked ? `逻辑倒算：前置原纱${yarnStatus}` : weaveFirst ? (weaves.length ? `逻辑倒算：${weaves.map((plan) => plan.id).join("、")}开工前完成整经` : "逻辑倒算：织造任务待生成") : dyes.length ? `逻辑倒算：${dyes.map((plan) => plan.id).join("、")}开工前完成整经` : "逻辑倒算：染色任务待生成") : "待正式排产后倒算",
       },
     };
@@ -11965,7 +11932,7 @@
       purchaseGuardKg: Number((yarn.purchaseGuardKg ?? yarn.inTransitKg) || 0),
       shortageKg: Number(yarn.supplyShortage || yarn.shortage || 0),
       // 最迟到仓按排产倒算（整经开工日），采购计划要覆盖的是这个节点，不是交期倒算的估算值。
-      latestAt: xinlanYarnCardLatestAt(yarn, xinlanChainPlanned(chain), xinlanChainWarpingWindow(chain).start),
+      latestAt: xinlanYarnCardLatestAt(yarn, xinlanChainPlanned(chain), xinlanChainWarpingWindow(chain).preparationStart),
       status: yarn.status || "待同步",
     };
   }
@@ -12830,6 +12797,23 @@
       dueRisks,
       blockingWarnings,
       runnableRows: rows.filter(({ result }) => result.runnable),
+    };
+  }
+  function xinlanFormalPrecheckSummary(chain, result) {
+    const blockers = result.blockers.length,
+      warnings = result.checks.filter(item => item.state === "warn"),
+      dueOnly = warnings.length > 0 && warnings.every(item => item.key === "due"),
+      planned = xinlanChainPlanned(chain),
+      executionPending = !planned && Boolean(chain.formalScheduleException),
+      className = blockers ? "bad" : warnings.length || executionPending ? "warn" : "ok";
+    return {
+      className,
+      tabText: blockers ? `${blockers}项阻断` : executionPending ? "执行待重试" :
+        dueOnly ? `${warnings.length}项交期风险` : warnings.length ? `${warnings.length}项风险` : "全部通过",
+      text: planned
+        ? blockers ? "已排产，当前检查存在异常" : warnings.length ? "已排产，存在风险项需持续跟踪" : "已排产，当前检查全部通过"
+        : blockers ? "存在硬阻断，不可正式排产" : executionPending ? "前置检查无硬阻断，正式排产执行未完成，请重新排产" :
+          dueOnly ? "存在交期风险，确认后可正式排产" : warnings.length ? "有风险可排产，需确认风险" : "正式排产条件全部通过",
     };
   }
   function xinlanSchemeFormalConclusion(scheme, precheck = xinlanSchemeFormalReadinessCheck(scheme)) {
@@ -13698,7 +13682,7 @@
           batchNo = String(plan.batchNo || xinlanChainBatchNo(chain) || "批次待生成"),
           batchLabel = `${orderNo || chain?.order || "生产订单"}/${batchNo}`,
           planned = xinlanChainPlanned(chain),
-          buffer = Number.isFinite(Number(chain?.buffer)) ? Number(chain.buffer) : null,
+          buffer = chain?.buffer != null && chain.buffer !== "" && Number.isFinite(Number(chain.buffer)) ? Number(chain.buffer) : null,
           current = groupMap.get(key) || {
             machineId,
             machineName,
@@ -13767,6 +13751,7 @@
         if (chain?.handover && !String(chain.handover).startsWith("待")) current.handovers.add(String(chain.handover));
         if (chain?.beamNeedAt && !String(chain.beamNeedAt).startsWith("待")) current.needs.add(String(chain.beamNeedAt));
         if (buffer != null) current.buffers.push(buffer);
+        current.handoverPending = current.handoverPending || (planned && buffer == null);
         current.allPlanned = current.allPlanned && planned;
         current.reedReady = current.reedReady && Boolean(reed.ready);
         current.reedMatched = current.reedMatched && Boolean(reed.matched);
@@ -13790,13 +13775,15 @@
           // 已确认排产的织轴是库里的锁定事实：可用量至少要算上实际占用，
           // 否则确认完的链路反而会显示「可用0轴 · 缺1轴」。
           beamShortage = beamKnown ? Math.max(0, Number(group.beamQty || 0) - Math.max(Number(group.beamWindowAvailable || 0), allocatedQty)) : 0,
-          className = group.hasMissingResource || late || beamShortage ? "bad" : group.allPlanned && group.reedReady ? "ok" : "warn",
+          className = group.hasMissingResource || late || beamShortage ? "bad" : group.allPlanned && group.reedReady && !group.handoverPending ? "ok" : "warn",
           statusText = group.hasMissingResource
             ? group.reedSpec.includes("缺少") || group.reedSpec.includes("待工艺卡")
               ? "工艺资源待补充"
               : "资源暂不可用"
             : late
               ? `交接晚到${Math.abs(minBuffer)}小时`
+              : group.handoverPending
+                ? "交接时窗待确认"
               : group.allPlanned
                 ? group.reedMatched
                   ? "可按时交接"
@@ -13947,8 +13934,17 @@
     return `<div class="scheme-resource-tab-shell"><div class="scheme-resource-tabs" role="tablist" aria-label="按批次查看织造资源组">${tabs}</div><div class="scheme-resource-tab-panes">${panes}</div></div>`;
   }
 
+  // 方案缓存里的 linkedScheduled 是正式排产当时的快照；任务被单独解锁后服务器
+  // 事实已是 UNLOCKED，但缓存标记不会自己回撤。以任务 lock_state 为准，任何一条
+  // 未开工任务被解锁，整条链路就不再算“已排产”。
+  function xinlanChainLockedOnServer(chain) {
+    return !Ct(chain).some((plan) =>
+      String(plan?.backendLockState || "").toUpperCase() === "UNLOCKED"
+      && ["scheduled", "unscheduled"].includes(String(plan?.status || "")),
+    );
+  }
   function xinlanChainPlanned(chain) {
-    return Boolean(chain && (chain.linkedScheduled || "locked" === gt(chain)));
+    return Boolean(chain && ((chain.linkedScheduled && xinlanChainLockedOnServer(chain)) || "locked" === gt(chain)));
   }
   function xinlanChainLifecycleText(chain) {
     const tasks = Ct(chain),
@@ -14132,7 +14128,7 @@
     if (anyRunning) return "running";
     const allFormal = chains.length > 0 && chains.every((chain) => {
       const state = xinlanChainLifecycleState(chain);
-      return ["formal", "mes"].includes(state) || chain?.linkedScheduled || gt(chain) === "locked";
+      return ["formal", "mes"].includes(state) || xinlanChainPlanned(chain);
     });
     if (allFormal) return "formal";
     const yarn = zt(scheme);
@@ -14602,7 +14598,7 @@
                 : "",
               yarnInfo = xinlanYarnCardInfo(a, e.chains.some((chain) => xinlanChainPlanned(chain))),
               // 多链路汇总取最早的整经开工日，作为整个方案的原纱最迟到仓节点。
-              yarnLatestAt = xinlanYarnCardLatestAt(a, e.chains.some((chain) => xinlanChainPlanned(chain)), e.chains.map((chain) => xinlanChainWarpingWindow(chain).start).filter(Boolean).sort()[0] || ""),
+              yarnLatestAt = xinlanYarnCardLatestAt(a, e.chains.some((chain) => xinlanChainPlanned(chain)), e.chains.map((chain) => xinlanChainWarpingWindow(chain).preparationStart).filter(Boolean).sort()[0] || ""),
               yarnDisplayStatus = a.displayStatus || a.status,
               yarnDisplayClass = a.displayClassName || a.className,
               yarnPrepActive = ["备纱中", "备纱完成"].includes(yarnDisplayStatus),
@@ -15169,12 +15165,8 @@
           : "";
       const precheckTabs = precheck.rows
         .map(({ chain, result }, index) => {
-          const blockerCount = result.blockers.length,
-            warnCount = result.checks.filter((item) => item.state === "warn").length,
-            dueRiskCount = result.checks.filter((item) => item.key === "due" && item.state === "warn").length,
-            otherWarnCount = Math.max(0, warnCount - dueRiskCount),
-            tabClass = blockerCount ? "bad" : warnCount ? "warn" : "ok",
-            tabText = blockerCount ? `${blockerCount}项阻断` : dueRiskCount && !otherWarnCount ? `${dueRiskCount}项交期风险` : warnCount ? `${warnCount}项风险` : "全部通过";
+          const summary = xinlanFormalPrecheckSummary(chain, result),
+            tabClass = summary.className, tabText = summary.tabText;
           return `<button class="conclusion-batch-tab ${index === 0 ? "active" : ""} ${tabClass}" type="button" data-conclusion-batch-tab="${index}"><b>${F(xinlanChainBatchNo(chain))}</b><span>${tabText}</span></button>`;
         })
         .join("");
@@ -15182,14 +15174,8 @@
         .map(({ chain, result }, index) => {
           const contribution = xinlanOrderContributionQty(chain),
             executionQty = xinlanExecutionQty(chain),
-            blockerCount = result.blockers.length,
-            warnCount = result.checks.filter((item) => item.state === "warn").length,
-            dueRiskCount = result.checks.filter((item) => item.key === "due" && item.state === "warn").length,
-            otherWarnCount = Math.max(0, warnCount - dueRiskCount),
-            summaryClass = blockerCount ? "bad" : warnCount ? "warn" : "ok",
-            summaryText = xinlanChainPlanned(chain)
-              ? blockerCount ? "已排产，当前检查存在异常" : warnCount ? "已排产，存在风险项需持续跟踪" : "已排产，当前检查全部通过"
-              : blockerCount ? "存在硬阻断，不可正式排产" : dueRiskCount && !otherWarnCount ? "存在交期风险，确认后可正式排产" : warnCount ? "有风险可排产，需确认风险" : "正式排产条件全部通过",
+            summary = xinlanFormalPrecheckSummary(chain, result),
+            summaryClass = summary.className, summaryText = summary.text,
             listRows = result.checks.map((item) => {
               const cascade = Boolean(item.cascade);
               const conclusionText = cascade ? "连带" : item.state === "ok" ? "通过" : item.state === "warn" ? "风险" : "阻断";
@@ -15233,7 +15219,7 @@
               planned = xinlanChainPlanned(chain),
               yarn = St(chain),
               yarnInfo = xinlanYarnCardInfo(yarn, planned),
-              yarnLatestAt = xinlanYarnCardLatestAt(yarn, planned, xinlanChainWarpingWindow(chain).start),
+              yarnLatestAt = xinlanYarnCardLatestAt(yarn, planned, xinlanChainWarpingWindow(chain).preparationStart),
               contribution = xinlanOrderContributionQty(chain),
               executionQty = xinlanExecutionQty(chain),
               formalIssue = chain.formalScheduleException,
@@ -15544,7 +15530,7 @@
           lastWeave = weaves.filter((plan) => plan.start).sort((left, right) => xinlanFormalDateValue(right.start) - xinlanFormalDateValue(left.start))[0],
           yarn = St(chain) || {};
         const rows = [
-          { node: "原纱最迟到仓", time: xinlanYarnCardLatestAt(yarn, xinlanChainPlanned(chain), xinlanChainWarpingWindow(chain).start), source: "供应约束" },
+          { node: "原纱最迟到仓", time: xinlanYarnCardLatestAt(yarn, xinlanChainPlanned(chain), xinlanChainWarpingWindow(chain).preparationStart), source: "供应约束" },
           { node: "染色开始", time: maxDye?.start ? String(maxDye.start).replaceAll("-", "/") : "—", source: maxDye?.id || "—" },
           { node: "染色完成", time: maxDye ? xinlanFormalPlanEndText(maxDye) : "—", source: maxDye?.machine || "—" },
           { node: "织造开始", time: lastWeave?.start ? String(lastWeave.start).replaceAll("-", "/") : "—", source: lastWeave?.id || "—" },
@@ -15706,15 +15692,25 @@
         // allLinked 属于上方结论计算块的局部变量，不能在这里直接引用；
         // 点击发生在结论渲染完成后，必须在当前方案上重新计算，避免 ReferenceError
         // 导致按钮看起来完全没有反应。
-        const currentSchemeQty = s.chains.reduce((sum, chain) => sum + xinlanOrderContributionQty(chain), 0);
-        const currentLinkedQty = s.chains
-          .filter((chain) => xinlanChainPlanned(chain))
-          .reduce((sum, chain) => sum + xinlanOrderContributionQty(chain), 0);
-        const currentAllLinked =
-          s.chains.length > 0 &&
-          s.chains.every((chain) => xinlanChainPlanned(chain)) &&
-          Math.max(0, currentSchemeQty - currentLinkedQty) === 0;
-        if (currentAllLinked) {
+        // 结论抽屉持有打开时的链路快照，而同步会整体重建 E：判定必须回到同 id 的
+        // 实时链路，否则服务器已解锁的任务仍会被旧快照判成已排产。
+        const liveChains = () => {
+          const byId = new Map(E.map((chain) => [chain.id, chain]));
+          return s.chains.map((chain) => byId.get(chain.id) || chain);
+        };
+        const schemeFullyScheduled = () => {
+          const chains = liveChains();
+          const schemeQty = chains.reduce((sum, chain) => sum + xinlanOrderContributionQty(chain), 0);
+          const linkedQty = chains
+            .filter((chain) => xinlanChainPlanned(chain))
+            .reduce((sum, chain) => sum + xinlanOrderContributionQty(chain), 0);
+          return (
+            chains.length > 0 &&
+            chains.every((chain) => xinlanChainPlanned(chain)) &&
+            Math.max(0, schemeQty - linkedQty) === 0
+          );
+        };
+        if (schemeFullyScheduled()) {
           // 结论页可能来自旧缓存，而正式排产事实以服务器任务为准。先强制同步，
           // 否则页面显示“已正式排产”但 A 仍是 scheduled 时会静默返回，用户看起来像点击无反应。
           if (window.XinlanScheduleApi?.sync) {
@@ -15725,34 +15721,38 @@
               return;
             }
           }
-          const schemeTaskIds = new Set(s.chains.flatMap((chain) => xinlanChainTaskIds(chain)));
-          const schemePlans = A.filter((plan) => schemeTaskIds.has(plan.id));
-          const backendTaskIds = schemePlans
-            .map((plan) => Number(plan.backendTaskId))
-            .filter((id) => Number.isInteger(id) && id > 0);
-          if (!backendTaskIds.length) {
-            he("当前方案的排产任务尚未同步到服务器，请刷新排产数据后重试", "error");
-            return;
+          // 同步后仍全部已排产才需要申请解锁；服务器事实是任务已解锁时
+          // （历史解锁没有回收方案状态）直接按未锁定链路重新排产。
+          if (schemeFullyScheduled()) {
+            const schemeTaskIds = new Set(liveChains().flatMap((chain) => xinlanChainTaskIds(chain)));
+            const schemePlans = A.filter((plan) => schemeTaskIds.has(plan.id));
+            const backendTaskIds = schemePlans
+              .map((plan) => Number(plan.backendTaskId))
+              .filter((id) => Number.isInteger(id) && id > 0);
+            if (!backendTaskIds.length) {
+              he("当前方案的排产任务尚未同步到服务器，请刷新排产数据后重试", "error");
+              return;
+            }
+            const lockedTasks = schemePlans.filter((plan) =>
+              plan.status === "locked" && Number.isInteger(Number(plan.backendTaskId)),
+            );
+            if (!lockedTasks.length) {
+              he("服务器上的方案任务已解锁，正在按未锁定状态重新排产", "warn");
+            } else {
+              M.clear();
+              lockedTasks.forEach((plan) => M.add(plan.id));
+              e("drawerMask").classList.remove("open");
+              Ge();
+              return;
+            }
           }
-          const lockedTasks = schemePlans.filter((plan) =>
-            plan.status === "locked" && Number.isInteger(Number(plan.backendTaskId)),
-          );
-          if (!lockedTasks.length) {
-            he("服务器返回的当前方案任务尚未处于 LOCKED 状态，暂不能申请解锁；请先刷新排产数据", "error");
-            return;
-          }
-          M.clear();
-          lockedTasks.forEach((plan) => M.add(plan.id));
-          e("drawerMask").classList.remove("open");
-          Ge();
-          return;
         }
-        const rerunnable = s.chains.filter((chain) => !chain.linkedScheduled && "locked" !== gt(chain));
+        const rerunnable = liveChains().filter((chain) => !xinlanChainPlanned(chain) && "locked" !== gt(chain));
         // 这是失败方案的显式重试入口。即使当前仍有钢筘、设备或物料硬阻断，
         // 也要允许它重新执行完整生成流程，由最终后端硬校验返回最新原因；
         // 只有当前方案没有任何待排链路时才提示无法重排。
         if (!rerunnable.length) {
-          const blockedChain = rerunnable[0] || s.chains[0],
+          const blockedChain = liveChains()[0],
             blocker = xinlanChainPreScheduleCheck(blockedChain)?.blockers?.[0];
           he(`${xinlanChainBatchNo(blockedChain)} 当前不可正式排产：${
             blocker ? `${blocker.label || "前置条件"}——${xinlanFormalBlockDigest(blocker.detail || blocker.status || "")}` : "工艺卡、原纱或工装前置条件未满足"
@@ -16749,7 +16749,7 @@
     }
     return baseSchemes
       .map((scheme) => {
-        const pending = scheme.chains.filter((chain) => !chain.linkedScheduled && "locked" !== gt(chain));
+        const pending = scheme.chains.filter((chain) => !xinlanChainPlanned(chain) && "locked" !== gt(chain));
         // 重试失败以失败/阻断链路所属方案为边界；同方案其他待排批次也必须
         // 一并重算，保证方案内顺序、共享设备和工序衔接重新统一计算。
         // 方案外链路不进入本轮。
@@ -16774,7 +16774,7 @@
         // 已正式排产/已锁定的链路不在 pending 里，若不补说明就会从运行结果中
         // 静默消失（用户视角"凭空少一个"）。这里显式列为前置阻断并给出原因。
         if (!targets.length && !blocked.length && scheme.chains.length &&
-          scheme.chains.every((chain) => chain.linkedScheduled || "locked" === gt(chain)))
+          scheme.chains.every((chain) => xinlanChainPlanned(chain)))
           blocked.push(...scheme.chains.map((chain) => ({
             chain,
             check: {
@@ -17195,8 +17195,11 @@
           backendTaskId: task.id,
           backendBeamDemandQty: Number(task.beam_demand_qty) || 0,
           backendBatchId: task.batch_id,
+          backendOperationCode: task.operation_code || "",
           beamReservationWindows: Array.isArray(task.beam_reservation_windows) ? task.beam_reservation_windows : [],
           logicalOperationWindows: Array.isArray(task.logical_operation_windows) ? task.logical_operation_windows : [],
+          beamProductionWindows: Array.isArray(task.beam_production_windows) ? task.beam_production_windows : [],
+          preparationWindows: Array.isArray(task.preparation_windows) ? task.preparation_windows : [],
           backendVersion: Number(task.version ?? 0),
           backendTaskNo: task.task_no || "任务号待同步",
           backendPlanId: task.plan_id,
@@ -17426,25 +17429,26 @@
           chain.softReserved = false;
           chain.stage = "linkedScheduled";
         });
-        // 正式排产后的交接时间必须用后端任务时间算，骨架里的「数据库…未提供」占位只在排产前成立：
-        // 交接＝最晚染色完成，最晚到位＝后端按准备+交接缓冲倒算的 beam_need_at。
+        // 交轴取分经/浆纱计划完工；最晚到位仍取后端 beam_need_at。
         groups.forEach((chain) => {
           if (!chain.linkedScheduled) return;
           const dyes = (chain.dyeIds || []).map((id) => mappedById.get(id)).filter(Boolean),
             weaves = xinlanChainWeaves(chain);
           if (!dyes.length || !weaves.length) return;
-          const latestDyeEnd = dyes.map(xinlanGanttEndDate).filter(Boolean).sort((left, right) => right - left)[0],
+          chain.yarnLatestAt = xinlanChainWarpingWindow(chain).preparationStart || "";
+          const beamOutput = xinlanChainBeamOutput(chain),
             earliestWeaveStart = weaves.map(xinlanGanttStartDate).filter(Boolean).sort((left, right) => left - right)[0],
             backendNeedAt = dyes.map((plan) => plan.dyeResources?.downstream?.beam_need_at).filter(Boolean).sort()[0],
             handoverMinutes = Math.max(0, ...dyes.map((plan) => xinlanHandoverPolicy(plan).totalMinutes).filter((value) => Number.isFinite(value))),
             needDate = xinlanParseGanttDateTime(backendNeedAt, 8) || (earliestWeaveStart ? new Date(earliestWeaveStart.getTime() - handoverMinutes * 6e4) : null);
-          if (latestDyeEnd) chain.handover = xinlanFormatGanttDateTime(latestDyeEnd).replaceAll("/", "-");
+          chain.handover = beamOutput ? xinlanFormatGanttDateTime(beamOutput).replaceAll("/", "-") : "待确认";
+          chain.buffer = null;
           if (needDate) chain.beamNeedAt = xinlanFormatGanttDateTime(needDate).replaceAll("/", "-");
           // 正常加载路径过去只写 handover/beamNeedAt，buffer 恒为 null，
           // 资源组因此永远算不出「交接晚到」。这里把两者重新对齐：
           // buffer = 最晚到位 − 预计交轴，负数就是 readiness 判定的风险齐套。
-          if (latestDyeEnd && needDate) {
-            chain.buffer = Math.round((needDate.getTime() - latestDyeEnd.getTime()) / 36e5);
+          if (beamOutput && needDate) {
+            chain.buffer = Math.round((needDate.getTime() - beamOutput.getTime()) / 36e5);
             if (chain.buffer < 0) chain.status = "risk";
             else if (chain.status !== "risk") chain.status = "normal";
           }

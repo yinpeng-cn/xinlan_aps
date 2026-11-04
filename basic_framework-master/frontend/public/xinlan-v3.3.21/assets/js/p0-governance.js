@@ -41,7 +41,7 @@
     if(Array.isArray(draftPayload.fixedMappings))published.fixed_mappings=clone(draftPayload.fixedMappings);
     if(Array.isArray(draftPayload.customerRegions))published.customer_regions=clone(draftPayload.customerRegions);
     if(Array.isArray(draftPayload.customerLevels))published.customer_levels=clone(draftPayload.customerLevels);
-    ["batch","lock","resource"].forEach(section=>{if(draftPayload[section])published[section]=clone(draftPayload[section]);});
+    ["batch","lock","resource","schedule"].forEach(section=>{if(draftPayload[section])published[section]=clone(draftPayload[section]);});
     // 历史快照写服务器；跨设备回滚必须恢复全部运行区段，不能只复制policy。
     const previous=publishedDoc(currentRules),history=[...(currentRules.history||[])];
     if(previous.policy&&!history.some(row=>row.version===previous.policy.version))history.push({version:previous.policy.version,config:clone(previous.policy),settingsPayload:clone(previous),publishedAt:previous.policy.savedAt||now(),publishedBy:"系统设置",source:"发布前完整快照"});

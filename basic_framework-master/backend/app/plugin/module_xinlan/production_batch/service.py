@@ -1738,7 +1738,7 @@ class ProductionBatchService:
                        warp.material_code AS warp_material_code, warp.material_name AS warp_material_name,
                        weft.material_code AS weft_material_code, weft.material_name AS weft_material_name,
                        beam.beam_code, beam.specification AS beam_specification,
-                       beam.beam_type AS beam_type, beam.width AS beam_width,
+                       coalesce(beam.beam_type, p.beam_type) AS beam_type, beam.width AS beam_width,
                        comb.comb_code, comb.specification AS comb_specification,
                        comb.comb_no, comb.width AS comb_width
                 FROM public.xinlan_product_scheduling_parameter p

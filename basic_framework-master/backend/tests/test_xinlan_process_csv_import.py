@@ -46,6 +46,23 @@ def test_business_columns_group_sort_quote_and_convert_hours():
     assert parsed_date.isoformat() == '2026-09-21T00:00:00+08:00'
 
 
+def test_high_fidelity_minimal_template_without_resource_extensions_imports():
+    minimal = content().decode('utf-8').splitlines()
+    headers = ['路线编码', '版本', '产品', '规格', '工序顺序', '工序',
+               '标准周期小时', '工序后等待小时', '生效日期', '状态', '数据来源']
+    row = ['R01', 'V1', 'XF,01', 'C32×C32 / 128×60', '1', '织造',
+           '4', '0', '2026-11-04', '生效', '文件导入']
+    stream = io.StringIO(newline='')
+    writer = csv.writer(stream)
+    writer.writerow(headers)
+    writer.writerow(row)
+    routes = csv_payload(('\ufeff' + stream.getvalue()).encode('utf-8'), PRODUCTS, OPERATIONS)
+    assert routes[0].specification == 'C32×C32 / 128×60'
+    operation = routes[0].operations[0]
+    assert operation.duration_mode == 'FIXED'
+    assert operation.standard_qty is None and operation.resource_type == 'MACHINE'
+
+
 @pytest.mark.parametrize('changes, message', [
     ({'产品': 'missing'}, '产品编码不存在'),
     ({'工序': 'missing'}, '工序不存在'),

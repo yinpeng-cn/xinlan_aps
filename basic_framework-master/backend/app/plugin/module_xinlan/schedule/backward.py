@@ -88,6 +88,13 @@ def place_backward(tasks, links, batches, operations, relations, now, free_windo
                 break
             task = by_key[key]
             earliest = max([now] + [batches[b].get("material_ready_at") or now for b in members[key]])
+            step_bounds = [(batches[b].get("earliest_by_step") or {}).get(task.process_operation_id)
+                           for b in members[key]]
+            # A shared dye task carries the first member's route-step ID. Other
+            # members constrain it through the common operation ID instead.
+            operation_bounds = [(batches[b].get("earliest_by_operation") or {}).get(
+                operations[task.process_operation_id].operation_id) for b in members[key]]
+            earliest = max([earliest] + [value for value in step_bounds + operation_bounds if value is not None])
             latest = min(due_end(batches[b]["due_at"]) for b in members[key])
             start_limit = None
             for succ, kind, lag in edges[key]:

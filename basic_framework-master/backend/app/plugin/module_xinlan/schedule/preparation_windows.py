@@ -1,0 +1,71 @@
+"""Published preparation rules and batch-scoped planning windows.
+
+The warping tracking window ends at dye completion (business rule 2026-11-04).
+It is not a physical FS operation and must not enter dependency validation or
+be interpreted as an actual completion event.
+"""
+from datetime import datetime, timedelta
+from decimal import Decimal, InvalidOperation
+
+RULE_VERSION = "PREPARATION_DYE_WINDOW_V1"
+DYE_CODES = frozenset({"OP-101", "OP-102"})
+DEFAULTS = {"yarn_prep_lead_days": 1, "warping_lead_days": 1}
+
+
+def preparation_rules(document):
+    document = {} if document is None else document
+    if not isinstance(document, dict):
+        raise ValueError("已发布排产规则必须为对象")
+    # An explicit draft/published document never falls through to its draft.
+    if "published" in document or ("draft" in document and "schedule" not in document):
+        document = document.get("published", {})
+    if not isinstance(document, dict):
+        raise ValueError("已发布排产规则必须为对象")
+    section = document.get("schedule", {})
+    if not isinstance(section, dict):
+        raise ValueError("备纱/整经规则必须为对象")
+    result = {}
+    for key, default in DEFAULTS.items():
+        raw = section.get(key, default)
+        try:
+            if isinstance(raw, bool):
+                raise ValueError()
+            value = Decimal(str(raw))
+            if not value.is_finite() or not 0 <= value <= 15:
+                raise ValueError()
+        except (InvalidOperation, ValueError, TypeError):
+            raise ValueError(f"{key} 必须是0至15之间的天数") from None
+        result[key] = float(value)
+    return result
+
+
+def preparation_windows(steps, rules):
+    """One window per dye task/member batch, including merged/split tasks."""
+    windows, seen = [], set()
+    for row in steps:
+        if row.get("operation_code") not in DYE_CODES:
+            continue
+        identity = (row["batch_id"], row["task_id"])
+        if identity in seen:
+            continue
+        seen.add(identity)
+        start, end = row["start_at"], row["end_at"]
+        if isinstance(start, str):
+            start = datetime.fromisoformat(start.replace("Z", "+00:00"))
+        if isinstance(end, str):
+            end = datetime.fromisoformat(end.replace("Z", "+00:00"))
+        if not start or not end or start.tzinfo is None or end.tzinfo is None or end < start:
+            raise ValueError("染色计划窗口缺失、时区缺失或起止顺序错误")
+        warp_start = start - timedelta(days=rules["warping_lead_days"])
+        prep_start = warp_start - timedelta(days=rules["yarn_prep_lead_days"])
+        windows.append({
+            "batch_id": row["batch_id"], "dye_task_id": row["task_id"],
+            "warping_start_at": warp_start.isoformat(), "warping_end_at": end.isoformat(),
+            "preparation_start_at": prep_start.isoformat(),
+            "preparation_end_at": warp_start.isoformat(),
+            "yarn_latest_at": prep_start.isoformat(),
+            "dye_start_at": start.isoformat(), "dye_end_at": end.isoformat(),
+            "rules": dict(rules), "rule_version": RULE_VERSION,
+            "source": "CONFIRMED_PREPARATION_WINDOW", "execution_status": None,
+        })
+    return windows
