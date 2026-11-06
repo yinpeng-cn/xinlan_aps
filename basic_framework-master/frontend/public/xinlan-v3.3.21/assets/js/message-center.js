@@ -35,6 +35,8 @@
   async function loadNotices(){
     if(noticeLoading)return;
     noticeLoading=true;
+    // Reload approvals even if the supervisor opens messages before the plan page.
+    window.XinlanDebug?.execution?.refreshUnlockRequests?.().catch(error=>toast(`解锁审批读取失败：${error.message}`,"error"));
     try{
       const [page,reads]=await Promise.all([
         api("/system/notice/available?page_no=1&page_size=100"),
@@ -76,14 +78,26 @@
   $("msgDialogMask").addEventListener("click",e=>{if(e.target===$("msgDialogMask"))closeDialog()});
   $("msgDialogConfirm").onclick=()=>{if(!dialogSave)return closeDialog();const fn=dialogSave;const ok=fn();if(ok!==false)closeDialog()};
 
+  function formatMessageTime(value){
+    if(!value||value==='—')return '—';
+    const raw=String(value).trim();
+    // Offset/Z timestamps are absolute instants. Legacy local strings mean Shanghai time.
+    const iso=raw.replaceAll('/','-').replace(' ','T');
+    if(!/^\d{4}-\d{2}-\d{2}(?:T|$)/.test(iso))return raw;
+    const stamp=/^\d{4}-\d{2}-\d{2}$/.test(iso)?`${iso}T00:00:00+08:00`:
+      /(?:Z|[+-]\d{2}:?\d{2})$/i.test(iso)?iso:`${iso}+08:00`;
+    const date=new Date(stamp);
+    if(!Number.isFinite(date.getTime()))return raw;
+    return new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'}).format(date);
+  }
   function statusText(v){return({OPEN:"待处理",PROCESSING:"处理中",RESCHEDULED:"待确认局部重排",UNREAD:"未读",READ:"已读",RESOLVED:"已解决",CLOSED:"已关闭",PENDING:"待审批",APPROVED:"已批准",REJECTED:"已拒绝"})[v]||v||"—"}
   function riskText(v){return v==="HIGH"?"高风险":v==="MEDIUM"?"中风险":"低风险"}
   function typeText(v){return({DEVICE:"设备故障",MATERIAL:"物料延期",QUALITY:"质量冻结",CALENDAR:"临时停产",UPSTREAM:"上游订单差异",APPROVAL:"审批待办",DISPATCH:"MES下发",NOTICE:"站内通知",BULLETIN:"站内公告"})[v]||v||"系统事项"}
   function exceptions(){return exec()?.exceptions?.()||[]}
   function approvals(){
     return unlockRequests().map(x=>({
-      id:x.requestNo||x.id||"UNLOCK",type:"APPROVAL",title:`计划解锁申请 ${x.requestNo||""}`,source:"计划锁定",
-      object:x.versionNo||"当前计划",level:"HIGH",owner:x.approver||"计划主管",status:x.status||"PENDING",
+      id:x.requestNo||x.id||"UNLOCK",type:"APPROVAL",title:"计划解锁申请",source:"计划锁定",
+      object:(x.chainNos||[]).join("、")||x.versionNo||"当前计划",level:"HIGH",owner:x.approver||"计划主管",status:x.status||"PENDING",
       updatedAt:x.approvedAt||x.rejectedAt||x.requestedAt||"—",detail:`${(x.chainNos||[]).join("、")||"关联计划"}；原因：${x.reason||"未填写"}`,
       suggestion:"前往联动排产总览审核解锁申请；审批前资源继续保持锁定。",raw:x
     }));
@@ -98,7 +112,7 @@
   function actionableStatus(v){return ["OPEN","PROCESSING","RESCHEDULED","PENDING"].includes(v)}
 
   function normalizeException(x){return {key:`EX:${x.id}`,kind:"EXCEPTION",id:x.id,title:x.title,category:typeText(x.type),source:"生产异常",object:x.order||x.resourceName||x.resourceId||x.id,risk:x.risk||"MEDIUM",owner:x.owner||"待指派",status:x.status||"OPEN",time:x.updatedAt||x.createdAt||"—",detail:x.reason||"",suggestion:x.recommended||"",raw:x}}
-  function normalizeApproval(x){return {key:`AP:${x.id}`,kind:"APPROVAL",id:x.id,title:x.title,category:"解锁审批",source:x.source,object:x.object,risk:x.level||"HIGH",owner:x.owner||"计划主管",status:x.status||"PENDING",time:x.updatedAt||"—",detail:x.detail||"",suggestion:x.suggestion||"",raw:x}}
+  function normalizeApproval(x){return {key:`AP:${x.id}`,kind:"APPROVAL",id:x.id,title:x.title,subtitle:(x.raw?.chainNos||[]).join("、")||"关联计划待核对",category:"解锁审批",source:x.source,object:x.object,risk:x.level||"HIGH",owner:x.owner||"计划主管",status:x.status||"PENDING",time:x.updatedAt||"—",detail:x.detail||"",suggestion:x.suggestion||"",raw:x}}
   function normalizeNotice(x){return {key:`NT:${x.id}`,kind:"NOTICE",id:x.id,title:x.title,category:typeText(x.type),source:x.source||"公告管理",object:x.object||"—",risk:x.level||"LOW",owner:"—",status:x.status||"UNREAD",time:x.createdAt||"—",detail:x.text||"",html:x.html||"",suggestion:"公告内容由后台「公告管理」维护；本页只读，已读状态记录在服务器。",raw:x}}
   function allRows(){return [...exceptions().map(normalizeException),...approvals().map(normalizeApproval),...notifications().map(normalizeNotice)]}
   function rowsForTab(){
@@ -126,7 +140,7 @@
   function renderTable(){
     const rows=filteredRows();$("msgVisibleCount").textContent=`当前 ${rows.length} 条`;
     const errorRow=activeTab==="notifications"&&noticeError?`<tr><td colspan="8" class="empty-row">公告读取失败：${esc(noticeError)}</td></tr>`:"";
-    const bodyHtml=rows.map(x=>`<tr class="${selectedKey===x.key?"selected":""}" data-msg-row="${esc(x.key)}"><td><div class="main">${esc(x.title)}</div><div class="sub">${esc(x.id)}</div></td><td>${esc(x.category)}<div class="sub">${esc(x.source)}</div></td><td>${esc(x.object)}</td><td><span class="tag ${x.risk.toLowerCase()}">${riskText(x.risk)}</span></td><td>${esc(x.owner)}</td><td><span class="tag ${x.status.toLowerCase()}">${statusText(x.status)}</span></td><td>${esc(x.time)}</td><td><span class="link" data-msg-view="${esc(x.key)}">详情</span>${x.kind==="EXCEPTION"&&actionableStatus(x.status)?`<span class="link warn" data-msg-gantt="${esc(x.id)}">甘特定位</span>`:""}${x.kind==="NOTICE"&&x.status==="UNREAD"?`<span class="link" data-msg-read="${esc(x.id)}">标为已读</span>`:""}</td></tr>`).join("")||`<tr><td colspan="8" class="empty-row">当前没有符合条件的消息或待办</td></tr>`;
+    const bodyHtml=rows.map(x=>`<tr class="${selectedKey===x.key?"selected":""}" data-msg-row="${esc(x.key)}"><td><div class="main">${esc(x.title)}</div><div class="sub" title="${esc(x.id)}">${esc(x.subtitle||x.id)}</div></td><td>${esc(x.category)}<div class="sub">${esc(x.source)}</div></td><td>${esc(x.object)}</td><td><span class="tag ${x.risk.toLowerCase()}">${riskText(x.risk)}</span></td><td>${esc(x.owner)}</td><td><span class="tag ${x.status.toLowerCase()}">${statusText(x.status)}</span></td><td title="北京时间">${esc(formatMessageTime(x.time))}</td><td><span class="link" data-msg-view="${esc(x.key)}">详情</span>${x.kind==="EXCEPTION"&&actionableStatus(x.status)?`<span class="link warn" data-msg-gantt="${esc(x.id)}">甘特定位</span>`:""}${x.kind==="NOTICE"&&x.status==="UNREAD"?`<span class="link" data-msg-read="${esc(x.id)}">标为已读</span>`:""}</td></tr>`).join("")||`<tr><td colspan="8" class="empty-row">当前没有符合条件的消息或待办</td></tr>`;
     $("msgBody").innerHTML=bodyHtml+errorRow;
     renderSide();
   }
@@ -144,7 +158,7 @@
     else if(x.kind==="APPROVAL")actions=`<button class="btn primary" data-msg-route="${esc(x.key)}">前往解锁审批</button>`;
     else if(x.kind==="NOTICE")actions=`${x.status==="UNREAD"?`<button class="btn primary" data-msg-read="${esc(x.id)}">标为已读</button>`:""}`;
     const detailBlock=x.kind==="NOTICE"&&x.html?`<div class="side-card"><b>公告正文</b><div class="notice-body">${x.html}</div></div>`:`<div class="side-card"><b>事项说明</b><p>${esc(x.detail||"暂无补充说明")}</p></div>`;
-    $("msgSide").innerHTML=`<div class="side-title">${esc(x.title)}</div><div class="side-meta">${esc(x.id)} · ${esc(x.category)} · ${riskText(x.risk)}</div><div class="side-card"><b>业务对象与来源</b><p>${esc(x.object)} · ${esc(x.source)}</p></div>${detailBlock}<div class="side-card"><b>系统处理建议</b><p>${esc(x.suggestion||"请按业务流程处理并记录结果。")}</p></div>${tasks.length?`<div class="side-card"><b>受影响任务（${tasks.length}项）</b><div class="task-list">${tasks.map(t=>`<div class="task-item"><b>${esc(t.id)} · ${esc(t.order||"")} / ${esc(t.batchNo||"")}</b><span>${esc(t.process||"")} · ${esc(t.machine||"未分配")} · ${esc(t.start||"待排")}</span></div>`).join("")}</div></div>`:""}<div class="side-card"><b>责任与状态</b><p>${esc(x.owner)} · ${statusText(x.status)} · ${esc(x.time)}</p></div><div class="side-actions">${actions}</div>`;
+    $("msgSide").innerHTML=`<div class="side-title">${esc(x.title)}</div><div class="side-meta">${esc(x.id)} · ${esc(x.category)} · ${riskText(x.risk)}</div><div class="side-card"><b>业务对象与来源</b><p>${esc(x.object)} · ${esc(x.source)}</p></div>${detailBlock}<div class="side-card"><b>系统处理建议</b><p>${esc(x.suggestion||"请按业务流程处理并记录结果。")}</p></div>${tasks.length?`<div class="side-card"><b>受影响任务（${tasks.length}项）</b><div class="task-list">${tasks.map(t=>`<div class="task-item"><b>${esc(t.id)} · ${esc(t.order||"")} / ${esc(t.batchNo||"")}</b><span>${esc(t.process||"")} · ${esc(t.machine||"未分配")} · ${esc(t.start||"待排")}</span></div>`).join("")}</div></div>`:""}<div class="side-card"><b>责任与状态</b><p>${esc(x.owner)} · ${statusText(x.status)} · ${esc(formatMessageTime(x.time))}（北京时间）</p></div><div class="side-actions">${actions}</div>`;
   }
   function renderAll(){renderMetrics();renderTable()}
   function select(key){selectedKey=key;renderTable()}

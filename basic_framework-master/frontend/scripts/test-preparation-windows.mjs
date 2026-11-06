@@ -6,11 +6,12 @@ const scope={};vm.createContext(scope);
 vm.runInContext(readFileSync(new URL('preparation-window-contract.js',base),'utf8'),scope);
 const select=scope.XinlanPreparationWindows.select;
 const row={batch_id:1,dye_task_id:10,source:'CONFIRMED_PREPARATION_WINDOW',
- warping_start_at:'2026-12-07T08:00:00+00:00',warping_end_at:'2026-12-08T14:00:00+00:00',
+ warping_start_at:'2026-12-07T08:00:00+00:00',warping_end_at:'2026-12-08T08:00:00+00:00',
  preparation_start_at:'2026-12-06T08:00:00+00:00',preparation_end_at:'2026-12-07T08:00:00+00:00',
  dye_start_at:'2026-12-08T08:00:00+00:00',dye_end_at:'2026-12-08T14:00:00+00:00'};
+assert.equal(select([{...row,warping_end_at:row.dye_end_at}],new Set(['1']),null).start,'','overlapping historical snapshot is not silently corrected');
 const own=new Set(['1']),anchors=new Map([['10',{start:new Date(row.dye_start_at),end:new Date(row.dye_end_at)}]]);
-assert.equal(select([row],own,anchors).end,row.dye_end_at);
+assert.equal(select([row],own,anchors).end,row.dye_start_at);
 assert.equal(select([row],own,anchors).preparationStart,row.preparation_start_at);
 assert.equal(select([{...row,batch_id:2}],own,anchors).start,'');
 assert.equal(select([],own,anchors).start,'');

@@ -11,12 +11,12 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import text
 from app.core.exceptions import CustomException
 
-COLUMNS = "IDKEY GONXUHAOS ORDERNO PONO ORDERID ITEMNO ITEMBIANHAO GONGYIBIANMA GUIGE ZUZHI JIAOQI JIHUALIANG STARTTIME ENDTIME SHENGCHANJINDU STATUS MEMO PLANTIME PLANNAME GONGXUNAME ZHOULEI CHEJIAN JITAI DANWEI YEWUYUAN RANSELEIXING PEIBUAMOUNT PLANSTATUS PLANSEQ GONGXUCHANLIANG GONGXUCHANLIANGFEN1 GONGXUCHANLIANGFEN2 GONGXUCHANLIANGFEN3 GONGXUCHANLIANGFEN4 GONGXUCHANLIANGFEN5 JIHUAZHUANGTAI ZHIZAOJIAGONGHU ZHENGLICHEJIAN GANGHAO CHANGDU RUKO PEIBUMENFU KOHAO KOFU DAILIIDKEY GANGCI BANBENHAO JIANGRANLENGTH GONGDANID GONGDANDTLID 批次号".split()
+COLUMNS = "IDKEY GONXUHAOS ORDERNO PONO ORDERID ITEMNO ITEMBIANHAO GONGYIBIANMA GUIGE ZUZHI JIAOQI JIHUALIANG STARTTIME ENDTIME SHENGCHANJINDU STATUS MEMO PLANTIME PLANNAME GONGXUNAME ZHOULEI CHEJIAN JITAI DANWEI YEWUYUAN RANSELEIXING PEIBUAMOUNT PLANSTATUS PLANSEQ GONGXUCHANLIANG GONGXUCHANLIANGFEN1 GONGXUCHANLIANGFEN2 GONGXUCHANLIANGFEN3 GONGXUCHANLIANGFEN4 GONGXUCHANLIANGFEN5 JIHUAZHUANGTAI ZHIZAOJIAGONGHU ZHENGLICHEJIAN GANGHAO CHANGDU RUKO PEIBUMENFU KOHAO KOFU DAILIIDKEY GANGCI BANBENHAO JIANGRANLENGTH GONGDANID GONGDANDTLID".split()
 NAMESPACE = UUID('d229c10e-c8f0-5d7f-9dc3-2278ae68d95d')
 STAGES = {'片染': '片染工序', '束染': '束染工序', '织造': '织造工序'}
 INITIAL_STAGE_STATUS = {'片染': '计划整经', '束染': '计划球经', '织造': '织造工艺'}
 CHINA = ZoneInfo('Asia/Shanghai')
-CSV_RULE_VERSION = 'APS-MES-CSV-20261103-03'
+CSV_RULE_VERSION = 'APS-MES-CSV-20261106-05'
 
 # Associations take precedence: a shared task's representative batch is not an extra member.
 SQL = """
@@ -31,13 +31,14 @@ WITH members AS (
  (SELECT 1 FROM public.xinlan_schedule_task_batch tb WHERE tb.tenant_id=t.tenant_id AND tb.task_id=t.id)
 )
 SELECT b.id batch_id,b.batch_no,b.quantity batch_qty,t.id task_id,t.version task_version,t.plan_id,
- p.version plan_version,p.manual_change_seq,p.status plan_status,p.plan_name,t.status task_status,t.lock_state,
+ p.version plan_version,p.manual_change_seq,p.status plan_status,t.status task_status,t.lock_state,
  t.start_at,t.end_at,mem.member_qty,op.operation_name,op.operation_code,
  m.machine_code,w.workshop_name,
  (SELECT string_agg(DISTINCT bm.beam_type, '、' ORDER BY bm.beam_type) FROM public.xinlan_beam bm
  WHERE bm.tenant_id=t.tenant_id AND (bm.id=t.beam_id OR bm.id IN
  (SELECT value::bigint FROM jsonb_array_elements_text(coalesce(t.beam_ids,'[]'::jsonb))))) selected_beam_type,
- so.sales_order_no,pd.product_code,sol.source_detail_key,to_jsonb(d) detail,h.salesname salesperson
+ so.sales_order_no,pd.product_code,sol.source_detail_key,to_jsonb(d) detail,h.salesname salesperson,
+ pir.productcode pianran_productcode,shu.productcode shuran_productcode
 FROM members mem JOIN public.xinlan_schedule_task t ON t.id=mem.task_id AND t.tenant_id=:tenant_id
 JOIN public.xinlan_schedule_plan p ON p.id=t.plan_id AND p.tenant_id=t.tenant_id
 JOIN public.xinlan_production_batch b ON b.id=mem.batch_id AND b.tenant_id=t.tenant_id
@@ -52,6 +53,24 @@ LEFT JOIN public.xinlan_workshop w ON w.id=m.workshop_id AND w.tenant_id=m.tenan
 LEFT JOIN stg.aps_order_detail d ON trim(d.idkey)=sol.source_detail_key
  AND upper(trim(d.orderid))=upper(trim(so.sales_order_no)) AND upper(trim(d.itemno))=upper(trim(pd.product_code))
 LEFT JOIN stg.stg_raw_x_customorder h ON upper(trim(h.orderno))=upper(trim(d.orderid))
+-- MES 录入编码 ITEMBIANHAO 取对应订单产品的染色计划 PRODUCTCODE（片染/束染表）。
+-- 染色计划表的 ORDERID 带拆单后缀（如 MW262000-1），明细是裸订单号，按去后缀比对。
+LEFT JOIN LATERAL (
+ SELECT min(trim(p.productcode)) AS productcode
+   FROM stg.stg_raw_x_craft_pianranplan p
+  WHERE nullif(trim(p.productcode),'') IS NOT NULL
+    AND upper(trim(p.itemno))=upper(trim(d.itemno))
+    AND regexp_replace(trim(p.orderid),'-[0-9]+$','')
+      = regexp_replace(trim(d.orderid),'-[0-9]+$','')
+) pir ON true
+LEFT JOIN LATERAL (
+ SELECT min(trim(s.productcode)) AS productcode
+   FROM stg.stg_raw_x_craft_shuranplan s
+  WHERE nullif(trim(s.productcode),'') IS NOT NULL
+    AND upper(trim(s.itemno))=upper(trim(d.itemno))
+    AND regexp_replace(trim(s.orderid),'-[0-9]+$','')
+      = regexp_replace(trim(d.orderid),'-[0-9]+$','')
+) shu ON true
 WHERE b.batch_no=ANY(:batch_nos) AND t.status NOT IN ('CANCELLED','CANCELED')
  AND p.status='CONFIRMED'
 ORDER BY b.batch_no,t.id
@@ -73,6 +92,13 @@ def date_text(value):
     if isinstance(value, datetime):
         return value.astimezone(CHINA).strftime('%Y-%m-%d %H:%M:%S')
     return str(value).strip()
+
+
+def quantity_text(value):
+    n = number(value)
+    if n is None:
+        return ''
+    return str(n.to_integral_value()) if n == n.to_integral_value() else str(n.normalize())
 
 
 def validate_rows(rows, batch_nos):
@@ -152,9 +178,12 @@ def build_csv(groups, revisions):
             row.update(IDKEY=str(uuid5(NAMESPACE, f"{base['tenant_id']}|{base['plan_id']}|{no}|{base['source_detail_key']}|{stage}|{rev}")),
                        ORDERNO=base['sales_order_no'], ITEMNO=base['product_code'], ORDERID=str(d.get('batchno') or '').strip(),
                        PONO=d.get('pono') or '', GONGYIBIANMA=d.get('craftcode') or '', GUIGE=d.get('item_c_spec') or '',
+                       ITEMBIANHAO={'片染': base.get('pianran_productcode'),
+                                    '束染': base.get('shuran_productcode')}.get(stage)
+                                   or base.get('pianran_productcode') or base.get('shuran_productcode') or '',
                        ZUZHI=d.get('shangjizuzhi') or '', JIAOQI=date_text(d.get('deliverydate1')),
-                       JIHUALIANG='' if d.get('orderqty') is None else str(d['orderqty']), PEIBUAMOUNT='' if d.get('peibuamount') is None else str(d['peibuamount']), STARTTIME=date_text(start), ENDTIME=date_text(end),
-                       STATUS='正常', PLANSTATUS='排产中', PLANTIME=date_text(exported_at), PLANNAME=base['plan_name'],
+                       JIHUALIANG=quantity_text(base.get('batch_qty')), PEIBUAMOUNT='' if d.get('peibuamount') is None else str(d['peibuamount']), STARTTIME=date_text(start), ENDTIME=date_text(end),
+                       STATUS='正常', PLANSTATUS='排产中', PLANTIME=date_text(exported_at), PLANNAME='',
                        GONGXUNAME=stage_name,
                        JITAI=','.join(sorted({t['machine_code'] for t in members if t.get('machine_code')})),
                        CHEJIAN=','.join(sorted({t['workshop_name'] for t in members if t.get('workshop_name')})),
@@ -164,8 +193,7 @@ def build_csv(groups, revisions):
                        CHANGDU='' if d.get('jingchangamount') is None else str(d['jingchangamount']),
                        DANWEI=d.get('orderunit') or '', YEWUYUAN=base.get('salesperson') or '', RANSELEIXING=d.get('fyproductcode') or '',
                        RUKO=d.get('ruko') or '', PEIBUMENFU=d.get('peibumenfu') or '', KOHAO=d.get('kohao') or '', KOFU=d.get('kofu') or '',
-                       BANBENHAO=str(rev))
-            row['批次号'] = no
+                       BANBENHAO=str(rev), GONGDANDTLID=no)
             for col in ('GONXUHAOS','JIHUAZHUANGTAI','ITEMBIANHAO','GONGYIBIANMA','GUIGE','ZUZHI','JIHUALIANG','PEIBUAMOUNT','ZHOULEI','JITAI','CHEJIAN','ZHIZAOJIAGONGHU','CHANGDU'):
                 if row[col] == '':
                     warnings.append(f'{no}/{stage_name}: {col}缺失，已留空')
@@ -175,7 +203,8 @@ def build_csv(groups, revisions):
     return '\ufeff' + buf.getvalue(), result, warnings
 
 
-async def export_mes_csv(session, tenant_id, batch_nos, preview=False, operator_id=None):
+async def export_mes_csv(session, tenant_id, batch_nos, preview=False, operator_id=None,
+                         *, include_rows=False, allow_resend=False):
     from .mes_preflight import assert_dispatch_ready
     from .mes_dispatch import register_exports
     await session.execute(text("SELECT pg_advisory_xact_lock(hashtext(:key))"),
@@ -208,6 +237,12 @@ async def export_mes_csv(session, tenant_id, batch_nos, preview=False, operator_
                 {'tenant': tenant_id, 'batch': no, 'rev': rev, 'digest': digest, 'at': at})
             revisions[no] = (rev, at)
     content, exported, warnings = build_csv(groups, revisions)
-    records=await register_exports(session,tenant_id,groups,revisions,exported,warnings,operator_id)
-    return {'dispatch_records':records,'csv': content, 'filename': 'APS_MES_'+datetime.now(CHINA).strftime('%Y%m%d_%H%M%S')+'.csv',
-            'row_count': len(exported), 'warnings': warnings, 'mes_connected': False, 'export_only': True}
+    records=await register_exports(session,tenant_id,groups,revisions,exported,warnings,operator_id,
+                                   allow_resend=allow_resend)
+    result = {'dispatch_records':records,'csv': content, 'filename': 'APS_MES_'+datetime.now(CHINA).strftime('%Y%m%d_%H%M%S')+'.csv',
+              'row_count': len(exported), 'warnings': warnings, 'mes_connected': False, 'export_only': True}
+    if include_rows:
+        # 下发MES复用同一份导出内容：行、版本号与派工记录必须来自同一次计算。
+        result['rows'] = exported
+        result['revisions'] = {no: rev for no, (rev, _at) in revisions.items()}
+    return result

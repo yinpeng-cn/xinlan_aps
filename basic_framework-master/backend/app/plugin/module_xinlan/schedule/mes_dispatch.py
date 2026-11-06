@@ -12,7 +12,7 @@ from .mes_export import COLUMNS, NAMESPACE
 
 def csv_content(items):
     stream=io.StringIO(newline='')
-    writer=csv.DictWriter(stream,fieldnames=COLUMNS,lineterminator='\r\n')
+    writer=csv.DictWriter(stream,fieldnames=COLUMNS,lineterminator='\r\n',extrasaction='ignore')
     writer.writeheader();writer.writerows(i['row'] for i in items)
     return '\ufeff'+stream.getvalue()
 
@@ -35,7 +35,7 @@ async def history(session,tenant_id):
     return [public_record(r) for r in rows]
 
 
-async def register_exports(session,tenant_id,groups,revisions,exported,warnings,operator_id):
+async def register_exports(session,tenant_id,groups,revisions,exported,warnings,operator_id,allow_resend=False):
     records=[]
     for no,tasks in groups.items():
         revision=revisions[no][0]
@@ -43,14 +43,23 @@ async def register_exports(session,tenant_id,groups,revisions,exported,warnings,
         old=(await session.execute(text('''SELECT * FROM public.xinlan_mes_csv_dispatch
             WHERE tenant_id=:t AND dispatch_no=:d FOR UPDATE'''),{'t':tenant_id,'d':dispatch_no})).mappings().first()
         if old:
-            if old['status'] not in ('EXPORTED','WAITING_RECEIPT'):
+            # SENT 只是「已推送ERP」，还不是真实回执：允许再次查看/导出同一份派工。
+            # 真实接收或执行回执才挡住覆盖。
+            allowed={'EXPORTED','WAITING_RECEIPT','SENT'}
+            if allow_resend:
+                allowed.add('FAILED')
+            if old['status'] not in allowed:
                 raise CustomException(msg=f'{no}已存在接收/失败/执行回执，请查看记录；仅失败项可重试')
             records.append(public_record(old));continue
-        accepted=(await session.execute(text('''SELECT dispatch_no FROM public.xinlan_mes_csv_dispatch
-            WHERE tenant_id=:t AND batch_no=:b AND status<>'INVALIDATED' LIMIT 1'''),{'t':tenant_id,'b':no})).first()
-        if accepted:raise CustomException(msg=f'{no}已有有效下发版本，禁止创建重复派工；变更需先按解锁流程失效旧版')
+        # 导出只出派工表，不写 Oracle、不产生回执，所以不因「已有有效下发版本」阻断；
+        # 指纹变化（含 CSV 口径升级）只生成新版本号，旧版留在记录里等人工核对。
+        active=(await session.execute(text('''SELECT dispatch_no FROM public.xinlan_mes_csv_dispatch
+            WHERE tenant_id=:t AND batch_no=:b AND status<>'INVALIDATED' AND dispatch_no<>:d
+            ORDER BY revision DESC LIMIT 1'''),{'t':tenant_id,'b':no,'d':dispatch_no})).first()
+        if active:
+            warnings.append(f'{no}已存在有效下发版本 {active[0]}，本次已按新版本号导出派工表；旧版回执仍需人工核对')
         items=[]
-        for row in [r for r in exported if r['批次号']==no]:
+        for row in [r for r in exported if r['GONGDANDTLID']==no]:
             # The entire batch window is exported: upstream preparation changes
             # must invalidate the packet as well as dye/weaving changes.
             items.append(dict(row=row,status='EXPORTED',task_ids=[t['task_id'] for t in tasks],
@@ -88,9 +97,119 @@ async def receive(session,tenant_id,data,operator_id):
     return {'duplicate':False,'dispatch_no':data.dispatch_no,'stage':data.stage,'status':data.status}
 
 
+async def _yarn_pick_status(session,tenant_id,batch_nos):
+    """按 WMS 领料出库明细判定领纱是否完成。
+
+    领料行由 ETL 3b 落成 ``PICK-<领料订单>-<纱种>`` 的车间批次，只带订单和纱种两级，
+    没有生产批次号和产品编码，所以按「批次所属订单主单号 + 该批次需要的纱种」匹配：
+    每种纱都出现对应出库行才算完成，只匹配到一部分按领纱中。
+    """
+    rows=(await session.execute(text("""
+        WITH batches AS (
+            SELECT b.batch_no, po.production_order_no,
+                   b.selected_yarns::jsonb AS selected_yarns,
+                   COALESCE(card.warp_yarns::jsonb, '[]'::jsonb)
+                     || COALESCE(card.weft_yarns::jsonb, '[]'::jsonb) AS card_yarns
+            FROM public.xinlan_production_batch b
+            JOIN public.xinlan_production_order po
+              ON po.tenant_id = b.tenant_id AND po.id = b.production_order_id
+            LEFT JOIN public.xinlan_sales_order_line sol
+              ON sol.tenant_id = po.tenant_id AND sol.id = po.sales_order_line_id
+            LEFT JOIN public.xinlan_sales_order so
+              ON so.tenant_id = sol.tenant_id AND so.id = sol.sales_order_id
+            LEFT JOIN public.xinlan_product p
+              ON p.tenant_id = sol.tenant_id AND p.id = sol.product_id
+            LEFT JOIN LATERAL (
+                SELECT oo.production_quantity, oo.order_product_no, oo.production_product_no,
+                       oo.warp_yarns, oo.weft_yarns
+                FROM public.xinlan_original_order oo
+                WHERE oo.tenant_id = po.tenant_id
+                  AND oo.order_no = so.sales_order_no
+                  AND oo.source_detail_key = sol.source_detail_key
+                  AND upper(trim(COALESCE(oo.production_product_no, oo.order_product_no)))
+                      = upper(trim(p.product_code))
+                ORDER BY (oo.seq_no = sol.line_no) DESC NULLS LAST, oo.seq_no NULLS LAST, oo.id
+                LIMIT 1
+            ) card ON TRUE
+            WHERE b.tenant_id = :t AND b.batch_no = ANY(:b)
+        ), yarn_rows AS (
+            SELECT b.batch_no, b.production_order_no, item AS yarn
+            FROM batches b
+            CROSS JOIN LATERAL jsonb_array_elements(
+                CASE WHEN jsonb_typeof(b.selected_yarns) = 'array'
+                          AND jsonb_array_length(b.selected_yarns) > 0
+                     THEN b.selected_yarns ELSE b.card_yarns END) item
+        ), required AS (
+            SELECT DISTINCT batch_no, production_order_no, material_id, yarn_code FROM (
+                SELECT y.batch_no, y.production_order_no,
+                       COALESCE(NULLIF(y.yarn->>'material_id', '')::bigint, m.id) AS material_id,
+                       lower(trim(COALESCE(
+                           y.yarn->>'material_code', y.yarn->>'yarn_material_code',
+                           y.yarn->>'yarn_code'))) AS yarn_code
+                FROM yarn_rows y
+                LEFT JOIN public.xinlan_material m
+                  ON m.tenant_id = :t
+                 AND lower(trim(m.material_code)) = lower(trim(COALESCE(
+                       y.yarn->>'material_code', y.yarn->>'yarn_material_code', y.yarn->>'yarn_code')))
+            ) x
+        ), picks AS (
+            SELECT i.id, i.material_id, i.snapshot_at,
+                   upper(trim(COALESCE(m.material_code, ''))) AS material_code,
+                   upper(trim(i.lot_no)) AS lot_no
+            FROM public.xinlan_inventory_lot i
+            JOIN public.xinlan_material m ON m.tenant_id = i.tenant_id AND m.id = i.material_id
+            WHERE i.tenant_id = :t
+              AND upper(trim(COALESCE(i.source_system, ''))) = 'WMS-PICKED'
+              AND COALESCE(i.status, 'AVAILABLE') IN ('AVAILABLE', 'ACTIVE', '可用', '在库')
+              AND upper(trim(i.lot_no)) LIKE 'PICK-%'
+              AND i.material_id IN (SELECT material_id FROM required WHERE material_id IS NOT NULL)
+        )
+        SELECT b.batch_no,
+               count(DISTINCT r.material_id) AS required_count,
+               count(DISTINCT r.material_id) FILTER (WHERE p.id IS NOT NULL) AS matched_count,
+               count(DISTINCT r.yarn_code) FILTER (
+                   WHERE r.material_id IS NULL AND COALESCE(r.yarn_code, '') <> '') AS unresolved_count,
+               max(p.snapshot_at) AS picked_at
+        FROM batches b
+        LEFT JOIN required r ON r.batch_no = b.batch_no
+        LEFT JOIN picks p
+          ON p.material_id = r.material_id
+         AND p.material_code <> ''
+         AND right(p.lot_no, length(p.material_code) + 1) = '-' || p.material_code
+         AND length(p.lot_no) > length(p.material_code) + 6
+         AND regexp_replace(substr(p.lot_no, 6, length(p.lot_no) - length(p.material_code) - 6),
+                            '-[0-9]+$', '')
+             = regexp_replace(upper(trim(r.production_order_no)), '-[0-9]+$', '')
+        GROUP BY b.batch_no
+        """),dict(t=tenant_id,b=batch_nos))).mappings().all()
+    result={}
+    for row in rows:
+        required=int(row['required_count'] or 0);matched=int(row['matched_count'] or 0)
+        unresolved=int(row['unresolved_count'] or 0)
+        if unresolved:
+            status,message='PENDING',f'有{unresolved}种纱未挂接物料主数据，无法核对领料出库'
+        elif not required:
+            status,message='PENDING','未挂接批次纱线需求，无法核对领料出库'
+        elif not matched:
+            status,message='PENDING',f'未查到领料出库明细（需{required}种纱）'
+        elif matched<required:
+            status,message='IN_PROGRESS',f'领料出库已匹配 {matched}/{required} 种纱'
+        else:
+            status,message='COMPLETED',f'领料出库已匹配 {matched}/{required} 种纱'
+        result[row['batch_no']]={'status':status,'source':'WMS_PICK','defaulted':False,
+            'actual_at':row['picked_at'].isoformat() if row['picked_at'] else None,
+            'message':message,'required_yarn_count':required,'matched_yarn_count':matched,
+            'unresolved_yarn_count':unresolved}
+    return result
+
+
 async def preparation_status(session,tenant_id,batch_nos):
-    result={no:{stage:{'status':'COMPLETED','source':'DEFAULT_NO_RECEIPT','defaulted':True,
-                      'actual_at':None,'message':'无回执默认完成'} for stage in ('YARN','WARP')} for no in batch_nos}
+    if not batch_nos:
+        return {}
+    # 整经维持原约定：无回执按完成展示。领纱不再默认完成，MES 下发后必须能在
+    # 纱线出库表里找到对应订单+纱种的明细，否则只能是待领纱/领纱中。
+    result={no:{'WARP':{'status':'COMPLETED','source':'DEFAULT_NO_RECEIPT','defaulted':True,
+                        'actual_at':None,'message':'无回执默认完成'}} for no in batch_nos}
     rows=(await session.execute(text("""SELECT DISTINCT ON (d.batch_no,e.payload->>'stage') d.batch_no,e.payload,e.receipt_no
         FROM public.xinlan_mes_preparation_event e JOIN public.xinlan_mes_csv_dispatch d
         ON d.tenant_id=e.tenant_id AND d.dispatch_no=e.dispatch_no
@@ -99,6 +218,12 @@ async def preparation_status(session,tenant_id,batch_nos):
     for row in rows:
         feedback=dict(row['payload'],defaulted=False,receipt_no=row['receipt_no'])
         result[row['batch_no']][feedback['stage']]=feedback
+    dispatched=set((await session.execute(text("""SELECT DISTINCT batch_no FROM public.xinlan_mes_csv_dispatch
+        WHERE tenant_id=:t AND batch_no=ANY(:b) AND status<>'INVALIDATED'"""),dict(t=tenant_id,b=batch_nos))).scalars().all())
+    pending=[no for no in batch_nos if no in dispatched and 'YARN' not in result[no]]
+    if pending:
+        for no,state in (await _yarn_pick_status(session,tenant_id,pending)).items():
+            result[no]['YARN']=state
     return result
 
 
@@ -107,7 +232,7 @@ async def retry(session,tenant_id,dispatch_no,operator_id):
     from .mes_preflight import assert_dispatch_ready
     await session.execute(text('SELECT pg_advisory_xact_lock(hashtext(:k))'),{'k':f'formal-schedule:{tenant_id}'})
     row=(await session.execute(text("SELECT * FROM public.xinlan_mes_csv_dispatch WHERE tenant_id=:t AND dispatch_no=:d FOR UPDATE"),{'t':tenant_id,'d':dispatch_no})).mappings().first()
-    if not row or row['status'] not in ('EXPORTED','FAILED','PARTIAL'):raise CustomException(msg='该下发版本不可重新导出')
+    if not row or row['status'] not in ('EXPORTED','FAILED','PARTIAL','SENT'):raise CustomException(msg='该下发版本不可重新导出')
     rows=[dict(r,tenant_id=str(tenant_id)) for r in (await session.execute(text(SQL),{'tenant_id':tenant_id,'batch_nos':[row['batch_no']]})).mappings().all()]
     try:
         groups=validate_rows(rows,[row['batch_no']])

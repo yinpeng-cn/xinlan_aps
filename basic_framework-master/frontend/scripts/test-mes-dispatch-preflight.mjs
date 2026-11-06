@@ -60,11 +60,11 @@ const w={addEventListener(){},XinlanDebug:{chains:[],plans:[],execution:{current
 vm.runInNewContext(safety,{window:w,document:{getElementById:id=>nodes.get(id),
   createElement:node,body:{appendChild(){}},addEventListener(){}},
   MutationObserver:class{},setTimeout(){},Date,console});
-await w.XinlanP0Safety.guardLifecycle('dispatch');
+await w.XinlanP0Safety.guardLifecycle('export');
 assert.equal(dispatchAttempts,0,'opening confirmation must not export');
 await nodes.get('p0SafeOk').click();
 assert.equal(dispatchAttempts,1);assert.equal(nodes.get('p0SafeOk').disabled,false);
 downloadOk=true;
-await w.XinlanP0Safety.guardLifecycle('dispatch');await nodes.get('p0SafeOk').click();
+await w.XinlanP0Safety.guardLifecycle('export');await nodes.get('p0SafeOk').click();
 assert.equal(dispatchAttempts,2);
 console.log('CSV confirmation awaits actual export result and allows retry after failure PASS');

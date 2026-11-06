@@ -82,6 +82,9 @@ class Settings(BaseSettings):
 	# Node-RED /hooks/aps-migrate endpoint, reachable from this backend.
 	XINLAN_SYNC_HOOK_URL: str = ""
 	XINLAN_SYNC_HOOK_TOKEN: str = ""
+	# Node-RED /hooks/aps-mes-dispatch: writes the export packet into ERPUSER.X_CUSTOMORDERPLAN.
+	XINLAN_MES_HOOK_URL: str = ""
+	XINLAN_MES_HOOK_TOKEN: str = ""
 
 	# ================================================= #
 	# ******************* API文档配置 ****************** #

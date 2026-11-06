@@ -18,7 +18,7 @@
     const book = new ExcelJS.Workbook();
     const sheet = book.addWorksheet("织轴台账");
     const headers = ["织轴编号", "轴型", "绑定车间", "通用属性", "当前状态", "当前织机",
-      "当前订单/批次", "预计/实际了机", "下一计划", "下一计划开始", "适配织机"];
+      "当前订单/批次", "预计/实际了机", "下一计划", "下一计划占用窗口", "适配织机"];
     const widths = [28, 20, 22, 16, 18, 20, 30, 24, 30, 24, 40];
     sheet.columns = headers.map((header, index) => ({header, width: widths[index], style: {numFmt: "@"}}));
     for (const row of rows) sheet.addRow(headers.map((_, index) => String(row[index] ?? "")));

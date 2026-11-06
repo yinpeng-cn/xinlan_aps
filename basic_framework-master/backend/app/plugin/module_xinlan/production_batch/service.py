@@ -15,6 +15,7 @@ from app.plugin.module_xinlan.schedule.service import ScheduleService
 from .schema import ProductionBatchConfirmSchema, ProductionBatchPlanSchema
 from .quantity_budget import assert_order_budget
 from .order_card import ORDER_CARD_SELECT
+from .history_projection import project_contexts
 
 
 _BATCH_SELECT = text(
@@ -132,6 +133,14 @@ _MERGE_SOURCE_SELECT = text(
                p.specification,
                COALESCE(sol.color_code, p.default_color) AS color_code,
                route.route_code,
+               (
+                   SELECT string_agg(op.operation_code, '>' ORDER BY step.seq_no,step.id)
+                   FROM public.xinlan_process_operation step
+                   JOIN public.xinlan_operation op
+                     ON op.tenant_id=step.tenant_id AND op.id=step.operation_id
+                   WHERE step.tenant_id=po.tenant_id AND step.route_id=first_batch.route_id
+                     AND op.operation_name LIKE '%染%'
+               ) AS dye_process,
                param.dye_mode,
                so.promised_date
         FROM public.xinlan_production_order po
@@ -199,12 +208,30 @@ _MERGE_SOURCE_SELECT = text(
     WHERE scheme.snapshot ->> 'status' <> '已撤销'
       AND scheme.snapshot ->> 'selection' = 'pool'
       AND tail ->> 'status' = 'waiting'
+      -- An old source-order snapshot can still say waiting after another order
+      -- consumed this tail. Task membership is the current source of truth.
+      AND NOT EXISTS (
+          SELECT 1 FROM public.xinlan_schedule_task t
+          JOIN public.xinlan_schedule_plan pl ON pl.tenant_id=t.tenant_id AND pl.id=t.plan_id
+          WHERE t.tenant_id=batch.tenant_id
+            AND t.status NOT IN ('CANCELLED','CANCELED')
+            AND pl.status NOT IN ('CANCELLED','CANCELED')
+            AND (t.batch_id=batch.id OR EXISTS (
+                SELECT 1 FROM public.xinlan_schedule_task_batch tb
+                WHERE tb.tenant_id=t.tenant_id AND tb.task_id=t.id AND tb.batch_id=batch.id))
+            AND EXISTS (
+                SELECT 1 FROM public.xinlan_schedule_change_audit a
+                WHERE a.tenant_id=pl.tenant_id AND a.plan_id=pl.id
+                  AND a.change_type='BATCH_SCHEME_CONFIRMED'
+                  AND COALESCE(a.after_json->>'status','') <> '已撤销')
+      )
       AND member.order_id <> target.order_id
       AND member.specification IS NOT DISTINCT FROM target.specification
       AND (CAST(:color_strict AS BOOLEAN) = FALSE
            OR member.color_code IS NOT DISTINCT FROM target.color_code)
       AND (CAST(:process_check AS BOOLEAN) = FALSE
-           OR (member.route_code IS NOT DISTINCT FROM target.route_code
+           OR (member.dye_process IS NOT NULL
+               AND member.dye_process = target.dye_process
                AND member.dye_mode IS NOT DISTINCT FROM target.dye_mode))
       AND member.promised_date IS NOT NULL
       AND target.promised_date IS NOT NULL
@@ -264,7 +291,7 @@ class ProductionBatchService:
             for row in snapshot.get("batches") or []:
                 if not isinstance(row, dict) or not row.get("chainId"):
                     continue
-                if row.get("status") != "已生成链路":
+                if row.get("status") not in ("已生成链路", "已合缸"):
                     continue
                 batch_no = str(row.get("no") or "")
                 for current in context.get("batches") or []:
@@ -1595,6 +1622,22 @@ class ProductionBatchService:
                     FROM public.xinlan_production_batch b
                     WHERE b.tenant_id = i.tenant_id
                       AND b.production_order_id = i.production_order_id
+                      AND NOT EXISTS (
+                          SELECT 1 FROM public.xinlan_schedule_task t
+                          JOIN public.xinlan_schedule_plan pl
+                            ON pl.tenant_id=t.tenant_id AND pl.id=t.plan_id
+                          WHERE t.tenant_id=b.tenant_id
+                            AND t.status NOT IN ('CANCELLED','CANCELED')
+                            AND pl.status NOT IN ('CANCELLED','CANCELED')
+                            AND (t.batch_id=b.id OR EXISTS (
+                                SELECT 1 FROM public.xinlan_schedule_task_batch tb
+                                WHERE tb.tenant_id=t.tenant_id AND tb.task_id=t.id AND tb.batch_id=b.id))
+                            AND EXISTS (
+                                SELECT 1 FROM public.xinlan_schedule_change_audit a
+                                WHERE a.tenant_id=pl.tenant_id AND a.plan_id=pl.id
+                                  AND a.change_type='BATCH_SCHEME_CONFIRMED'
+                                  AND COALESCE(a.after_json->>'status','') <> '已撤销')
+                      )
                       AND b.status IN ('MATERIAL_WAIT', 'READY')
                       AND b.quantity > 0
                       AND b.quantity = i.quantity
@@ -1906,7 +1949,7 @@ class ProductionBatchService:
             "pending_batch_count": sum(row["status"] == "MATERIAL_WAIT" for row in active_batches),
         }
 
-        return {
+        context = {
             "production_order_no": production_order_no,
             "production_order_id": order_id,
             "production_order": _as_dict(order_row) if order_row else None,
@@ -1953,6 +1996,7 @@ class ProductionBatchService:
             "quantity_summary": quantity_summary,
             "history": [_as_dict(row) for row in history_result.mappings().all()],
         }
+        return (await project_contexts(session, tenant_id, [context]))[0]
 
     @staticmethod
     def _effective_batch_capacity(context: dict, override: Decimal | None = None) -> Decimal:

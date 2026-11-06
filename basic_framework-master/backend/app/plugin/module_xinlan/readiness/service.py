@@ -11,6 +11,7 @@
 """
 
 import re
+import math
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from types import SimpleNamespace
@@ -62,6 +63,9 @@ STANDARD_NOTE = "【口径同后端“锁定/确认”校验（_task_support_res
 
 class ReadinessService:
     """排产就绪性业务层：按方案逐批次做 9 项检查。"""
+
+    # 已开工任务占用的资源可能同时计入台账「在机数量」，核算时两边取大值防重复。
+    EXECUTING_TASK_STATUS = {"RUNNING", "IN_PROGRESS", "STARTED", "COMPLETED", "DONE"}
 
     @staticmethod
     def _formal_route_id(plan: dict | None, relations: list[dict]) -> int | None:
@@ -487,7 +491,8 @@ class ReadinessService:
                 parts.append(
                     f"任务 {task['task_no']}：{code}（{yarn.get('material_name')}）需求 "
                     f"{cls._fmt(yarn.get('required_qty'))}{unit}，现货 {cls._fmt(yarn.get('stock_qty'))}"
-                    f" + 余料 {cls._fmt(yarn.get('leftover_qty'))} - 预占 "
+                    f" + 余料 {cls._fmt(yarn.get('leftover_qty'))}"
+                    f" + 本单已领 {cls._fmt(yarn.get('picked_qty'))} - 他单开放预占 "
                     f"{cls._fmt(yarn.get('reserved_qty'))} = {cls._fmt(yarn.get('net_available_qty'))}{unit}，无缺口"
                 )
 
@@ -741,7 +746,7 @@ class ReadinessService:
         织轴候选须满足协议 §10.5：状态空闲，或「预计了机时间 + 周转缓冲」不晚于本任务开始；
         钢筘仍只认 AVAILABLE/READY/空闲/可用。两者都还要求本任务时间窗内没有 status='HELD'
         的 xinlan_resource_reservation 冲突，且不与本次方案内已选编号重复。
-        首选编号优先，其余按 id 升序，最多取 need 个。
+        新选织轴先空轴后预计释放，同一档首选编号优先，再按 id 升序，最多取 need 个。
         织轴一次要按台账口径锁多根，所以这里必须支持多选，否则就绪性会比
         确认排产宽松（说 ok 却锁定失败）。
         """
@@ -749,7 +754,9 @@ class ReadinessService:
         code_key = "beam_code" if resource_type == "BEAM" else "comb_code"
         candidates = sorted(
             context[key],
-            key=lambda item: (0 if item[code_key] == preferred_code else 1, item["id"]),
+            key=lambda item: (
+                0 if resource_type != "BEAM" or item.get("status") in ("AVAILABLE", "READY", "空闲", "可用") else 1,
+                0 if item[code_key] == preferred_code else 1, item["id"]),
         )
         # 同一方案内的钢筘/织轴只有在时间窗重叠时才互斥。
         # 旧逻辑把 selected 里的编号全局排除，导致前两道连续工序选过一把钢筘后，
@@ -999,7 +1006,7 @@ class ReadinessService:
             await session.execute(
                 text(
                     """
-                    SELECT id, beam_code, status, beam_type, compatible_machine_types,
+                    SELECT id, beam_code, status, beam_type, compatible_machine_types, current_batch_id,
                            workshop_id, is_universal,
                            expected_off_machine_at, turnover_buffer_minutes,
                            actual_off_machine_at, expected_return_at, actual_return_at,
@@ -1030,12 +1037,15 @@ class ReadinessService:
             await session.execute(
                 text(
                     """
-                    SELECT task_id, resource_type, resource_code, resource_specification,
-                           COALESCE(reserved_qty, 1) AS reserved_qty, reserved_from, reserved_to
-                    FROM public.xinlan_resource_reservation
-                    WHERE tenant_id = :tenant_id
-                      AND status = 'HELD'
-                      AND resource_type = ANY(:resource_types)
+                    SELECT r.task_id, r.resource_type, r.resource_code, r.resource_specification,
+                           COALESCE(r.reserved_qty, 1) AS reserved_qty, r.reserved_from, r.reserved_to,
+                           t.lock_state AS task_lock_state, t.status AS task_status
+                    FROM public.xinlan_resource_reservation r
+                    LEFT JOIN public.xinlan_schedule_task t
+                      ON t.tenant_id = r.tenant_id AND t.id = r.task_id
+                    WHERE r.tenant_id = :tenant_id
+                      AND r.status = 'HELD'
+                      AND r.resource_type = ANY(:resource_types)
                     """
                 ),
                 {"tenant_id": tenant_id, "resource_types": ["BEAM", "COMB"]},
@@ -1051,7 +1061,7 @@ class ReadinessService:
             "combs": [dict(item) for item in combs],
             "held_reservations": [dict(item) for item in reservations],
             "beam_buffer_hours": resource_rules.get("beam_turnaround_hours"),
-            "beam_strict_type": True,  # Protocol: compatibility cannot be disabled.
+            "beam_strict_type": rule_flag(resource_rules.get("beam_type_strict_check"), True),
             "selected": [],
         }
 
@@ -1175,6 +1185,23 @@ class ReadinessService:
         # 已经是「上织机中/使用中」，不会再出现在空闲候选池里，不认它们会让已确认的方案
         # 反复校验恒报「织轴在当前时窗不足」。只认本任务自己的预占，别的任务的不算。
         owned_codes = cls._own_held_codes(context, task, "BEAM")
+        # A HELD reservation does not override another batch's physical occupation.
+        owned_rows = {b['beam_code']: b for b in context['beams']}
+        invalid_owned = []
+        for code in owned_codes:
+            beam = owned_rows.get(code)
+            same_batch = bool(beam and beam.get('current_batch_id') and beam.get('current_batch_id') == task.get('batch_id'))
+            if not beam or (not same_batch and not beam_available_in_window(
+                beam.get('status'), beam.get('expected_off_machine_at'),
+                beam_turnover_buffer_minutes(context.get('beam_buffer_hours'), beam.get('turnover_buffer_minutes')),
+                task.get('start_at'),
+                **{key: beam.get(key) for key in ('actual_off_machine_at','expected_return_at','actual_return_at','cycle_started_at')},
+                outsourced=bool(beam.get('occupancy_is_outsourced')),
+                current_cycle_id=beam.get('occupancy_cycle_id'), event_cycle_id=beam.get('actual_event_cycle_id'))):
+                invalid_owned.append(code)
+        if invalid_owned:
+            return cls._check('beam', '织轴需求', 'hard', 'bad', '已预占织轴实际释放待核实',
+                '织轴 ' + '、'.join(invalid_owned) + ' 仍被占用或释放依据无效；预计了机过期不能视为空轴。请核实执行记录或按解锁审批重新排产。')
         owned_qty = min(beam_need, len(owned_codes))
         need_more = max(0, beam_need - owned_qty)
         # §10.5 放宽后，本任务已持有的轴也可能通过空闲判定，显式占住避免重复选同一根。
@@ -1294,7 +1321,8 @@ class ReadinessService:
         ]
         inventory_qty = sum((cls._num(item.get("inventory_qty")) or Decimal("0") for item in ledger), Decimal("0"))
         in_machine_qty = sum((cls._num(item.get("in_machine_qty")) or Decimal("0") for item in ledger), Decimal("0"))
-        held_qty = Decimal("0")
+        held_mounted_qty = Decimal("0")
+        held_pending_qty = Decimal("0")
         if task.get("start_at") is not None and task.get("end_at") is not None:
             for item in context["held_reservations"]:
                 item_spec = " ".join(
@@ -1308,17 +1336,25 @@ class ReadinessService:
                     and task["start_at"] < item["reserved_to"]
                     and task["end_at"] > item["reserved_from"]
                 ):
-                    held_qty += cls._num(item.get("reserved_qty")) or Decimal("1")
+                    qty = cls._num(item.get("reserved_qty")) or Decimal("1")
+                    # 已开工任务的钢筘可能同时出现在台账「在机数量」里，两边取大值防重复扣减；
+                    # 未开工的 HELD 只占库存，必须全额再扣一次。
+                    if str(item.get("task_status") or "").upper() in cls.EXECUTING_TASK_STATUS:
+                        held_mounted_qty += qty
+                    else:
+                        held_pending_qty += qty
+        held_qty = held_mounted_qty + held_pending_qty
         required = cls._num(param.get("required_reed_qty")) or Decimal("1")
         required = max(Decimal("1"), required)
-        idle_qty = max(Decimal("0"), inventory_qty - in_machine_qty)
-        available_qty = max(Decimal("0"), idle_qty - held_qty)
+        unavailable_qty = max(in_machine_qty, held_mounted_qty) + held_pending_qty
+        available_qty = max(Decimal("0"), inventory_qty - unavailable_qty)
         gap = max(Decimal("0"), required - available_qty)
         if gap > 0:
             return cls._check(
                 "reed", "钢筘资源", "hard", "bad", "钢筘规格时窗不足",
                 f"任务 {task['task_no']} 规格 {specification}：库存 {cls._fmt(inventory_qty)} 把，"
-                f"在机 {cls._fmt(in_machine_qty)} 把，时窗预占 {cls._fmt(held_qty)} 把，"
+                f"在机 {cls._fmt(in_machine_qty)} 把，时窗预占 {cls._fmt(held_qty)} 把"
+                f"（其中已开工 {cls._fmt(held_mounted_qty)} 把与在机去重），"
                 f"可用 {cls._fmt(available_qty)} 把，需求 {cls._fmt(required)} 把，缺口 {cls._fmt(gap)} 把。",
             )
         return cls._check(
@@ -1328,7 +1364,8 @@ class ReadinessService:
             "ok",
             specification,
             f"任务 {task['task_no']} 规格 {specification}：库存 {cls._fmt(inventory_qty)} 把，"
-            f"在机 {cls._fmt(in_machine_qty)} 把，时窗预占 {cls._fmt(held_qty)} 把，"
+            f"在机 {cls._fmt(in_machine_qty)} 把，时窗预占 {cls._fmt(held_qty)} 把"
+            f"（其中已开工 {cls._fmt(held_mounted_qty)} 把与在机去重），"
             f"可用 {cls._fmt(available_qty)} 把，需求 {cls._fmt(required)} 把，满足规格级时窗约束。",
         )
 
@@ -1613,17 +1650,20 @@ class ReadinessService:
         # PostgreSQL/session timezone must not change the customer's due date.
         if latest.tzinfo is not None:
             latest = latest.astimezone(ZoneInfo('Asia/Shanghai'))
-        latest_date = latest.date()
-        overdue_days = (latest_date - promised_date).days
-        if overdue_days > 0:
+        from ..schedule.backward import due_end
+        deadline = due_end(row.get('promised_at') or promised_date).astimezone(ZoneInfo('Asia/Shanghai'))
+        overdue_seconds = (latest - deadline).total_seconds()
+        overdue_days = math.ceil(max(0, overdue_seconds) / 86400)
+        buffer_days = math.floor(max(0, -overdue_seconds) / 86400)
+        if overdue_seconds > 0:
             return formal_check(
                 "due",
                 "交期基础",
                 "soft",
                 "warn",
                 f"超期 {overdue_days} 天",
-                f"本方案最晚完工 {latest:%Y-%m-%d} 晚于订单 {row.get('sales_order_no') or ''} "
-                f"承诺交期 {promised_date:%Y-%m-%d}，超期 {overdue_days} 天（warn 级，绝不阻断）。",
+                f"本方案最晚完工 {latest:%Y-%m-%d %H:%M} 晚于订单 {row.get('sales_order_no') or ''} "
+                f"交期截止 {deadline:%Y-%m-%d %H:%M}（北京时间），超期 {overdue_days} 天（warn 级，绝不阻断）。",
                 with_note=False,
             )
         return formal_check(
@@ -1632,8 +1672,8 @@ class ReadinessService:
             "soft",
             "ok",
             f"交期 {promised_date:%Y-%m-%d} 内",
-            f"本方案最晚完工 {latest:%Y-%m-%d}，早于承诺交期 {promised_date:%Y-%m-%d} "
-            f"{abs(overdue_days)} 天，满足交期基础要求。",
+            f"本方案最晚完工 {latest:%Y-%m-%d %H:%M}，不晚于交期截止 {deadline:%Y-%m-%d %H:%M}（北京时间）；"
+            f"缓冲 {buffer_days} 天，满足交期基础要求。",
             with_note=False,
         )
 
@@ -1653,7 +1693,7 @@ class ReadinessService:
                            po.production_order_no,
                            sol.product_id, sol.color_code,
                            p.product_name, p.specification,
-                           so.sales_order_no, so.promised_date,
+                           so.sales_order_no, so.promised_date, so.promised_at,
                            route.route_code, route.route_version, route.status AS route_status
                     FROM public.xinlan_production_batch pb
                     JOIN public.xinlan_production_order po

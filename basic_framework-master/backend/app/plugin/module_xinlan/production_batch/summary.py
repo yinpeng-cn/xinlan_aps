@@ -5,6 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from .service import _BATCH_SELECT
 from .order_card import ORDER_CARD_SELECT
+from .history_projection import project_contexts
 
 _SUMMARY_SQL = (
     """
@@ -163,7 +164,7 @@ async def list_order_summaries(
         },
     )
     row = result.mappings().one()
-    items = row["items"]
+    items = await project_contexts(session, tenant_id, row["items"])
     total = row["total"]
     return {
         "items": items,

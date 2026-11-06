@@ -17,16 +17,17 @@ def tasks(batch='PB-1',source='D-1',product='P-1',qty=40,end_qty=40):
     return [dict(common,task_id=i+1,operation_name=stage,start_at=START+timedelta(hours=i),end_at=START+timedelta(hours=i+1))
             for i,stage in enumerate(['整经','片染','上机','织造'])]
 
-def test_batch_window_51_columns_no_fake_execution_and_stable_uuid():
+def test_batch_window_50_columns_no_fake_execution_and_stable_uuid():
     rows=tasks();groups=validate_rows(rows,['PB-1']);revisions={'PB-1':(1,START)}
     content,exported,warnings=build_csv(groups,revisions)
     parsed=list(csv.DictReader(io.StringIO(content.lstrip('\ufeff'))))
-    assert len(COLUMNS)==51 and list(parsed[0])[-1]=='批次号'
+    assert len(COLUMNS)==50 and list(parsed[0])[-1]=='GONGDANDTLID'
     assert len(parsed)==2 and [r['GONGXUNAME'] for r in parsed]==['片染工序','织造工序']
     assert all(r['STARTTIME']=='2026-11-03 08:00:00' and r['ENDTIME']=='2026-11-03 12:00:00' for r in parsed)
-    assert all(r['JIHUALIANG']=='1000' and r['PEIBUAMOUNT']=='110' for r in parsed)
+    assert all(r['JIHUALIANG']=='40' and r['PEIBUAMOUNT']=='110' for r in parsed)
     assert parsed[0]['ORDERID']=='2' and parsed[0]['GUIGE']=='规格,带逗号'
-    assert all(r['SHENGCHANJINDU']==r['GONGDANID']==r['GONGDANDTLID']=='' for r in parsed)
+    assert all(r['SHENGCHANJINDU']==r['GONGDANID']==r['PLANNAME']=='' for r in parsed)
+    assert all(r['GONGDANDTLID']=='PB-1' for r in parsed)
     assert str(UUID(parsed[0]['IDKEY']))==parsed[0]['IDKEY']
     assert build_csv(groups,revisions)[0]==content
     assert build_csv(groups,{'PB-1':(2,START)})[1][0]['IDKEY']!=exported[0]['IDKEY']
@@ -51,10 +52,12 @@ def test_invalid_identity_or_formal_schedule_blocks_export(bad):
     with pytest.raises(ValueError):validate_rows(rows,['PB-1'])
 
 
-def test_both_quantities_are_raw_detail_values_for_every_split_and_stage():
+def test_planned_qty_is_each_member_batch_quantity_not_detail_order_qty():
     a=tasks(qty=40,end_qty=40);b=tasks('PB-2',qty=60,end_qty=100)
     _,rows,_=build_csv(validate_rows(a+b,['PB-1','PB-2']),{'PB-1':(1,START),'PB-2':(1,START)})
-    assert len(rows)==4 and all(r['JIHUALIANG']=='1000' for r in rows)
+    assert len(rows)==4
+    assert {r['JIHUALIANG'] for r in rows if r['GONGDANDTLID']=='PB-1'}=={'40'}
+    assert {r['JIHUALIANG'] for r in rows if r['GONGDANDTLID']=='PB-2'}=={'60'}
     assert {r['PEIBUAMOUNT'] for r in rows}=={'110'}
 
 
@@ -62,7 +65,7 @@ def test_raw_quantities_do_not_require_positive_production_denominator():
     rows=tasks()
     for t in rows:t['detail']['jingchangamount']='0'
     _,exported,_=build_csv(validate_rows(rows,['PB-1']),{'PB-1':(1,START)})
-    assert all(r['JIHUALIANG']=='1000' and r['PEIBUAMOUNT']=='110' for r in exported)
+    assert all(r['JIHUALIANG']=='40' and r['PEIBUAMOUNT']=='110' for r in exported)
 
 
 def test_extraction_counters_do_not_create_a_new_csv_revision():
@@ -81,9 +84,20 @@ def test_selected_beam_models_repeat_across_stages_without_crossing_batches():
     a[0]['selected_beam_type']='必佳乐新'
     b[-1]['selected_beam_type']='丰田'
     _,exported,_=build_csv(validate_rows(a+b,['PB-1','PB-2']),{'PB-1':(1,START),'PB-2':(1,START)})
-    assert {r['ZHOULEI'] for r in exported if r['批次号']=='PB-1'}=={'必佳乐新、必佳乐旧'}
-    assert {r['ZHOULEI'] for r in exported if r['批次号']=='PB-2'}=={'丰田'}
+    assert {r['ZHOULEI'] for r in exported if r['GONGDANDTLID']=='PB-1'}=={'必佳乐新、必佳乐旧'}
+    assert {r['ZHOULEI'] for r in exported if r['GONGDANDTLID']=='PB-2'}=={'丰田'}
     assert {r['GONGXUNAME'] for r in exported}=={'片染工序','织造工序'}
+
+
+def test_item_code_uses_dye_plan_productcode_per_stage():
+    rows=tasks()
+    for task in rows:
+        task['pianran_productcode']='PR-CODE';task['shuran_productcode']='SR-CODE'
+    _,exported,_=build_csv(validate_rows(rows,['PB-1']),{'PB-1':(1,START)})
+    assert exported[0]['ITEMBIANHAO']=='PR-CODE' and exported[1]['ITEMBIANHAO']=='PR-CODE'
+    rows[1]['operation_name']='束染'
+    _,exported,_=build_csv(validate_rows(rows,['PB-1']),{'PB-1':(1,START)})
+    assert exported[0]['ITEMBIANHAO']=='SR-CODE' and exported[1]['ITEMBIANHAO']=='PR-CODE'
 
 
 def test_missing_selected_beam_stays_empty_instead_of_using_order_requirement():

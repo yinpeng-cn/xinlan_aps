@@ -28,7 +28,7 @@ class BeamModel(MappedBase):
     current_workshop_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     location_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
     status: Mapped[str] = mapped_column(String(32), nullable=False)
-    is_universal: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))
+    is_universal: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
     compatible_machine_types: Mapped[list | None] = mapped_column(
         JSONB, nullable=False, server_default=text("'[]'::jsonb")
     )

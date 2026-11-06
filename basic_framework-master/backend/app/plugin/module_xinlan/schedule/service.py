@@ -63,7 +63,8 @@ from .schema import (
 )
 from .quantity_validation import assert_plan_quantities
 from .preparation_windows import preparation_rules, preparation_windows
-from .backward import place_backward
+from .backward import due_end, place_backward, planning_calendar_range
+from .forward import place_forward
 from .policy import device_cost_penalties, solve_policy_stages
 from .dependency_validation import assert_dependency_windows
 
@@ -106,6 +107,8 @@ class ScheduleService:
     # 路线、加工数量、逻辑窗口和交接，只是不分配编号机台。
     UNSCHEDULED_OPERATION_CODES = frozenset({"OP-108"})
     MACHINELESS_OPERATION_CODES = frozenset({"OP-105", "OP-106", "OP-109", "OP-110"})
+    # 已开工任务占用的资源可能同时计入台账「在机数量」，核算时两边取大值防重复。
+    EXECUTING_TASK_STATUS = frozenset({"RUNNING", "IN_PROGRESS", "STARTED", "COMPLETED", "DONE"})
 
     @staticmethod
     def _active_held_reservations(tenant_id: str):
@@ -243,7 +246,7 @@ class ScheduleService:
                                pb.batch_no, pb.quantity AS batch_quantity,
                                pord.id AS production_order_id,
                                pord.production_order_no,
-                               so.sales_order_no, so.promised_date,
+                               so.sales_order_no, so.promised_date, so.promised_at,
                                c.customer_name,
                                sol.color_code,
                                p.product_code, p.product_name, p.specification,
@@ -457,26 +460,22 @@ class ScheduleService:
         operation_mappings: list[ProductResourceMappingModel],
         capacity_basis: str,
     ) -> int:
-        """保留原有分钟计算，仅将有效日产能替换为最小连续量。
+        """米制设备任务按产能矩阵的有效日产能计算，不以最小批量冒充速度。
 
-        最小连续量的单位是米/日，因此仍按「加工量 ÷ 日口径 × 1440 分钟」
-        计算。没有维护最小连续量时，暂时回落到旧的设备产能口径，避免历史
-        设备数据直接无法排产。
+        单位或产能缺失必须维护基础数据，不能退回默认60分钟掩盖缺口。
+        非米制的明确计量工序仍使用其工艺周期。
         """
         quantity_unit = (getattr(operation, "quantity_unit", "") or "").strip().upper()
+        if not quantity_unit:
+            raise CustomException(msg=f"工序 {getattr(operation, 'id', '')} 缺少加工计量单位，不能计算设备工时", status_code=400)
         if quantity_unit in ("M", "米"):
-            min_continuous_qty = cls._effective_min_continuous_qty(machine, operation_mappings)
-            if min_continuous_qty > 0:
-                overhead = (getattr(operation, "setup_minutes", 0) or 0) + (
-                    getattr(operation, "changeover_minutes", 0) or 0
-                )
-                return max(1, overhead + ceil(quantity * 1440 / Decimal(str(min_continuous_qty))))
             capacity = cls._effective_capacity(machine, operation_mappings, capacity_basis)
             if capacity > 0:
                 overhead = (getattr(operation, "setup_minutes", 0) or 0) + (
                     getattr(operation, "changeover_minutes", 0) or 0
                 )
                 return max(1, overhead + ceil(quantity * 1440 / Decimal(str(capacity))))
+            raise CustomException(msg=f"设备 {getattr(machine, 'machine_code', '')} 缺少有效日产能，不能使用默认工时排产，请维护产能矩阵", status_code=400)
         return cls._operation_minutes(operation, quantity)
 
     @staticmethod
@@ -484,7 +483,7 @@ class ScheduleService:
         machine: MachineModel,
         operation_mappings: list[ProductResourceMappingModel],
     ) -> float:
-        """读取产品×设备矩阵中的最小连续量，单位为米/日。"""
+        """读取产品×设备矩阵中的最小连续量，单位为米/批（批量约束，不是日产能）。"""
         machine_code = str(getattr(machine, "machine_code", "") or "").strip()
         row = next(
             (
@@ -508,6 +507,13 @@ class ScheduleService:
     ) -> bool:
         """按产品-工序资源映射筛选设备，避免工序被排到错误类型的设备。"""
         if mappings:
+            fixed_codes = {
+                item.resource_code for item in mappings
+                if getattr(item, "mapping_type", "") == "FIXED"
+                and item.status == "ACTIVE" and item.resource_type == operation.resource_type
+            }
+            if fixed_codes and machine.machine_code not in fixed_codes:
+                return False
             return any(
                 mapping.resource_type == operation.resource_type
                 and mapping.resource_code == machine.machine_code
@@ -1065,8 +1071,7 @@ class ScheduleService:
             await get_json_param("xinlan_operational_rules", session, tenant_id=tenant_id)
         ).get("resource", {})
         beam_buffer_hours = resource_rules.get("beam_turnaround_hours")
-        # Compatibility is a hard constraint, including for legacy rules with false.
-        beam_strict_type = True
+        beam_strict_type = rule_flag(resource_rules.get("beam_type_strict_check"), True)
 
         # 优先同分类同原纱历史逐批均值；无历史用经授权的台账均值兼容，不能默认一根。
         demand = await cls._beam_demand_from_history(
@@ -1104,6 +1109,10 @@ class ScheduleService:
             else:
                 # 钢筘不再按具体编号选择；规格库存和时窗数量在下方统一核算。
                 pass
+            if resource_type == "BEAM":
+                # Prefer physical empty beams over forecast releases; compatibility
+                # and complete reservation-window checks still filter every row.
+                query = query.order_by(case((model.status.in_(("AVAILABLE", "READY", "空闲", "可用")), 0), else_=1))
             if preferred_code:
                 query = query.order_by(
                     case((code_column == preferred_code, 0), else_=1), model.id
@@ -1135,9 +1144,8 @@ class ScheduleService:
                 ]
 
             def beam_usable(item: BeamModel) -> bool:
-                # 织轴按协议 §10.5 判定可用性：状态空闲，或「预计了机时间 + 周转缓冲」
-                # 不晚于本任务开始。台账状态只有 ERP 的已入库/已出库加排产写的上织机中，
-                # 只按状态枚举过滤会让「已出库但早已过了预计了机时间」的轴永远进不了候选池。
+                # 空轴或有效释放时间加周转缓冲满足任务窗口才可选。
+                # 实际仍占用且预计释放已过期时必须核实，不能按历史预计时间放行。
                 if not beam_available_in_window(
                     item.status,
                     item.expected_off_machine_at,
@@ -1188,6 +1196,17 @@ class ScheduleService:
         # 都从空闲池重挑，就会在不解锁的情况下把方案原有织轴换成别的编号（页面编号、
         # 预占记录都会无痕跳变）。
         own_beam_picks = await cls._reusable_own_beams(session, tenant_id, task)
+        if own_beam_picks:
+            owned_beams = (await session.scalars(select(BeamModel).where(
+                BeamModel.tenant_id == tenant_id, BeamModel.id.in_([bid for bid, _ in own_beam_picks])
+            ))).all()
+            for beam in owned_beams:
+                same_batch = bool(beam.current_batch_id and beam.current_batch_id == task.batch_id)
+                if not same_batch and not beam_available_in_window(
+                    beam.status, beam.expected_off_machine_at,
+                    beam_turnover_buffer_minutes(beam_buffer_hours, beam.turnover_buffer_minutes),
+                    task._beam_reserved_from, **cls._beam_cycle_facts(beam)):
+                    raise CustomException(msg=f"已预占织轴 {beam.beam_code} 仍被其他批次占用或释放待核实，请按解锁审批重新排产", status_code=400)
         # 重新生成/调整时，任务上可能还留有上一轮较大需求量的 beam_ids。
         # 只计算 beam_need_more 不够：如果旧任务持有 3 根而当前需求降为 2 根，
         # 原实现会把 3 根全部带入 beam_picks，_sync_task_reservations 也就继续
@@ -1330,7 +1349,7 @@ class ScheduleService:
         return earliest + timedelta(minutes=handover_minutes)
 
     @classmethod
-    async def _preparation_context(cls, session, tenant_id, batches, rules, now):
+    async def _preparation_context(cls, session, tenant_id, batches, rules, now, *, due_anchored=False):
         """Candidate-only bounds. Never change production batches or locked tasks."""
         from .logical_operations import logical_leads
         routes = sorted({b["route_id"] for b in batches})
@@ -1352,7 +1371,7 @@ class ScheduleService:
             route = [r for r in operations if r["route_id"] == batch["route_id"]]
             gaps = logical_leads(route, batch["quantity"], cls._operation_minutes)
             batch["_logical_leads"] = gaps
-            base = max(now, batch.get("material_ready_at") or now)
+            base = now if due_anchored else max(now, batch.get("material_ready_at") or now)
             dye_steps = [r for r in route if r["operation_code"] in {"OP-101", "OP-102"}]
             # Zero configured lead never removes the physical route prefix.
             bounds = {r["id"]: base + max(lead, timedelta(minutes=gaps.get(r["id"], 0)))
@@ -1975,6 +1994,7 @@ class ScheduleService:
         machine_colors: dict[int, str] | None = None,
         customer_delay_days: dict[str, int] | None = None,
         preparation_by_product_route: dict[tuple[int, int], int] | None = None,
+        horizon_minutes: int | None = None,
     ) -> dict[tuple[int, int], tuple[MachineModel, datetime, datetime, list[tuple[datetime, datetime]] | None]] | None:
         """用 CP-SAT 做全局设备分配；返回 None 时由调用方使用顺序启发式。
 
@@ -1990,7 +2010,7 @@ class ScheduleService:
             return None
         epoch = now.replace(second=0, microsecond=0)
         print("[CP-SAT] === V3 policy-driven objective ===", flush=True)
-        horizon = 365 * 24 * 60
+        horizon = horizon_minutes or 365 * 24 * 60
         model = cp_model.CpModel()
         machine_intervals: dict[int, list] = {machine.id: [] for machine in machines}
         machine_assignments: dict[int, list] = {machine.id: [] for machine in machines}
@@ -2291,7 +2311,7 @@ class ScheduleService:
             if batch.get("due_at"):
                 # 有效交期 = 承诺交期 + 该客户等级的允许延期天数（等级未维护则不修正）。
                 # 只改目标函数里的交期口径，不动页面展示与预检用的原始交期。
-                effective_due = batch["due_at"]
+                effective_due = due_end(batch["due_at"])
                 delay_days = (customer_delay_days or {}).get(
                     str(batch.get("customer_level") or "").strip().upper(), 0,
                 )
@@ -2619,7 +2639,7 @@ class ScheduleService:
                         st.sequence_no, st.warning_text, st.version,
                         pb.batch_no, pb.quantity AS batch_quantity,
                         pord.production_order_no, pord.quantity AS production_quantity,
-                        so.sales_order_no, so.promised_date,
+                        so.sales_order_no, so.promised_date, so.promised_at,
                         so.salesperson_name,
                         c.customer_name,
                         sol.line_no, sol.color_code,
@@ -2862,7 +2882,11 @@ class ScheduleService:
                     root,
                     {"need": Decimal(0), "cutoff": planned, "formal": False},
                 )
-                claim["need"] += Decimal(str(row.get("reserved_qty") or 0))
+                claim["need"] += Decimal(
+                    str(
+                        row.get("open_reserved_qty", row.get("reserved_qty")) or 0
+                    )
+                )
                 claim["cutoff"] = min(claim["cutoff"], planned)
                 claim["formal"] = claim["formal"] or str(row.get("plan_status") or "") == "CONFIRMED"
             if not claims:
@@ -3662,7 +3686,7 @@ class ScheduleService:
             inbound = inbound_pledges.get((material_id, own_root), Decimal(0))
             reserved = sum(
                 (
-                    row["reserved_qty"]
+                    row.get("open_reserved_qty", row.get("reserved_qty")) or Decimal(0)
                     for row in reserved_rows_by_material.get(material_id, [])
                     if row["planned_use_at"] is not None
                     and row["planned_use_at"] <= cutoff
@@ -3671,10 +3695,33 @@ class ScheduleService:
                 ),
                 Decimal(0),
             )
-            net = Decimal(str(stock or 0)) + Decimal(str(leftover or 0)) + Decimal(str(inbound or 0)) - Decimal(str(reserved or 0))
+            # 账面库存排除了 WMS-PICKED，本单已领到车间的纱必须加回本单供应，
+            # 否则领料后本单可用量会凭空减少同样一笔。
+            own_picked = sum(
+                (
+                    row.get("picked_offset_qty") or Decimal(0)
+                    for row in reserved_rows_by_material.get(material_id, [])
+                    if str(row["production_order_no"] or "").strip().casefold()
+                    in own_reservation_keys
+                ),
+                Decimal(0),
+            )
+            net = (
+                Decimal(str(stock or 0))
+                + Decimal(str(leftover or 0))
+                + Decimal(str(inbound or 0))
+                + own_picked
+                - Decimal(str(reserved or 0))
+            )
             required_qty = required_by_material.get(material_id)
             net = max(net, Decimal(0))
-            spot = max(Decimal(0), Decimal(str(stock or 0)) + Decimal(str(leftover or 0)) - Decimal(str(reserved or 0)))
+            spot = max(
+                Decimal(0),
+                Decimal(str(stock or 0))
+                + Decimal(str(leftover or 0))
+                + own_picked
+                - Decimal(str(reserved or 0)),
+            )
             spot_shortage = max(Decimal(0), required_qty - spot) if required_qty is not None else None
             shortage_qty = max(Decimal(0), required_qty - net) if required_qty is not None else None
             has_shortage = is_effective_shortage(shortage_qty, required_qty)
@@ -3704,6 +3751,7 @@ class ScheduleService:
                     "stock_qty": stock or 0,
                     "inventory_data_synced": inventory_rows_by_material.get(material_id, 0) > 0,
                     "leftover_qty": leftover or 0,
+                    "picked_qty": own_picked,
                     "inbound_qty": inbound or 0,
                     "inbound_pool_qty": inbound_pool or 0,
                     "reserved_qty": reserved or 0,
@@ -3807,6 +3855,7 @@ class ScheduleService:
                 "required_qty": total_required if requirements_known else None,
                 "stock_qty": sum((Decimal(str(item["stock_qty"] or 0)) for item in yarns), Decimal(0)),
                 "leftover_qty": sum((Decimal(str(item["leftover_qty"] or 0)) for item in yarns), Decimal(0)),
+                "picked_qty": sum((Decimal(str(item["picked_qty"] or 0)) for item in yarns), Decimal(0)),
                 "inbound_qty": sum((Decimal(str(item["inbound_qty"] or 0)) for item in yarns), Decimal(0)),
                 "reserved_qty": sum((Decimal(str(item["reserved_qty"] or 0)) for item in yarns), Decimal(0)),
                 "net_available_qty": total_available,
@@ -4536,7 +4585,7 @@ class ScheduleService:
                            ), 0) AS material_shortage_qty,
                            sol.product_id,
                            sol.color_code,
-                           so.promised_date::timestamptz AS due_at,
+                           COALESCE(so.promised_at, so.promised_date::timestamp AT TIME ZONE 'Asia/Shanghai') AS due_at,
                            c.customer_level AS customer_level,
                            COALESCE(so.priority_level, 0) AS priority_level
                     FROM public.xinlan_production_batch AS b
@@ -4960,6 +5009,32 @@ class ScheduleService:
                 )
             )
         ).all()
+        now = datetime.now(timezone.utc)
+        # 候选设备和 CP-SAT 使用同一排产视界；映射本身不等于真实可排资源。
+        epoch, horizon = planning_calendar_range(batch_rows, now)
+
+        def _has_real_capacity_and_calendar(machine) -> bool:
+            """正式候选必须有真实产能，并有覆盖本次视界的工作日历。"""
+            try:
+                has_capacity = any(
+                    float(value or 0) > 0
+                    for value in (getattr(machine, "actual_capacity", None),
+                                  getattr(machine, "batch_capacity", None))
+                )
+            except (TypeError, ValueError):
+                has_capacity = False
+            if not has_capacity:
+                return False
+            return any(
+                row.resource_code == machine.machine_code
+                and str(row.calendar_type or "").upper() == "WORK"
+                and (row.end_at is None or row.end_at > epoch)
+                and row.start_at < epoch + timedelta(minutes=horizon)
+                and str(row.status or "ACTIVE").upper()
+                    not in {"INACTIVE", "DISABLED", "CANCELLED"}
+                for row in calendars
+            )
+
         # 当前请求只把所选批次涉及的兼容设备送入求解器。此前这里把租户下
         # 所有 AVAILABLE 设备、全部锁定任务和全部设备日历交给 CP-SAT，
         # 设备越多，候选变量和时间区间越多，页面就越容易长时间无响应。
@@ -4978,6 +5053,7 @@ class ScheduleService:
                     machine.id
                     for machine in machines
                     if cls._machine_matches_operation(machine, operation, operation_mappings)
+                    and _has_real_capacity_and_calendar(machine)
                 )
         if selected_machine_ids:
             machines = [machine for machine in machines if machine.id in selected_machine_ids]
@@ -4996,15 +5072,12 @@ class ScheduleService:
                 if calendar.resource_type != "MACHINE"
                 or calendar.resource_code in selected_machine_codes
             ]
-        now = datetime.now(timezone.utc)
         # 设备可生产区间：CP-SAT 分配校验、任务区间落库和顺序回退都要用，
         # epoch/horizon 必须与 _solve_cp_sat 内部同口径，否则两边算出的区间不一致。
-        epoch = now.replace(second=0, microsecond=0)
-        horizon = 365 * 24 * 60
         availability = cls._calendar_availability(machines, calendars, shift_templates, epoch, horizon)
         operational_rules = await get_json_param("xinlan_operational_rules", session, tenant_id=tenant_id)
-        window_rules = preparation_rules(operational_rules)
-        await cls._preparation_context(session, tenant_id, batch_rows, window_rules, now)
+        window_rules = preparation_rules(operational_rules, require_explicit=True)
+        await cls._preparation_context(session, tenant_id, batch_rows, window_rules, epoch, due_anchored=True)
         policy_config = operational_rules.get("policy") or {}
         # 顺序回退与合缸排产也要按产能矩阵折算时长，口径必须与 CP-SAT 完全一致。
         capacity_basis = cls._planning_objective_params(policy_config)["capacity_basis"]
@@ -5013,20 +5086,21 @@ class ScheduleService:
             session, tenant_id, batch_rows,
         )
         cp_solution = cls._solve_cp_sat(
-            batch_rows,
+            [dict(batch, material_ready_at=None) for batch in batch_rows],
             operations_by_route,
             machines,
             mappings,
             task_windows,
             reservations,
             calendars,
-            now,
+            epoch,
             precedence_rows,
             shift_templates,
             policy_config,
             machine_colors,
             cls._customer_delay_days(operational_rules),
             preparation_by_product_route,
+            horizon_minutes=horizon,
         )
         tenant_name = batch_rows[0]["tenant_name"]
         snapshot = ScheduleSnapshotModel(
@@ -5090,6 +5164,7 @@ class ScheduleService:
                 machine
                 for machine in machines
                 if cls._machine_matches_operation(machine, operation, operation_mappings)
+                and _has_real_capacity_and_calendar(machine)
             ]
 
         def _durations_for(batch: dict, operation: ProcessOperationModel, eligible: list,
@@ -5313,7 +5388,7 @@ class ScheduleService:
             if not operations:
                 warnings.append(f"批次 {batch['batch_no']} 没有启用工艺步骤")
                 return
-            earliest = batch["material_ready_at"] or now
+            earliest = epoch
             operation_tasks: dict[int, ScheduleTaskModel] = {}
             for operation in operations:
                 next_earliest = _schedule_operation(batch, operation, operation_tasks, earliest)
@@ -5361,7 +5436,7 @@ class ScheduleService:
             for member in members:
                 batch = member["batch"]
                 operations = operations_by_route.get(batch["route_id"], [])
-                earliest = batch["material_ready_at"] or now
+                earliest = epoch
                 operation_tasks: dict[int, ScheduleTaskModel] = {}
                 for operation in operations:
                     if operation.seq_no >= dye_seq:
@@ -5381,7 +5456,7 @@ class ScheduleService:
                 first_batch, dye_process_op, eligible_dye_machines, total_qty,
             )
             shared_duration = min(dye_durations.values())
-            dye_earliest = now
+            dye_earliest = epoch
             for member, batch, operation_tasks, earliest in member_states:
                 operation_precedence = [
                     relation for relation in precedence_rows
@@ -5477,8 +5552,42 @@ class ScheduleService:
 
         backward_results = place_backward(generated_tasks, task_batch_links,
             {row["id"]: row for row in batch_rows}, operation_by_id, precedence_rows,
-            now, _backward_free, _backward_handover)
-        warnings.extend(result["reason"] for result in backward_results if result["reason"])
+            now, _backward_free, _backward_handover, allow_past=True)
+        late_results = [result for result in backward_results if result["strategy"] != "BACKWARD"]
+        if late_results:
+            # 交期前倒排不成立时从当前时间重新顺排：方案仍可执行，但必须显式标注交期风险，
+            # 不能把「排不下」直接变成「排不了」。
+            forward_results = place_forward(generated_tasks, task_batch_links,
+                {row["id"]: row for row in batch_rows}, operation_by_id, precedence_rows,
+                now, _backward_free, _backward_handover,
+                {bid for result in late_results for bid in result["batch_ids"]})
+            unresolved = [result for result in forward_results if result["strategy"] != "FORWARD"]
+            if unresolved:
+                raise CustomException(msg="按交期倒排与顺排均失败：" + "；".join(
+                    result["reason"] for result in unresolved if result["reason"]), status_code=400)
+            batch_no_by_id = {row["id"]: row["batch_no"] for row in batch_rows}
+            for result in forward_results:
+                names = "、".join(batch_no_by_id.get(bid, str(bid)) for bid in result["batch_ids"])
+                warnings.append(
+                    f"批次 {names} 无法在交期前完成，已改为顺排（存在交期风险）"
+                    if result.get("due_risk") else f"批次 {names} 按交期倒排不成立，已改为顺排")
+            backward_results = [result for result in backward_results
+                                if result["strategy"] == "BACKWARD"] + forward_results
+        def _replan_joint():
+            return place_backward(generated_tasks, task_batch_links,
+                {row["id"]: row for row in batch_rows}, operation_by_id, precedence_rows,
+                now, _backward_free, _backward_handover, allow_past=True)
+
+        joint_selection = await cls._select_joint_weaving_resources(
+            session, tenant_id, generated_tasks, task_batch_links,
+            {row["id"]: row for row in batch_rows}, operation_by_id, machine_by_id,
+            _eligible_machines, _durations_for, _operation_mappings, _replan_joint,
+        )
+        if joint_selection["changes"]:
+            backward_results = _replan_joint()
+            warnings.append(f"织机与织轴联合选取调整 {len(joint_selection['changes'])} 个织造任务，"
+                            f"织轴缺口 {joint_selection['missing_before']} → {joint_selection['missing_after']} 根")
+        warnings.extend(risk for result in backward_results for risk in result.get("risks", []))
         await session.flush()
         # 为每条逻辑任务落库实际生产片段。跨班次任务的休息/停产间隔不计入
         # processing_minutes，确认与甘特展示可据此恢复真实生产段。
@@ -5530,6 +5639,7 @@ class ScheduleService:
         trial_hold = {"reserved_task_count": 0, "reserved_beam_count": 0, "reserved_comb_count": 0}
         total_minutes = sum((task.end_at - task.start_at).total_seconds() / 60 for task in generated_tasks)
         plan.summary = {
+            "joint_beam_selection": joint_selection,
             "generated_task_count": len(generated_tasks),
             "warning_count": len(warnings),
             "warnings": warnings,
@@ -5557,6 +5667,73 @@ class ScheduleService:
         await session.flush()
         await cls._carry_chain_audit(session, tenant_id, superseded_plan_ids, plan)
         return (await cls._plans_out(session, [plan]))[0]
+
+    @classmethod
+    async def _select_joint_weaving_resources(
+        cls, session, tenant_id, tasks, links, batches, operations, machines,
+        eligible, durations, mappings, replan,
+    ):
+        """Joint choice uses the same lifecycle/compatibility/HELD rules as confirmation."""
+        import asyncio
+        from app.plugin.module_xinlan.readiness.service import ReadinessService
+        from .joint_beam_selection import select_joint_machines
+
+        def role(task):
+            machine = machines[task.machine_id]
+            value = f"{machine.machine_type} {machine.machine_code} {machine.machine_name}".upper()
+            return 'WEAVE' if any(k in value for k in ('WEAVE', '织', 'LOOM')) else (
+                'DYE' if any(k in value for k in ('DYE', '染')) else '')
+
+        weaves = [t for t in tasks if role(t) == 'WEAVE']
+        context = await ReadinessService._load_resource_context(session, tenant_id) if weaves else None
+        params = await ReadinessService._load_param_map(session, tenant_id, list(batches)) if weaves else {}
+        members = {}
+        for task, bid, _ in links:
+            members.setdefault(id(task), set()).add(bid)
+        needs, options = {}, {}
+        for task in weaves:
+            bid = task.batch_id
+            batch, param = batches[bid], params.get(bid) or {}
+            demand = await cls._beam_demand_from_history(session, tenant_id,
+                param.get('beam_type'), param.get('preferred_beam_specification'),
+                Decimal(str(batch['quantity'])), product_category=param.get('product_category'),
+                yarn_spec=param.get('warp_specification'))
+            if demand.get('status') != 'OK' or not demand.get('qty'):
+                continue  # Cannot fix missing demand evidence by changing machines.
+            needs[id(task)] = (int(demand['qty']), param)
+            operation = operations[task.process_operation_id]
+            candidates = eligible(batch, operation)
+            minutes = durations(batch, operation, candidates)
+            preferred = cls._preferred_machine_ids(mappings(batch, operation), candidates)
+            options[id(task)] = [(m.id, minutes[m.id],
+                cls.PREFERRED_MACHINE_DEVIATION_MINUTES if preferred and m.id not in preferred else 0)
+                for m in candidates]
+
+        def evaluate():
+            local = {**context, 'selected': []} if context else {}
+            missing, blocked, checks = 0, 0, {}
+            for task in sorted(weaves, key=lambda t: (t.start_at, t.task_no)):
+                if id(task) not in needs:
+                    continue
+                need, param = needs[id(task)]
+                machine = machines[task.machine_id]
+                dye_starts = [t.start_at for t in tasks if role(t) == 'DYE'
+                              and members.get(id(t), set()) & members.get(id(task), set())]
+                start = min([task.start_at] + dye_starts)
+                value = dict(task_id=task.id or -id(task), start_at=start, end_at=task.end_at,
+                    machine_code=machine.machine_code, machine_model=machine.machine_model,
+                    machine_workshop_id=machine.workshop_id)
+                picks = ReadinessService._choose_resources(local, value, 'BEAM',
+                    param.get('preferred_beam_code') or param.get('beam_code'), need,
+                    required_beam_type=param.get('beam_type'))
+                shortage = max(0, need - len(picks))
+                missing += shortage
+                blocked += int(shortage > 0)
+                checks[id(task)] = dict(shortage=shortage)
+                local['selected'].extend(('BEAM', code, start, task.end_at) for _, code in picks)
+            return missing, blocked, checks
+
+        return await asyncio.to_thread(select_joint_machines, tasks, options, replan, evaluate)
 
     @classmethod
     async def _carry_chain_audit(
@@ -5662,7 +5839,7 @@ class ScheduleService:
         bids = sorted({l.batch_id for l in links} | {t.batch_id for t in tasks if t.batch_id})
         rows = (await session.execute(text("""
             SELECT b.id,b.route_id,b.quantity,b.material_ready_at,sol.product_id,
-                   so.promised_date::timestamptz AS due_at
+                   COALESCE(so.promised_at, so.promised_date::timestamp AT TIME ZONE 'Asia/Shanghai') AS due_at
             FROM public.xinlan_production_batch b
             JOIN public.xinlan_production_order po ON po.tenant_id=b.tenant_id AND po.id=b.production_order_id
             JOIN public.xinlan_sales_order_line sol ON sol.tenant_id=po.tenant_id AND sol.id=po.sales_order_line_id
@@ -5681,9 +5858,10 @@ class ScheduleService:
         templates = (await session.scalars(select(ShiftTemplateModel).where(
             ShiftTemplateModel.tenant_id == tenant_id, ShiftTemplateModel.active.is_(True)))).all()
         now = datetime.now(timezone.utc)
+        calendar_epoch, calendar_horizon = planning_calendar_range(batches.values(), now)
         available = cls._calendar_availability(machines, calendars,
             {t.id: {"shifts": t.shifts or []} for t in templates},
-            now.replace(second=0, microsecond=0), 365 * 24 * 60)
+            calendar_epoch, calendar_horizon)
         exceptions = [c for c in calendars if str(c.calendar_type or "").upper() in {"MAINTENANCE", "STOP", "HOLIDAY"}]
         fixed = (await session.scalars(select(ScheduleTaskModel).where(
             ScheduleTaskModel.tenant_id == tenant_id, ScheduleTaskModel.lock_state == "LOCKED",
@@ -5706,20 +5884,13 @@ class ScheduleService:
             {"tenant":tenant_id,"routes":list({b['route_id'] for b in batches.values()})})).mappings().all()
         if window_rules is None:
             window_rules = preparation_rules(await get_json_param(
-                "xinlan_operational_rules", session, tenant_id=tenant_id))
-        await cls._preparation_context(session, tenant_id, list(batches.values()), window_rules, now)
+                "xinlan_operational_rules", session, tenant_id=tenant_id), require_explicit=True)
+        await cls._preparation_context(session, tenant_id, list(batches.values()), window_rules,
+            calendar_epoch, due_anchored=True)
         logical_gaps = {}
         for bid,batch in batches.items():
             route = [r for r in logical_route_rows if r['route_id']==batch['route_id']]
             logical_gaps[bid] = logical_leads(route,batch['quantity'],cls._operation_minutes)
-            machine_steps = sorted((r for r in route if r['id'] in logical_gaps[bid]),key=lambda r:r['seq_no'])
-            if machine_steps:
-                first = machine_steps[0]
-                # Only the manual prefix needs reserving before the first task.
-                prefix = logical_gaps[bid][first['id']] - max(0,int(first['min_transfer_minutes'] or 0))
-                if prefix:
-                    batch['material_ready_at'] = max(now,batch.get('material_ready_at') or now)+timedelta(
-                        minutes=prefix+max(0,int(first['min_transfer_minutes'] or 0)))
         relations = (await session.scalars(select(ProcessOperationPrecedenceModel).where(
             ProcessOperationPrecedenceModel.tenant_id == tenant_id,
             ProcessOperationPrecedenceModel.route_id.in_({b["route_id"] for b in batches.values()})))).all()
@@ -5756,27 +5927,28 @@ class ScheduleService:
             allocations = [(t,t.batch_id,batches[t.batch_id]["quantity"]) for t in tasks]
         original = {t.id:(t.start_at,t.end_at,[(s.start_at,s.end_at) for s in segments if s.task_id==t.id]) for t in tasks}
         result = place_backward(tasks, allocations,
-            batches, by_operation, relations, now, free, gap)
-        if any(r["strategy"] != "BACKWARD" for r in result):
-            # A missed due date is a soft risk, not proof that resources cannot
-            # be scheduled. Rebuild windows using the NEW durations; never accept
-            # a stale trial envelope just because backward placement fell back.
-            from .forward import place_forward
-            fallback_bids = {bid for r in result if r["strategy"] != "BACKWARD" for bid in r["batch_ids"]}
-            forward = place_forward(tasks, allocations, batches, by_operation,
-                relations, now, free, gap, fallback_bids)
-            if not forward or any(r["strategy"] != "FORWARD" for r in forward):
+            batches, by_operation, relations, now, free, gap, allow_past=True)
+        late = [r for r in result if r["strategy"] != "BACKWARD"]
+        if late:
+            # 交期前倒排不成立时改顺排：方案仍可执行，交期风险写进任务告警。
+            forward_results = place_forward(tasks, allocations, batches, by_operation,
+                relations, now, free, gap, {bid for r in late for bid in r["batch_ids"]})
+            unresolved = [r for r in forward_results if r["strategy"] != "FORWARD"]
+            if unresolved:
                 for task in tasks:
                     task.start_at, task.end_at, task._calendar_segments = original[task.id]
-                raise CustomException(msg="正式排产未得到可执行窗口：" + "；".join(
-                    r["reason"] for r in forward if r["reason"]), status_code=400)
-            result = [r for r in result if r["strategy"] == "BACKWARD"] + forward
-            warning = "交期风险：交期前倒排未满足，已按最新产能和日历重新计算顺排窗口"
-            risk_bids = {bid for r in forward if r.get("due_risk") for bid in r["batch_ids"]}
-            for task in tasks:
-                if any(t.id == task.id and bid in risk_bids for t,bid,_ in allocations):
-                    prior = str(task.warning_text or "")
-                    task.warning_text = prior if warning in prior else "；".join(filter(None, [prior, warning]))
+                raise CustomException(msg="正式按交期倒排与顺排均失败：" + "；".join(
+                    r["reason"] for r in unresolved if r["reason"]), status_code=400)
+            for r in forward_results:
+                r["risks"] = ["无法在交期前完成，已改为顺排（存在交期风险）" if r.get("due_risk")
+                              else "按交期倒排不成立，已改为顺排"]
+            result = [r for r in result if r["strategy"] == "BACKWARD"] + forward_results
+        for task in tasks:
+            risks = [risk for r in result
+                     if any(t.id == task.id and bid in r["batch_ids"] for t, bid, _ in allocations)
+                     for risk in r.get("risks", [])]
+            prior = str(task.warning_text or "")
+            task.warning_text = "；".join(dict.fromkeys(filter(None, [prior, *risks]))) or None
         # Replacement is within the same confirmation transaction as resource locks.
         await session.execute(delete(ScheduleTaskSegmentModel).where(
             ScheduleTaskSegmentModel.tenant_id == tenant_id, ScheduleTaskSegmentModel.task_id.in_(ids)))
@@ -5898,7 +6070,7 @@ class ScheduleService:
         await assert_plan_quantities(session, tenant_id, plan_id,
                                      batch_ids=scope_batch_ids or None)
         window_rules = preparation_rules(await get_json_param(
-            "xinlan_operational_rules", session, tenant_id=tenant_id))
+            "xinlan_operational_rules", session, tenant_id=tenant_id), require_explicit=True)
         await cls._refresh_formal_candidate(session, tenant_id, plan, tasks, window_rules=window_rules)
         affected_batches = {int(t.batch_id) for t in tasks if t.batch_id is not None}
         for task in tasks:
@@ -6472,6 +6644,9 @@ class ScheduleService:
         operator_roles: list[str] | None = None,
     ) -> dict:
         """在一个事务中解锁多个任务，避免方案只释放一部分资源。"""
+        # Keep the same advisory-lock -> task-row order as approval and scheduling.
+        await session.execute(text("SELECT pg_advisory_xact_lock(hashtext(:key))"),
+                              {"key": f"formal-schedule:{tenant_id}"})
         task_ids = list(dict.fromkeys(int(task_id) for task_id in data.task_ids if int(task_id) > 0))
         if not task_ids:
             raise CustomException(msg="至少选择一个排产任务", status_code=400)
@@ -7030,9 +7205,8 @@ class ScheduleService:
         """按协议 §11 计算钢筘规格在目标时窗内的数量。
 
         钢筘是数量资源，不再把 comb_code 当作互斥资源。库存总量包含台账
-        的全部规格行，在机数量直接扣减，目标时窗重叠的 HELD 规格预占按
-        reserved_qty 扣减。extra_reservations 用于同一确认事务尚未 flush
-        的任务，避免方案内多个任务绕过数量约束。
+        的全部规格行；已开工任务的预占与在机数量取大值去重，未开工预占全额扣减。
+        extra_reservations 用于同一确认事务尚未 flush 的任务，避免方案内多个任务绕过数量约束。
         """
         spec = cls._normalize_spec(specification)
         sql_spec = spec.replace(" ", "")
@@ -7050,7 +7224,7 @@ class ScheduleService:
                 {"tenant_id": tenant_id, "spec": sql_spec},
             )
         ).mappings().one()
-        held_qty = Decimal("0")
+        held_mounted_qty = Decimal("0")
         if start_at is not None and end_at is not None:
             held = (
                 await session.execute(
@@ -7058,7 +7232,8 @@ class ScheduleService:
                         """
                         SELECT r.task_id, r.resource_code, r.resource_specification,
                                COALESCE(r.reserved_qty, 1) AS reserved_qty,
-                               r.reserved_from, r.reserved_to
+                               r.reserved_from, r.reserved_to,
+                               t.lock_state AS task_lock_state, t.status AS task_status
                         FROM public.xinlan_resource_reservation r
                         LEFT JOIN public.xinlan_comb c
                           ON c.tenant_id = r.tenant_id AND c.comb_code = r.resource_code
@@ -7086,14 +7261,16 @@ class ScheduleService:
                     },
                 )
             ).mappings().all()
-            held_qty = sum(
-                (
-                    Decimal(str(item["reserved_qty"] or 1))
-                    for item in held
-                    if exclude_task_id is None or int(item["task_id"]) != int(exclude_task_id)
-                ),
-                Decimal("0"),
-            )
+            held_qty = Decimal("0")
+            held_mounted_qty = Decimal("0")
+            for item in held:
+                if exclude_task_id is not None and int(item["task_id"]) == int(exclude_task_id):
+                    continue
+                qty = Decimal(str(item["reserved_qty"] or 1))
+                held_qty += qty
+                # 已开工任务的钢筘可能已被计入台账在机数量，两边取大值防重复扣减。
+                if str(item["task_status"] or "").upper() in {"RUNNING", "IN_PROGRESS", "STARTED", "COMPLETED", "DONE"}:
+                    held_mounted_qty += qty
         for item in extra_reservations or []:
             if isinstance(item, dict):
                 resource_type = item.get("resource_type")
@@ -7123,12 +7300,17 @@ class ScheduleService:
         inventory_qty = Decimal(str(row["inventory_qty"] or 0))
         in_machine_qty = Decimal(str(row["in_machine_qty"] or 0))
         idle_qty = max(Decimal("0"), inventory_qty - in_machine_qty)
+        # 已开工任务的 HELD 和在机数量可能指同一批钢筘：取大值，再把未开工预占全额扣掉，
+        # 避免「在机 + 预占」把同一把钢筘算两次。
+        held_pending_qty = max(Decimal("0"), held_qty - held_mounted_qty)
+        unavailable_qty = max(in_machine_qty, held_mounted_qty) + held_pending_qty
         return {
             "inventory_qty": inventory_qty,
             "in_machine_qty": in_machine_qty,
             "idle_qty": idle_qty,
             "held_qty": held_qty,
-            "available_qty": max(Decimal("0"), idle_qty - held_qty),
+            "held_mounted_qty": held_mounted_qty,
+            "available_qty": max(Decimal("0"), inventory_qty - unavailable_qty),
         }
 
     @classmethod
@@ -7415,7 +7597,7 @@ class ScheduleService:
             inbound = Decimal(str(pledges.get((material_id, own_root), Decimal(0)) or 0))
             reserved = sum(
                 (
-                    Decimal(str(row["reserved_qty"] or 0))
+                    Decimal(str(row.get("open_reserved_qty", row.get("reserved_qty")) or 0))
                     for row in reserved_rows_by_material.get(material_id, [])
                     if row.get("planned_use_at") is not None
                     and row["planned_use_at"] <= cutoff
@@ -7424,8 +7606,17 @@ class ScheduleService:
                 ),
                 Decimal(0),
             )
+            own_picked = sum(
+                (
+                    Decimal(str(row.get("picked_offset_qty") or 0))
+                    for row in reserved_rows_by_material.get(material_id, [])
+                    if str(row.get("production_order_no") or "").strip().casefold()
+                    in own_reservation_keys
+                ),
+                Decimal(0),
+            )
             required_qty = Decimal(str(required_by_material[material_id]))
-            net = max(stock + leftover + inbound - reserved, Decimal(0))
+            net = max(stock + leftover + inbound + own_picked - reserved, Decimal(0))
             shortage = max(Decimal(0), required_qty - net)
             synced = supply["inventory_rows_by_material"].get(material_id, 0) > 0
             row = {
@@ -7439,6 +7630,7 @@ class ScheduleService:
                 "available_qty": net,
                 "stock_qty": stock,
                 "leftover_qty": leftover,
+                "picked_qty": own_picked,
                 "inbound_qty": inbound,
                 "reserved_qty": reserved,
                 "gap_qty": shortage,
@@ -7451,8 +7643,9 @@ class ScheduleService:
             }
             row["basis"] = (
                 f"需求 {required_qty:.2f} {unit}（{basis}×{quantity} 米折算）；"
-                f"可用 = 现货 {stock:.2f} + 筒脚 {leftover:.2f} + 待到预支 {inbound:.2f}"
-                f" − 他单预占 {reserved:.2f} = {net:.2f} {unit}"
+                f"可用 = 现货 {stock:.2f} + 筒脚 {leftover:.2f} + 本单已领 {own_picked:.2f}"
+                f" + 待到预支 {inbound:.2f}"
+                f" − 他单开放预占 {reserved:.2f} = {net:.2f} {unit}"
             )
             items.append(row)
             required_total += required_qty
@@ -7655,17 +7848,50 @@ class ScheduleService:
                 ).mappings().all()
                 total_qty = sum((Decimal(str(row["inventory_qty"])) for row in ledger), Decimal("0"))
                 in_machine_qty = sum((Decimal(str(row["in_machine_qty"])) for row in ledger), Decimal("0"))
-                held_count = sum(
-                    Decimal(str(item.reserved_qty or 1))
+                comb_task_ids = sorted({
+                    int(item.task_id)
                     for item in reservations
-                    if item.resource_type == "COMB"
-                    and cls._normalize_spec(
-                        getattr(item, "resource_specification", None) or item.resource_code
-                    ) == specification
-                    and cls._overlaps(reed_span[0], reed_span[1], item.reserved_from, item.reserved_to)
-                )
+                    if item.resource_type == "COMB" and item.task_id is not None
+                })
+                executing_ids: set[int] = set()
+                if comb_task_ids:
+                    executing_ids = {
+                        int(task_id)
+                        for task_id, status in (
+                            await session.execute(
+                                text(
+                                    """
+                                    SELECT id, status FROM public.xinlan_schedule_task
+                                    WHERE tenant_id = :tenant_id AND id = ANY(:ids)
+                                    """
+                                ),
+                                {"tenant_id": tenant_id, "ids": comb_task_ids},
+                            )
+                        ).all()
+                        if str(status or "").upper() in cls.EXECUTING_TASK_STATUS
+                    }
+                held_count = Decimal("0")
+                held_mounted_count = Decimal("0")
+                for item in reservations:
+                    if not (
+                        item.resource_type == "COMB"
+                        and cls._normalize_spec(
+                            getattr(item, "resource_specification", None) or item.resource_code
+                        ) == specification
+                        and cls._overlaps(reed_span[0], reed_span[1], item.reserved_from, item.reserved_to)
+                    ):
+                        continue
+                    qty = Decimal(str(item.reserved_qty or 1))
+                    held_count += qty
+                    # 已开工任务的钢筘可能同时计入台账在机数量，两边取大值防重复扣减。
+                    if item.task_id is not None and int(item.task_id) in executing_ids:
+                        held_mounted_count += qty
+                held_pending_count = max(Decimal("0"), held_count - held_mounted_count)
                 idle_qty = max(Decimal("0"), total_qty - in_machine_qty)
-                available_qty = max(Decimal("0"), idle_qty - Decimal(held_count))
+                available_qty = max(
+                    Decimal("0"),
+                    total_qty - max(in_machine_qty, held_mounted_count) - held_pending_count,
+                )
                 gap = max(Decimal("0"), required - available_qty)
                 blocked = required > 0 and gap > 0
                 if blocked:
@@ -7681,6 +7907,7 @@ class ScheduleService:
                     "in_machine_qty": float(in_machine_qty),
                     "idle_qty": float(idle_qty),
                     "held_qty": held_count,
+                    "held_mounted_qty": float(held_mounted_count),
                     "available_qty": float(available_qty),
                     "gap": float(gap),
                     "status": "BLOCKED" if blocked else "OK" if required > 0 else "NO_REQUIREMENT",
@@ -7891,7 +8118,7 @@ class ScheduleService:
                            b.material_ready_at, sol.product_id,
                            pr.product_code, po.production_order_no, so.sales_order_no,
                            c.customer_level AS customer_level,
-                           so.promised_date::timestamptz AS promised_due_at
+                           COALESCE(so.promised_at, so.promised_date::timestamp AT TIME ZONE 'Asia/Shanghai') AS promised_due_at
                     FROM public.xinlan_production_batch AS b
                     JOIN public.xinlan_production_order AS po
                       ON po.tenant_id = b.tenant_id AND po.id = b.production_order_id
@@ -7927,7 +8154,7 @@ class ScheduleService:
         if data.due_at is not None:
             due_at, due_source = cls._as_utc(data.due_at, default_due), "USER_INPUT"
         elif batch["promised_due_at"] is not None:
-            due_at, due_source = cls._as_utc(batch["promised_due_at"], default_due), "PROMISED_DATE"
+            due_at, due_source = due_end(batch["promised_due_at"]), "PROMISED_DATE"
         else:
             due_at, due_source = default_due, "DEFAULT_14D"
         # 客户等级的「允许延期天数」与正式排产共用同一张表：只有交期取自销售订单承诺交期时才放宽。

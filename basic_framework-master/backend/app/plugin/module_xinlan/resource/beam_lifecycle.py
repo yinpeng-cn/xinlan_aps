@@ -24,7 +24,7 @@ def utc(value):
 
 def beam_release_result(status, expected_off_machine_at=None, buffer_minutes=0, task_start_at=None,
                         *, actual_off_machine_at=None, expected_return_at=None, actual_return_at=None,
-                        outsourced=False, cycle_started_at=None, current_cycle_id=None, event_cycle_id=None):
+                        outsourced=False, cycle_started_at=None, current_cycle_id=None, event_cycle_id=None, now=None):
     start = utc(task_start_at)
     cycle_start = utc(cycle_started_at)
     status = str(status or "").strip().upper()
@@ -45,11 +45,13 @@ def beam_release_result(status, expected_off_machine_at=None, buffer_minutes=0, 
     blocked = status in ("MAINTENANCE", "SCRAPPED", "UNKNOWN")
     free = status in ("AVAILABLE", "READY", "空闲", "可用") and not outsourced
     available_at = release + timedelta(minutes=buffer) if release else None
-    available = not blocked and (free or bool(available_at and start and available_at <= start))
+    # An overdue estimate is not evidence that a physically occupied beam was released.
+    overdue = bool(not free and not actual and planned and planned < utc(now or datetime.now(timezone.utc)))
+    available = not blocked and not overdue and (free or bool(available_at and start and available_at <= start))
     return {"available": available, "occupancy_type": "OUTSOURCED" if outsourced else "INTERNAL",
             "planned_release_at": planned, "actual_release_at": actual, "release_source": source,
             "available_at": available_at, "buffer_minutes": buffer,
-            "reason": None if available else ("RESOURCE_DISABLED" if blocked else
+            "reason": None if available else ("RESOURCE_DISABLED" if blocked else "OVERDUE_RELEASE_UNVERIFIED" if overdue else
                        "MISSING_EXPECTED_RETURN" if outsourced and not release else
                        "MISSING_RELEASE_EVENT" if not release else "TURNOVER_NOT_FINISHED")}
 
@@ -188,8 +190,47 @@ async def apply_beam_event(session, tenant_id, beam_id, data, operator_id, confi
               AND NOT EXISTS(SELECT 1 FROM public.xinlan_schedule_task_batch tb WHERE tb.task_id=t.id AND tb.batch_id=:batch)
             """),{"tenant":tenant_id,"code":beam["beam_code"],"available":release["available_at"],
                    "cycle_start":merged.get("cycle_started_at") or event["occurred_at"],"batch":merged.get("current_batch_id")})).mappings().all()
+    # 物理入库/周转完成意味着这根轴已经真正空出来。同批次、且占用时窗已结束的 HELD
+    # 预占如果不释放，空闲池会一直把这根轴当作被占用，出现越排越少的假短缺。
+    released_reservation_ids: list[int] = []
+    cycle_batch = beam.get("current_batch_id")
+    if kind == "TURNOVER_COMPLETED" and cycle_batch is not None:
+        released_reservation_ids = [
+            int(row_id)
+            for row_id in (
+                await session.scalars(
+                    text(
+                        """
+                        UPDATE public.xinlan_resource_reservation r
+                        SET status = 'RELEASED'
+                        FROM public.xinlan_schedule_task t
+                        WHERE r.tenant_id = :tenant
+                          AND r.resource_type = 'BEAM'
+                          AND r.status = 'HELD'
+                          AND r.resource_code = :code
+                          AND r.task_id = t.id
+                          AND t.tenant_id = r.tenant_id
+                          AND r.reserved_to <= :occurred
+                          AND (t.batch_id = :batch
+                               OR EXISTS (
+                                   SELECT 1 FROM public.xinlan_schedule_task_batch tb
+                                   WHERE tb.task_id = t.id AND tb.batch_id = :batch
+                               ))
+                        RETURNING r.id
+                        """
+                    ),
+                    {
+                        "tenant": tenant_id,
+                        "code": beam["beam_code"],
+                        "occurred": event["occurred_at"],
+                        "batch": cycle_batch,
+                    },
+                )
+            ).all()
+        ]
     result={"beam_id":beam_id,"cycle_id":event["cycle_id"],"status":after,"replayed":False,
-            "reservation_conflicts":[dict(r) for r in conflicts],"reservations_preserved":True}
+            "reservation_conflicts":[dict(r) for r in conflicts],"reservations_preserved":True,
+            "released_reservation_ids":released_reservation_ids}
     await session.execute(text("""INSERT INTO public.xinlan_beam_lifecycle_event
       (tenant_id,beam_id,cycle_id,source_system,source_event_id,event_type,occurred_at,payload_hash,payload,result,operator_id)
       VALUES (:tenant,:beam,:cycle,:source,:eid,:kind,:at,:hash,CAST(:payload AS jsonb),CAST(:result AS jsonb),:operator)

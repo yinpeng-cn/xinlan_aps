@@ -100,7 +100,7 @@ class BeamCreate(BaseModel):
     workshop_id: int | None = None
     location_code: str | None = Field(default=None, max_length=64)
     status: str = "UNKNOWN"
-    is_universal: bool = False
+    is_universal: bool = True
     compatible_machine_types: list[str] = Field(default_factory=list)
     beam_no: str | None = None
     dye_lot_no: str | None = None

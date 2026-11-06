@@ -86,7 +86,8 @@ async def assert_dependency_windows(session,tenant_id,plan_id,batch_ids):
      WHERE po.tenant_id=:tenant AND po.route_id=ANY(:routes) AND po.status='ACTIVE'"""),
      dict(tenant=tenant_id,routes=list({b['route_id'] for b in batches})))).mappings().all()
     from .service import ScheduleService
-    logical,logical_issues=logical_windows(batches,operations,rows,ScheduleService._operation_minutes)
+    logical,logical_issues=logical_windows(batches,operations,rows,ScheduleService._operation_minutes,
+        readiness_as_risk=True)
     # The preparation+transfer gap for weaving already covers these logical
     # workshop stages. Check the full sequence using each route step's transfer,
     # instead of applying the aggregate preparation again after mounting.

@@ -27,11 +27,18 @@ def _reservation_sort_key(item: dict):
     return (planned is None, planned or datetime.max.replace(tzinfo=timezone.utc))
 
 
+def _order_root_key(order_no: object) -> str:
+    """拆单号（MW261994-01）归回 ERP 主单号（MW261994），与排产侧同口径。"""
+    value = str(order_no or "").strip().casefold()
+    head, _, tail = value.rpartition("-")
+    return head if head and tail.isdigit() else value
+
+
 class YarnCRUD:
     """纱线管理的数据访问层，只负责查表和写表。"""
 
     @staticmethod
-    async def yarn_source_codes(session: AsyncSession) -> list[str]:
+    async def yarn_source_codes(session: AsyncSession, tenant_id: str | None = None) -> list[str]:
         """Four yarn pages share yarn-domain sources, never sales-order details."""
         tables = ('stg_raw_d_yarnprofile', 'stg_raw_srm_wms_yarnindtl',
                   'stg_raw_srm_wms_yarnoutdtl', 'stg_raw_srm_buy_yarnreqdtl',
@@ -41,7 +48,20 @@ class YarnCRUD:
             if await session.scalar(text('SELECT to_regclass(:name) IS NOT NULL'), {'name': 'stg.'+name}):
                 seed_filter = " AND coalesce(to_jsonb(d)->>'memo','') NOT LIKE '辅助排程测试：备货入库%'" if name == 'stg_raw_srm_wms_yarnindtl' else ''
                 queries.append(f"SELECT upper(trim(yarnstyle)) code FROM stg.{name} d WHERE nullif(trim(yarnstyle),'') IS NOT NULL{seed_filter}")
-        return list((await session.scalars(text(' UNION '.join(queries)))).all()) if queries else []
+        # Incremental staging is only the latest extraction window. A previously
+        # imported, traceable warehouse return remains a yarn-domain source even
+        # when its inbound detail is absent from that window. Never admit legacy
+        # WMS_BALANCE or order-only materials through this branch.
+        queries.append("""SELECT upper(trim(m.material_code)) code
+            FROM public.xinlan_leftover_yarn_lot l
+            JOIN public.xinlan_material m ON m.id=l.material_id AND m.tenant_id=l.tenant_id
+            WHERE l.source_system='WMS-RETURN'
+              AND nullif(trim(l.source_reference),'') IS NOT NULL
+              AND l.leftover_lot_no='RET-' || trim(l.source_reference)
+              AND m.material_type='YARN'
+              AND (CAST(:tenant AS text) IS NULL OR l.tenant_id=CAST(:tenant AS text))
+              AND nullif(trim(m.material_code),'') IS NOT NULL""")
+        return list((await session.scalars(text(' UNION '.join(queries)), {"tenant": tenant_id})).all())
 
     @staticmethod
     async def tenant_name(session: AsyncSession, tenant_id: str) -> str:
@@ -63,7 +83,7 @@ class YarnCRUD:
         statement = select(MaterialModel).where(
             MaterialModel.tenant_id == tenant_id,
             MaterialModel.material_type == "YARN",
-            MaterialModel.material_code.in_(await YarnCRUD.yarn_source_codes(session)),
+            MaterialModel.material_code.in_(await YarnCRUD.yarn_source_codes(session, tenant_id)),
             func.upper(func.trim(func.coalesce(MaterialModel.source_system, ''))).not_in(('MOCK', 'DEMO', 'SIMULATION')),
         )
         if keyword:
@@ -241,6 +261,64 @@ class YarnCRUD:
         return result
 
     @staticmethod
+    async def picked_sums_by_material(
+        session: AsyncSession, tenant_id: str
+    ) -> dict[int, dict[str | None, Decimal]]:
+        """车间已领料量（WMS-PICKED）按「物料 + 订单主单号」归集。
+
+        ETL 3b 的批号是 ``PICK-<领料订单>-<纱种>``，纱种就是物料编码，所以从尾部
+        剥掉 ``-<material_code>`` 即可还原领料订单，不需要给 inventory_lot 加列。
+        解析不出订单号的量归到 ``None``，由调用方按计划用料时间兜底分配。
+        """
+        rows = (
+            await session.execute(
+                text(
+                    """
+                    WITH picked_lots AS (
+                        SELECT i.material_id,
+                               upper(trim(i.lot_no)) AS lot_no,
+                               upper(trim(COALESCE(m.material_code, ''))) AS material_code,
+                               SUM(i.on_hand_qty) AS qty
+                        FROM public.xinlan_inventory_lot i
+                        JOIN public.xinlan_material m
+                          ON m.tenant_id = i.tenant_id AND m.id = i.material_id
+                        WHERE i.tenant_id = :tenant_id
+                          AND upper(trim(COALESCE(i.source_system, ''))) = 'WMS-PICKED'
+                          AND COALESCE(i.status, 'AVAILABLE')
+                              IN ('AVAILABLE', 'ACTIVE', '可用', '在库')
+                          AND upper(trim(i.lot_no)) LIKE 'PICK-%'
+                        GROUP BY i.material_id, upper(trim(i.lot_no)),
+                                 upper(trim(COALESCE(m.material_code, '')))
+                    ), parsed AS (
+                        SELECT material_id, qty,
+                               CASE
+                                 WHEN material_code <> ''
+                                  AND right(lot_no, length(material_code) + 1)
+                                      = '-' || material_code
+                                  AND length(lot_no) > length(material_code) + 6
+                                 THEN substr(lot_no, 6,
+                                             length(lot_no) - length(material_code) - 6)
+                               END AS production_order_no
+                        FROM picked_lots
+                    )
+                    SELECT material_id, production_order_no, SUM(qty) AS picked_qty
+                    FROM parsed
+                    GROUP BY material_id, production_order_no
+                    """
+                ),
+                {"tenant_id": tenant_id},
+            )
+        ).mappings().all()
+        result: dict[int, dict[str | None, Decimal]] = {}
+        for row in rows:
+            material_id = int(row["material_id"])
+            order_no = row["production_order_no"]
+            key = _order_root_key(order_no) if order_no else None
+            bucket = result.setdefault(material_id, {})
+            bucket[key] = bucket.get(key, Decimal(0)) + Decimal(str(row["picked_qty"] or 0))
+        return result
+
+    @staticmethod
     async def scheme_reservations_by_material(
         session: AsyncSession, tenant_id: str
     ) -> dict[int, list[dict]]:
@@ -380,13 +458,51 @@ class YarnCRUD:
             )
         ).mappings().all()
 
-        # 预占按链路的原始毛需求全额计入，不用 WMS-PICKED 领料量冲抵：纱一旦被排产
-        # 链路占住就必须从可用量里减掉，否则库存预警和后续链路会把它当成仍可支配的现货。
+        # 预占的毛需求不能直接用 WMS-PICKED 冲抵：账面库存已经排除了领料批次，
+        # 若预占仍按毛需求扣，同一笔实物会被扣两次。这里把已领量按订单归集后
+        # 冲抵该订单自己的预占行（按计划用料时间先抵早的），只把「尚未被实物
+        # 消化掉」的开放预占交给可用量计算；调用方再把自己已领的量加回供应。
+        picked_by_material = await YarnCRUD.picked_sums_by_material(session, tenant_id)
         result: dict[int, list[dict]] = {}
         for row in rows:
             item = dict(row)
-            if Decimal(str(item["reserved_qty"] or 0)) > 0:
-                result.setdefault(int(item["material_id"]), []).append(item)
+            reserved = Decimal(str(item["reserved_qty"] or 0))
+            if reserved <= 0:
+                continue
+            item["picked_offset_qty"] = Decimal(0)
+            item["open_reserved_qty"] = reserved
+            result.setdefault(int(item["material_id"]), []).append(item)
+        for material_id, items in result.items():
+            picked = dict(picked_by_material.get(material_id, {}))
+            ordered = sorted(
+                items,
+                key=lambda item: (
+                    item["planned_use_at"] is None,
+                    item["planned_use_at"],
+                    str(item["production_order_no"] or ""),
+                ),
+            )
+            for item in ordered:
+                key = _order_root_key(item["production_order_no"])
+                remaining = picked.get(key, Decimal(0))
+                if remaining <= 0:
+                    continue
+                offset = min(Decimal(item["reserved_qty"]), remaining)
+                item["picked_offset_qty"] += offset
+                item["open_reserved_qty"] -= offset
+                picked[key] = remaining - offset
+            # 批号解析不出订单的领料量，按计划用料时间兜底抵扣最早的行。
+            unattributed = picked.pop(None, Decimal(0))
+            for item in ordered:
+                if unattributed <= 0:
+                    break
+                open_qty = Decimal(item["open_reserved_qty"])
+                if open_qty <= 0:
+                    continue
+                offset = min(open_qty, unattributed)
+                item["picked_offset_qty"] += offset
+                item["open_reserved_qty"] -= offset
+                unattributed -= offset
         for items in result.values():
             items.sort(key=_reservation_sort_key)
         return result
@@ -404,7 +520,7 @@ class YarnCRUD:
                 InTransitStockModel.tenant_id == tenant_id,
                 MaterialModel.tenant_id == tenant_id,
                 MaterialModel.material_type == "YARN",
-                MaterialModel.material_code.in_(await YarnCRUD.yarn_source_codes(session)),
+                MaterialModel.material_code.in_(await YarnCRUD.yarn_source_codes(session, tenant_id)),
             )
         )
         if status:
@@ -425,7 +541,7 @@ class YarnCRUD:
                 LeftoverYarnLotModel.tenant_id == tenant_id,
                 MaterialModel.tenant_id == tenant_id,
                 MaterialModel.material_type == "YARN",
-                MaterialModel.material_code.in_(await YarnCRUD.yarn_source_codes(session)),
+                MaterialModel.material_code.in_(await YarnCRUD.yarn_source_codes(session, tenant_id)),
             )
             .where(func.coalesce(LeftoverYarnLotModel.source_system, '') != 'WMS_BALANCE')
             .order_by(LeftoverYarnLotModel.snapshot_at.desc(), LeftoverYarnLotModel.id)
@@ -445,7 +561,7 @@ class YarnCRUD:
                 PurchaseRequirementModel.tenant_id == tenant_id,
                 MaterialModel.tenant_id == tenant_id,
                 MaterialModel.material_type == "YARN",
-                MaterialModel.material_code.in_(await YarnCRUD.yarn_source_codes(session)),
+                MaterialModel.material_code.in_(await YarnCRUD.yarn_source_codes(session, tenant_id)),
             )
             .order_by(PurchaseRequirementModel.required_at, PurchaseRequirementModel.id)
         )

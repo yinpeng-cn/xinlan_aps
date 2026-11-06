@@ -531,6 +531,7 @@ class ProductResourceMappingService:
                     machine.machine_type,
                     machine.batch_capacity,
                     machine.actual_capacity,
+                    machine.actual_capacity_source,
                     machine.capacity_unit,
                     machine.priority_no,
                     machine.status                                      AS machine_status,
@@ -542,13 +543,16 @@ class ProductResourceMappingService:
                         NULLIF(machine.batch_capacity, 0)
                       ) * COALESCE(mapping.efficiency_factor, 1)
                     )                                                   AS effective_capacity,
-                    CASE
-                      WHEN machine.actual_capacity IS NOT NULL AND machine.actual_capacity > 0
-                        THEN 'actual'
-                      WHEN machine.batch_capacity IS NOT NULL AND machine.batch_capacity > 0
-                        THEN 'standard_fallback'
-                      ELSE 'missing'
-                    END                                                  AS effective_capacity_source
+                    COALESCE(
+                      NULLIF(machine.actual_capacity_source, ''),
+                      CASE
+                        WHEN machine.actual_capacity IS NOT NULL AND machine.actual_capacity > 0
+                          THEN 'actual'
+                        WHEN machine.batch_capacity IS NOT NULL AND machine.batch_capacity > 0
+                          THEN 'standard_fallback'
+                        ELSE 'missing'
+                      END
+                    )                                                     AS effective_capacity_source
                 FROM public.xinlan_product_resource_mapping AS mapping
                 JOIN public.xinlan_product AS product
                   ON product.id = mapping.product_id
@@ -579,6 +583,7 @@ class ProductResourceMappingService:
                     machine.machine_type,
                     machine.batch_capacity,
                     machine.actual_capacity,
+                    machine.actual_capacity_source,
                     machine.capacity_unit,
                     machine.priority_no,
                     machine.status,

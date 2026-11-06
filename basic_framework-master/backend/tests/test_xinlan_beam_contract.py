@@ -7,7 +7,7 @@ from app.plugin.module_xinlan.resource.beam_lifecycle import beam_release_result
 from app.plugin.module_xinlan.resource.schema import BeamHistoryImportRow, BeamLifecycleEvent, BeamCreate
 from app.plugin.module_xinlan.resource.service import pick_beam_meters, beam_available_in_window
 
-T=datetime(2026,10,20,tzinfo=timezone.utc)
+T=datetime.now(timezone.utc)+timedelta(days=10)
 
 def history(meters,qty=1,**kw):
     return dict(id=int(meters),product_category="P",product_code="MODEL-A",yarn_spec="Cotton  32S",dye_meters=meters,empty_beam_qty=qty,**kw)
@@ -101,3 +101,15 @@ def test_category_cross_model_and_no_product_code_fallback():
     assert stats['sample_count']==2 and stats['meters']==1500
     assert pick_beam_meters({'groups':[stats]},product_code='P',yarn_spec='Cotton32S')['reason']=='NO_MATCH_KEY'
     assert summarize_history([dict(history(1000),product_category=None)],'MODEL-A','Cotton32S')['sample_count']==0
+
+
+def test_overdue_estimate_cannot_release_physically_occupied_beam():
+    now=datetime(2026,11,5,tzinfo=timezone.utc)
+    old=now-timedelta(days=6)
+    need=now+timedelta(days=22)
+    result=beam_release_result('MOUNTING',old,120,need,now=now)
+    assert not result['available']
+    assert result['reason']=='OVERDUE_RELEASE_UNVERIFIED'
+    assert beam_release_result('MOUNTING',now+timedelta(days=1),120,need,now=now)['available']
+    assert beam_release_result('TURNAROUND',old,120,need,actual_off_machine_at=old,now=now)['available']
+    assert beam_release_result('AVAILABLE',old,120,need,now=now)['available']

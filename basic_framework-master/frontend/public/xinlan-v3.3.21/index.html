@@ -5,10 +5,10 @@
 <meta charset="utf-8"/>
 <meta content="width=device-width,initial-scale=1" name="viewport"/>
 <title>鑫兰辅助排程系统 - 染织联动计划排产</title>
-<link href="assets/css/plan-schedule.css?v=20261104-dispatch-reason-v1" rel="stylesheet"/>
+<link href="assets/css/plan-schedule.css?v=20261105-merged-conclusion-v14" rel="stylesheet"/>
 <link href="assets/css/p0-interaction-safety.css" rel="stylesheet"/>
-<link href="assets/css/mes-dispatch-overview.css?v=20261103-export-details" rel="stylesheet"/>
-<link href="assets/css/aps-closed-loop-fixes.css" rel="stylesheet"/>
+<link href="assets/css/mes-dispatch-overview.css?v=20261105-dispatch-readable" rel="stylesheet"/>
+<link href="assets/css/aps-closed-loop-fixes.css?v=20261106-risk-color-v16" rel="stylesheet"/>
 </head>
 <body>
 <div class="app">
@@ -181,7 +181,7 @@
 <div class="chain-pending-stage-group" id="linkagePendingStageGroup" aria-label="未排阶段筛选">
 <span class="chain-pending-stage-caption">未排细分</span>
 <button class="chain-pending-stage-btn active" data-pending-stage="all" type="button"><span>全部</span><b data-pending-stage-count="all">0</b></button>
-<button class="chain-pending-stage-btn" data-pending-stage="yarn" type="button"><span>备纱</span><b data-pending-stage-count="yarn">0</b></button>
+<button class="chain-pending-stage-btn" data-pending-stage="yarn" type="button"><span>领纱</span><b data-pending-stage-count="yarn">0</b></button>
 <button class="chain-pending-stage-btn" data-pending-stage="warping" type="button"><span>整经</span><b data-pending-stage-count="warping">0</b></button>
 </div>
 <div class="overview-risk-filter" id="linkageRiskFilter">
@@ -540,9 +540,9 @@
 <th style="width:76px">通用</th>
 <th style="width:104px">当前状态</th>
 <th style="width:102px">当前织机</th>
-<th style="width:128px">当前订单/批次</th>
+<th style="width:128px" title="实际正在使用该轴的订单/批次；由实际占用或执行登记产生，正式预占不代表实际上机">当前订单/批次</th>
 <th style="width:124px">预计/实际了机</th>
-<th style="width:145px">下一计划占用</th>
+<th style="width:145px" title="后续正式计划的有效织轴预占，显示完整占用起止；不改变当前实际状态">下一计划占用</th>
 <th style="width:150px">适配织机</th>
 <th style="width:190px">操作</th>
 </tr></thead>
@@ -617,7 +617,7 @@
 <div class="detail-label">占用开始</div><div class="detail-value" id="detailStart">—</div>
 <div class="detail-label">预计/实际了机</div><div class="detail-value" id="detailRelease">—</div>
 <div class="detail-label">下一计划</div><div class="detail-value" id="detailNextPlan">—</div>
-<div class="detail-label">下一计划开始</div><div class="detail-value" id="detailNextStart">—</div>
+<div class="detail-label">下一计划占用窗口</div><div class="detail-value" id="detailNextStart">—</div>
 </div>
 </div>
 <div class="detail-section">
@@ -1000,8 +1000,8 @@
 <div class="section-head"><span class="section-title">排程通用参数</span></div>
 <div class="section-body">
 <div class="setting-row"><div><div class="setting-name">允许提前完成天数</div><div class="setting-help">允许后续订单提前占用空闲产能，超过该阈值不再前移。</div></div><div class="control"><input class="input number config-input" id="apsEarlyDays" max="60" min="0" type="number" value="10"/><span class="unit">天</span></div></div>
-<div class="setting-row"><div><div class="setting-name">备纱提前天数</div><div class="setting-help">采购计划到货需在整经前预留的仓库备纱时间，用于倒算最迟实际到仓节点。</div></div><div class="control"><input class="input number config-input" id="yarnPrepLeadDays" max="15" min="0" type="number" value="1"/><span class="unit">天</span></div></div>
-<div class="setting-row"><div><div class="setting-name">整经提前天数</div><div class="setting-help">从染色任务开始时间向前预留整经作业时间，与备纱提前天数共同倒算纱线最迟到仓时间。</div></div><div class="control"><input class="input number config-input" id="warpingLeadDays" max="15" min="0" type="number" value="1"/><span class="unit">天</span></div></div>
+<div class="setting-row"><div><div class="setting-name">领纱提前天数</div><div class="setting-help">采购计划到货需在整经前预留的仓库领纱时间，用于倒算最迟实际到仓节点。</div></div><div class="control"><input class="input number config-input" id="yarnPrepLeadDays" max="15" min="0" type="number" value="1"/><span class="unit">天</span></div></div>
+<div class="setting-row"><div><div class="setting-name">整经提前天数</div><div class="setting-help">从染色任务开始时间向前预留整经作业时间，与领纱提前天数共同倒算纱线最迟到仓时间。</div></div><div class="control"><input class="input number config-input" id="warpingLeadDays" max="15" min="0" type="number" value="1"/><span class="unit">天</span></div></div>
 <div class="setting-row"><div><div class="setting-name">采购到货安全缓冲</div><div class="setting-help">采购计划到货早于最迟到仓节点但缓冲不足时标记黄色物料风险；晚于节点则标记红色物料风险。</div></div><div class="control"><input class="input number config-input" id="purchaseArrivalBufferDays" max="15" min="0" type="number" value="2"/><span class="unit">天</span></div></div>
 <div class="setting-row"><div><div class="setting-name">钢筘穿综提前时间</div><div class="setting-help">钢筘从穿综开始即形成占用；用于将钢筘占用开始点从织造计划开工时间向前倒推。</div></div><div class="control"><input class="input number config-input" id="reedThreadingLeadHours" max="48" min="0" type="number" value="2"/><span class="unit">小时</span></div></div>
 <div class="setting-row"><div><div class="setting-name">钢筘下机周转缓冲</div><div class="setting-help">织造完成并收到下机反馈后，预留清理、搬运和再次准备时间；采用全局默认值。</div></div><div class="control"><input class="input number config-input" id="reedTurnaroundHours" max="48" min="0" type="number" value="2"/><span class="unit">小时</span></div></div>
@@ -1063,7 +1063,7 @@
 <div class="setting-row"><div><div class="setting-name">织机 : 织轴配比</div><div class="setting-help">扩产或设备调整时，用于判断织轴配置是否与织机规模匹配。</div></div><div class="control"><span>1 台织机：</span><input class="input number config-input" value="1.9"/><span class="unit">个织轴</span></div></div>
 <div class="setting-row"><div><div class="setting-name">织轴需求预测窗口</div><div class="setting-help">统计未来指定天数内的织轴需求。</div></div><div class="control"><input class="input number config-input" type="number" value="2"/><span class="unit">天</span></div></div><div class="setting-row"><div><div class="setting-name">织轴了机周转缓冲</div><div class="setting-help">实际了机后经过清理、搬运和再次准备的统一缓冲时间；缓冲结束后织轴才重新进入空轴资源池。</div></div><div class="control"><input class="input number config-input" id="beamTurnaroundHours" min="0" type="number" value="2"/><span class="unit">小时</span></div></div>
 <div class="setting-row"><div><div class="setting-name">织轴最低可用阈值</div><div class="setting-help">预测窗口内可用数量低于阈值时触发调拨、错峰或拆批提醒。</div></div><div class="control"><input class="input number config-input" type="number" value="40"/><span class="unit">个</span></div></div>
-<div class="setting-row"><div><div class="setting-name">轴型与机型强校验</div><div class="setting-help">不同机型对应不同轴型，排程不允许分配不兼容资源。</div></div><div class="control"><div class="switch on config-switch" aria-disabled="true" title="协议规定的硬约束，始终启用"></div><span class="switch-label">启用</span></div></div>
+<div class="setting-row"><div><div class="setting-name">轴型与机型强校验</div><div class="setting-help">不同机型对应不同轴型，排程不允许分配不兼容资源。</div></div><div class="control"><div class="switch on config-switch" title="开启时校验轴型及目标织机兼容；关闭后仍校验车间、生命周期和预占冲突"></div><span class="switch-label">启用</span></div></div>
 </div></div>
 <div class="section-card"><div class="section-head"><span class="section-title">纱线安全库存</span></div><div class="section-body">
 <div class="setting-row"><div><div class="setting-name">纱线安全天数</div><div class="setting-help">技术协议 §14.1：安全库存＝日均需求量×安全天数×风险修正系数。日均需求量按未来 30 天排产预占÷30 计算。</div></div><div class="control"><input class="input number config-input" id="yarnSafetyDays" min="0" step="1" type="number" value="3"/><span class="unit">天</span></div></div>
@@ -1080,7 +1080,7 @@
 <div class="setting-panel p0-panel" data-search="产品 设备 产能矩阵 标准产能 实际产能 效率 最小连续生产量" id="panel-capacity">
 <div class="panel-heading"><div class="panel-icon">▥</div><div><div class="panel-title">产品 × 设备产能矩阵</div><div class="panel-sub">按产品、工序和设备维护实际产能。高产能设备优先与候选设备排序读取本矩阵；工期仍按工艺路线节拍折算，不按本矩阵产能缩放。</div></div><div class="p0-head-actions"><button class="btn" id="p0CapacityCheck">矩阵检查</button><button class="btn primary" id="p0AddCapacity">＋ 新增产能</button></div></div>
 <div class="p0-summary-grid"><div class="p0-summary"><span>矩阵记录</span><b id="p0CapacityRows">0</b></div><div class="p0-summary"><span>覆盖设备</span><b id="p0CapacityMachines">0</b></div><div class="p0-summary"><span>覆盖产品分类</span><b id="p0CapacityProducts">0</b></div><div class="p0-summary"><span>平均效率</span><b id="p0CapacityEfficiency">0%</b></div></div>
-<div class="section-card"><div class="section-head"><div class="section-title">产能矩阵</div><div class="section-tip">有效产能 = 实际产能 × 效率系数</div></div><div class="table-wrap"><table class="p0-data-table"><thead><tr><th>产品</th><th>工序</th><th>设备</th><th>标准产能</th><th>实际产能</th><th>效率</th><th>有效产能</th><th>最小连续量</th><th>来源</th><th>操作</th></tr></thead><tbody id="p0CapacityBody"></tbody></table></div></div><div class="p0-check-result" id="p0CapacityCheckResult"></div>
+<div class="section-card"><div class="section-head"><div class="section-title">产能矩阵</div><div class="section-tip">有效产能 = 实际产能 × 效率系数</div></div><div class="table-wrap"><table class="p0-data-table"><thead><tr><th>产品</th><th>工序</th><th>设备</th><th>标准产能</th><th>实际产能</th><th>效率</th><th>有效产能</th><th title="单位米/批：这是批量约束，不是日产能">最小连续量</th><th>来源</th><th>操作</th></tr></thead><tbody id="p0CapacityBody"></tbody></table></div></div><div class="p0-check-result" id="p0CapacityCheckResult"></div>
 </div>
 <div class="setting-panel p0-panel" data-search="统一资源日历 班次 工厂 车间 产线 设备 日历继承 工作时间" id="panel-shiftcalendar">
 <div class="panel-heading"><div class="panel-icon">◴</div><div><div class="panel-title">统一资源日历与班次</div><div class="panel-sub">车间级班次与生产日配置保存后自动展开到该车间每台设备，并叠加停产、保养和节假日例外；排产仅在有效生产日搜索时窗。</div></div><div class="p0-head-actions"><button class="btn" id="p0SyncCalendar">同步至车间日历</button><button class="btn primary" id="p0AddCalendar">去车间日历维护</button></div></div>
@@ -1486,7 +1486,7 @@
 <section class="order-page">
 <header class="order-head"><div><h1>订单管理</h1><p>维护销售订单及订单明细，为生产订单和排程提供数量、客户与交期输入。</p></div><div class="order-actions"><button class="btn" id="orderRefreshBtn">刷新</button><button class="btn primary" id="orderAddBtn">新增订单</button></div></header>
 <main class="order-body"><div class="order-notice" id="orderNotice">当前数据来自 PostgreSQL 订单接口。</div><section class="order-panel"><div class="order-toolbar"><input id="orderSearch" placeholder="搜索订单号"/><select id="orderStatusFilter"><option value="">全部状态</option><option value="PENDING">待确认</option><option value="CONFIRMED">已确认</option><option value="IN_PROGRESS">生产中</option><option value="COMPLETED">已完成</option><option value="CANCELLED">已取消</option></select><span class="order-count" id="orderCount"></span></div><div class="order-table-wrap"><table><thead><tr><th>订单号</th><th>客户</th><th>下单日期</th><th>承诺交期</th><th>优先级</th><th>明细数量</th><th>状态</th><th>操作</th></tr></thead><tbody id="orderBody"></tbody></table></div></section></main>
-<div class="order-dialog-mask" id="orderDialogMask"><section class="order-dialog"><header><b id="orderDialogTitle">新增订单</b><button id="orderDialogClose">×</button></header><main><div class="order-form-grid"><label>订单号</label><input id="orderNoInput"/><label>客户 ID</label><input id="orderCustomerInput" type="number"/><label>下单日期</label><input id="orderDateInput" type="date"/><label>承诺交期</label><input id="orderDueInput" type="date"/><label>优先级</label><input id="orderPriorityInput" type="number" min="1" max="5" value="3"/><label>状态</label><select id="orderStatusInput"><option value="DRAFT">草稿</option><option value="PENDING">待确认</option><option value="CONFIRMED">已确认</option><option value="IN_PROGRESS">生产中</option><option value="COMPLETED">已完成</option><option value="CANCELLED">已取消</option></select><label>备注</label><textarea id="orderRemarkInput"></textarea></div><h3>订单明细</h3><div id="orderLinesEditor"></div><button class="btn small" id="orderAddLineBtn">增加明细</button></main><footer><button class="btn" id="orderDialogCancel">取消</button><button class="btn primary" id="orderDialogSave">保存</button></footer></section></div><div class="order-toast" id="orderToast"></div>
+<div class="order-dialog-mask" id="orderDialogMask"><section class="order-dialog"><header><b id="orderDialogTitle">新增订单</b><button id="orderDialogClose">×</button></header><main><div class="order-form-grid"><label>订单号</label><input id="orderNoInput"/><label>客户 ID</label><input id="orderCustomerInput" type="number"/><label>下单日期</label><input id="orderDateInput" type="date"/><label>承诺交期</label><input id="orderDueInput" type="text" placeholder="YYYY-MM-DD 或 YYYY-MM-DD HH:mm（北京时间）"/><label>优先级</label><input id="orderPriorityInput" type="number" min="1" max="5" value="3"/><label>状态</label><select id="orderStatusInput"><option value="DRAFT">草稿</option><option value="PENDING">待确认</option><option value="CONFIRMED">已确认</option><option value="IN_PROGRESS">生产中</option><option value="COMPLETED">已完成</option><option value="CANCELLED">已取消</option></select><label>备注</label><textarea id="orderRemarkInput"></textarea></div><h3>订单明细</h3><div id="orderLinesEditor"></div><button class="btn small" id="orderAddLineBtn">增加明细</button></main><footer><button class="btn" id="orderDialogCancel">取消</button><button class="btn primary" id="orderDialogSave">保存</button></footer></section></div><div class="order-toast" id="orderToast"></div>
 </section>
 </template>
 <template id="customer-masterTemplate">
@@ -1538,32 +1538,32 @@
 </template>
 <script src="assets/js/xinlan-fetch-dedupe.js"></script><script src="assets/js/app-shell.js?v=20261102-simple-add"></script>
 <script src="assets/js/xinlan-pager.js"></script>
-<script src="assets/js/master-data.js"></script>
+<script src="assets/js/master-data.js?v=20261105-current-routes"></script>
 <script src="assets/js/aps-policy.js"></script>
 <script src="assets/js/yarn-purchase-shared.js?v=20261103-coverage-days"></script>
-<script src="assets/js/preparation-window-contract.js?v=20261104-preparation-v2"></script>
-<script charset="utf-8" src="assets/js/plan-schedule.js?v=20261104-forward-v1"></script>
-<script src="assets/js/warp-beam-export.js?v=20261102-xlsx-plain"></script>
-<script src="assets/js/warp-beam.js?v=20261102-real-looms-current-workshop"></script>
+<script src="assets/js/preparation-window-contract.js?v=20261105-before-dye-v3"></script>
+<script charset="utf-8" src="assets/js/plan-schedule.js?v=20261106-yarn-rename-v1"></script>
+<script src="assets/js/warp-beam-export.js?v=20261105-joint-beam-v1"></script>
+<script src="assets/js/warp-beam.js?v=20261105-joint-beam-v1"></script>
 <script src="assets/js/equipment-fault.js"></script>
 <script src="assets/js/workshop-calendar.js"></script>
-<script src="assets/js/system-settings.js?v=20261104-preparation-v1"></script>
-<script src="assets/js/p0-foundation.js?v=20261103-capacity-popo-type"></script>
-<script src="assets/js/p0-governance.js?v=20261104-preparation-v1"></script>
+<script src="assets/js/system-settings.js?v=20261106-yarn-rename-v1"></script>
+<script src="assets/js/p0-foundation.js?v=20261106-capacity-refresh-v1"></script>
+<script src="assets/js/p0-governance.js?v=20261105-unlock-candidates"></script>
 <script src="assets/js/yarn-inventory.js"></script>
 <script src="assets/js/purchase-plan.js"></script>
-<script src="assets/js/p0-operations.js"></script>
+<script src="assets/js/p0-operations.js?v=20261106-export-label"></script>
 <script src="assets/js/xinlan-settings-real.js"></script>
-<script src="assets/js/p1-execution.js?v=20261103-mes-ledger-preparation"></script>
-<script src="assets/js/schedule-api.js?v=20261103-mes-ledger-preparation"></script>
+<script src="assets/js/p1-execution.js?v=20261106-yarn-rename-v1"></script>
+<script src="assets/js/schedule-api.js?v=20261105-schedule-scope-v19"></script>
 
 
-<script src="assets/js/business-analysis.js?v=20261103-machine-plan-3"></script>
-<script src="assets/js/message-center.js"></script>
-<script src="assets/js/process-data.js?v=20261103-route-provenance"></script>
+<script src="assets/js/business-analysis.js?v=20261106-yarn-rename-v1"></script>
+<script src="assets/js/message-center.js?v=20261105-readable-time-v2"></script>
+<script src="assets/js/process-data.js?v=20261105-current-routes"></script>
 <script src="assets/js/process-admin.js"></script>
-<script src="assets/js/customer-master.js"></script><script src="assets/js/order-management.js?v=20261103-preserve-erp-values"></script><script src="assets/js/system-backup.js?v=20261103-real-drill"></script><script src="assets/js/p0-interaction-safety.js?v=20261103-order-detail-csv"></script>
-<script src="assets/js/aps-closed-loop-fixes.js"></script>
+<script src="assets/js/customer-master.js"></script><script src="assets/js/order-management.js?v=20261105-due-time-v7"></script><script src="assets/js/system-backup.js?v=20261103-real-drill"></script><script src="assets/js/p0-interaction-safety.js?v=20261106-export-label"></script>
+<script src="assets/js/aps-closed-loop-fixes.js?v=20261105-beam-priority-v5"></script>
 <script src="assets/js/account-menu.js"></script>
 </body>
 </html>

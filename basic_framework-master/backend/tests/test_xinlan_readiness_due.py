@@ -30,13 +30,13 @@ def test_trial_and_partial_confirmed_are_benign_pending_without_fixed_tardiness(
 
 def test_formal_date_uses_customer_timezone():
     check, _ = verdict(True, latest=datetime(2026, 10, 29, 20, tzinfo=timezone.utc))
-    assert check['status'] == '超期 1 天'
+    assert check['status'] == '超期 2 天'
     assert check['evaluation_stage'] == 'formal'
     assert not check['pending_formal_validation']
 
 
 def test_formal_within_due_and_missing_due():
-    latest = datetime(2026, 10, 29, 1, tzinfo=timezone.utc)
+    latest = datetime(2026, 10, 28, 15, tzinfo=timezone.utc)
     assert verdict(True, latest=latest)[0]['state'] == 'ok'
     assert verdict(True, latest=latest, promised=None)[0]['status'] == '订单无承诺交期'
 
@@ -78,3 +78,9 @@ def test_readiness_quantity_is_independent_hard_gate():
         assert report['chains'][0]['blocked_by'] == ['quantity']
         assert report['chains'][0]['checks'][-1]['issues'][0]['code'] == 'OPERATION_QUANTITY_MISMATCH'
     asyncio.run(run())
+
+
+def test_due_midnight_exactly_on_time_and_one_second_late():
+    assert verdict(True,latest=datetime(2026,10,28,16,tzinfo=timezone.utc))[0]['state']=='ok'
+    assert verdict(True,latest=datetime(2026,10,28,16,0,1,tzinfo=timezone.utc))[0]['status']=='超期 1 天'
+    assert verdict(True,latest=datetime(2026,10,29,16,tzinfo=timezone.utc))[0]['status']=='超期 1 天'

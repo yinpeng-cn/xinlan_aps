@@ -1,6 +1,6 @@
 """Xinlan 排产就绪性（资源齐套 + 设备完备）接口。
 
-路由由 ``app.core.discover`` 自动发现：``module_xinlan`` → ``/xinlan``，
+路由在 ``app/plugin/init_app.py`` 中显式注册：``module_xinlan`` → ``/xinlan``，
 配合本文件的 ``prefix="/readiness"``，最终路径为
 ``GET /api/v1/xinlan/readiness/plans/{plan_id}``。
 """

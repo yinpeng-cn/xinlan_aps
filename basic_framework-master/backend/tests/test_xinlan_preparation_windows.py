@@ -19,11 +19,11 @@ def dye(batch=1, task=10, **changes):
                 operation_code='OP-102', **changes)
 
 
-def test_exact_user_formula_and_json_roundtrip():
+def test_published_leads_finish_before_dye_and_json_roundtrip():
     rules = preparation_rules({'schedule': {'warping_lead_days': 2, 'yarn_prep_lead_days': 1}})
     row = preparation_windows([dye()], rules)[0]
     assert datetime.fromisoformat(row['warping_start_at']) == START-timedelta(days=2)
-    assert datetime.fromisoformat(row['warping_end_at']) == END
+    assert datetime.fromisoformat(row['warping_end_at']) == START
     assert datetime.fromisoformat(row['preparation_start_at']) == START-timedelta(days=3)
     assert row['preparation_end_at'] == row['warping_start_at']
     assert row['yarn_latest_at'] == row['preparation_start_at']
@@ -31,12 +31,12 @@ def test_exact_user_formula_and_json_roundtrip():
     assert json.loads(json.dumps(row)) == row
 
 
-def test_zero_leads_keep_dye_end_and_zero_preparation():
+def test_zero_leads_share_dye_start_boundary():
     row = preparation_windows([dye()], preparation_rules({'schedule': {
         'yarn_prep_lead_days': 0, 'warping_lead_days': 0}}))[0]
     assert row['preparation_start_at'] == row['warping_start_at'] == START.isoformat()
     assert row['preparation_end_at'] == START.isoformat()
-    assert row['warping_end_at'] == END.isoformat()
+    assert row['warping_end_at'] == START.isoformat()
 
 
 def test_draft_cannot_affect_published_and_nested_legacy_draft_is_safe():
@@ -58,7 +58,7 @@ def test_merged_and_split_tasks_keep_member_batch_identity():
     rows.append({**dye(task=12), 'operation_code':'OP-107'})
     windows = preparation_windows(rows, preparation_rules({}))
     assert [(w['batch_id'], w['dye_task_id']) for w in windows] == [(1,10),(2,10),(1,11)]
-    assert all(w['warping_end_at'] == END.isoformat() for w in windows)
+    assert all(w['warping_end_at'] == START.isoformat() for w in windows)
 
 
 @pytest.mark.parametrize('schema', [ParamsCreateSchema, ParamsUpdateSchema])
@@ -84,7 +84,7 @@ def test_backward_respects_step_bounds_and_failure_does_not_move_tasks():
     batch[1]['earliest_by_step'][5] = START+timedelta(days=20)
     result = place_backward([task],[(task,1,1000)],batch,{5:NS(operation_id=1)},[],START,
         lambda mid, peers:[(START,START+timedelta(days=10))],lambda b,o:0)
-    assert result[0]['strategy'] == 'FORWARD_FALLBACK'
+    assert result[0]['strategy'] == 'FAILED'
     assert (task.start_at,task.end_at) == old
 
 
@@ -115,10 +115,10 @@ def test_cp_sat_cannot_ignore_the_preparation_earliest_step():
     from app.plugin.module_xinlan.schedule.service import cp_model
     if cp_model is None:
         pytest.skip('OR-Tools not installed')
-    machine = NS(id=1,machine_code='DYE-01',priority_no=1,machine_type='DYEING')
+    machine = NS(id=1,machine_code='DYE-01',priority_no=1,machine_type='DYEING', actual_capacity=4800)
     operation = NS(id=10,operation_id=100,seq_no=1,standard_qty=Decimal('100'),
         setup_minutes=0,changeover_minutes=0,standard_minutes=30,min_transfer_minutes=0,
-        resource_type='DYEING')
+        resource_type='DYEING',quantity_unit='M')
     batch = dict(id=1,route_id=7,product_id=3,quantity=Decimal('100'),material_ready_at=START,
         earliest_by_step={10:START+timedelta(days=3)})
     mapping = NS(product_id=3,operation_id=100,resource_type='DYEING',resource_code='DYE-01',
@@ -138,7 +138,7 @@ def test_shared_dye_respects_other_members_distinct_route_step_id():
     old=task.start_at,task.end_at
     result=place_backward([task],[(task,1,500),(task,2,500)],batches,{5:NS(operation_id=100)},[],START,
         lambda mid,peers:[(START,START+timedelta(days=10))],lambda b,o:0)
-    assert result[0]['strategy']=='FORWARD_FALLBACK'
+    assert result[0]['strategy']=='FAILED'
     assert (task.start_at,task.end_at)==old
 
 

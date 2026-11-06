@@ -454,6 +454,8 @@ class ResourceService:
             "next_order_no": usage.get("next_order_no"),
             "next_start_at": usage.get("next_start_at"),
             "next_release_at": usage.get("next_release_at"),
+            "next_weaving_start_at": usage.get("next_weaving_start_at"),
+            "next_task_id": usage.get("next_task_id"),
             "created_time": row.created_time,
             "updated_time": row.updated_time,
         }
@@ -503,68 +505,41 @@ class ResourceService:
     async def _beam_schedule_usage(
         session: AsyncSession, tenant_id: str, rows: list[BeamModel]
     ) -> dict[int, dict]:
-        """台账的「当前上机时间」「下一计划占用」按已锁定任务时窗还原。
+        """台账的「当前上机时间」「下一计划占用」按实际事件与有效预占时窗还原。
 
-        当前上机时间取当前周期实际事件；后续计划时窗来自锁定任务，仅为计划展示。
+        当前上机时间取当前周期实际事件；后续计划时窗来自锁定任务的 HELD 预占记录，仅为计划展示。
         正式锁定不改变物理状态，也不推断实际上机时间。
         """
 
         beam_ids = [row.id for row in rows if row.id]
         if not beam_ids:
             return {}
-        # 迁移后任务表里绝大多数行是历次重排留下的非 LOCKED 任务。原先两个分支都从整表开始：
-        # 第二分支先对每条任务展开 beam_ids 再过滤，等于把全表 jsonb 展开一遍（实测 72 秒）。
-        # 现在两个分支各自走自己的索引：单轴列走 (tenant_id, lock_state, beam_id)，
-        # 多轴列走 (tenant_id, lock_state) 前缀，展开只发生在 LOCKED 任务这一小部分行上。
-        # 故意不加 MATERIALIZED：物化会把两路都压成一次全量 LOCKED 扫描，
-        # 让单轴那条本可以用 beam_id 索引探针的路径也跟着读满整段。
+        # Only active formal HELD reservations are occupation facts. Display the complete
+        # dye-to-weave interval, never reconstruct it from weaving task timestamps.
         windows = (
             await session.execute(
                 text(
                     """
-                    WITH locked AS (
-                        SELECT t.beam_id, t.beam_ids, t.batch_id, t.start_at, t.end_at
-                        FROM public.xinlan_schedule_task t
-                        WHERE t.tenant_id = :tenant_id
-                          AND t.lock_state = 'LOCKED'
-                    ),
-                    spans AS (
-                        SELECT locked.beam_id, locked.batch_id, locked.start_at, locked.end_at
-                        FROM locked
-                        WHERE locked.beam_id = ANY(:ids)
-                        UNION
-                        -- 一次锁定多根轴时，第二根及以后只写在 beam_ids 里，台账也要认。
-                        -- 主轴同时出现在 beam_id 和 beam_ids 里，UNION 去重后一根轴只剩一条记录，
-                        -- 否则当前占用的那根轴会把自己的另一份记录当成「下一计划」。
-                        SELECT expanded.beam_id, array_rows.batch_id, array_rows.start_at, array_rows.end_at
-                        FROM (
-                        SELECT locked.batch_id, locked.start_at, locked.end_at, locked.beam_ids
-                            FROM locked
-                            WHERE jsonb_typeof(locked.beam_ids) = 'array'
-                              AND locked.beam_ids <> '[]'::jsonb
-                          -- 必须先按当前请求的织轴 ID 过滤，再展开 JSON 数组；
-                          -- 否则 1.4 万根织轴的详情请求会先展开全部历史锁定任务。
-                          AND locked.beam_ids ?| CAST(:beam_text_ids AS text[])
-                        ) array_rows
-                        CROSS JOIN LATERAL jsonb_array_elements_text(array_rows.beam_ids) AS elem(value)
-                        CROSS JOIN LATERAL (SELECT elem.value::bigint AS beam_id) expanded
-                        WHERE expanded.beam_id = ANY(:ids)
-                    )
-                    SELECT s.beam_id, s.batch_id, b.batch_no, po.production_order_no,
-                           MIN(s.start_at) AS start_at, MAX(s.end_at) AS end_at
-                    FROM spans s
-                    LEFT JOIN public.xinlan_production_batch b
-                      ON b.tenant_id = :tenant_id AND b.id = s.batch_id
-                    LEFT JOIN public.xinlan_production_order po
-                      ON po.tenant_id = :tenant_id AND po.id = b.production_order_id
-                    GROUP BY s.beam_id, s.batch_id, b.batch_no, po.production_order_no
-                    ORDER BY s.beam_id, start_at
+                    SELECT beam.id AS beam_id,t.id AS task_id,t.batch_id,b.batch_no,
+                           po.production_order_no,t.start_at AS weaving_start_at,
+                           min(r.reserved_from) AS start_at,max(r.reserved_to) AS end_at
+                    FROM public.xinlan_resource_reservation r
+                    JOIN public.xinlan_beam beam ON beam.tenant_id=r.tenant_id AND beam.beam_code=r.resource_code
+                    JOIN public.xinlan_schedule_task t ON t.tenant_id=r.tenant_id AND t.id=r.task_id
+                    JOIN public.xinlan_schedule_plan p ON p.tenant_id=t.tenant_id AND p.id=t.plan_id
+                    LEFT JOIN public.xinlan_production_batch b ON b.tenant_id=t.tenant_id AND b.id=t.batch_id
+                    LEFT JOIN public.xinlan_production_order po ON po.tenant_id=b.tenant_id AND po.id=b.production_order_id
+                    WHERE r.tenant_id=:tenant_id AND beam.id=ANY(:ids)
+                      AND r.resource_type='BEAM' AND r.status='HELD'
+                      AND t.lock_state='LOCKED' AND t.status NOT IN ('CANCELLED','CANCELED')
+                      AND p.status NOT IN ('CANCELLED','CANCELED')
+                    GROUP BY beam.id,t.id,t.batch_id,b.batch_no,po.production_order_no,t.start_at
+                    ORDER BY beam.id,start_at,t.id
                     """
                 ),
                 {
                     "tenant_id": tenant_id,
                     "ids": list(set(beam_ids)),
-                    "beam_text_ids": [str(value) for value in set(beam_ids)],
                 },
             )
         ).mappings().all()
@@ -588,7 +563,7 @@ class ResourceService:
                 None,
             )
             upcoming = next(
-                (span for span in spans if span is not current and span["start_at"] and span["start_at"] > now),
+                (span for span in spans if span is not current and span["end_at"] and span["end_at"] > now),
                 None,
             )
             usage[row.id] = {
@@ -597,6 +572,8 @@ class ResourceService:
                 "next_order_no": upcoming["production_order_no"] if upcoming else None,
                 "next_start_at": upcoming["start_at"] if upcoming else None,
                 "next_release_at": upcoming["end_at"] if upcoming else None,
+                "next_weaving_start_at": upcoming["weaving_start_at"] if upcoming else None,
+                "next_task_id": upcoming["task_id"] if upcoming else None,
             }
         return usage
 
@@ -1185,12 +1162,18 @@ class ResourceService:
         rows = (await session.execute(statement.order_by(CombModel.comb_code))).all()
         dents = await cls._comb_ends_per_dent(session, tenant_id)
         mounted = await cls._comb_mounted_qty(session, tenant_id)
+        # 在机数量可能已包含正式排产预占的钢筘，同一规格两边取大值，避免重复计算。
+        ledger_mounted: dict[str, float] = {}
+        for row, _ in rows:
+            key = " ".join((row.specification or "").replace("/", "·").split()).replace(" ", "")
+            ledger_mounted[key] = ledger_mounted.get(key, 0.0) + float(row.in_machine_qty or 0)
         return [
             cls._comb_out(
                 row,
                 workshop,
                 dents.get(_comb_no_key(row.comb_no), []),
-                mounted.get(" ".join((row.specification or "").replace("/", "·").split()).replace(" ", ""), 0.0),
+                max(mounted.get(" ".join((row.specification or "").replace("/", "·").split()).replace(" ", ""), 0.0),
+                    ledger_mounted.get(" ".join((row.specification or "").replace("/", "·").split()).replace(" ", ""), 0.0)),
             )
             for row, workshop in rows
         ]

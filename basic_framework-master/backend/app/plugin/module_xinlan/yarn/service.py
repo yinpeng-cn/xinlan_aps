@@ -93,11 +93,15 @@ class YarnService:
 
     @classmethod
     def _reserved_within(cls, reservations: list[dict], days: int) -> Decimal:
-        """协议 §14.1 的「毛需求」＝排产预占中计划用料日落在未来 ``days`` 天内的量。"""
+        """协议 §14.1 的「毛需求」＝排产预占中计划用料日落在未来 ``days`` 天内的量。
+
+        已被 WMS-PICKED 实物消化的部分不再计入：账面库存已经排除了领料批次，
+        预占若仍按毛需求扣会形成同量双扣。
+        """
         start = cls.today()
         return sum(
             (
-                Decimal(str(item.get("reserved_qty") or 0))
+                Decimal(str(item.get("open_reserved_qty", item.get("reserved_qty")) or 0))
                 for item in reservations
                 if (cls._use_date(item) - start).days < days
             ),
@@ -122,6 +126,8 @@ class YarnService:
             "product": reservation.get("product_name", "原纱"),
             "use": reservation.get("yarn_usage", "经纬纱"),
             "qty": reservation.get("reserved_qty", 0),
+            "openQty": reservation.get("open_reserved_qty", reservation.get("reserved_qty", 0)),
+            "pickedQty": reservation.get("picked_offset_qty", 0),
             "status": "正式排产" if reservation.get("plan_status") == "CONFIRMED" else "待排产",
             "plannedUseDate": cls._use_date(reservation).isoformat(),
             "planConfirmed": reservation.get("plan_status") == "CONFIRMED",
@@ -185,6 +191,10 @@ class YarnService:
             supply7, supply14, supply30 = demand_sums.get(material.id, (zero, zero, zero))
             # 日均需求量与毛需求同源（协议 §14.1）：取排产预占的 30 天窗口，不取采购需求表。
             material_reservations = reservations.get(material.id, [])
+            picked_total = sum(
+                (Decimal(str(item.get("picked_offset_qty") or 0)) for item in material_reservations),
+                zero,
+            )
             demand7, demand14, demand30 = (cls._reserved_within(material_reservations, h) for h in (7, 14, 30))
             daily = cls._reserved_within(material_reservations, cls.DEMAND_BASE_DAYS) / Decimal(
                 cls.DEMAND_BASE_DAYS
@@ -221,6 +231,7 @@ class YarnService:
                 demand7=demand7,
                 demand14=demand14,
                 demand30=demand30,
+                pickedTotal=picked_total,
                 purchaseSupply7=supply7,
                 purchaseSupply14=supply14,
                 purchaseSupply30=supply30,

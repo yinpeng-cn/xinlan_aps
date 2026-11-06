@@ -9,10 +9,11 @@ from datetime import datetime, time, timedelta, timezone
 
 
 def due_end(value):
-    # ERP promised dates are business dates, with an inclusive Shanghai day.
+    # Date-only means Shanghai midnight; an explicit time is an exact deadline.
     zone = timezone(timedelta(hours=8))
-    day = value.astimezone(zone).date() if isinstance(value, datetime) else value
-    return datetime.combine(day + timedelta(days=1), time.min, zone).astimezone(timezone.utc)
+    if isinstance(value, datetime):
+        return (value.replace(tzinfo=zone) if value.tzinfo is None else value).astimezone(timezone.utc)
+    return datetime.combine(value, time.min, zone).astimezone(timezone.utc)
 
 
 def latest_segments(free, earliest, latest, seconds):
@@ -29,13 +30,25 @@ def latest_segments(free, earliest, latest, seconds):
     return None
 
 
-def place_backward(tasks, links, batches, operations, relations, now, free_windows, handover):
-    """Mutate only wholly feasible components; return explicit fallback reasons.
+def planning_calendar_range(batches, now):
+    """Stable due-date horizon, including past dates; never clamp it to today."""
+    dues = [due_end(b["due_at"]) for b in batches if b.get("due_at")]
+    if not dues:
+        return now.replace(second=0, microsecond=0), 365 * 24 * 60
+    start = min(dues) - timedelta(days=365)
+    end = max(dues)
+    return start, max(1, int((end - start).total_seconds() // 60))
+
+
+def place_backward(tasks, links, batches, operations, relations, now, free_windows, handover, *, allow_past=False):
+    """Mutate only wholly feasible components; return explicit failure reasons.
 
     free_windows(machine_id, other_tasks) subtracts external fixed reservations,
     exceptions and all tasks outside the component, plus already placed peers.
     Relations use FS/SS/FF/SF and are checked after calendar segmentation; for
     start constraints the search retreats over calendar gaps, not wall duration.
+    Production callers enable allow_past: forecasts become recorded risks while
+    the due date remains the anchor. Calendar and physical constraints stay hard.
     """
     by_key = {id(t): t for t in tasks}
     members, by_batch = defaultdict(set), defaultdict(list)
@@ -70,7 +83,7 @@ def place_backward(tasks, links, batches, operations, relations, now, free_windo
         bids = set().union(*(members[k] for k in component))
         result = {"batch_ids": sorted(bids), "strategy": "BACKWARD", "reason": None}
         if any(not batches[b].get("due_at") for b in bids):
-            result.update(strategy="FORWARD_FALLBACK", reason="缺少客户交期，保留可行顺排窗口")
+            result.update(strategy="FAILED", reason="缺少客户交期，无法按交期倒排")
             results.append(result)
             continue
         pending, order = set(component), []
@@ -108,13 +121,17 @@ def place_backward(tasks, links, batches, operations, relations, now, free_windo
                           (getattr(task, "_calendar_segments", None) or [(task.start_at, task.end_at)]))
             other = [t for t in tasks if id(t) not in component] + placed
             free = free_windows(task.machine_id, other)
+            if allow_past:
+                # Readiness forecasts are risks against the due-anchored plan,
+                # not instructions to move it to today or into a forward plan.
+                earliest = min((start for start, _ in free), default=latest)
             segments = latest_segments(free, earliest, latest, seconds)
             if segments and start_limit and segments[0][0] > start_limit:
                 # Ending the predecessor at the required start is conservative
                 # but always satisfies SS/SF even across non-working periods.
                 segments = latest_segments(free, earliest, min(latest, start_limit), seconds)
             if not segments:
-                failure = "客户交期前可生产班次不足，保留可行顺排窗口并提示交期风险"
+                failure = "倒排视界内客户交期前可生产班次不足，请检查工作日历、资源占用和工序衔接"
                 break
             proposed[key] = (segments[0][0], segments[-1][1], segments)
             # Copy just scheduling fields for peer blockers; originals stay intact.
@@ -122,10 +139,20 @@ def place_backward(tasks, links, batches, operations, relations, now, free_windo
             placed.append(SimpleNamespace(id=task.id, machine_id=task.machine_id,
                 start_at=segments[0][0], end_at=segments[-1][1], _calendar_segments=segments))
         if failure:
-            result.update(strategy="FORWARD_FALLBACK", reason=failure)
+            result.update(strategy="FAILED", reason=failure)
         else:
             for key, (start, end, segments) in proposed.items():
                 task = by_key[key]
                 task.start_at, task.end_at, task._calendar_segments = start, end, segments
+            if allow_past:
+                risks = []
+                for bid in sorted(bids):
+                    start = min(proposed[k][0] for k in component if bid in members[k])
+                    if start < now:
+                        risks.append(f"批次 {bid} 按交期倒排的计划时间早于当前时间")
+                    ready = batches[bid].get("material_ready_at")
+                    if ready and start < ready:
+                        risks.append(f"批次 {bid} 按交期倒排的开工早于预计物料就绪时间")
+                result["risks"] = risks
         results.append(result)
     return results

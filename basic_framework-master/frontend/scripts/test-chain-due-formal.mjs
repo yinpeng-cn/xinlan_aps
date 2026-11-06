@@ -16,6 +16,7 @@ vm.runInContext(`let A = [];
   ${section('  function xinlanChainWeaveIds(', '  function xinlanChainWeaves(')}
   ${section('  function xinlanChainTaskIds(', '  function xinlanNextGeneratedPlanId(')}
   ${section('  function Ct(', '  function xinlanMachineWidth(')}
+  ${section('  function xinlanDeliveryDeadline(', '  function xinlanSchemeDeliveryTiming(')}
   ${section('  function xinlanFormalTaskForDue(', '  function xinlanChainPreScheduleCheck(')}
 `, sandbox);
 const chain = {dyeIds:['D'], weaveId:'W', due:'2026-10-29', linkedScheduled:true, backendPlanStatus:'CONFIRMED'};
@@ -53,14 +54,14 @@ for(const status of ['SCHEDULED','RUNNING','IN_PROGRESS','STARTED','COMPLETED','
     backendLockState:status==='SCHEDULED'?'LOCKED':'UNLOCKED'}]);
   assert.equal(result.pending_formal_validation,false);
   assert.equal(result.evaluation_stage,'formal');
-  assert.equal(result.status,'超期 1 天'); checks++;
+  assert.equal(result.status,'超期 2 天'); checks++;
 }
 let result=evaluate([task('D'),task('W')],{...chain,due:null});
 assert.equal(result.state,'warn'); assert.equal(result.status,'交期缺失'); checks++;
-result=evaluate([task('D'),task('W')].map(t=>({...t,ganttEndAt:'2026-10-29T23:59:59+08:00'})));
+result=evaluate([task('D'),task('W')].map(t=>({...t,ganttStartAt:'2026-10-28T08:00:00+08:00',ganttEndAt:'2026-10-29T00:00:00+08:00'})));
 assert.equal(result.state,'ok'); assert.equal(result.pending_formal_validation,false); checks++;
 result=evaluate([task('D'),{...task('W'),backendPlanStatus:' confirmed ',backendTaskStatus:' scheduled ',backendLockState:' locked '}]);
-assert.equal(result.status,'超期 1 天'); checks++;
+assert.equal(result.status,'超期 2 天'); checks++;
 const mapper=section('      function mapBackendTask(', '        groups.forEach((chain) =>');
 for (const name of ['backendTaskStatus','backendLockState','backendPlanStatus','ganttStartAt','ganttEndAt']) assert.ok(mapper.includes(name));
 checks++;

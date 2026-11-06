@@ -1,18 +1,17 @@
 """Published preparation rules and batch-scoped planning windows.
 
-The warping tracking window ends at dye completion (business rule 2026-11-04).
-It is not a physical FS operation and must not enter dependency validation or
-be interpreted as an actual completion event.
+Published lead-time windows precede dyeing (business rule 2026-11-05).
+They are calendar lead times, not measured machine processing or execution facts.
 """
 from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
 
-RULE_VERSION = "PREPARATION_DYE_WINDOW_V1"
+RULE_VERSION = "PREPARATION_BEFORE_DYE_V2"
 DYE_CODES = frozenset({"OP-101", "OP-102"})
 DEFAULTS = {"yarn_prep_lead_days": 1, "warping_lead_days": 1}
 
 
-def preparation_rules(document):
+def preparation_rules(document, *, require_explicit=False):
     document = {} if document is None else document
     if not isinstance(document, dict):
         raise ValueError("已发布排产规则必须为对象")
@@ -23,9 +22,11 @@ def preparation_rules(document):
         raise ValueError("已发布排产规则必须为对象")
     section = document.get("schedule", {})
     if not isinstance(section, dict):
-        raise ValueError("备纱/整经规则必须为对象")
+        raise ValueError("领纱/整经规则必须为对象")
     result = {}
     for key, default in DEFAULTS.items():
+        if require_explicit and key not in section:
+            raise ValueError(f"已发布排产规则缺少 {key}，请维护提前天数，不能自动补默认值")
         raw = section.get(key, default)
         try:
             if isinstance(raw, bool):
@@ -60,7 +61,7 @@ def preparation_windows(steps, rules):
         prep_start = warp_start - timedelta(days=rules["yarn_prep_lead_days"])
         windows.append({
             "batch_id": row["batch_id"], "dye_task_id": row["task_id"],
-            "warping_start_at": warp_start.isoformat(), "warping_end_at": end.isoformat(),
+            "warping_start_at": warp_start.isoformat(), "warping_end_at": start.isoformat(),
             "preparation_start_at": prep_start.isoformat(),
             "preparation_end_at": warp_start.isoformat(),
             "yarn_latest_at": prep_start.isoformat(),

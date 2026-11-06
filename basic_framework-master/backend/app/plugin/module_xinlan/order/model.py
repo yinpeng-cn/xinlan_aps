@@ -20,6 +20,7 @@ class SalesOrderModel(MappedBase):
     customer_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
     order_date: Mapped[date] = mapped_column(Date, nullable=False)
     promised_date: Mapped[date] = mapped_column(Date, nullable=False)
+    promised_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     priority_level: Mapped[int] = mapped_column(Integer, nullable=False)
     status: Mapped[str] = mapped_column(String(20), nullable=False)
     source_system: Mapped[str | None] = mapped_column(String(32), nullable=True)

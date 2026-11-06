@@ -76,7 +76,7 @@
     const spec=String(row.specification||'');
     const type=beamTypeLabel(row.specification,row.beam_type);
     const nextPlan=row.next_order_no||row.next_batch_no?`${dash(row.next_order_no)}${row.next_batch_no&&row.next_batch_no!==row.next_order_no?` / ${row.next_batch_no}`:''}`:'—';
-    return {id:row.id,code:row.beam_code,assetCode:row.asset_code||'',type,workshop:row.workshop_name||'未指定车间',area:row.current_workshop_name||'待核实',currentWorkshopId:row.current_workshop_id||null,universal:row.is_universal===true,compatibleMachines:Array.isArray(row.compatible_machine_types)?row.compatible_machine_types:[],status:beamStatusLabel(row.status),machine:row.current_machine_code||'—',order:row.current_order_no||'—',batchNo:row.current_batch_no||'—',start:fmtBeamTime(row.current_on_machine_at),release:fmtBeamTime(row.expected_off_machine_at),actualOffMachineAt:fmtBeamTime(row.actual_off_machine_at),nextPlan,nextStart:fmtBeamTime(row.next_start_at),nextRelease:fmtBeamTime(row.next_release_at),usage:'—',capacity:row.capacity,capacityUnit:row.capacity_unit,width:row.width,workshopId:row.workshop_id,specification:spec,beamNo:row.beam_no||'',dyeLotNo:row.dye_lot_no||'',productNo:row.product_no||'',totalWarpEnds:row.total_warp_ends,dyeType:row.dye_type||'',businessPerson:row.business_person_name||'',sourceOrderNo:row.source_order_no||'',contractNo:row.contract_no||'',inboundAt:row.inbound_at||null,outboundAt:row.outbound_at||null,remark:row.remark||'',
+    return {id:row.id,code:row.beam_code,assetCode:row.asset_code||'',type,workshop:row.workshop_name||'未指定车间',area:row.current_workshop_name||'待核实',currentWorkshopId:row.current_workshop_id||null,universal:row.is_universal===true,compatibleMachines:Array.isArray(row.compatible_machine_types)?row.compatible_machine_types:[],status:beamStatusLabel(row.status),machine:row.current_machine_code||'—',order:row.current_order_no||'—',batchNo:row.current_batch_no||'—',start:fmtBeamTime(row.current_on_machine_at),release:fmtBeamTime(row.expected_off_machine_at),actualOffMachineAt:fmtBeamTime(row.actual_off_machine_at),nextPlan,nextStart:fmtBeamTime(row.next_start_at),nextRelease:fmtBeamTime(row.next_release_at),nextWeavingStart:fmtBeamTime(row.next_weaving_start_at),usage:'—',capacity:row.capacity,capacityUnit:row.capacity_unit,width:row.width,workshopId:row.workshop_id,specification:spec,beamNo:row.beam_no||'',dyeLotNo:row.dye_lot_no||'',productNo:row.product_no||'',totalWarpEnds:row.total_warp_ends,dyeType:row.dye_type||'',businessPerson:row.business_person_name||'',sourceOrderNo:row.source_order_no||'',contractNo:row.contract_no||'',inboundAt:row.inbound_at||null,outboundAt:row.outbound_at||null,remark:row.remark||'',
       // 占用计划要把「预计/实际了机」「周转缓冲」落到具体某一天，必须保留原始时刻，不能用格式化后的文本反解。
       outsourced:row.occupancy_is_outsourced===true,
       offAt:(row.occupancy_is_outsourced?row.expected_return_at:row.expected_off_machine_at)||null,
@@ -123,7 +123,7 @@
 
   function escapeHtml(v){return String(v??'').replace(/[&<>"']/g,s=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[s]));}
   function compactOrder(b){return b.order&&b.order!=='—'?`${b.order}${b.batchNo&&b.batchNo!=='—'?` / ${b.batchNo}`:''}`:'—';}
-  function nextText(b){return b.nextPlan&&b.nextPlan!=='—'?`${b.nextPlan}<br><small>${b.nextStart||'—'}</small>`:'—';}
+  function nextText(b){return b.nextPlan&&b.nextPlan!=='—'?`${escapeHtml(b.nextPlan)}<br><small>起 ${escapeHtml(b.nextStart||'—')}<br>止 ${escapeHtml(b.nextRelease||'—')}</small>`:'—';}
   function compatText(b){return b.compatibleMachines.length?b.compatibleMachines.join('、'):'—';}
 
   function renderBeams(){
@@ -479,7 +479,7 @@
     document.getElementById('detailStart').textContent=b.start;
     document.getElementById('detailRelease').textContent=b.actualOffMachineAt&&b.actualOffMachineAt!=='—'?`实际了机 ${b.actualOffMachineAt}；周转完成 ${b.release}`:(b.release||'—');
     document.getElementById('detailNextPlan').textContent=b.nextPlan||'—';
-    document.getElementById('detailNextStart').textContent=b.nextStart||'—';
+    document.getElementById('detailNextStart').textContent=`${b.nextStart||'—'} ～ ${b.nextRelease||'—'}`;
     document.getElementById('detailMachineType').textContent=machineTypeForBeam(b);
     document.getElementById('detailCompatibleMachines').textContent=compatText(b);
     document.getElementById('detailTransferRule').textContent=b.universal?'通用：允许在兼容织机间调拨':'非通用：优先且限定绑定车间';
@@ -553,7 +553,7 @@
      'newSpecification','newSourceOrderNo','newContractNo','newInboundAt','newOutboundAt','newRemark']
       .forEach(id=>{const el=document.getElementById(id);if(el)el.value='';});
     document.getElementById('newDyeType').value='';
-    document.getElementById('newUniversal').value='0';
+    document.getElementById('newUniversal').value='1';
     const statusSelect=document.getElementById('newStatus');
     statusSelect.innerHTML='';
     (beamEditingId?Object.values(beamStatusMap):['空轴','染色中','满轴','上织机中','使用中','了机待周转']).forEach(label=>{
@@ -701,7 +701,7 @@
     if(button.disabled)return;
     button.disabled=true;
     try{
-      const rows=filteredBeams.map(b=>[b.code,b.type,b.workshop,b.universal?'通用':'非通用',b.status,b.machine,compactOrder(b),b.actualOffMachineAt&&b.actualOffMachineAt!=='—'?b.actualOffMachineAt:b.release,b.nextPlan,b.nextStart,compatText(b)]);
+      const rows=filteredBeams.map(b=>[b.code,b.type,b.workshop,b.universal?'通用':'非通用',b.status,b.machine,compactOrder(b),b.actualOffMachineAt&&b.actualOffMachineAt!=='—'?b.actualOffMachineAt:b.release,b.nextPlan,`${b.nextStart} ～ ${b.nextRelease}`,compatText(b)]);
       await window.XinlanBeamExport.downloadLedger(rows);
       showToast('织轴台账已导出');
     }catch(error){showToast(`导出失败：${error.message}`);}

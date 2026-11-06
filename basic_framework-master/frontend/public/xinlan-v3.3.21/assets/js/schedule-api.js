@@ -243,6 +243,9 @@
     dispatchResourceReceipts: (batchNos) => request("/xinlan/schedules/dispatch-resource-receipts", {
       method: "POST", body: JSON.stringify({ batch_nos: batchNos }),
     }),
+    sendMes: (batchNos) => request("/xinlan/schedules/mes-send", {
+      method: "POST", body: JSON.stringify({ batch_nos: batchNos }),
+    }),
     sync: syncOverview,
     overview: () => latestOverview,
     // 其他页面（设备负荷等）必须和总览用同一批方案，避免各页口径不一致。
@@ -250,10 +253,14 @@
     workshopTasks: () => latestWorkshopTasks,
     syncWorkshop,
     // 原型先展示本地试算，再把同一次操作保存为可刷新读取的后端试排方案。
-    generate: (planName = "试排方案") =>
+    generate: (productionOrderNos = [], planName = "试排方案", batchIds = []) =>
       request("/xinlan/schedules/generate", {
         method: "POST",
-        body: JSON.stringify({ plan_name: planName }),
+        body: JSON.stringify({
+          plan_name: planName,
+          production_order_nos: Array.isArray(productionOrderNos) ? productionOrderNos : [],
+          batch_ids: Array.isArray(batchIds) ? batchIds : [],
+        }),
       }),
     // 插单只做后端试算，不会创建方案、任务或资源锁定记录。
     analyzeInsert: (data) =>
@@ -293,6 +300,9 @@
         method: "POST",
         body: JSON.stringify({ reason }),
       }),
+    unlockRequests: () => request("/xinlan/schedules/unlock-requests"),
+    requestUnlock: (taskIds,reason) => request("/xinlan/schedules/unlock-requests",{method:"POST",body:JSON.stringify({task_ids:taskIds,reason})}),
+    decideUnlock: (no,approve) => request("/xinlan/schedules/unlock-requests/"+encodeURIComponent(no)+"/decision?approve="+approve,{method:"POST"}),
     unlockMany: (taskIds, reason = "") =>
       request("/xinlan/schedules/tasks/unlock-batch", {
         method: "POST",

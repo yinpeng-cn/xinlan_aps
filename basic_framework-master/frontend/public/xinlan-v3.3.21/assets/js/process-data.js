@@ -3,12 +3,16 @@
   const host=window.XinlanModuleRegistry?.getHost("process-data"),root=host?.shadowRoot,md=window.XinlanMasterData;
   if(!root||!md)return;
   const $=id=>root.getElementById(id),esc=value=>String(value??"").replace(/[&<>"']/g,ch=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[ch]);
-  // Keep referenced historical routes in shared scheduling state; exclude demo
-  // records only from this page, its counters, validation and file exports.
+  // Retain all versions in shared state for historical plan references.
+  // Only supersede unlinked ERP legacy rows with a matching detail-backed route.
   function productionRoutes(){
-    return md.state.processRoutes.filter(route=>
+    const rows=md.state.processRoutes.filter(route=>
       ![route.sourceSystem,route.source].some(value=>/^(MOCK|TEST|DEMO)$/i.test(String(value||"").trim()))&&
       ![route.id,route.productCode].some(value=>/^(MOCK|TEST|DEMO)[-_]/i.test(String(value||"").trim())));
+    const isErp=route=>String(route.sourceSystem||"").trim().toUpperCase()==="ERP";
+    const identity=route=>JSON.stringify([String(route.id||""),String(route.productCode||"")]);
+    const linked=new Set(rows.filter(route=>isErp(route)&&String(route.sourceVersion||"").trim()).map(identity));
+    return rows.filter(route=>!(isErp(route)&&!String(route.sourceVersion||"").trim()&&linked.has(identity(route))));
   }
   const pager=window.XinlanPager?.create({
     after:()=>$("processBody").closest(".table-wrap"),
@@ -67,6 +71,7 @@
   function routeText(route){return (route.steps||[]).map(step=>step.process).join(" → ");}
   // 列表版本跟随排产方案；路线内部版本仅用于详情追溯。
   function routeVersionText(route){return route.scheduleVersion||"—";}
+  function routeRowKey(route){return md.processRouteKey?md.processRouteKey(route):route.routeDbId!=null?`db:${route.routeDbId}`:JSON.stringify([String(route.id||""),String(route.version||"V1.0")]);}
   function stepFlow(route){return (route.steps||[]).map((step,index)=>`${index?'<span class="arrow">→</span>':''}<span class="step">${esc(step.process)}</span>`).join("");}
   function statusTag(route){const status=route.active===false?"已停用":route.upstreamStatus||"生效";return `<span class="tag ${status==="生效"?"active":"inactive"}">${esc(status)}</span>`;}
   function validationTag(route){const result=validateRoute(route);return `<span class="tag ${result.ok?"ok":"error"}">${result.ok?"可用于排产":`${result.issues.length}项问题`}</span>`;}
@@ -82,7 +87,7 @@
     const rows=filteredRows();
     $("processBody").innerHTML=pager.slice(rows).map(route=>{
       const check=validateRoute(route);
-      return `<tr><td><span class="code">${esc(route.id)}</span><div class="sub">${esc(routeVersionText(route))} · ${esc(route.effectiveFrom||"—")}</div></td><td><span class="main">${esc(route.product||"—")}</span><div class="sub">${esc(route.spec|| (route.specificationStatus==="CONFLICT"?"订单明细规格不一致":"规格未维护"))}</div></td><td><div class="route">${stepFlow(route)}</div></td><td><span class="main">${esc(route.sourceSystem||route.source||"—")}</span><div class="sub">${esc(route.syncBatch||"—")}</div></td><td>${esc(route.syncedAt||"—")}</td><td>${statusTag(route)}</td><td>${validationTag(route)}${!check.ok?`<div class="sub">${esc(check.issues[0])}</div>`:""}</td><td><span class="link" data-process-view="${esc(route.id)}">查看</span></td></tr>`;
+      return `<tr><td><span class="code">${esc(route.id)}</span><div class="sub">${esc(routeVersionText(route))} · ${esc(route.effectiveFrom||"—")}</div></td><td><span class="main">${esc(route.product||"—")}</span><div class="sub">${esc(route.spec|| (route.specificationStatus==="CONFLICT"?"订单明细规格不一致":"规格未维护"))}</div></td><td><div class="route">${stepFlow(route)}</div></td><td><span class="main">${esc(route.sourceSystem||route.source||"—")}</span><div class="sub">${esc(route.syncBatch||"—")}</div></td><td>${esc(route.syncedAt||"—")}</td><td>${statusTag(route)}</td><td>${validationTag(route)}${!check.ok?`<div class="sub">${esc(check.issues[0])}</div>`:""}</td><td><span class="link" data-process-view="${esc(routeRowKey(route))}">查看</span></td></tr>`;
     }).join("")||'<tr><td colspan="8" class="empty">没有符合条件的工艺数据</td></tr>';
   }
   function openDrawer(route){
@@ -175,7 +180,7 @@ async function startSync() {
     });
     $("processExportBtn").addEventListener("click",()=>{const rows=productionRoutes();download(`工艺数据_${new Date().toISOString().slice(0,10)}.csv`,exportRows(rows));audit("导出工艺数据",`${rows.length}条`);});
     $("processImportBtn").addEventListener("click",()=>$("processImportFile").click());
-    root.addEventListener("click",e=>{const view=e.target.closest("[data-process-view]");if(view)openDrawer(md.state.processRoutes.find(route=>route.id===view.dataset.processView));});
+    root.addEventListener("click",e=>{const view=e.target.closest("[data-process-view]");if(view)openDrawer(md.state.processRoutes.find(route=>routeRowKey(route)===view.dataset.processView));});
     $("processDrawerClose").addEventListener("click",closeDrawer);$("processDrawerCancel").addEventListener("click",closeDrawer);$("processDrawerMask").addEventListener("click",e=>{if(e.target===$("processDrawerMask"))closeDrawer();});
     window.addEventListener("xinlan:sync:completed",e=>{if(e.detail?.id==="PLM-ROUTE")startSync();});
     window.addEventListener("xinlan:master:process-routes",render);
@@ -217,11 +222,12 @@ async function startSync() {
   }
 
   async function loadProcessRoutesFromBackend() {
-  // 从后端查询当前租户的有效工艺路线
+  // 从后端查询当前租户的全部工艺路线（含已停用）：页面自带「全部状态 / 生效 / 已停用」筛选，
+  // 这里再按 status=ACTIVE 过滤会让 ERP 已关闭或历史版本的路线整条消失。
     // 路线与步骤互不依赖，同时请求；不再等待全量路线返回后才发步骤请求。
     const [routeResponse, operationResponse] = await Promise.all([
-      authFetch("/api/v1/xinlan/process-routes?status=ACTIVE"),
-      authFetch("/api/v1/xinlan/process-routes/operations?status=ACTIVE"),
+      authFetch("/api/v1/xinlan/process-routes"),
+      authFetch("/api/v1/xinlan/process-routes/operations"),
     ]);
 
   if (!routeResponse.ok) {

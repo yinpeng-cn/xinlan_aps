@@ -147,13 +147,19 @@
     return state.fixedMappings.filter(row=>row.active&&product===row.product&&(!row.spec||spec===row.spec)).sort((a,b)=>b.priority-a.priority)[0]||null;
   }
   function getMappedMachineId(plan){const mapping=getFixedMapping(plan);if(!mapping)return "";return plan.process==="织造"?mapping.weaveMachineId:mapping.dyeMachineId;}
+  function processRouteKey(row){
+    if(row.routeDbId!=null)return `db:${row.routeDbId}`;
+    return JSON.stringify([String(row.id||""),String(row.version||"V1.0")]);
+  }
   function registerProcessRoutes(rows){
     maps.processRoutes.clear();
     (rows||[]).forEach((row,index)=>{
       if(!row)return;
       const id=row.id||`ROUTE-${String(index+1).padStart(3,"0")}`;
       const normalized={...row,id,product:String(row.product||"").trim(),spec:String(row.spec||"").trim(),version:String(row.version||"V1.0"),active:row.active!==false,effectiveFrom:row.effectiveFrom||"2026-07-01",steps:(row.steps||[]).map((step,seq)=>({...step,seq:seq+1,process:String(step.process||"").trim(),standardHours:Number(step.standardHours||0),maxBatchQty:Number(step.maxBatchQty||0),lossRate:Number(step.lossRate||0),waitAfterHours:Number(step.waitAfterHours||0)}))};
-      maps.processRoutes.set(id,normalized);
+      // A route code can have several database versions. Never let a historical
+      // inactive version overwrite the current order-detail version.
+      maps.processRoutes.set(processRouteKey(normalized),normalized);
     });
     state.processRoutes=[...maps.processRoutes.values()];emit("master:process-routes",{rows:state.processRoutes});return state.processRoutes;
   }
@@ -239,5 +245,5 @@
     activeOrders.forEach(order=>{const source=maps.orders.get(order)||state.chains.find(x=>normalizeOrderNo(x.order)===order)||state.plans.find(x=>normalizeOrderNo(x.order)===order);if(!getMaterialForOrder(order,source?.product,source?.spec,source?.color))issues.push({level:"warn",object:order,message:"未建立订单与主纱物料的供应挂接"})});
     return {checkedAt:new Date().toLocaleString("zh-CN",{hour12:false}),summary:{machines:state.machines.length,materials:state.materials.length,orders:activeOrders.size,plans:state.plans.length,chains:state.chains.length,beams:state.beams.length,reeds:state.reeds.length,faults:state.faults.length,transits:state.transits.length,calendarExceptions:state.calendarExceptions.length,fixedMappings:state.fixedMappings.length,processRoutes:state.processRoutes.length,capacityMatrix:state.capacityMatrix.length,shiftTemplates:state.shiftTemplates.length,resourceCalendars:state.resourceCalendars.length},issues,passed:!issues.some(x=>x.level==="error")};
   }
-  window.XinlanMasterData={state,on,emit,normalizeMachineId,normalizeOrderNo,registerMachines,getMachines,getMachine,setMachineStatus,registerMaterials,registerTransits,getMaterial,getMaterialForOrder,registerOrderMaterial,materialAvailable,registerPlanData,registerBeams,getBeams,getBeam,registerReeds,getReeds,getReed,findReeds,reedWindowAvailable,reserveReed,releaseReed,releaseReedByTask,updateReed,addReedFlow,registerFaults,registerCalendarExceptions,upsertCalendarException,removeCalendarException,registerFixedMappings,upsertFixedMapping,removeFixedMapping,getFixedMapping,getMappedMachineId,registerProcessRoutes,isProcessRouteValid,getProcessRoute,getProcessStep,registerCapacityMatrix,upsertCapacityRow,removeCapacityRow,getCapacityForPlan,registerShiftTemplates,upsertShiftTemplate,removeShiftTemplate,registerResourceCalendars,upsertResourceCalendar,removeResourceCalendar,getResourceCalendarForMachine,getWorkingHours,isMachineAvailableOn,calculateDurationDays,getAffectedTasks,validate};
+  window.XinlanMasterData={state,on,emit,normalizeMachineId,normalizeOrderNo,registerMachines,getMachines,getMachine,setMachineStatus,registerMaterials,registerTransits,getMaterial,getMaterialForOrder,registerOrderMaterial,materialAvailable,registerPlanData,registerBeams,getBeams,getBeam,registerReeds,getReeds,getReed,findReeds,reedWindowAvailable,reserveReed,releaseReed,releaseReedByTask,updateReed,addReedFlow,registerFaults,registerCalendarExceptions,upsertCalendarException,removeCalendarException,registerFixedMappings,upsertFixedMapping,removeFixedMapping,getFixedMapping,getMappedMachineId,processRouteKey,registerProcessRoutes,isProcessRouteValid,getProcessRoute,getProcessStep,registerCapacityMatrix,upsertCapacityRow,removeCapacityRow,getCapacityForPlan,registerShiftTemplates,upsertShiftTemplate,removeShiftTemplate,registerResourceCalendars,upsertResourceCalendar,removeResourceCalendar,getResourceCalendarForMachine,getWorkingHours,isMachineAvailableOn,calculateDurationDays,getAffectedTasks,validate};
 })();

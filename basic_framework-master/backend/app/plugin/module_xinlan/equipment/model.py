@@ -49,8 +49,10 @@ class MachineModel(MappedBase):
     machine_model: Mapped[str | None] = mapped_column(String(64), nullable=True)
     # 标准产能 = 机台理论值（车速 × 60 × 24），单位见 capacity_unit
     batch_capacity: Mapped[Decimal | None] = mapped_column(Numeric(18, 3), nullable=True)
-    # 实绩产能（米/日）：Σ米 ÷ Σ小时 × 24；无实绩来源的机台留空
+    # 产能矩阵当前值（米/日）：有实绩为 Σ米 ÷ Σ小时 × 24；无实绩时回落标准产能
     actual_capacity: Mapped[Decimal | None] = mapped_column(Numeric(18, 3), nullable=True)
+    # actual / standard_fallback / missing，用于区分真实实绩和标准回落值
+    actual_capacity_source: Mapped[str | None] = mapped_column(String(32), nullable=True)
     capacity_unit: Mapped[str | None] = mapped_column(String(32), nullable=True)
     priority_no: Mapped[int | None] = mapped_column(Integer, nullable=True)
     status: Mapped[str] = mapped_column(String(32), nullable=False)

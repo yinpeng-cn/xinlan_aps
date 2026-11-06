@@ -91,7 +91,7 @@ function applyBackendYarnData(data){
 if(Array.isArray(data?.materials)){
 // PostgreSQL NUMERIC 通常会以字符串进入 JSON。先在接口边界统一转成数字，
 // 避免后面的“库存 + 筒脚料”变成字符串拼接，例如 2180 + "45" = 218045。
-const numericFields=['stock','frozen','bad','customer','reserved','demand7','demand14','demand30','safety','daily','leftover','lead','usableStock','unavailableStock','returnedStock'];
+const numericFields=['stock','frozen','bad','customer','reserved','pickedTotal','demand7','demand14','demand30','safety','daily','leftover','lead','usableStock','unavailableStock','returnedStock'];
 const normalizedMaterials=data.materials.map(material=>{
 const normalized={...material};
 normalized.stockRecorded=material.stockRecorded===true;
@@ -100,7 +100,7 @@ numericFields.forEach(field=>{normalized[field]=Number(normalized[field]??0)});
 normalized.history=Array.isArray(normalized.history)?normalized.history.map(value=>Number(value??0)):[];
 normalized.orders=Array.isArray(normalized.orders)?normalized.orders.map(order=>{
 if(Array.isArray(order))return [order[0],order[1],order[2],Number(order[3]??0),order[4]];
-return {...order,qty:Number(order?.qty??0)};
+return {...order,qty:Number(order?.qty??0),openQty:Number(order?.openQty??order?.qty??0),pickedQty:Number(order?.pickedQty??0)};
 }):[];
 // orders 来自后端时只代表已确认正式排产预占；保留独立快照，避免后面的
 // 7/14/30 天预测任务生成器把正式预占覆盖掉。
@@ -231,20 +231,23 @@ function qualifiedOf(m){return Math.max(0,Number(m.stock||0))}
 function initialStockOf(m){return Math.max(0,qualifiedOf(m))+Math.max(0,Number(m.leftover||0))}
 function taskOffsetOf(task){if(task.dayOffset===undefined)task.dayOffset=dayOffsetOf(task.plannedUseDate);return task.dayOffset}
 function horizonOrderItems(m,h){
-// 只有已确认正式排产形成的 formalOrders 才能占用现货；试排和采购需求单独展示，
-// 不进入“排产预占”也不从现货可用量扣除。
 return (m.formalOrders||[]).filter(task=>task&&task.phase!=='cancelled').map(task=>({task,offset:taskOffsetOf(task)})).filter(item=>item.offset>=0&&item.offset<h);
 }
+// 预占按毛需求占位；已被 WMS 领料实物消化的部分不在账面库存里，
+// 用本单已领量作为供应冲抵，否则同一批纱会被库存和预占各扣一次。
+function pickedQtyOf(task){return Math.max(0,Number(task?.pickedQty??0))}
 function horizonOrdersOf(m,h){return horizonOrderItems(m,h).sort((a,b)=>a.offset-b.offset||String(a.task.orderNo||'').localeCompare(String(b.task.orderNo||'')))}
 function reservedOf(m,h=currentHorizon()){return horizonOrderItems(m,Number(h)||7).reduce((sum,item)=>sum+Number(item.task.qty||0),0)}
-function availableOf(m,h=currentHorizon()){return Math.max(0,qualifiedOf(m)+Number(m.leftover||0)-reservedOf(m,h))}
+function pickedOf(m,h=currentHorizon()){return horizonOrderItems(m,Number(h)||7).reduce((sum,item)=>sum+pickedQtyOf(item.task),0)}
+function pickedSeries(m,h){h=Number(h)||currentHorizon();const days=Array(h).fill(0);horizonOrderItems(m,h).forEach(({task,offset})=>{days[offset]+=pickedQtyOf(task)});return days}
+function availableOf(m,h=currentHorizon()){return Math.max(0,qualifiedOf(m)+Number(m.leftover||0)+pickedOf(m,h)-reservedOf(m,h))}
 function forecastOrderItems(m,h){return (m.orders||[]).filter(task=>task&&task.phase!=='cancelled').map(task=>({task,offset:taskOffsetOf(task)})).filter(item=>item.offset>=0&&item.offset<h)}
 function availableDaysOf(m,h=currentHorizon()){
 h=Number(h)||7;
-const ds=dailySeries(m,h),as=arrivals(m,h);
+const ds=dailySeries(m,h),as=arrivals(m,h),picked=pickedSeries(m,h);
 let stock=initialStockOf(m);
 for(let i=0;i<h;i++){
-stock+=as[i];
+stock+=as[i]+picked[i];
 const demand=Number(ds[i]||0);
 if(demand<=0)continue;
 if(stock<demand)return i+Math.max(0,stock)/demand;
@@ -301,12 +304,12 @@ p.deliverySchedules.forEach(batch=>{const offset=dayOffsetOf(batch.date),qty=Mat
 }
 function pendingPurchaseOf(m,h,excludePlanNo=''){return pcSupplyItems(m,h,excludePlanNo).reduce((sum,row)=>sum+row.qty,0)}
 function inboundOf(m,h,excludePlanNo=''){return effectiveTransitOf(m,h)+pendingPurchaseOf(m,h,excludePlanNo)}
-function gapOf(m,h,excludePlanNo=''){return Math.max(0,demandOf(m,h)+Number(m.safety||0)-initialStockOf(m)-inboundOf(m,h,excludePlanNo))}
+function gapOf(m,h,excludePlanNo=''){return Math.max(0,demandOf(m,h)+Number(m.safety||0)-initialStockOf(m)-pickedOf(m,h)-inboundOf(m,h,excludePlanNo))}
 function currentHorizon(){return Number($('horizonFilter').value)}
 let apsPlanFocusContext=null;
 function dailySeries(m,h){const days=Array(h).fill(0);forecastOrderItems(m,h).forEach(({task,offset})=>{days[offset]+=Number(task.qty||0)});return days}
 function arrivals(m,h){const a=Array(h).fill(0);if(!purchaseInboundUsable)return a;effectiveTransitsOf(m,h).forEach(t=>{a[t.dayOffset]+=Math.max(0,Number(t.qty||0)-Number(t.received||0))});pcSupplyItems(m,h).forEach(row=>{a[row.offset]+=row.qty});return a}
-function riskOf(m,h){const ds=dailySeries(m,h),as=arrivals(m,h),safety=Number(m.safety||0);let stock=initialStockOf(m),firstSafety=null,firstShort=null;const points=ds.map((d,i)=>{stock+=as[i];stock-=d;if(firstSafety===null&&stock<safety)firstSafety=i;if(firstShort===null&&stock<0)firstShort=i;return {d,arrival:as[i],raw:stock,stock:Math.max(0,stock)}});return {points,firstSafety,firstShort}}
+function riskOf(m,h){const ds=dailySeries(m,h),as=arrivals(m,h),picked=pickedSeries(m,h),safety=Number(m.safety||0);let stock=initialStockOf(m),firstSafety=null,firstShort=null;const points=ds.map((d,i)=>{stock+=as[i]+picked[i];stock-=d;if(firstSafety===null&&stock<safety)firstSafety=i;if(firstShort===null&&stock<0)firstShort=i;return {d,arrival:as[i],picked:picked[i],raw:stock,stock:Math.max(0,stock)}});return {points,firstSafety,firstShort}}
 function purchaseDeadlineOffsetOf(m,h){h=Number(h)||currentHorizon();const r=riskOf(m,h);const buffer=Number(window.purchaseReceiptBufferDays||0);if(r.firstSafety!==null)return Math.max(0,r.firstSafety-buffer);if(r.firstShort!==null)return Math.max(0,r.firstShort-buffer);return Math.max(0,h-1)}function purchaseDeadlineDateOf(m,h){return isoDate(addDays(todayStart(),purchaseDeadlineOffsetOf(m,h)))}
 function purchaseSuggestionDeadlineDateOf(m,h){const confirmed=(m.formalOrders||[]).filter(t=>t.planConfirmed===true&&t.plannedUseDate).map(t=>t.plannedUseDate).sort();return confirmed.length?confirmed[0]:null}
 function inventoryStatusOf(m,h=currentHorizon()){return statusOf(m,h)}
@@ -336,7 +339,7 @@ inventoryPage=Math.min(Math.max(1,inventoryPage),totalPages);
 const nums=pageNumbers(inventoryPage,totalPages).map(p=>p==='...'?`<span class="page-ellipsis">•••</span>`:`<button class="page-btn ${p===inventoryPage?'active':''}" data-page="${p}" type="button">${p}</button>`).join('');
 el.innerHTML=`<span class="pagination-total">共 <b>${total}</b> 条 <span class="pagination-summary"><span>毛需求量 <b>${fmt(summaryDemand)} kg</b></span><i>｜</i><span>计划到货保障 <b class="inbound">${fmt(summaryInbound)} kg</b></span><i>｜</i><span>净需求缺口 <b class="gap">${fmt(summaryGap)} kg</b></span></span></span><button class="page-btn" data-page="${inventoryPage-1}" ${inventoryPage<=1?'disabled':''} type="button">‹</button>${nums}<button class="page-btn" data-page="${inventoryPage+1}" ${inventoryPage>=totalPages?'disabled':''} type="button">›</button><select class="page-size-select" id="inventoryPageSize"><option value="10" ${inventoryPageSize===10?'selected':''}>10 条/页</option><option value="20" ${inventoryPageSize===20?'selected':''}>20 条/页</option><option value="50" ${inventoryPageSize===50?'selected':''}>50 条/页</option><option value="100" ${inventoryPageSize===100?'selected':''}>100 条/页</option></select><label class="page-jump">跳至 <input id="inventoryPageJump" type="number" min="1" max="${totalPages}" value=""> 页</label>`;
 }
-function renderInventory(){const h=currentHorizon(),data=filtered(),total=data.length,totalPages=Math.max(1,Math.ceil(total/inventoryPageSize));inventoryPage=Math.min(Math.max(1,inventoryPage),totalPages);const pageData=data.slice((inventoryPage-1)*inventoryPageSize,inventoryPage*inventoryPageSize);$('reservedHeader').textContent=`${h}天排产预占`;const startIndex=total?((inventoryPage-1)*inventoryPageSize+1):0,endIndex=Math.min(inventoryPage*inventoryPageSize,total);$('visibleCount').textContent=total?`当前 ${startIndex}-${endIndex} 条 / 共 ${total} 条`:`当前 0 条`;renderInventoryPagination(total,data);$('inventoryBody').innerHTML=pageData.length?pageData.map((m,pageIndex)=>{const rowNo=(inventoryPage-1)*inventoryPageSize+pageIndex+1,av=availableOf(m,h),days=availableDaysOf(m,h),status=inventoryStatusOf(m,h),gap=gapOf(m,h),inbound=inboundOf(m,h),arrivalDays=nearestTransitDaysOf(m,h),arrivalNote=arrivalDays===null?`未来${h}天无计划到货保障`:arrivalDays===0?'最迟今日到货':`最迟${arrivalDays}天后到货`,pct=Math.min(100,days/h*100);return `<tr><td class="number">${rowNo}</td><td><span class="code-link" data-action="detail" data-code="${m.code}">${m.code}</span></td><td><div class="material-name">${escapeHtml(m.name)}</div><div class="material-sub">${escapeHtml(m.spec)}</div></td><td><span class="yarn-type ${m.type}">${typeText[m.type]}</span></td><td>${escapeHtml(m.supplier||'未维护')}</td><td class="number">${fmt(m.stock)} kg</td><td class="number">${fmt(m.safety)} kg</td><td class="number">${fmt(reservedOf(m,h))}</td><td class="number"><b>${fmt(av)} kg</b><div class="material-sub">含筒脚料 ${fmt(m.leftover)}</div></td><td class="number">${fmt(inbound)} kg<div class="material-sub">采购状态：${procurementStatusOf(m,h)}</div></td><td class="number ${gap?'negative':'positive'}">${gap?'- '+fmt(gap)+' kg':'无缺口'}</td><td><div class="coverage-cell"><div class="coverage-track"><div class="coverage-bar ${status}" style="width:${pct}%"></div></div><span class="number">${days.toFixed(1)}天</span></div></td><td><span class="stock-status ${status}">${statusText[status]}</span></td><td><span class="action-link primary" data-action="detail" data-code="${m.code}">详情</span><span class="action-link" data-action="adjust" data-code="${m.code}">调整</span>${gap?`<span class="action-link" data-action="purchase" data-code="${m.code}">采购</span>`:''}</td></tr>`}).join(''):'<tr><td colspan="14"><div class="empty">没有符合条件的纱线记录</div></td></tr>';renderSummary()}
+function renderInventory(){const h=currentHorizon(),data=filtered(),total=data.length,totalPages=Math.max(1,Math.ceil(total/inventoryPageSize));inventoryPage=Math.min(Math.max(1,inventoryPage),totalPages);const pageData=data.slice((inventoryPage-1)*inventoryPageSize,inventoryPage*inventoryPageSize);$('reservedHeader').textContent=`${h}天排产预占`;const startIndex=total?((inventoryPage-1)*inventoryPageSize+1):0,endIndex=Math.min(inventoryPage*inventoryPageSize,total);$('visibleCount').textContent=total?`当前 ${startIndex}-${endIndex} 条 / 共 ${total} 条`:`当前 0 条`;renderInventoryPagination(total,data);$('inventoryBody').innerHTML=pageData.length?pageData.map((m,pageIndex)=>{const rowNo=(inventoryPage-1)*inventoryPageSize+pageIndex+1,av=availableOf(m,h),days=availableDaysOf(m,h),status=inventoryStatusOf(m,h),gap=gapOf(m,h),inbound=inboundOf(m,h),arrivalDays=nearestTransitDaysOf(m,h),arrivalNote=arrivalDays===null?`未来${h}天无计划到货保障`:arrivalDays===0?'最迟今日到货':`最迟${arrivalDays}天后到货`,pct=Math.min(100,days/h*100);return `<tr><td class="number">${rowNo}</td><td><span class="code-link" data-action="detail" data-code="${m.code}">${m.code}</span></td><td><div class="material-name">${escapeHtml(m.name)}</div><div class="material-sub">${escapeHtml(m.spec)}</div></td><td><span class="yarn-type ${m.type}">${typeText[m.type]}</span></td><td>${escapeHtml(m.supplier||'未维护')}</td><td class="number">${fmt(m.stock)} kg</td><td class="number">${fmt(m.safety)} kg</td><td class="number">${fmt(reservedOf(m,h))}</td><td class="number"><b>${fmt(av)} kg</b><div class="material-sub">含筒脚料 ${fmt(m.leftover)} · 本单已领 ${fmt(pickedOf(m,h))}</div></td><td class="number">${fmt(inbound)} kg<div class="material-sub">采购状态：${procurementStatusOf(m,h)}</div></td><td class="number ${gap?'negative':'positive'}">${gap?'- '+fmt(gap)+' kg':'无缺口'}</td><td><div class="coverage-cell"><div class="coverage-track"><div class="coverage-bar ${status}" style="width:${pct}%"></div></div><span class="number">${days.toFixed(1)}天</span></div></td><td><span class="stock-status ${status}">${statusText[status]}</span></td><td><span class="action-link primary" data-action="detail" data-code="${m.code}">详情</span><span class="action-link" data-action="adjust" data-code="${m.code}">调整</span>${gap?`<span class="action-link" data-action="purchase" data-code="${m.code}">采购</span>`:''}</td></tr>`}).join(''):'<tr><td colspan="14"><div class="empty">没有符合条件的纱线记录</div></td></tr>';renderSummary()}
 function openDrawer(m){
 currentMaterial=m;
 const h=currentHorizon(),planContext=apsPlanFocusContext&&apsPlanFocusContext.code===m.code?apsPlanFocusContext:null,deadlineDate=planContext?.latestAt?parseDateOnly(String(planContext.latestAt).replaceAll('/','-').slice(0,10)):null,deadlineDays=deadlineDate?Math.max(0,Math.floor(daySerial(deadlineDate)-daySerial(todayStart()))):0,detailHorizon=Math.max(h,deadlineDays+1),gap=gapOf(m,h),risk=riskOf(m,h),series=dailySeries(m,h),arrive=arrivals(m,h);
@@ -361,9 +364,10 @@ ${planContext?`<div class="aps-plan-demand-banner"><div class="aps-plan-demand-h
 <div class="detail-label detail-code-label">纱线编码</div><div class="detail-value full-row">${m.code}</div>
 <div class="detail-label">库存状态</div><div class="detail-value"><span class="stock-status ${statusOf(m,h)}">${statusText[statusOf(m,h)]}</span></div><div class="detail-label">主要厂家</div><div class="detail-value">${escapeHtml(m.supplier||'未维护')}</div>
 <div class="detail-label">账面库存</div><div class="detail-value">${fmt(m.stock)} kg（其中不可用 ${fmt(m.unavailableStock)} kg）</div>
+<div class="detail-label">车间已领料</div><div class="detail-value">${fmt(m.pickedTotal || 0)} kg（WMS-PICKED，不计入账面）</div>
 <div class="detail-label">${h}天排产预占</div><div class="detail-value">${fmt(reservedOf(m,h))}</div>
 <div class="detail-label">合格筒脚料</div><div class="detail-value">${fmt(m.leftover)} kg</div>
-<div class="detail-label">可用库存</div><div class="detail-value"><b>${fmt(availableOf(m,h))} kg</b></div>
+<div class="detail-label">可用库存</div><div class="detail-value"><b>${fmt(availableOf(m,h))} kg</b>（含筒脚料 ${fmt(m.leftover)} · 本单已领 ${fmt(pickedOf(m,h))}）</div>
 <div class="detail-label">安全库存</div><div class="detail-value">${fmt(m.safety)} kg</div>
 <div class="detail-label">采购状态</div><div class="detail-value">${procurementStatusOf(m,h)}</div>
 <div class="detail-label">可用天数</div><div class="detail-value"><b>${availableDaysOf(m,h).toFixed(1)} 天</b></div>
@@ -395,6 +399,7 @@ const proofIndex=risk.firstSafety===null?risk.points.reduce((minIdx,p,i,arr)=>p.
 const proofPoints=risk.points.slice(0,proofIndex+1);
 const cumulativeDemand=proofPoints.reduce((sum,p)=>sum+p.d,0);
 const cumulativeArrival=proofPoints.reduce((sum,p)=>sum+p.arrival,0);
+const cumulativePicked=proofPoints.reduce((sum,p)=>sum+(p.picked||0),0);
 const expectedStock=risk.points[proofIndex]?.raw??availableOf(m,h);
 const belowSafety=Math.max(0,m.safety-expectedStock);
 const transitRefs=materialTransits.filter(t=>transitDeadlineDaysTo(t)<=proofIndex).map(t=>t.po).join('、')||'无';
@@ -407,7 +412,7 @@ const safetyDiff=Math.round(p.raw-m.safety);
 const safetyDiffHtml=safetyDiff<0?`<span class="negative">${fmt(safetyDiff)} kg</span>`:`<span class="positive">${fmt(safetyDiff)} kg</span>`;
 return `<tr class="${i===proofIndex?'trigger-row':''}"><td>${dateText(i,true)}</td><td>${fmt(p.d)} kg</td><td>${fmt(dayAvailable)} kg</td><td>${fmt(p.arrival)} kg</td><td>${fmt(Math.round(p.raw))} kg</td><td>${fmt(m.safety)} kg</td><td>${safetyDiffHtml}</td><td>${result}</td></tr>`;
 }).join('');
-return `<div class="risk-evidence"><div class="risk-evidence-head"><span>${risk.firstSafety===null?'最低库存判断证据':'库存紧张日期判断证据'}</span><span class="risk-evidence-tag">逐日滚动测算</span></div><div class="risk-evidence-body"><div class="risk-evidence-summary"><div class="risk-evidence-item"><div class="risk-evidence-label">${risk.firstSafety===null?'最低库存日期':'触发日期'}</div><div class="risk-evidence-value">${dateText(proofIndex,true)}</div></div><div class="risk-evidence-item"><div class="risk-evidence-label">当日预计库存</div><div class="risk-evidence-value">${fmt(Math.round(expectedStock))} kg</div></div><div class="risk-evidence-item"><div class="risk-evidence-label">安全库存阈值</div><div class="risk-evidence-value">${fmt(m.safety)} kg</div></div></div><div class="risk-equation"><b>计算证据：</b>初始可用库存 ${fmt(initialStockOf(m))} kg ＋ 截至该日累计计划到货保障 ${fmt(cumulativeArrival)} kg － 截至该日累计毛需求 ${fmt(cumulativeDemand)} kg ＝ 当日预计库存 ${fmt(Math.round(expectedStock))} kg。${risk.firstSafety===null?`该值未低于安全库存 ${fmt(m.safety)} kg，因此预测期内不判定为库存紧张。`:`该值比安全库存 ${fmt(m.safety)} kg 低 ${fmt(Math.round(belowSafety))} kg，因此将 ${dateText(proofIndex,true)} 判定为库存紧张日期。`}</div><div class="risk-proof-table-wrap"><table class="risk-proof-table"><thead><tr><th>日期</th><th>当日需求</th><th>当日可用库存</th><th>当日采购保障</th><th>日末预计库存</th><th>安全库存</th><th>安全库存差额</th><th>判断</th></tr></thead><tbody>${rows}</tbody></table></div><div class="risk-evidence-source">关联排产单据：${orderRefs}；截至触发日计入采购保障的采购单：${transitRefs}；已登记采购保障：${purchaseRefs}。需求采用当前所选未来 ${h} 天毛需求序列，到货计入最迟到货日期距今天满足 0≤天数&lt;${h} 的采购单分批计划到货及已登记采购保障的待到数量。</div></div></div>`;
+return `<div class="risk-evidence"><div class="risk-evidence-head"><span>${risk.firstSafety===null?'最低库存判断证据':'库存紧张日期判断证据'}</span><span class="risk-evidence-tag">逐日滚动测算</span></div><div class="risk-evidence-body"><div class="risk-evidence-summary"><div class="risk-evidence-item"><div class="risk-evidence-label">${risk.firstSafety===null?'最低库存日期':'触发日期'}</div><div class="risk-evidence-value">${dateText(proofIndex,true)}</div></div><div class="risk-evidence-item"><div class="risk-evidence-label">当日预计库存</div><div class="risk-evidence-value">${fmt(Math.round(expectedStock))} kg</div></div><div class="risk-evidence-item"><div class="risk-evidence-label">安全库存阈值</div><div class="risk-evidence-value">${fmt(m.safety)} kg</div></div></div><div class="risk-equation"><b>计算证据：</b>初始可用库存 ${fmt(initialStockOf(m))} kg ＋ 截至该日累计计划到货保障 ${fmt(cumulativeArrival)} kg ＋ 截至该日本单已领料 ${fmt(cumulativePicked)} kg － 截至该日累计毛需求 ${fmt(cumulativeDemand)} kg ＝ 当日预计库存 ${fmt(Math.round(expectedStock))} kg。${risk.firstSafety===null?`该值未低于安全库存 ${fmt(m.safety)} kg，因此预测期内不判定为库存紧张。`:`该值比安全库存 ${fmt(m.safety)} kg 低 ${fmt(Math.round(belowSafety))} kg，因此将 ${dateText(proofIndex,true)} 判定为库存紧张日期。`}</div><div class="risk-proof-table-wrap"><table class="risk-proof-table"><thead><tr><th>日期</th><th>当日需求</th><th>当日可用库存</th><th>当日采购保障</th><th>日末预计库存</th><th>安全库存</th><th>安全库存差额</th><th>判断</th></tr></thead><tbody>${rows}</tbody></table></div><div class="risk-evidence-source">关联排产单据：${orderRefs}；截至触发日计入采购保障的采购单：${transitRefs}；已登记采购保障：${purchaseRefs}。需求采用当前所选未来 ${h} 天毛需求序列，到货计入最迟到货日期距今天满足 0≤天数&lt;${h} 的采购单分批计划到货及已登记采购保障的待到数量。</div></div></div>`;
 })()}`;
 $('drawerMask').classList.add('open');
 }
@@ -564,10 +569,10 @@ return [{
 }];
 }
 function pcRiskBeforePlan(material,h,planNo){
-const days=Number(h)||7,demand=dailySeries(material,days),arrival=Array(days).fill(0);
+const days=Number(h)||7,demand=dailySeries(material,days),arrival=Array(days).fill(0),picked=pickedSeries(material,days);
 if(purchaseInboundUsable){effectiveTransitsOf(material,days).forEach(t=>{arrival[t.dayOffset]+=Math.max(0,Number(t.qty)-Number(t.received))});pcSupplyItems(material,days,planNo).forEach(row=>{arrival[row.offset]+=row.qty})}
 let stock=initialStockOf(material),firstSafety=null,firstShort=null;
-const points=demand.map((qty,index)=>{stock+=arrival[index]-qty;if(firstSafety===null&&stock<material.safety)firstSafety=index;if(firstShort===null&&stock<0)firstShort=index;return {demand:qty,arrival:arrival[index],stock}});
+const points=demand.map((qty,index)=>{stock+=arrival[index]+picked[index]-qty;if(firstSafety===null&&stock<material.safety)firstSafety=index;if(firstShort===null&&stock<0)firstShort=index;return {demand:qty,arrival:arrival[index],picked:picked[index],stock}});
 return {points,firstSafety,firstShort};
 }
 function pcAffectedWorkOrders(plan,material){
@@ -590,10 +595,11 @@ const arrivalRate=arrivalBase?Math.min(100,Math.round(receivedQty/arrivalBase*10
 const grossDemand=material?demandOf(material,h):Number(plan.demand||0);
 const qualifiedStock=material?qualifiedOf(material):0;
 const leftoverQty=material?Number(material.leftover||0):0;
+const pickedQty=material?pickedOf(material,h):0;
 const effectiveTransit=material?effectiveTransitOf(material,h):0;
 const otherPending=material?pendingPurchaseOf(material,h,plan.planNo):0;
 const safetyStock=material?Number(material.safety||0):0;
-const calculatedGap=Math.max(0,grossDemand+safetyStock-qualifiedStock-leftoverQty-effectiveTransit-otherPending);
+const calculatedGap=Math.max(0,grossDemand+safetyStock-qualifiedStock-leftoverQty-pickedQty-effectiveTransit-otherPending);
 const roundingQty=Math.max(0,Number(plan.qty||0)-calculatedGap);
 const risk=material?pcRiskBeforePlan(material,h,plan.planNo):{firstSafety:null,firstShort:null};
 const shortageDate=risk.firstShort!==null?dateText(risk.firstShort,true):'无';
@@ -740,6 +746,7 @@ $('drawerBody').innerHTML=`
         <div><span>毛需求量</span><b>${fmt(grossDemand)} kg</b></div>
         <div><span>合格在库库存</span><b>${fmt(qualifiedStock)} kg</b></div>
         <div><span>可用筒脚料</span><b>${fmt(leftoverQty)} kg</b></div>
+        <div><span>本单已领料</span><b>${fmt(pickedQty)} kg</b></div>
         <div><span>有效采购待到</span><b>${fmt(effectiveTransit)} kg</b></div>
         <div><span>其他已下单未到货</span><b>${fmt(otherPending)} kg</b></div>
         <div><span>目标安全库存</span><b>${fmt(safetyStock)} kg</b></div>
@@ -747,7 +754,7 @@ $('drawerBody').innerHTML=`
         <div><span>取整/包装调整</span><b>${plan.isErpLinked?'源单未提供':fmt(roundingQty)+' kg'}</b></div>
       </div>
       <div class="pc-basis-formula">
-        净需求缺口 ＝ 毛需求量 ＋ 安全库存 − 合格在库库存 − 可用筒脚料 − 有效采购待到 − 其他已下单未到货
+        净需求缺口 ＝ 毛需求量 ＋ 安全库存 − 合格在库库存 − 可用筒脚料 − 本单已领料 − 有效采购待到 − 其他已下单未到货
       </div>
       <div class="pc-basis-risk-dates">
         <span>首次低于安全库存：<b>${safetyDate}</b></span>

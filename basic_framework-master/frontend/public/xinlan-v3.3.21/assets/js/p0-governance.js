@@ -175,7 +175,7 @@
     const lockPanel=root.getElementById("panel-lock");
     if(lockPanel&&!root.getElementById("govUnlockControlCard")){
       const card=document.createElement("div");card.id="govUnlockControlCard";card.className="notice info";
-      card.textContent="MES下发后的任务须由有权限的人员填写原因后解锁；不经过APS审批。生产中及已完成任务不可调整，资源释放由服务端事务统一完成。";
+      card.textContent="已锁定任务须先填写原因申请解锁，在消息中心经主管批准后释放资源。生产中及已完成任务不可调整，资源释放由服务端事务统一完成。";
       lockPanel.appendChild(card);
     }
     applyLockPolicy();if(state.draft)applyDraftToForm(state.draft.config);render();

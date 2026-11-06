@@ -105,3 +105,30 @@ def test_demand_shared_signature_accepts_category_keyword():
     parameters = inspect.signature(ScheduleService._beam_demand_from_history).parameters
     assert 'product_category' in parameters
     assert 'product_code' not in parameters
+
+
+def test_existing_held_beam_cannot_hide_other_batch_overdue_occupation():
+    async def run():
+        row,task,context=fixture()
+        task['batch_id']=17
+        context['beams'][0].update(status='MOUNTING',current_batch_id=50,
+            expected_off_machine_at=datetime.now(timezone.utc)-timedelta(days=6))
+        with patch('app.plugin.module_xinlan.schedule.service.ScheduleService._beam_demand_from_history',
+                   new=AsyncMock(return_value=dict(status='OK',qty=1,meters_per_beam=5000))), \
+             patch.object(ReadinessService,'_own_held_codes',return_value=['B1']):
+            check=await ReadinessService._check_beam(None,'1',row,task,context)
+        assert check['state']=='bad' and 'B1' in check['detail']
+    asyncio.run(run())
+
+
+def test_empty_beam_precedes_preferred_forecast_release_and_conflicts_still_filter():
+    _,task,context=fixture()
+    task['start_at']=datetime.now(timezone.utc)+timedelta(days=20)
+    task['end_at']=task['start_at']+timedelta(hours=1)
+    context['beams']=[dict(id=1,beam_code='PREFERRED-BUSY',status='OCCUPIED',is_universal=True,
+                          expected_off_machine_at=datetime.now(timezone.utc)+timedelta(days=2)),
+                      dict(id=2,beam_code='EMPTY',status='AVAILABLE',is_universal=True)]
+    assert ReadinessService._choose_resources(context,task,'BEAM','PREFERRED-BUSY')==[(2,'EMPTY')]
+    context['held_reservations']=[dict(resource_type='BEAM',resource_code='EMPTY',task_id=99,
+        reserved_from=task['start_at'],reserved_to=task['end_at'])]
+    assert ReadinessService._choose_resources(context,task,'BEAM','PREFERRED-BUSY')==[(1,'PREFERRED-BUSY')]

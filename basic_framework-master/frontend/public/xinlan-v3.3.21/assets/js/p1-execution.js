@@ -18,7 +18,8 @@
   const execution=()=>dbg()?.execution;
   const audit=(action,object,options={})=>window.XinlanAudit?.log?.(action,object,{module:"联动排产总览",...options});
   const permitted=p=>window.XinlanPermissions?.has?.(p)!==false;
-  const stateText=v=>({EXPORTED:"CSV已生成",WAITING_RECEIPT:"待回执",INVALIDATED:"已失效",LOCKED:"正式排产",PUBLISHED:"正式下发包已生成",WAITING:"待下发",WAITING_DISPATCH:"待下发",SENDING:"下发中",PARTIAL:"部分失败",RECEIVED:"MES已接收",FAILED:"下发失败",RECALLED:"已撤回",OPEN:"待处理",PROCESSING:"处理中",RESCHEDULED:"已生成局部重排",CLOSED:"已关闭"})[v]||v||"—";
+  const stateText=v=>({EXPORTED:"已生成",WAITING_RECEIPT:"待回执",SENT:"已下发ERP",INVALIDATED:"已失效",LOCKED:"正式排产",PUBLISHED:"正式下发包已生成",WAITING:"待下发",WAITING_DISPATCH:"待下发",SENDING:"下发中",PARTIAL:"部分失败",RECEIVED:"MES已接收",FAILED:"下发失败",RECALLED:"已撤回",OPEN:"待处理",PROCESSING:"处理中",RESCHEDULED:"已生成局部重排",CLOSED:"已关闭"})[v]||v||"—";
+  const displayDispatchTime=v=>{if(!v)return "—";const d=new Date(v);if(Number.isNaN(d.getTime()))return String(v);const p=n=>String(n).padStart(2,"0");return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`};
   const typeText=v=>({DEVICE:"设备故障",MATERIAL:"物料延期",QUALITY:"质量冻结",CALENDAR:"临时停产",UPSTREAM:"上游订单数据差异"})[v]||v;
   function save(){store.set(KEYS.exceptions,exceptions);store.set(KEYS.upstream,upstreamSignals)}
   function notify(source="execution"){window.dispatchEvent(new CustomEvent("xinlan:message-center-data-changed",{detail:{source}}));window.dispatchEvent(new CustomEvent("xinlan:mes-dispatch-data-changed",{detail:{source}}))}
@@ -111,31 +112,40 @@
       const batchNos=[...new Set(selectedDispatchChainIds().map(id=>chains().find(c=>c.id===id)?.batchNo).filter(Boolean))];
       const result=await window.XinlanScheduleApi.exportMesCsv(batchNos);
       if(!result?.export_only||!result.csv)throw new Error('后端未返回有效CSV');
-      const url=URL.createObjectURL(new Blob([result.csv],{type:'text/csv;charset=utf-8'}));
-      const link=document.createElement('a');link.href=url;link.download=result.filename;document.body.appendChild(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
-      audit('导出MES派工CSV',batchNos.join(','),{detail:`${result.row_count}行；仅导出，未写Oracle，未产生MES回执`});
-      lastCsvExport={rowCount:result.row_count,filename:result.filename,warnings:Array.isArray(result.warnings)?result.warnings:[]};
-      if(Array.isArray(result.dispatch_records))dispatches=[...result.dispatch_records,...dispatches.filter(x=>!result.dispatch_records.some(r=>r.id===x.id))];
+      await downloadDispatchXlsx(result.csv,result.filename);
+      audit('导出MES派工表',batchNos.join(','),{detail:`${result.row_count}行；仅导出，未写Oracle，未产生MES回执`});
+      lastCsvExport={rowCount:result.row_count,warnings:Array.isArray(result.warnings)?result.warnings:[]};
+      if(Array.isArray(result.dispatch_records)){dispatches=[...result.dispatch_records,...dispatches.filter(x=>!result.dispatch_records.some(r=>r.id===x.id))];rebuildDispatchIndex()}
       renderDispatchOverview();
-      return {ok:true,message:`已导出${result.row_count}行CSV`+(lastCsvExport.warnings.length?`（${lastCsvExport.warnings.length}项待核对，详见MES抽屉）。`:'。'),warnings:lastCsvExport.warnings};
-    } catch(error){return {ok:false,message:error.message||'CSV导出失败'};}
+      // 导出后立即重新读取领纱/整经状态；领纱按 WMS 出库明细判定，整经无回执时按逻辑显示完成。
+      await refreshDispatchData();
+      return {ok:true,message:`已导出${result.row_count}行`+(lastCsvExport.warnings.length?`（${lastCsvExport.warnings.length}项待核对，详见MES抽屉）。`:'。'),warnings:lastCsvExport.warnings};
+    } catch(error){return {ok:false,message:error.message||'导出失败'};}
   }
 
-  function downloadCsv(result){
-    const url=URL.createObjectURL(new Blob([result.csv],{type:'text/csv;charset=utf-8'}));
-    const link=document.createElement('a');link.href=url;link.download=result.filename;document.body.appendChild(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
-  }
+  async function downloadCsv(result){await downloadDispatchXlsx(result.csv,result.filename)}
   async function retryDispatch(id){
     if(!window.XinlanScheduleApi?.retryMesCsv)return {ok:false,message:'CSV重新导出接口未加载'};
-    try{const result=await window.XinlanScheduleApi.retryMesCsv(id);downloadCsv(result);await refreshDispatchData();return {ok:true,message:'CSV已重新导出，派工标识保持不变'};}
+    try{const result=await window.XinlanScheduleApi.retryMesCsv(id);await downloadCsv(result);await refreshDispatchData();return {ok:true,message:'已重新导出，派工标识保持不变'};}
     catch(error){return {ok:false,message:error.message||'重新导出失败'};}
   }
+  // 排产版本只存在内存里，刷新页面后版本级下发状态会丢；这里按下发历史
+  // 建批次索引，供总览按批次回读「已下发ERP/已接收」等真实状态。
+  let dispatchStatusIndex={};
+  const SENT_STATES=new Set(["SENDING","SENT","PARTIAL","RECEIVED","FAILED","RECALLED"]);
+  function rebuildDispatchIndex(){
+    dispatchStatusIndex={};
+    dispatches.forEach(row=>{
+      if(row.batchNo&&!dispatchStatusIndex[row.batchNo]&&row.status!=="INVALIDATED"&&SENT_STATES.has(row.status))dispatchStatusIndex[row.batchNo]=row.status;
+    });
+  }
+  function dispatchStatusFor(batchNo){return batchNo?dispatchStatusIndex[batchNo]||"":""}
   let historyLoading=false,historyError='';
   async function refreshDispatchData(){
     if(historyLoading||!window.XinlanScheduleApi?.mesDispatchHistory)return;
     historyLoading=true;
     try{
-      const rows=await window.XinlanScheduleApi.mesDispatchHistory();dispatches=rows||[];historyError='';
+      const rows=await window.XinlanScheduleApi.mesDispatchHistory();dispatches=rows||[];rebuildDispatchIndex();historyError='';
       const nos=[...new Set(chains().map(c=>c.batchNo).filter(Boolean))];
       if(nos.length&&window.XinlanScheduleApi.mesPreparationStatus){
         const feedback={};
@@ -149,6 +159,23 @@
 
   let drawer=null,modal=null;
   let lastCsvExport=null;
+  let excelLibrary=null;
+  function loadExcel(){
+    if(window.ExcelJS)return Promise.resolve(window.ExcelJS);
+    if(!excelLibrary)excelLibrary=new Promise((resolve,reject)=>{const script=document.createElement('script');script.src='/xinlan-v3.3.21/assets/vendor/exceljs.min.js?v=4.4.0';script.onload=()=>window.ExcelJS?resolve(window.ExcelJS):reject(new Error('Excel导出组件未正确加载'));script.onerror=()=>{script.remove();reject(new Error('Excel导出组件加载失败'))};document.head.appendChild(script)}).catch(error=>{excelLibrary=null;throw error});
+    return excelLibrary;
+  }
+  function parseCsv(text){
+    const rows=[],row=[];let cell='',quoted=false;text=String(text||'').replace(/^\ufeff/,'');
+    for(let i=0;i<text.length;i++){const ch=text[i],next=text[i+1];if(ch==='"'){if(quoted&&next==='"'){cell+='"';i++}else quoted=!quoted}else if(ch===','&&!quoted){row.push(cell);cell=''}else if((ch==='\n'||ch==='\r')&&!quoted){if(ch==='\r'&&next==='\n')i++;row.push(cell);cell='';if(row.some(v=>v!==''))rows.push(row.splice(0,row.length))}else cell+=ch}
+    if(cell!==''||row.length){row.push(cell);rows.push(row)}return rows;
+  }
+  async function downloadDispatchXlsx(csv,filename){
+    const ExcelJS=await loadExcel(),book=new ExcelJS.Workbook(),sheet=book.addWorksheet('派工任务'),rows=parseCsv(csv);if(!rows.length)throw new Error('派工数据为空');
+    const headers=rows[0];sheet.columns=headers.map(h=>({header:h,width:Math.max(14,Math.min(32,String(h||'').length+8)),style:{numFmt:'@'}}));rows.slice(1).forEach(values=>sheet.addRow(headers.map((_,i)=>String(values[i]??''))));
+    sheet.getRow(1).font={bold:true,color:{argb:'FFFFFFFF'}};sheet.getRow(1).fill={type:'pattern',pattern:'solid',fgColor:{argb:'FF5269AC'}};sheet.views=[{state:'frozen',ySplit:1}];
+    const buffer=await book.xlsx.writeBuffer(),url=URL.createObjectURL(new Blob([buffer],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'})),link=document.createElement('a');link.href=url;link.download=filename.replace(/\.csv$/i,'.xlsx');document.body.appendChild(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+  }
   function ensureDrawer(){
     if(drawer)return drawer;
     drawer=document.createElement("div");
@@ -158,7 +185,7 @@
       <header class="mes-dispatch-drawer-head"><div><b>MES下发与回执</b><span>仅对已确认并完成资源锁定的联动排产版本开放</span></div><button aria-label="关闭MES下发与回执" id="mesDispatchDrawerClose" type="button">×</button></header>
       <div class="mes-dispatch-drawer-body">
         <section class="mes-dispatch-panel" id="mesDispatchPanel">
-          <div class="mes-dispatch-head"><div><h3>当前下发版本</h3><p>正式排产后导出派工CSV；当前以CSV替代发送；备纱、整经状态由预留回执接口提供，无回执默认完成。</p></div><div class="mes-dispatch-actions"><button class="btn small" id="mesDispatchRefreshBtn" type="button">刷新记录与回执</button><button class="btn small primary" data-permission="module_xinlan:schedule:dispatch" disabled id="apsDispatchMesBtn" type="button">下发MES</button></div></div>
+          <div class="mes-dispatch-head"><div><h3>当前下发版本</h3><p>正式排产后可导出派工；下发MES前必须通过硬约束校验。领纱按纱线出库明细判定，整经无回执时按逻辑显示完成。</p></div><div class="mes-dispatch-actions"><button class="btn small" id="mesDispatchRefreshBtn" type="button">刷新记录与回执</button><button class="btn small" data-permission="module_xinlan:schedule:dispatch" disabled id="apsExportDispatchBtn" type="button">导出派工</button><button class="btn small primary" data-permission="module_xinlan:schedule:dispatch" disabled id="apsDispatchMesBtn" type="button">下发MES</button></div></div>
           <div class="mes-dispatch-summary" id="mesDispatchSummary"><div><span>当前版本</span><b id="mesDispatchVersion">—</b></div><div><span>下发状态</span><b id="mesDispatchStatus">待锁定</b></div><div><span>MES任务</span><b id="mesDispatchTaskCount">0</b></div><div><span>最近回执</span><b id="mesDispatchReceipt">—</b></div></div>
           <div class="mes-dispatch-hint" id="mesDispatchHint">请先生成联动排产并完成正式排产。</div>
           <section class="mes-csv-result" id="mesCsvExportResult" aria-live="polite" hidden></section>
@@ -174,8 +201,8 @@
   function openDispatchDrawer(){ensureDrawer();renderDispatchOverview();void refreshDispatchData();drawer.classList.add("open");document.body.classList.add("mes-drawer-open");return true}
   function closeDispatchDrawer(){drawer?.classList.remove("open");document.body.classList.remove("mes-drawer-open")}
   function ensureModal(){if(modal)return modal;modal=document.createElement("div");modal.className="mes-receipt-mask";modal.innerHTML='<section class="mes-receipt-dialog"><header><b id="mesReceiptTitle">MES下发回执</b><button type="button" id="mesReceiptClose">×</button></header><main id="mesReceiptContent"></main><footer><button type="button" class="btn primary" id="mesReceiptOk">关闭</button></footer></section>';document.body.appendChild(modal);[modal.querySelector("#mesReceiptClose"),modal.querySelector("#mesReceiptOk")].forEach(b=>b.addEventListener("click",()=>modal.classList.remove("open")));modal.addEventListener("click",e=>{if(e.target===modal)modal.classList.remove("open")});return modal}
-  function showReceipt(row){if(!row)return;const m=ensureModal();m.querySelector("#mesReceiptTitle").textContent="MES派工与前置状态详情";m.querySelector("#mesReceiptContent").innerHTML=`<div class="mes-receipt-grid"><span>下发批次</span><b>${esc(row.id)}</b><span>计划版本</span><b>${esc(row.versionNo)}</b><span>下发状态</span><b>${esc(stateText(row.status))}</b><span>传输方式</span><b>CSV文件</b><span>CSV行数</span><b>${row.taskCount}</b><span>导出次数</span><b>${row.attempt||1}</b><span>幂等键</span><b>${esc(row.idempotencyKey)}</b><span>目标系统</span><b>${esc(row.target)}</b></div><h4>派工CSV明细</h4><div class="mes-receipt-list">${(row.taskResults||[]).map(x=>`<div class="${x.status==="FAILED"?"failed":"ok"}"><b>${esc(x.taskId)}</b><span>${esc(stateText(x.status))} · ${esc(x.message)}</span></div>`).join("")||"暂无任务明细"}</div>`;const chain=chains().find(c=>c.batchNo===row.batchNo),prep=chain?.preparationFeedback||{};
-    m.querySelector("#mesReceiptContent").innerHTML+=`<h4>备纱 / 整经状态</h4><div class="mes-receipt-list">${['YARN','WARP'].map(stage=>{const f=prep[stage],label=stage==='YARN'?'备纱':'整经';return `<div><b>${label}</b><span>${!f?'状态待同步':f.defaulted?'完成 · 无回执默认完成':esc(({PENDING:'待执行',IN_PROGRESS:'进行中',COMPLETED:'完成',FAILED:'失败'})[f.status])+' · '+esc(f.source)+' · '+esc(f.receipt_no)}</span></div>`}).join('')}</div>`;
+  function showReceipt(row){if(!row)return;const m=ensureModal();m.querySelector("#mesReceiptTitle").textContent="MES派工与前置状态详情";m.querySelector("#mesReceiptContent").innerHTML=`<div class="mes-receipt-grid"><span>下发批次</span><b>${esc(row.batchNo||"—")}</b><span>计划版本</span><b>${esc(row.versionNo)}</b><span>下发状态</span><b>${esc(stateText(row.status))}</b><span>传输方式</span><b>派工文件</b><span>CSV行数</span><b>${row.taskCount}</b><span>导出次数</span><b>${row.attempt||1}</b><span>幂等键</span><b>${esc(row.idempotencyKey)}</b><span>目标系统</span><b>${esc(row.target)}</b></div><h4>派工明细</h4><div class="mes-receipt-list">${(row.taskResults||[]).map(x=>`<div class="${x.status==="FAILED"?"failed":"ok"}"><b>${esc(x.taskId)}</b><span>${esc(stateText(x.status))} · ${esc(x.message)}</span></div>`).join("")||"暂无任务明细"}</div>`;const chain=chains().find(c=>c.batchNo===row.batchNo),prep=chain?.preparationFeedback||{};
+    m.querySelector("#mesReceiptContent").innerHTML+=`<h4>领纱 / 整经状态</h4><div class="mes-receipt-list">${['YARN','WARP'].map(stage=>{const f=prep[stage],label=stage==='YARN'?'领纱':'整经';return `<div><b>${label}</b><span>${!f?'状态待同步':f.defaulted?'完成 · 无回执默认完成':esc(({PENDING:stage==='YARN'?'待领纱':'待执行',IN_PROGRESS:'进行中',COMPLETED:'完成',FAILED:'失败'})[f.status])+' · '+esc(f.source)+(f.receipt_no?' · '+esc(f.receipt_no):'')+(f.message&&f.source==='WMS_PICK'?' · '+esc(f.message):'')}</span></div>`}).join('')}</div>`;
     m.classList.add("open")}
   function statusClass(v){return v==="RECEIVED"?"ok":v==="PARTIAL"||v==="FAILED"?"bad":v==="SENDING"?"running":"waiting"}
   function renderDispatchOverview(){
@@ -183,20 +210,21 @@
     let version=currentVersion();
     if(requestedIds.length)version=execution()?.ensureDispatchVersion?.(requestedIds)||version;
     const selectedIds=version?dispatchScopeChainIds(version,requestedIds):[],latest=dispatches.find(row=>selectedIds.some(id=>chains().find(c=>c.id===id)?.batchNo===row.batchNo))||(version?latestForVersion(version.versionNo,selectedIds):null),tasks=version?taskRowsForVersion(version,selectedIds):[];
-    const ver=document.getElementById("mesDispatchVersion"),status=document.getElementById("mesDispatchStatus"),count=document.getElementById("mesDispatchTaskCount"),receipt=document.getElementById("mesDispatchReceipt"),hint=document.getElementById("mesDispatchHint"),btn=document.getElementById("apsDispatchMesBtn"),body=document.getElementById("mesDispatchBody"),drawerBtn=document.getElementById("mesDispatchDrawerBtn");
+    const ver=document.getElementById("mesDispatchVersion"),status=document.getElementById("mesDispatchStatus"),count=document.getElementById("mesDispatchTaskCount"),receipt=document.getElementById("mesDispatchReceipt"),hint=document.getElementById("mesDispatchHint"),btn=document.getElementById("apsDispatchMesBtn"),exportBtn=document.getElementById("apsExportDispatchBtn"),body=document.getElementById("mesDispatchBody"),drawerBtn=document.getElementById("mesDispatchDrawerBtn");
     if(ver)ver.textContent=version?.versionNo||"—";if(count)count.textContent=String(tasks.length);if(receipt)receipt.textContent=latest?.receiptNo||"—";
     const dispatchStatus=latest?.status||version?.dispatchStatus||"";if(status){status.textContent=version?stateText(dispatchStatus||version.state):"待排产计算";status.className=`mes-status ${statusClass(dispatchStatus)}`}
-    let reason="请先生成联动排产并完成正式排产。",enabled=false,label="导出派工CSV";
+    let reason="请先生成联动排产并完成正式排产。",enabled=false;
     if(version?.foundationStale||version?.upstreamConflict)reason=version.businessStaleReason||version.upstreamConflictReason||"计划已失效，禁止下发MES";
     else if(version?.state==="TRIAL")reason="当前为排产计算版本，请先完成正式排产。";
     else if(version?.state==="CONFIRMED")reason="当前为历史中间状态，请执行正式排产完成资源锁定。";
-    else if(version?.state==="LOCKED"&&selectedIds.length){reason=`已勾选${selectedIds.length}条已排产链路、${tasks.length}项任务，可导出派工CSV。`;enabled=true}
+    else if(version?.state==="LOCKED"&&dispatchStatus==="SENT"&&selectedIds.length){reason=`已下发ERP排产表${latest?.taskCount||tasks.length}行，等待MES回执；再次下发会按同一IDKEY更新ERP行。`;enabled=true}
+    else if(version?.state==="LOCKED"&&selectedIds.length){reason=`已勾选${selectedIds.length}条已排产链路、${tasks.length}项任务，可导出派工或下发MES。`;enabled=true}
     else if(version?.state==="LOCKED")reason="请在联动排产总览勾选已排产链路。";
-    else if(version?.state==="PUBLISHED"&&dispatchStatus==="RECEIVED"){reason=`MES已接收${latest?.successCount||tasks.length}/${latest?.taskCount||tasks.length}项任务，所选链路禁止重复下发。`;label="MES已接收"}
-    else if(version?.state==="PUBLISHED"&&dispatchStatus==="PARTIAL"){reason=`MES已接收${latest?.successCount||0}/${latest?.taskCount||tasks.length}项任务，请在下方记录中重试失败任务。`;label="部分失败"}
-    else if(version?.state==="PUBLISHED"&&selectedIds.length){reason=`已勾选${selectedIds.length}条已排产链路，可导出派工CSV。`;enabled=true}
+    else if(version?.state==="PUBLISHED"&&dispatchStatus==="RECEIVED"){reason=`MES已接收${latest?.successCount||tasks.length}/${latest?.taskCount||tasks.length}项任务，所选链路禁止重复下发。`}
+    else if(version?.state==="PUBLISHED"&&dispatchStatus==="PARTIAL"){reason=`MES已接收${latest?.successCount||0}/${latest?.taskCount||tasks.length}项任务，请在下方记录中重试失败任务。`}
+    else if(version?.state==="PUBLISHED"&&selectedIds.length){reason=`已勾选${selectedIds.length}条已排产链路，可导出派工或下发MES。`;enabled=true}
     else if(version?.state==="PUBLISHED")reason="请勾选尚未下发的已排产链路，或查看下方历史回执。";
-    if(hint)hint.textContent=historyError||"当前以CSV替代发送，末列为批次号。备纱/整经无回执时默认完成。"+reason;if(btn){btn.disabled=!enabled;btn.textContent=label}
+    if(hint)hint.textContent=historyError||"领纱按纱线出库明细判定，整经无回执时按逻辑显示完成。"+reason;if(btn){btn.disabled=!enabled;btn.textContent="下发MES"}if(exportBtn){exportBtn.disabled=!enabled;exportBtn.textContent="导出派工"}
     if(drawerBtn){
       const mesReadonly=execution()?.mesReadonly?.()===true||dispatchStatus==="RECEIVED";
       const accessible=!mesReadonly&&!!version&&(["LOCKED","PUBLISHED"].includes(version.state))&&selectedIds.length>0;
@@ -207,9 +235,9 @@
     const csvResult=document.getElementById("mesCsvExportResult");
     if(csvResult){
       csvResult.hidden=!lastCsvExport;
-      if(lastCsvExport)csvResult.innerHTML=`<b>已导出 ${lastCsvExport.rowCount} 行 CSV</b><p>${esc(lastCsvExport.filename)} · 文件已生成，尚未发送至MES。</p>${lastCsvExport.warnings.length?`<details><summary>${lastCsvExport.warnings.length} 项字段缺失，查看明细</summary><ul>${lastCsvExport.warnings.map(item=>`<li>${esc(item)}</li>`).join('')}</ul></details>`:'<p>未发现导出字段缺失。</p>'}`;
+      if(lastCsvExport)csvResult.innerHTML=`<b>已导出 ${lastCsvExport.rowCount} 行</b><p>文件已生成，尚未发送至MES。</p>${lastCsvExport.warnings.length?`<details><summary>${lastCsvExport.warnings.length} 项字段缺失，查看明细</summary><ul>${lastCsvExport.warnings.map(item=>`<li>${esc(item)}</li>`).join('')}</ul></details>`:'<p>未发现导出字段缺失。</p>'}`;
     }
-    if(body){body.innerHTML=dispatches.slice(0,8).map(row=>`<tr><td><b>${esc(row.id)}</b></td><td>${esc(row.versionNo)}</td><td>${row.taskCount}</td><td>${esc(row.sentAt||"—")}</td><td>已生成 ${row.taskCount} 行<div class="mes-sub">备纱/整经回执见详情</div></td><td><span class="mes-tag ${statusClass(row.status)}">${esc(stateText(row.status))}</span></td><td><button type="button" class="mes-link" data-mes-detail="${esc(row.id)}">查看回执</button>${row.status==="EXPORTED"?`<button type="button" class="mes-link" data-mes-retry="${esc(row.id)}" data-permission="module_xinlan:schedule:dispatch">重新导出</button>`:""}${row.failedCount?`<button type="button" class="mes-link warn" data-mes-retry="${esc(row.id)}" data-permission="module_xinlan:schedule:dispatch">重试失败</button>`:""}</td></tr>`).join("")||'<tr><td colspan="7" class="mes-empty">暂无MES下发记录</td></tr>'}
+    if(body){body.innerHTML=dispatches.slice(0,8).map(row=>`<tr><td class="mes-dispatch-batch"><b>${esc(row.id)}</b></td><td>${esc(row.versionNo)}</td><td>${row.taskCount}</td><td class="mes-dispatch-time">${esc(displayDispatchTime(row.sentAt))}</td><td>已生成 ${row.taskCount} 行<div class="mes-sub">领纱/整经回执见详情</div></td><td><span class="mes-tag ${statusClass(row.status)}">${esc(stateText(row.status))}</span></td><td><button type="button" class="mes-link" data-mes-detail="${esc(row.id)}">查看回执</button>${row.status==="EXPORTED"?`<button type="button" class="mes-link" data-mes-retry="${esc(row.id)}" data-permission="module_xinlan:schedule:dispatch">重新导出</button>`:""}${row.failedCount?`<button type="button" class="mes-link warn" data-mes-retry="${esc(row.id)}" data-permission="module_xinlan:schedule:dispatch">重试失败</button>`:""}</td></tr>`).join("")||'<tr><td colspan="7" class="mes-empty">暂无MES下发记录</td></tr>'}
     window.dispatchEvent(new CustomEvent("xinlan:permission-changed",{detail:{role:window.XinlanPermissions?.role?.()}}));
   }
 
@@ -222,9 +250,29 @@
 
   window.addEventListener("xinlan:schedule-backend-applied",()=>void refreshDispatchData());
   scanExceptions();setTimeout(renderDispatchOverview,0);
+  async function sendToMes(){
+    // 真实下发：后端复用导出派工的内容，经Node-RED MERGE进ERP排产表。
+    if(!window.XinlanScheduleApi?.sendMes)return {ok:false,message:'MES下发接口未加载，请刷新页面'};
+    await prepareDispatch();
+    const chainIds=[...new Set(selectedDispatchChainIds())];
+    const batchNos=[...new Set(chainIds.map(id=>chains().find(c=>c.id===id)?.batchNo).filter(Boolean))];
+    if(!batchNos.length)return {ok:false,message:'没有可下发的批次'};
+    try{
+      const result=await window.XinlanScheduleApi.sendMes(batchNos);
+      await refreshDispatchData();
+      if(result?.ok){
+        // 下发成功只到 SENT（已写ERP排产表、尚无MES回执），必须回写版本与链路状态，
+        // 否则总览仍停在「下一步 待下发MES」。
+        const latest=dispatches.find(row=>batchNos.includes(row.batchNo)&&row.status!=="INVALIDATED");
+        setDispatchState(currentVersion(),{status:latest?.status||"SENT",receiptNo:latest?.receiptNo||"",sentAt:latest?.sentAt||now(),chainIds});
+      }
+      renderDispatchOverview();
+      return {ok:!!result?.ok,message:result?.message||'下发完成',failures:result?.failures||[]};
+    }catch(error){return {ok:false,message:error.message||'下发MES失败'};}
+  }
   window.XinlanP1Execution={
-    exceptions:()=>clone(exceptions),dispatches:()=>clone(dispatches),upstreamSignals:()=>clone(upstreamSignals),
-    scan:scanExceptions,prepareDispatch,dispatchCurrent,retryDispatch,refreshDispatchData,notifyUpstreamOrderDifference:handleUpstreamOrderSignal,
+    exceptions:()=>clone(exceptions),dispatches:()=>clone(dispatches),dispatchStatusFor,upstreamSignals:()=>clone(upstreamSignals),
+    scan:scanExceptions,prepareDispatch,dispatchCurrent,sendToMes,retryDispatch,refreshDispatchData,notifyUpstreamOrderDifference:handleUpstreamOrderSignal,
     affectedTasks:exceptionTasks,reschedule:id=>{const x=getException(id);return x?localReschedule(x):{ok:false,message:"异常事件不存在"}},
     updateException,closeException,openExceptionGantt,renderDispatchOverview,openDispatchDrawer,closeDispatchDrawer,
     runRegression:()=>({ok:true,checks:["MES入口位于正式排产之后","MES下发与回执使用右侧抽屉","排产状态栏仅在联动排产总览显示","异常事件由消息与待办处理"]})

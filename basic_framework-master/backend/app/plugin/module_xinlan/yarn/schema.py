@@ -38,6 +38,7 @@ class YarnInventoryOutSchema(BaseModel):
     bad: Decimal = Decimal("0")
     customer: Decimal = Decimal("0")
     reserved: Decimal = Decimal("0")
+    pickedTotal: Decimal = Decimal("0")
     demand7: Decimal = Decimal("0")
     demand14: Decimal = Decimal("0")
     demand30: Decimal = Decimal("0")

@@ -8,6 +8,8 @@
       Date.parse(row.preparation_start_at) <= Date.parse(row.preparation_end_at) &&
       Date.parse(row.preparation_end_at) === Date.parse(row.warping_start_at) &&
       Date.parse(row.warping_start_at) <= Date.parse(row.warping_end_at) &&
+      row.dye_start_at && Number.isFinite(Date.parse(row.dye_start_at)) &&
+      Date.parse(row.warping_end_at) <= Date.parse(row.dye_start_at) &&
       (!anchors || (anchors.has(String(row.dye_task_id)) &&
         Number(anchors.get(String(row.dye_task_id)).start) === Date.parse(row.dye_start_at) &&
         Number(anchors.get(String(row.dye_task_id)).end) === Date.parse(row.dye_end_at))));

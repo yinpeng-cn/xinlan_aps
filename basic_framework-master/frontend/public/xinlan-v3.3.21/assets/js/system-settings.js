@@ -470,7 +470,7 @@
   const RUNTIME_SECTIONS=['batch','lock','resource','schedule'];
   const RUNTIME_PANELS=['panel-batch','panel-lock','panel-resource','panel-schedule'];
   const RUNTIME_FIELDS=[
-    {section:'schedule',field:'yarn_prep_lead_days',id:'yarnPrepLeadDays',panel:'panel-schedule',label:'备纱提前天数',kind:'number'},
+    {section:'schedule',field:'yarn_prep_lead_days',id:'yarnPrepLeadDays',panel:'panel-schedule',label:'领纱提前天数',kind:'number'},
     {section:'schedule',field:'warping_lead_days',id:'warpingLeadDays',panel:'panel-schedule',label:'整经提前天数',kind:'number'},
     {section:'batch',field:'max_batch_qty',panel:'panel-batch',label:'染缸最大批量',kind:'number'},
     {section:'batch',field:'auto_generate',panel:'panel-batch',label:'拆缸建议自动生成',kind:'switch'},
@@ -513,7 +513,7 @@
       const value=doc[field.section]?.[field.field];
       if(value===undefined||value===null)return;
       const el=runtimeControl(field);if(!el)return;
-      if(field.kind==='switch'){const on=field.field==='beam_type_strict_check'||Boolean(value);el.classList.toggle('on',on);runtimeSwitchLabel(el,on);}
+      if(field.kind==='switch'){const on=(typeof value==='string'?['true','1','on'].includes(value.toLowerCase()):Boolean(value));el.classList.toggle('on',on);runtimeSwitchLabel(el,on);}
       else el.value=String(value);
     });
   }
@@ -521,7 +521,7 @@
     const rules={};
     RUNTIME_FIELDS.forEach(field=>{
       const el=runtimeControl(field);if(!el)return;
-      if(field.kind==='switch'){(rules[field.section]??={})[field.field]=field.field==='beam_type_strict_check'||el.classList.contains('on');return}
+      if(field.kind==='switch'){(rules[field.section]??={})[field.field]=el.classList.contains('on');return}
       if(field.kind==='number'){
         const value=Number(el.value);
         if(field.section==='schedule'&&(!el.value.trim()||!Number.isFinite(value)||value<0||value>15))throw new Error(`${field.label}必须为0至15之间的天数`);

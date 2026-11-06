@@ -53,6 +53,16 @@ async def export_mes_csv_controller(
     return ResponseSchema(data=await export_mes_csv(db, auth.tenant_id, data.batch_nos, preview, auth.user.id if auth.user else None))
 
 
+@ScheduleRouter.post("/mes-send", summary="下发MES：把派工内容写入Oracle排产表（经Node-RED）")
+async def send_mes_controller(
+    data: ScheduleDispatchReceiptSchema,
+    db: Annotated[AsyncSession, Depends(db_getter)],
+    auth: Annotated[AuthSchema, Depends(AuthPermission(["module_xinlan:schedule:dispatch"]))],
+) -> ResponseSchema[dict]:
+    from .mes_send import send_mes
+    return ResponseSchema(data=await send_mes(db, auth.tenant_id, data.batch_nos, auth.user.id if auth.user else None))
+
+
 @ScheduleRouter.get("/mes-dispatches", summary="查询持久化MES下发包及真实回执")
 async def mes_dispatch_history_controller(
     db: Annotated[AsyncSession, Depends(db_getter)],
@@ -62,7 +72,7 @@ async def mes_dispatch_history_controller(
     return ResponseSchema(data=await history(db,auth.tenant_id))
 
 
-@ScheduleRouter.post("/mes-preparation-status", summary="查询备纱整经回执，缺省按完成展示")
+@ScheduleRouter.post("/mes-preparation-status", summary="查询领纱整经状态：领纱按WMS出库明细判定，整经缺省按完成展示")
 async def mes_preparation_status_controller(
     data: ScheduleDispatchReceiptSchema,
     db: Annotated[AsyncSession, Depends(db_getter)],
@@ -72,7 +82,7 @@ async def mes_preparation_status_controller(
     return ResponseSchema(data=await preparation_status(db,auth.tenant_id,data.batch_nos))
 
 
-@ScheduleRouter.post("/mes-receipts", summary="预留备纱/整经真实状态回执接口")
+@ScheduleRouter.post("/mes-receipts", summary="预留领纱/整经真实状态回执接口")
 async def mes_receipt_controller(
     data: MesReceiptSchema,
     db: Annotated[AsyncSession, Depends(db_getter)],
@@ -226,6 +236,37 @@ async def adjust_schedule_task_controller(
         [getattr(role, "name", "") for role in (getattr(auth.user, "roles", None) or [])],
     )
     return ResponseSchema(data=result, msg="排产任务调整成功")
+
+
+@ScheduleRouter.get("/unlock-requests", summary="查询持久化解锁审批")
+async def unlock_requests_controller(
+    db: Annotated[AsyncSession, Depends(db_getter)],
+    auth: Annotated[AuthSchema, Depends(AuthPermission(_QUERY))],
+) -> ResponseSchema[list[dict]]:
+    from .unlock_approval import history
+    return ResponseSchema(data=await history(db,auth.tenant_id))
+
+
+@ScheduleRouter.post("/unlock-requests", summary="申请解锁，保留所有资源预占")
+async def submit_unlock_request_controller(
+    data: ScheduleUnlockBatchSchema,
+    db: Annotated[AsyncSession, Depends(db_getter)],
+    auth: Annotated[AuthSchema, Depends(AuthPermission(_QUERY))],
+) -> ResponseSchema[dict]:
+    from .unlock_approval import submit
+    return ResponseSchema(data=await submit(db,auth.tenant_id,data,auth.user.id if auth.user else None))
+
+
+@ScheduleRouter.post("/unlock-requests/{request_no}/decision", summary="审批后事务释放资源或驳回")
+async def decide_unlock_request_controller(
+    request_no: str,
+    db: Annotated[AsyncSession, Depends(db_getter)],
+    auth: Annotated[AuthSchema, Depends(AuthPermission(["module_xinlan:schedule:unlock"]))],
+    approve: bool = True,
+) -> ResponseSchema[dict]:
+    from .unlock_approval import decide
+    roles=[getattr(role,'name','') for role in (getattr(auth.user,'roles',None) or [])]
+    return ResponseSchema(data=await decide(db,auth.tenant_id,request_no,approve,auth.user.id if auth.user else None,roles))
 
 
 @ScheduleRouter.post("/tasks/unlock-batch", summary="事务解锁多个排产任务")

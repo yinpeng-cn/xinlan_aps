@@ -39,7 +39,7 @@ def free(mid,peers):
 
 def test_past_due_forward_rebuilds_new_durations_and_preparation_bounds():
     tasks,batches,operations,links=fixture()
-    assert place_backward(tasks,links,batches,operations,[],NOW,free,lambda b,o:720)[0]['strategy']=='FORWARD_FALLBACK'
+    assert place_backward(tasks,links,batches,operations,[],NOW,free,lambda b,o:720)[0]['strategy']=='FAILED'
     result=place_forward(tasks,links,batches,operations,[],NOW,free,lambda b,o:720,{1})
     assert result[0]['strategy']=='FORWARD' and result[0]['due_risk']
     assert tasks[0].start_at>=NOW+timedelta(days=2)
@@ -139,16 +139,16 @@ def test_real_formal_refresh_rebuilds_or_restores_without_accepting_stale_envelo
         async def scalars(self,statement):return Result(next(self.scalar_reads))
         def add(self,value):self.added.append(value)
         async def flush(self):self.flushed+=1
-    monkeypatch.setattr(module,'get_json_param',AsyncMock(return_value={}))
+    monkeypatch.setattr(module,'get_json_param',AsyncMock(return_value={'schedule':{'yarn_prep_lead_days':1,'warping_lead_days':1}}))
     monkeypatch.setattr(ScheduleService,'_preparation_context',AsyncMock())
     monkeypatch.setattr(ScheduleService,'_load_preparation_minutes',AsyncMock(return_value={}))
-    monkeypatch.setattr(ScheduleService,'_calendar_availability',lambda *a: {i:[(NOW,NOW+timedelta(days=10))] if has_calendar else [] for i in (1,2)})
+    monkeypatch.setattr(ScheduleService,'_calendar_availability',lambda *a: {i:[(NOW-timedelta(days=365),NOW+timedelta(days=10))] if has_calendar else [] for i in (1,2)})
     monkeypatch.setattr(ScheduleService,'_resource_blockers',lambda *a: [])
     monkeypatch.setattr(ScheduleService,'_machine_minutes',lambda op,*a:180 if op.id==1 else 240)
     plan=NS(summary={'keep':42})
     session=Session()
     if not has_calendar:
-        with pytest.raises(CustomException,match='无足够可用班次'):
+        with pytest.raises(CustomException,match='顺排均失败'):
             asyncio.run(ScheduleService._refresh_formal_candidate(session,'1',plan,tasks))
         assert [(t.start_at,t.end_at) for t in tasks]==old
         assert all(t._calendar_segments==[(s.start_at,s.end_at)] for t,s in zip(tasks,persistent))
@@ -156,7 +156,59 @@ def test_real_formal_refresh_rebuilds_or_restores_without_accepting_stale_envelo
         assert plan.summary=={'keep':42}
     else:
         asyncio.run(ScheduleService._refresh_formal_candidate(session,'1',plan,tasks))
-        assert plan.summary['formal_backward_placement'][0]['strategy']=='FORWARD'
+        assert plan.summary['formal_backward_placement'][0]['strategy']=='BACKWARD'
         assert session.deleted==1 and session.flushed==1
         assert sum(s.processing_minutes for s in session.added)==420
-        assert all('交期风险' in t.warning_text for t in tasks)
+        assert all(t.end_at < NOW for t in tasks)
+        assert all('按交期倒排' in t.warning_text for t in tasks)
+
+
+def test_formal_refresh_falls_back_to_forward_with_due_risk(monkeypatch):
+    import asyncio
+    from unittest.mock import AsyncMock
+    import app.plugin.module_xinlan.schedule.service as module
+    tasks,batches,operations,links=fixture()
+    for task in tasks:
+        task.batch_id=1;task.lock_state='UNLOCKED';task.status='PLANNED';task.version=1;task.warning_text=None
+    # 交期 5 天前：唯一的交期前空档只有 1 小时，装不下 180/240 分钟 → 倒排必失败；
+    # 当前时间之后有充足班次 → 顺排应成功并标注交期风险。
+    batch={**batches[1], 'due_at':NOW-timedelta(days=5), 'product_id':3, 'quantity':2000}
+    for key,op in operations.items():
+        op.id=key;op.route_id=1;op.min_transfer_minutes=0
+    route=[dict(id=key,route_id=1,operation_id=key,operation_code='OP-101' if key==1 else 'OP-001',
+        seq_no=key,min_transfer_minutes=0) for key in operations]
+    persistent=[NS(task_id=t.id,start_at=t.start_at,end_at=t.end_at) for t in tasks]
+    class Result:
+        def __init__(self,value):self.value=value
+        def scalars(self):return self
+        def mappings(self):return self
+        def all(self):return self.value
+    class Session:
+        def __init__(self):
+            self.reads=iter([[NS(task_id=t.id,batch_id=1,quantity=2000) for t in tasks],[batch],route])
+            self.scalar_reads=iter([[NS(id=i,machine_type='DYEING') for i in (1,2)],[],[],[],[],
+                list(operations.values()),[],persistent,[]])
+            self.deleted=0;self.added=[];self.flushed=0
+        async def execute(self,statement,params=None):
+            if str(statement).startswith('DELETE'):
+                self.deleted+=1;return Result([])
+            return Result(next(self.reads))
+        async def scalars(self,statement):return Result(next(self.scalar_reads))
+        def add(self,value):self.added.append(value)
+        async def flush(self):self.flushed+=1
+    monkeypatch.setattr(module,'get_json_param',AsyncMock(return_value={'schedule':{'yarn_prep_lead_days':1,'warping_lead_days':1}}))
+    monkeypatch.setattr(ScheduleService,'_preparation_context',AsyncMock())
+    monkeypatch.setattr(ScheduleService,'_load_preparation_minutes',AsyncMock(return_value={}))
+    monkeypatch.setattr(ScheduleService,'_calendar_availability',lambda *a: {i:[
+        (NOW-timedelta(days=10),NOW-timedelta(days=10)+timedelta(hours=1)),
+        (NOW,NOW+timedelta(days=10))] for i in (1,2)})
+    monkeypatch.setattr(ScheduleService,'_resource_blockers',lambda *a: [])
+    monkeypatch.setattr(ScheduleService,'_machine_minutes',lambda op,*a:180 if op.id==1 else 240)
+    plan=NS(summary={'keep':42})
+    session=Session()
+    asyncio.run(ScheduleService._refresh_formal_candidate(session,'1',plan,tasks))
+    placement=plan.summary['formal_backward_placement']
+    assert [r['strategy'] for r in placement]==['FORWARD'] and placement[0]['due_risk']
+    assert all(t.start_at>=NOW for t in tasks)
+    assert all('交期风险' in t.warning_text for t in tasks)
+    assert session.deleted==1 and sum(s.processing_minutes for s in session.added)==420

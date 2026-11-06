@@ -195,6 +195,8 @@ class SalesOrderCRUD:
             return None
 
         values = data.model_dump(exclude_unset=True, exclude_none=True)
+        if 'promised_at' in data.model_fields_set or 'promised_date' in values:
+            values['promised_at'] = data.promised_at
         if "customer_id" in values:
             await SalesOrderCRUD._check_customer(session, tenant_id, values["customer_id"])
         if "sales_order_no" in values:
