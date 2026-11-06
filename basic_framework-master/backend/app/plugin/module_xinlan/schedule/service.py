@@ -5550,33 +5550,38 @@ class ScheduleService:
                 _eligible_machines(batch, operation), preparation_by_product_route)
             return int(operation.min_transfer_minutes or 0) if value is None else value
 
-        backward_results = place_backward(generated_tasks, task_batch_links,
-            {row["id"]: row for row in batch_rows}, operation_by_id, precedence_rows,
-            now, _backward_free, _backward_handover, allow_past=True)
-        late_results = [result for result in backward_results if result["strategy"] != "BACKWARD"]
-        if late_results:
-            # 交期前倒排不成立时从当前时间重新顺排：方案仍可执行，但必须显式标注交期风险，
-            # 不能把「排不下」直接变成「排不了」。
-            forward_results = place_forward(generated_tasks, task_batch_links,
-                {row["id"]: row for row in batch_rows}, operation_by_id, precedence_rows,
+        batch_by_id = {row["id"]: row for row in batch_rows}
+        forward_warnings: list[str] = []
+
+        def _place_with_risk():
+            """按交期倒排；倒排不成立的组件改从当前时间顺排并记录交期风险。"""
+            results = place_backward(generated_tasks, task_batch_links,
+                batch_by_id, operation_by_id, precedence_rows,
+                now, _backward_free, _backward_handover, allow_past=True)
+            late = [result for result in results if result["strategy"] != "BACKWARD"]
+            if not late:
+                return results
+            forwards = place_forward(generated_tasks, task_batch_links,
+                batch_by_id, operation_by_id, precedence_rows,
                 now, _backward_free, _backward_handover,
-                {bid for result in late_results for bid in result["batch_ids"]})
-            unresolved = [result for result in forward_results if result["strategy"] != "FORWARD"]
+                {bid for result in late for bid in result["batch_ids"]})
+            unresolved = [result for result in forwards if result["strategy"] != "FORWARD"]
             if unresolved:
                 raise CustomException(msg="按交期倒排与顺排均失败：" + "；".join(
                     result["reason"] for result in unresolved if result["reason"]), status_code=400)
-            batch_no_by_id = {row["id"]: row["batch_no"] for row in batch_rows}
-            for result in forward_results:
-                names = "、".join(batch_no_by_id.get(bid, str(bid)) for bid in result["batch_ids"])
-                warnings.append(
-                    f"批次 {names} 无法在交期前完成，已改为顺排（存在交期风险）"
-                    if result.get("due_risk") else f"批次 {names} 按交期倒排不成立，已改为顺排")
-            backward_results = [result for result in backward_results
-                                if result["strategy"] == "BACKWARD"] + forward_results
+            for result in forwards:
+                names = "、".join((batch_by_id.get(bid) or {}).get("batch_no") or str(bid)
+                                 for bid in result["batch_ids"])
+                text = (f"批次 {names} 无法在交期前完成，已改为顺排（存在交期风险）"
+                        if result.get("due_risk") else f"批次 {names} 按交期倒排不成立，已改为顺排")
+                if text not in forward_warnings:
+                    forward_warnings.append(text)
+            return [result for result in results
+                    if result["strategy"] == "BACKWARD"] + forwards
+
+        backward_results = _place_with_risk()
         def _replan_joint():
-            return place_backward(generated_tasks, task_batch_links,
-                {row["id"]: row for row in batch_rows}, operation_by_id, precedence_rows,
-                now, _backward_free, _backward_handover, allow_past=True)
+            return _place_with_risk()
 
         joint_selection = await cls._select_joint_weaving_resources(
             session, tenant_id, generated_tasks, task_batch_links,
@@ -5587,6 +5592,7 @@ class ScheduleService:
             backward_results = _replan_joint()
             warnings.append(f"织机与织轴联合选取调整 {len(joint_selection['changes'])} 个织造任务，"
                             f"织轴缺口 {joint_selection['missing_before']} → {joint_selection['missing_after']} 根")
+        warnings.extend(forward_warnings)
         warnings.extend(risk for result in backward_results for risk in result.get("risks", []))
         await session.flush()
         # 为每条逻辑任务落库实际生产片段。跨班次任务的休息/停产间隔不计入
