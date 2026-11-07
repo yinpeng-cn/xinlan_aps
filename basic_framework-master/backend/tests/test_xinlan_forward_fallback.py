@@ -3,7 +3,7 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from app.plugin.module_xinlan.schedule.backward import place_backward
+from app.plugin.module_xinlan.schedule.backward import latest_segments, place_backward
 from app.plugin.module_xinlan.schedule.forward import earliest_segments, place_forward
 from app.plugin.module_xinlan.schedule.service import ScheduleService
 
@@ -139,13 +139,16 @@ def test_real_formal_refresh_rebuilds_or_restores_without_accepting_stale_envelo
         async def scalars(self,statement):return Result(next(self.scalar_reads))
         def add(self,value):self.added.append(value)
         async def flush(self):self.flushed+=1
-    monkeypatch.setattr(module,'get_json_param',AsyncMock(return_value={'schedule':{'yarn_prep_lead_days':1,'warping_lead_days':1}}))
+    monkeypatch.setattr(module,'get_json_param',AsyncMock(return_value={
+        'schedule':{'yarn_prep_lead_days':1,'warping_lead_days':1},
+        # 本用例专门验证贴交期倒排这条口径，锚点必须显式钉住 due（默认已是 asap）。
+        'policy':{'general':{'placementAnchor':'due'}}}))
     monkeypatch.setattr(ScheduleService,'_preparation_context',AsyncMock())
     monkeypatch.setattr(ScheduleService,'_load_preparation_minutes',AsyncMock(return_value={}))
     monkeypatch.setattr(ScheduleService,'_calendar_availability',lambda *a: {i:[(NOW-timedelta(days=365),NOW+timedelta(days=10))] if has_calendar else [] for i in (1,2)})
     monkeypatch.setattr(ScheduleService,'_resource_blockers',lambda *a: [])
     monkeypatch.setattr(ScheduleService,'_machine_minutes',lambda op,*a:180 if op.id==1 else 240)
-    plan=NS(summary={'keep':42})
+    plan=NS(id=7, summary={'keep':42})
     session=Session()
     if not has_calendar:
         with pytest.raises(CustomException,match='顺排均失败'):
@@ -156,7 +159,7 @@ def test_real_formal_refresh_rebuilds_or_restores_without_accepting_stale_envelo
         assert plan.summary=={'keep':42}
     else:
         asyncio.run(ScheduleService._refresh_formal_candidate(session,'1',plan,tasks))
-        assert plan.summary['formal_backward_placement'][0]['strategy']=='BACKWARD'
+        assert plan.summary['formal_placement'][0]['strategy']=='BACKWARD'
         assert session.deleted==1 and session.flushed==1
         assert sum(s.processing_minutes for s in session.added)==420
         assert all(t.end_at < NOW for t in tasks)
@@ -204,11 +207,131 @@ def test_formal_refresh_falls_back_to_forward_with_due_risk(monkeypatch):
         (NOW,NOW+timedelta(days=10))] for i in (1,2)})
     monkeypatch.setattr(ScheduleService,'_resource_blockers',lambda *a: [])
     monkeypatch.setattr(ScheduleService,'_machine_minutes',lambda op,*a:180 if op.id==1 else 240)
-    plan=NS(summary={'keep':42})
+    plan=NS(id=7, summary={'keep':42})
     session=Session()
     asyncio.run(ScheduleService._refresh_formal_candidate(session,'1',plan,tasks))
-    placement=plan.summary['formal_backward_placement']
+    placement=plan.summary['formal_placement']
     assert [r['strategy'] for r in placement]==['FORWARD'] and placement[0]['due_risk']
     assert all(t.start_at>=NOW for t in tasks)
     assert all('交期风险' in t.warning_text for t in tasks)
     assert session.deleted==1 and sum(s.processing_minutes for s in session.added)==420
+
+
+def test_formal_refresh_asap_anchor_never_plans_in_the_past(monkeypatch):
+    """默认锚点已改为尽早开工：交期已过也不能把计划写进过去的时间。"""
+    import asyncio
+    from unittest.mock import AsyncMock
+    import app.plugin.module_xinlan.schedule.service as module
+    tasks,batches,operations,links=fixture()
+    for task in tasks:
+        task.batch_id=1;task.lock_state='UNLOCKED';task.status='PLANNED';task.version=1;task.warning_text='original'
+    # 交期 20 天前、齐套时间就是现在：倒排会把整条链路压到过去，尽早开工必须从 NOW 起。
+    batch={**batches[1],'product_id':3,'quantity':2000}
+    for key,op in operations.items():
+        op.id=key;op.route_id=1;op.min_transfer_minutes=0
+    route=[dict(id=key,route_id=1,operation_id=key,operation_code='OP-101' if key==1 else 'OP-001',
+        seq_no=key,min_transfer_minutes=0) for key in operations]
+    persistent=[NS(task_id=t.id,start_at=t.start_at,end_at=t.end_at) for t in tasks]
+    class Result:
+        def __init__(self,value):self.value=value
+        def scalars(self):return self
+        def mappings(self):return self
+        def all(self):return self.value
+    class Session:
+        def __init__(self):
+            self.reads=iter([[NS(task_id=t.id,batch_id=1,quantity=2000) for t in tasks],[batch],route])
+            self.scalar_reads=iter([[NS(id=i,machine_type='DYEING') for i in (1,2)],[],[],[],[],
+                list(operations.values()),[],persistent,[]])
+            self.deleted=0;self.added=[];self.flushed=0
+        async def execute(self,statement,params=None):
+            if str(statement).startswith('DELETE'):
+                self.deleted+=1;return Result([])
+            return Result(next(self.reads))
+        async def scalars(self,statement):return Result(next(self.scalar_reads))
+        def add(self,value):self.added.append(value)
+        async def flush(self):self.flushed+=1
+    # 不给 placementAnchor → 走默认 asap
+    monkeypatch.setattr(module,'get_json_param',AsyncMock(return_value={
+        'schedule':{'yarn_prep_lead_days':1,'warping_lead_days':1}}))
+    monkeypatch.setattr(ScheduleService,'_preparation_context',AsyncMock())
+    monkeypatch.setattr(ScheduleService,'_load_preparation_minutes',AsyncMock(return_value={}))
+    monkeypatch.setattr(ScheduleService,'_calendar_availability',lambda *a:{i:[
+        (NOW-timedelta(days=30),NOW+timedelta(days=10))] for i in (1,2)})
+    monkeypatch.setattr(ScheduleService,'_resource_blockers',lambda *a:[])
+    monkeypatch.setattr(ScheduleService,'_machine_minutes',lambda op,*a:180 if op.id==1 else 240)
+    plan=NS(id=7, summary={'keep':42})
+    asyncio.run(ScheduleService._refresh_formal_candidate(Session(),'1',plan,tasks))
+    assert plan.summary['placement_anchor']=='asap'
+    assert [r['strategy'] for r in plan.summary['formal_placement']]==['FORWARD']
+    assert all(t.start_at>=NOW for t in tasks)
+    assert all(t.end_at>=NOW for t in tasks)
+    assert all('交期风险' in t.warning_text for t in tasks)
+
+
+def test_forward_seed_key_gives_the_earliest_due_the_early_slot():
+    """同一台机只够抢一个早班时，排序键决定谁先排：交期最早的必须先排。
+
+    顺排会把同设备上"还没重排的旧窗口"当成遮挡，所以两个任务的初始窗口都放到
+    日历视界之外，这里只检验排序键本身。
+    """
+    stale = NOW + timedelta(days=60)
+    loose = NS(id=1, task_no='1', machine_id=1, sequence_no=1, process_operation_id=1,
+        start_at=stale, end_at=stale + timedelta(hours=3),
+        _calendar_segments=[(stale, stale + timedelta(hours=3))])
+    urgent = NS(id=2, task_no='2', machine_id=1, sequence_no=1, process_operation_id=1,
+        start_at=stale, end_at=stale + timedelta(hours=3),
+        _calendar_segments=[(stale, stale + timedelta(hours=3))])
+    tasks = [loose, urgent]
+    batch_by_id = {1: dict(id=1, due_at=NOW + timedelta(days=30), material_ready_at=NOW),
+                   2: dict(id=2, due_at=NOW + timedelta(days=2), material_ready_at=NOW)}
+    operations = {1: NS(operation_id=1, seq_no=1)}
+    links = [(loose, 1, 1000), (urgent, 2, 1000)]
+
+    def by_due(task):
+        return (batch_by_id[2 if task is urgent else 1]['due_at'], task.sequence_no, task.task_no)
+
+    # 不传排序键：按任务号，交期宽松的那单先抢早班。
+    place_forward(tasks, links, batch_by_id, operations, [], NOW, free, lambda b, o: 0, set(batch_by_id))
+    assert loose.start_at == NOW and urgent.start_at > loose.start_at
+    for task in tasks:
+        task.start_at = stale
+        task.end_at = stale + timedelta(hours=3)
+        task._calendar_segments = [(stale, stale + timedelta(hours=3))]
+    # 传交期排序键：只剩 2 天交期的那单抢到早班。
+    place_forward(tasks, links, batch_by_id, operations, [], NOW, free, lambda b, o: 0, set(batch_by_id),
+                  seed_key=by_due)
+    assert urgent.start_at == NOW and loose.start_at > urgent.start_at
+
+
+WORK5 = [(NOW + timedelta(days=k, hours=8), NOW + timedelta(days=k, hours=16)) for k in range(5)]
+
+
+def spans(excluded):
+    """5 天白班日历，excluded 那几天已被别的活占用。"""
+    return [window for index, window in enumerate(WORK5) if index not in excluded]
+
+
+def test_forward_starts_at_the_earliest_slot_the_job_can_finish_in():
+    # 第 2 天排着别的活：8 小时的早班块装不下 12 小时的任务，就不能只排一半再跳周。
+    jumped = earliest_segments(spans({1}), NOW, 12 * 3600, working=WORK5)
+    assert jumped == [(WORK5[2][0], WORK5[2][1]), (WORK5[3][0], WORK5[3][0] + timedelta(hours=4))]
+    strided = earliest_segments(spans({1}), NOW, 12 * 3600)
+    assert strided == [(WORK5[0][0], WORK5[0][1]), (WORK5[2][0], WORK5[2][0] + timedelta(hours=4))]
+
+
+def test_backward_ends_in_the_latest_slot_the_job_can_finish_in():
+    anchored = latest_segments(spans({3}), NOW, NOW + timedelta(days=5), 12 * 3600, working=WORK5)
+    assert anchored == [(WORK5[1][0] + timedelta(hours=4), WORK5[1][1]), (WORK5[2][0], WORK5[2][1])]
+    strided = latest_segments(spans({3}), NOW, NOW + timedelta(days=5), 12 * 3600)
+    assert strided == [(WORK5[2][0] + timedelta(hours=4), WORK5[2][1]), (WORK5[4][0], WORK5[4][1])]
+
+
+def test_place_forward_threads_calendar_blocks_into_the_search():
+    task = NS(id=1, task_no='1', machine_id=1, sequence_no=1, process_operation_id=1,
+        start_at=NOW, end_at=NOW + timedelta(hours=12),
+        _calendar_segments=[(NOW, NOW + timedelta(hours=12))])
+    result = place_forward([task], [(task, 1, 1000)], {1: dict(id=1, route_id=1,
+        due_at=NOW + timedelta(days=30), material_ready_at=NOW)}, {1: NS(operation_id=1, seq_no=1)},
+        [], NOW, lambda mid, peers: spans({1}), lambda b, o: 0, {1}, working=lambda mid: WORK5)
+    assert result[0]['strategy'] == 'FORWARD' and not result[0]['due_risk']
+    assert task.start_at == WORK5[2][0] and len(task._calendar_segments) == 2

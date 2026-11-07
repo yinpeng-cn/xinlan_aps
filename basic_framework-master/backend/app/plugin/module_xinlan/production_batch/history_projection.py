@@ -84,6 +84,11 @@ def project_history(context, current_rows):
     def refresh(item, tail=False):
         row = by_no.get(item.get("no"))
         if not row or not row.get("plan_id"):
+            if row and not tail and item.get("chainId"):
+                # 方案已被取消或替换：快照里的旧链路号不能再把批次说成已建链，
+                # 否则重新生成链路会被"上一轮已排"挡住。任务归属才是当前事实。
+                for key in ("chainId", "memberChainId", "sharedChainId"):
+                    item[key] = ""
             return item
         peers = row.get("peers") or []
         item["chainId"] = f"DB-LINK-{row['plan_id']}-{row['id']}"

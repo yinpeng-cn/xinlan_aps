@@ -37,7 +37,8 @@ def select_joint_machines(tasks, options, replan, evaluate):
                 task._calendar_segments = [(task.start_at, task.end_at)]
                 trials += 1
                 results = replan()
-                if any(r['strategy'] != 'BACKWARD' for r in results):
+                # 锚点可能是尽早开工或贴交期倒排，两种都算可执行；只有失败才拒这个候选。
+                if any(r['strategy'] == 'FAILED' for r in results):
                     continue
                 candidate_score = evaluate()
                 # Resource feasibility precedes all optimization preferences.

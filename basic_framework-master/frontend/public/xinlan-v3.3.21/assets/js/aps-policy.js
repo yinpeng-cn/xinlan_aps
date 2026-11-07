@@ -16,8 +16,8 @@
       {maxDays:9999,factor:1,label:"远期60天以上"}
     ],
     customerFactors:{S:1.5,A:1.25,B:1.1,C:1},
-    device:{highCapacity:true,capacityBasis:"产品 × 设备实际产能",tieBreak:"五项目标综合评分",fixedRelation:"固定映射硬约束",strictCheck:true},
-    general:{earlyDays:10,reserveRatio:5,sameColor:true,continuity:true,horizonDays:90},
+    device:{highCapacity:true,capacityBasis:"产品 × 设备实际产能",tieBreak:"五项目标综合评分",fixedRelation:"固定映射硬约束"},
+    general:{earlyDays:10,sameColor:true,continuity:true,horizonDays:90},
     hardConstraints:[
       {key:"tech",name:"工艺卡生效与工艺路线完整",source:"PLM/技术工艺卡"},
       {key:"material",name:"原纱编码、需求及供给数据完整；已知缺口转风险跟踪",source:"ERP/WMS/采购供给数据"},
@@ -58,6 +58,9 @@
     if(next?.deviceWeights&&!Object.hasOwn(next.deviceWeights,'energy')&&Object.values(next.deviceWeights).reduce((sum,v)=>sum+num(v),0)===100)merged.deviceWeights.energy=0;
     if(Object.prototype.hasOwnProperty.call(next?.weights||{},"cash"))merged.weights.due=defaults.weights.due;
     migrateLegacyRatios(merged);
+    // 机台预留比例和候选设备强制校验已移出排产策略，历史配置也不再继续传播。
+    delete merged.general.reserveRatio;
+    delete merged.device.strictCheck;
     merged.weights=Object.fromEntries(Object.keys(defaults.weights).map(key=>[key,num(merged.weights?.[key],defaults.weights[key])]));
     merged.deviceWeights=Object.fromEntries(Object.keys(defaults.deviceWeights).map(key=>[key,num(merged.deviceWeights?.[key],defaults.deviceWeights[key])]));
     return merged;
@@ -94,9 +97,7 @@
     setSwitch(root,"apsHighCapacitySwitch",config.device.highCapacity);
     setValue(root,"apsCapacityBasis",config.device.capacityBasis);
     setValue(root,"apsDeviceTieBreak",config.device.tieBreak);
-    setSwitch(root,"apsStrictDeviceCheck",config.device.strictCheck);
     setValue(root,"apsEarlyDays",config.general.earlyDays);
-    setValue(root,"apsReserveRatio",config.general.reserveRatio);
     setSwitch(root,"apsSameColorSwitch",config.general.sameColor);
     setSwitch(root,"apsContinuitySwitch",config.general.continuity);
     setValue(root,"apsHorizonDays",config.general.horizonDays);
@@ -114,9 +115,7 @@
     if(root.getElementById("apsHighCapacitySwitch"))next.device.highCapacity=on("apsHighCapacitySwitch");
     if(value("apsCapacityBasis"))next.device.capacityBasis=value("apsCapacityBasis");
     if(value("apsDeviceTieBreak"))next.device.tieBreak=value("apsDeviceTieBreak");
-    if(root.getElementById("apsStrictDeviceCheck"))next.device.strictCheck=on("apsStrictDeviceCheck");
     next.general.earlyDays=num(value("apsEarlyDays"),next.general.earlyDays);
-    next.general.reserveRatio=num(value("apsReserveRatio"),next.general.reserveRatio);
     if(root.getElementById("apsSameColorSwitch"))next.general.sameColor=on("apsSameColorSwitch");
     if(root.getElementById("apsContinuitySwitch"))next.general.continuity=on("apsContinuitySwitch");
     next.general.horizonDays=num(value("apsHorizonDays"),next.general.horizonDays);

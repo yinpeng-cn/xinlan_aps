@@ -9,6 +9,11 @@ from decimal import Decimal, InvalidOperation
 RULE_VERSION = "PREPARATION_BEFORE_DYE_V2"
 DYE_CODES = frozenset({"OP-101", "OP-102"})
 DEFAULTS = {"yarn_prep_lead_days": 1, "warping_lead_days": 1}
+TIMING_DEFAULTS = {
+    "purchase_arrival_buffer_days": 2,
+    "reed_threading_lead_hours": 2,
+    "reed_turnaround_hours": 2,
+}
 
 
 def preparation_rules(document, *, require_explicit=False):
@@ -36,6 +41,38 @@ def preparation_rules(document, *, require_explicit=False):
                 raise ValueError()
         except (InvalidOperation, ValueError, TypeError):
             raise ValueError(f"{key} 必须是0至15之间的天数") from None
+        result[key] = float(value)
+    return result
+
+
+def schedule_timing_rules(document, *, require_explicit=False):
+    """读取系统设置中的采购风险与钢筘占用时间参数。"""
+    document = {} if document is None else document
+    if not isinstance(document, dict):
+        raise ValueError("已发布排产规则必须为对象")
+    if "published" in document or ("draft" in document and "schedule" not in document):
+        document = document.get("published", {})
+    section = document.get("schedule", {})
+    if not isinstance(section, dict):
+        raise ValueError("采购/钢筘规则必须为对象")
+    result = {}
+    limits = {
+        "purchase_arrival_buffer_days": 15,
+        "reed_threading_lead_hours": 48,
+        "reed_turnaround_hours": 48,
+    }
+    for key, default in TIMING_DEFAULTS.items():
+        if require_explicit and key not in section:
+            raise ValueError(f"已发布排产规则缺少 {key}")
+        raw = section.get(key, default)
+        try:
+            if isinstance(raw, bool):
+                raise ValueError()
+            value = Decimal(str(raw))
+            if not value.is_finite() or not 0 <= value <= limits[key]:
+                raise ValueError()
+        except (InvalidOperation, ValueError, TypeError):
+            raise ValueError(f"{key} 超出允许范围") from None
         result[key] = float(value)
     return result
 

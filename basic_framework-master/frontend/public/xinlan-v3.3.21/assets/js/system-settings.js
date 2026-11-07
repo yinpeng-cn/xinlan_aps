@@ -407,17 +407,6 @@
     }
     return `${kind}:${panelKey}:${sectionTitle}:${el.tagName}:${el.getAttribute('name')||el.className||'item'}`;
   }
-  // 「地区特殊交期」只扫地区表；等级规则另存 customer_levels，两表不再混写。
-  function readCustomerRegions(){
-    const seen=new Set(),rows=[];
-    qsa('#customerRegionTable tbody tr').forEach(tr=>{
-      const cells=[...tr.children],region=cleanKeyText(cells[0]?.textContent);
-      if(!region||seen.has(region))return;
-      const fields=[...tr.querySelectorAll('input')];
-      rows.push({region,default_days:Number(fields[0]?.value||0),transport_buffer_days:Number(fields[1]?.value||0),enabled:Boolean(fields[2]?.checked)});seen.add(region);
-    });
-    return rows;
-  }
   // 等级 → 优先系数 / 允许延期天数。允许延期是排产交期的放宽幅度（S=0 最紧），
   // 后端排产读同一份；优先系数当前只落库留痕。
   function readCustomerLevels(){
@@ -441,7 +430,6 @@
       checks:policyControls('input[type="checkbox"],input[type="radio"]').map(el=>({key:getConfigElementKey(el,'check'),checked:el.checked})),
       erp:JSON.parse(JSON.stringify(erpConfig)),
       fixedMappings:JSON.parse(JSON.stringify(window.XinlanMasterData?.state?.fixedMappings||[])),
-      customerRegions:readCustomerRegions(),
       customerLevels:readCustomerLevels(),
       shiftTemplates:JSON.parse(JSON.stringify(window.XinlanMasterData?.state?.shiftTemplates||[])),
       resourceCalendars:JSON.parse(JSON.stringify(window.XinlanMasterData?.state?.resourceCalendars||[])),
@@ -470,22 +458,22 @@
   const RUNTIME_SECTIONS=['batch','lock','resource','schedule'];
   const RUNTIME_PANELS=['panel-batch','panel-lock','panel-resource','panel-schedule'];
   const RUNTIME_FIELDS=[
-    {section:'schedule',field:'yarn_prep_lead_days',id:'yarnPrepLeadDays',panel:'panel-schedule',label:'领纱提前天数',kind:'number'},
-    {section:'schedule',field:'warping_lead_days',id:'warpingLeadDays',panel:'panel-schedule',label:'整经提前天数',kind:'number'},
+    {section:'schedule',field:'yarn_prep_lead_days',id:'yarnPrepLeadDays',panel:'panel-schedule',label:'领纱提前天数',kind:'number',min:0,max:15},
+    {section:'schedule',field:'warping_lead_days',id:'warpingLeadDays',panel:'panel-schedule',label:'整经提前天数',kind:'number',min:0,max:15},
+    {section:'schedule',field:'purchase_arrival_buffer_days',id:'purchaseArrivalBufferDays',panel:'panel-schedule',label:'采购到货安全缓冲',kind:'number',min:0,max:15},
+    {section:'schedule',field:'reed_threading_lead_hours',id:'reedThreadingLeadHours',panel:'panel-schedule',label:'钢筘穿综提前时间',kind:'number',min:0,max:48},
+    {section:'schedule',field:'reed_turnaround_hours',id:'reedTurnaroundHours',panel:'panel-schedule',label:'钢筘下机周转缓冲',kind:'number',min:0,max:48},
     {section:'batch',field:'max_batch_qty',panel:'panel-batch',label:'染缸最大批量',kind:'number'},
     {section:'batch',field:'auto_generate',panel:'panel-batch',label:'拆缸建议自动生成',kind:'switch'},
-    {section:'batch',field:'min_batch_count',panel:'panel-batch',label:'最小缸数限制',kind:'number'},
     {section:'batch',field:'small_qty_threshold',panel:'panel-batch',label:'小批量数量阈值',kind:'number'},
     {section:'batch',field:'max_due_date_gap_days',panel:'panel-batch',label:'最大交期差距',kind:'number'},
     {section:'batch',field:'color_rule',panel:'panel-batch',label:'颜色兼容要求',kind:'text'},
     {section:'batch',field:'process_check',panel:'panel-batch',label:'工艺一致性校验',kind:'switch'},
     {section:'lock',field:'freeze_days',panel:'panel-lock',label:'计划冷冻期',kind:'number'},
     {section:'lock',field:'manual_confirm',panel:'panel-lock',label:'人工确认锁定',kind:'switch'},
-    {section:'lock',field:'first_report_lock',panel:'panel-lock',label:'首道报工自动锁定',kind:'switch'},
     {section:'lock',field:'strict_readiness',panel:'panel-lock',label:'锁定前齐套校验',kind:'switch'},
     {section:'lock',field:'unlock_role',panel:'panel-lock',label:'最低解锁角色',kind:'text'},
     {section:'lock',field:'resource_release',panel:'panel-lock',label:'资源联动释放',kind:'switch'},
-    {section:'lock',field:'conflict_policy',panel:'panel-lock',label:'锁定冲突保存策略',kind:'text'},
     {section:'resource',field:'beam_machine_ratio',panel:'panel-resource',label:'织机 : 织轴配比',kind:'number'},
     {section:'resource',field:'beam_forecast_days',panel:'panel-resource',label:'织轴需求预测窗口',kind:'number'},
     {section:'resource',field:'beam_turnaround_hours',panel:'panel-resource',label:'织轴了机周转缓冲',kind:'number'},
@@ -524,7 +512,7 @@
       if(field.kind==='switch'){(rules[field.section]??={})[field.field]=el.classList.contains('on');return}
       if(field.kind==='number'){
         const value=Number(el.value);
-        if(field.section==='schedule'&&(!el.value.trim()||!Number.isFinite(value)||value<0||value>15))throw new Error(`${field.label}必须为0至15之间的天数`);
+        if(!el.value.trim()||!Number.isFinite(value)||value<field.min||value>field.max)throw new Error(`${field.label}超出允许范围`);
         if(Number.isFinite(value))(rules[field.section]??={})[field.field]=value;
         return;
       }
@@ -560,8 +548,9 @@
     const {row,doc}=await readRuntimeDoc();
     const currentPublished=doc.published&&typeof doc.published==='object'?doc.published:doc;
     const draft={...payload,policy:payload.policy||currentPublished.policy||null};
+    delete draft.customerRegions;
+    delete draft.customer_regions;
     if(Array.isArray(payload.fixedMappings))draft.fixed_mappings=payload.fixedMappings;
-    if(Array.isArray(payload.customerRegions))draft.customer_regions=payload.customerRegions;
     if(Array.isArray(payload.customerLevels))draft.customer_levels=payload.customerLevels;
     RUNTIME_SECTIONS.forEach(section=>{if(patch[section])draft[section]={...(currentPublished[section]||{}),...patch[section]}});
     const rules={...doc,draft:{draftNo:payload.policyDraftVersion||'',status:'DRAFT',savedAt:payload.savedAt||new Date().toISOString(),policy:draft.policy,settingsPayload:draft}};
@@ -574,22 +563,9 @@
       if(Array.isArray(rules.fixed_mappings))window.XinlanMasterData?.registerFixedMappings?.(rules.fixed_mappings);
       const draftPayload=raw.draft?.settingsPayload;
       if(draftPayload)applyConfig(draftPayload);
-      const customerRegions=draftPayload?.customerRegions||draftPayload?.customer_regions||rules.customer_regions;
-      if(Array.isArray(customerRegions)){
-        const byRegion=new Map(customerRegions.map(item=>[String(item.region),item]));
-        qsa('#customerRegionTable tbody tr').forEach(tr=>{
-          const region=cleanKeyText(tr.children[0]?.textContent),item=byRegion.get(region),fields=[...tr.querySelectorAll('input')];
-          if(!item||!fields.length)return;
-          if(fields[0])fields[0].value=item.default_days??0;
-          if(fields[1])fields[1].value=item.transport_buffer_days??0;
-          if(fields[2])fields[2].checked=item.enabled!==false;
-        });
-      }
-      // 等级规则优先读 customer_levels；旧版把 S/A/B/C 混存在 customer_regions 里，
-      // 只回填优先系数，延期天数保持页面默认（那时还没有这个口径）。
+      // 等级规则读取独立的 customer_levels，不再兼容已删除的地区规则。
       const customerLevels=draftPayload?.customerLevels||draftPayload?.customer_levels||rules.customer_levels;
-      const levelRows=Array.isArray(customerLevels)?customerLevels
-        :(Array.isArray(rules.customer_regions)?rules.customer_regions.filter(item=>['S','A','B','C'].includes(String(item?.region))).map(item=>({grade:String(item.region),factor:item.default_days})):[]);
+      const levelRows=Array.isArray(customerLevels)?customerLevels:[];
       levelRows.forEach(item=>{
         const grade=String(item?.grade||'').toUpperCase();
         if(!['S','A','B','C'].includes(grade))return;
@@ -737,8 +713,7 @@
   qs('#customerLevelManageBtn')?.addEventListener('click',()=>openModal('customer'));
   root.querySelectorAll('#panel-customer .link').forEach(link=>link.addEventListener('click',()=>{
     const row=link.closest('tr');
-    if(row.closest('#customerRegionTable')){row.querySelector('input')?.focus();showToast('可直接修改本行，完成后保存草稿');}
-    else openModal('customer',row);
+    openModal('customer',row);
   }));
   document.addEventListener('click',e=>{
     if(e.target.classList.contains('delete-row')){

@@ -36,10 +36,11 @@
     if(remoteVersion&&remoteVersion!==state.activeVersion)throw new Error("生效规则已被其他会话修改，请重新进入系统设置后操作");
     const draftPayload=settingsPayload||{};
     const published={...(replace?{}:publishedDoc(currentRules)),...draftPayload,policy:clone(config)};
+    delete published.customerRegions;
+    delete published.customer_regions;
     // 系统设置表单使用驼峰字段，后端运行规则使用下划线字段；发布时统一转换，
     // 防止草稿能在页面显示但固定映射、客户等级等没有进入 published。
     if(Array.isArray(draftPayload.fixedMappings))published.fixed_mappings=clone(draftPayload.fixedMappings);
-    if(Array.isArray(draftPayload.customerRegions))published.customer_regions=clone(draftPayload.customerRegions);
     if(Array.isArray(draftPayload.customerLevels))published.customer_levels=clone(draftPayload.customerLevels);
     ["batch","lock","resource","schedule"].forEach(section=>{if(draftPayload[section])published[section]=clone(draftPayload[section]);});
     // 历史快照写服务器；跨设备回滚必须恢复全部运行区段，不能只复制policy。
@@ -151,8 +152,8 @@
     root.querySelectorAll(".weight-row[data-key]").forEach(row=>{const input=row.querySelector(".weight-input"),bucket=row.dataset.scope==="device"?config.deviceWeights:config.weights,v=bucket?.[row.dataset.key];if(input&&v!=null)input.value=v});
     const val=(id,v)=>{const el=root.getElementById(id);if(el&&v!=null)el.value=v};
     const sw=(id,v)=>{const el=root.getElementById(id);if(el)el.classList.toggle("on",!!v)};
-    sw("apsHighCapacitySwitch",config.device?.highCapacity);val("apsCapacityBasis",config.device?.capacityBasis);val("apsDeviceTieBreak",config.device?.tieBreak);sw("apsStrictDeviceCheck",config.device?.strictCheck);
-    val("apsEarlyDays",config.general?.earlyDays);val("apsReserveRatio",config.general?.reserveRatio);sw("apsSameColorSwitch",config.general?.sameColor);sw("apsContinuitySwitch",config.general?.continuity);val("apsHorizonDays",config.general?.horizonDays);
+    sw("apsHighCapacitySwitch",config.device?.highCapacity);val("apsCapacityBasis",config.device?.capacityBasis);val("apsDeviceTieBreak",config.device?.tieBreak);
+    val("apsEarlyDays",config.general?.earlyDays);sw("apsSameColorSwitch",config.general?.sameColor);sw("apsContinuitySwitch",config.general?.continuity);val("apsHorizonDays",config.general?.horizonDays);
     ["apsDueFactor10","apsDueFactor30","apsDueFactor60","apsDueFactorLong"].forEach((id,i)=>val(id,config.dueSegments?.[i]?.factor));["S","A","B","C"].forEach(g=>val(`apsCustomerFactor${g}`,config.customerFactors?.[g]));
   }
   function collectLockPolicy(){

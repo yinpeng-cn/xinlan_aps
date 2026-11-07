@@ -7,17 +7,12 @@ from collections import defaultdict
 from datetime import timedelta
 from types import SimpleNamespace
 
-from .backward import due_end
+from .backward import contiguous_pieces, due_end
 
 
-def earliest_segments(free, earliest, seconds):
+def _fill_forwards(pieces, seconds):
     chunks = []
-    if seconds <= 0:
-        return None
-    for start, end in sorted(free):
-        start = max(start, earliest)
-        if end <= start:
-            continue
+    for start, end in sorted(pieces):
         take = min(seconds, (end - start).total_seconds())
         chunks.append((start, start + timedelta(seconds=take)))
         seconds -= take
@@ -26,7 +21,23 @@ def earliest_segments(free, earliest, seconds):
     return None
 
 
-def place_forward(tasks, links, batches, operations, relations, now, free_windows, handover, batch_ids):
+def earliest_segments(free, earliest, seconds, working=None):
+    if seconds <= 0:
+        return None
+    pieces = [(max(start, earliest), end) for start, end in sorted(free) if end > max(start, earliest)]
+    return _fill_forwards(contiguous_pieces(pieces, working, seconds, latest_first=False), seconds)
+
+
+def place_forward(tasks, links, batches, operations, relations, now, free_windows, handover, batch_ids,
+                  *, seed_key=None, working=None):
+    """Place components as early as their resources allow.
+
+    Forward placement claims the first free window each component can use, so the
+    order components are visited in decides who gets the early slots. ``seed_key``
+    lets the caller rank by due date; without it the visit order is just task order.
+    ``working(machine_id)`` supplies the machine's calendar spans so a task takes
+    the earliest stretch it can finish without another job cutting it in half.
+    """
     by_key = {id(t): t for t in tasks}
     members, by_batch = defaultdict(set), defaultdict(set)
     for task, bid, _quantity in links:
@@ -56,8 +67,9 @@ def place_forward(tasks, links, batches, operations, relations, now, free_window
                 for succ in matching[relation.successor_operation_id]:
                     incoming[succ].append((pred, relation.precedence_type or 'FS', int(relation.min_lag_minutes or 0)))
     remaining, results = set(by_key), []
+    order_key = seed_key or (lambda task: (task.sequence_no, task.task_no))
     while remaining:
-        seed = min(remaining, key=lambda key: (by_key[key].sequence_no, by_key[key].task_no))
+        seed = min(remaining, key=lambda key: order_key(by_key[key]))
         component, todo = set(), [seed]
         while todo:
             key = todo.pop()
@@ -102,9 +114,11 @@ def place_forward(tasks, links, batches, operations, relations, now, free_window
                               (getattr(task, '_calendar_segments', None) or [(task.start_at, task.end_at)]))
                 peers = [t for t in tasks if id(t) not in component] + placed
                 free = free_windows(task.machine_id, peers)
-                segments = earliest_segments(free, earliest, seconds)
+                spans = None if working is None else working(task.machine_id)
+                segments = earliest_segments(free, earliest, seconds, working=spans)
                 if segments and finish_limit and segments[-1][1] < finish_limit:
-                    segments = earliest_segments(free, max(earliest, finish_limit-timedelta(seconds=seconds)), seconds)
+                    segments = earliest_segments(free, max(earliest, finish_limit-timedelta(seconds=seconds)),
+                                                 seconds, working=spans)
                 if not segments:
                     failure = '当前资源日历内无足够可用班次，无法形成可执行顺排窗口'
                     break

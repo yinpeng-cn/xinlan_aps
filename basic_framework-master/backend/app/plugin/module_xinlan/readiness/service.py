@@ -479,13 +479,33 @@ class ReadinessService:
                         f"纱线 {code} 尚无库存同步记录，无法确认供给状态，请同步后重新检查。",
                     )
                 if yarn.get("has_shortage") or yarn.get("has_spot_shortage"):
+                    arrival_risk = yarn.get("purchase_arrival_risk")
+                    arrival_note = ""
+                    if arrival_risk == "BUFFER_RISK":
+                        arrival_note = "，采购到货落在安全缓冲内"
+                    elif arrival_risk == "LATE":
+                        arrival_note = "，采购到货晚于最迟到仓节点"
+                    elif arrival_risk == "NO_GUARANTEE":
+                        arrival_note = "，当前没有可确认的采购到货保障"
                     parts.append(
                         f"任务 {task['task_no']}：{code}（{yarn.get('material_name')}）需求 "
                         f"{cls._fmt(yarn.get('required_qty'))}{unit}，现货可用 "
                         f"{cls._fmt(yarn.get('spot_available_qty', yarn.get('net_available_qty')))}{unit}，现货缺口 "
                         f"{cls._fmt(yarn.get('spot_shortage_qty', shortage))}{unit}；"
                         f"计划到货保障 {cls._fmt(yarn.get('inbound_qty'))}{unit}，"
-                        "开工前须实际齐套，当前保留为最晚备齐风险"
+                        f"开工前须实际齐套，当前保留为最晚备齐风险{arrival_note}"
+                    )
+                    continue
+                if yarn.get("purchase_arrival_risk") == "BUFFER_RISK":
+                    parts.append(
+                        f"任务 {task['task_no']}：{code} 到货时间落在采购安全缓冲内，"
+                        "当前数量可覆盖，但建议跟踪到货"
+                    )
+                    continue
+                if yarn.get("purchase_arrival_risk") == "LATE":
+                    parts.append(
+                        f"任务 {task['task_no']}：{code} 采购到货晚于最迟到仓节点，"
+                        "当前数量可覆盖但需立即跟踪"
                     )
                     continue
                 parts.append(

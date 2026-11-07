@@ -26,7 +26,7 @@ def device_cost_penalties(machines, durations, policy):
     return values
 
 
-def solve_policy_stages(model, order_terms, device_objective, seconds, workers=8):
+def solve_policy_stages(model, order_terms, device_objective, seconds, workers=8, tie_break_objective=None):
     from ortools.sat.python import cp_model
     feasible = (cp_model.OPTIMAL, cp_model.FEASIBLE)
     solver = cp_model.CpSolver()
@@ -45,6 +45,25 @@ def solve_policy_stages(model, order_terms, device_objective, seconds, workers=8
         secondary.parameters.max_time_in_seconds = seconds / 2
         model.Minimize(device_objective)
         secondary_status = secondary.Solve(model)
-        return (secondary, secondary_status) if secondary_status in feasible else (solver, status)
+        if secondary_status not in feasible:
+            return solver, status
+        if tie_break_objective is None:
+            return secondary, secondary_status
+        model.Add(device_objective <= secondary.Value(device_objective))
+        model.Minimize(tie_break_objective)
+        tertiary = cp_model.CpSolver()
+        tertiary.parameters.num_search_workers = workers
+        tertiary.parameters.max_time_in_seconds = seconds / 2
+        tertiary_status = tertiary.Solve(model)
+        return (tertiary, tertiary_status) if tertiary_status in feasible else (secondary, secondary_status)
     model.Minimize(device_objective)
-    return solver, solver.Solve(model)
+    status = solver.Solve(model)
+    if status not in feasible or tie_break_objective is None:
+        return solver, status
+    model.Add(device_objective <= solver.Value(device_objective))
+    model.Minimize(tie_break_objective)
+    tertiary = cp_model.CpSolver()
+    tertiary.parameters.num_search_workers = workers
+    tertiary.parameters.max_time_in_seconds = seconds / 2
+    tertiary_status = tertiary.Solve(model)
+    return (tertiary, tertiary_status) if tertiary_status in feasible else (solver, status)

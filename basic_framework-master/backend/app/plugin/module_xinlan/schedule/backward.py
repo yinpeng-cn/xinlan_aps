@@ -16,12 +16,47 @@ def due_end(value):
     return datetime.combine(value, time.min, zone).astimezone(timezone.utc)
 
 
-def latest_segments(free, earliest, latest, seconds):
+def _gap_overlaps_working(gap_start, gap_end, working):
+    for start, end in working:
+        if start < gap_end and gap_start < end:
+            return True
+    return False
+
+
+def working_blocks(free, working):
+    """把空闲片段按“会被别的活打断”切块，返回 [(块起, 块止, 块内日历片段)]。
+
+    一个任务不能被别的任务从中间打断：两段空闲之间若隔着"本可以上班却已被占用"的
+    时间，说明那里排着别的活，必须断成两块。只隔着夜班或停产日的两段仍算同一块。
+    """
+    blocks: list[list] = []
+    for start, end in sorted(free):
+        if blocks and not _gap_overlaps_working(blocks[-1][1], start, working):
+            blocks[-1][1] = max(blocks[-1][1], end)
+            blocks[-1][2].append((start, end))
+        else:
+            blocks.append([start, end, [(start, end)]])
+    return [(start, end, pieces) for start, end, pieces in blocks]
+
+
+def _seconds(pieces):
+    return sum((end - start).total_seconds() for start, end in pieces)
+
+
+def contiguous_pieces(pieces, working, seconds, *, latest_first: bool):
+    """优先取能整段装下任务的块；夜班只拉长外壳，仍按日历片段逐段填充。"""
+    if working is None:
+        return pieces
+    blocks = working_blocks(pieces, working)
+    fitting = [block for block in blocks if _seconds(block[2]) >= seconds]
+    if not fitting:
+        return pieces
+    return (fitting[-1] if latest_first else fitting[0])[2]
+
+
+def _fill_backwards(pieces, seconds):
     chunks = []
-    for start, end in sorted(free, reverse=True):
-        start, end = max(start, earliest), min(end, latest)
-        if end <= start:
-            continue
+    for start, end in sorted(pieces, reverse=True):
         take = min(seconds, (end - start).total_seconds())
         chunks.append((end - timedelta(seconds=take), end))
         seconds -= take
@@ -30,23 +65,42 @@ def latest_segments(free, earliest, latest, seconds):
     return None
 
 
-def planning_calendar_range(batches, now):
-    """Stable due-date horizon, including past dates; never clamp it to today."""
+def latest_segments(free, earliest, latest, seconds, working=None):
+    pieces = [(max(start, earliest), min(end, latest)) for start, end in free]
+    pieces = [(start, end) for start, end in pieces if end > start]
+    return _fill_backwards(contiguous_pieces(pieces, working, seconds, latest_first=True), seconds)
+
+
+def planning_calendar_range(batches, now, *, anchor="due"):
+    """Horizon for the chosen anchor; past dates stay available under `due`.
+
+    贴交期倒排要把链路放进交期之前、甚至已经过去的窗口，所以视界覆盖到最晚交期，
+    身前留一年。尽早开工只会从当下往后长，因此视界改为从当下起、身后留同样一年
+    余量——不留余量的话，产能不够的链路会在日历末尾找不到班次而直接判失败。
+    """
     dues = [due_end(b["due_at"]) for b in batches if b.get("due_at")]
     if not dues:
         return now.replace(second=0, microsecond=0), 365 * 24 * 60
+    if anchor == "asap":
+        start = now.replace(second=0, microsecond=0)
+        end = max(dues) + timedelta(days=365)
+        return start, max(1, int((end - start).total_seconds() // 60))
     start = min(dues) - timedelta(days=365)
     end = max(dues)
     return start, max(1, int((end - start).total_seconds() // 60))
 
 
-def place_backward(tasks, links, batches, operations, relations, now, free_windows, handover, *, allow_past=False):
+def place_backward(tasks, links, batches, operations, relations, now, free_windows, handover, *,
+                   allow_past=False, working=None):
     """Mutate only wholly feasible components; return explicit failure reasons.
 
     free_windows(machine_id, other_tasks) subtracts external fixed reservations,
     exceptions and all tasks outside the component, plus already placed peers.
-    Relations use FS/SS/FF/SF and are checked after calendar segmentation; for
-    start constraints the search retreats over calendar gaps, not wall duration.
+    working(machine_id) returns that machine's calendar-usable spans so a task
+    prefers a stretch the machine can work through without another job cutting
+    it in half. Relations use FS/SS/FF/SF and are checked after calendar
+    segmentation; for start constraints the search retreats over calendar gaps,
+    not wall duration.
     Production callers enable allow_past: forecasts become recorded risks while
     the due date remains the anchor. Calendar and physical constraints stay hard.
     """
@@ -121,15 +175,16 @@ def place_backward(tasks, links, batches, operations, relations, now, free_windo
                           (getattr(task, "_calendar_segments", None) or [(task.start_at, task.end_at)]))
             other = [t for t in tasks if id(t) not in component] + placed
             free = free_windows(task.machine_id, other)
+            spans = None if working is None else working(task.machine_id)
             if allow_past:
                 # Readiness forecasts are risks against the due-anchored plan,
                 # not instructions to move it to today or into a forward plan.
                 earliest = min((start for start, _ in free), default=latest)
-            segments = latest_segments(free, earliest, latest, seconds)
+            segments = latest_segments(free, earliest, latest, seconds, working=spans)
             if segments and start_limit and segments[0][0] > start_limit:
                 # Ending the predecessor at the required start is conservative
                 # but always satisfies SS/SF even across non-working periods.
-                segments = latest_segments(free, earliest, min(latest, start_limit), seconds)
+                segments = latest_segments(free, earliest, min(latest, start_limit), seconds, working=spans)
             if not segments:
                 failure = "倒排视界内客户交期前可生产班次不足，请检查工作日历、资源占用和工序衔接"
                 break

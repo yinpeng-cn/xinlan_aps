@@ -990,10 +990,8 @@
 <div class="notice info">排产先执行工艺、设备日历、执行状态与资源硬约束；第一阶段优化订单及链路四项目标，第二阶段在保持第一阶段结果的前提下比较设备与时窗五项目标。能耗及运行成本只在真实可比数据完整时参与排序。</div>
 <div class="setting-row"><div><div class="setting-name">高产能设备优先</div><div class="setting-help">同一产品、同一道工序存在多台可用候选设备时，优先选择该产品单位时间产量更高的设备。</div></div><div class="control"><div class="switch on config-switch" id="apsHighCapacitySwitch"></div><span class="switch-label">启用</span></div></div>
 <div class="setting-row"><div><div class="setting-name">产能比较口径</div><div class="setting-help">按“产品或产品类别 × 设备”维护实际产能，不使用设备通用额定产能代替。</div></div><div class="control"><select class="select config-input" id="apsCapacityBasis"><option>产品 × 设备实际产能</option><option>产品类别 × 设备平均产能</option><option>设备额定产能</option></select></div></div>
-<div class="setting-row"><div><div class="setting-name">默认产能单位</div><div class="setting-help">不同工序可在基础数据中单独维护单位。</div></div><div class="control"><select class="select config-input"><option>米/天</option><option>公斤/天</option><option>缸/天</option><option>轴/天</option></select></div></div>
 <div class="setting-row"><div><div class="setting-name">产能相同时</div><div class="setting-help">候选设备产能相同或差异低于阈值时，采用下一顺位规则。</div></div><div class="control"><select class="select config-input" id="apsDeviceTieBreak"><option>五项目标综合评分</option><option>最早可完成时间优先</option><option>当前负荷低的设备优先</option></select></div></div>
 <div class="setting-row"><div><div class="setting-name">固定工艺/设备关系</div><div class="setting-help">产品已指定固定染色线、织机或机型时，固定关系作为硬约束；如需变更，应在系统设置修改映射并发布新规则版本。</div></div><div class="control"><span class="pill green">固定映射为唯一事实源</span></div></div>
-<div class="setting-row"><div><div class="setting-name">候选设备前置校验</div><div class="setting-help">仅在设备能力、幅宽机型、ERP/MES同步的设备状态、锁定计划、织轴等硬约束满足，且目标织造时窗内钢筘规格数量可用后比较产能。</div></div><div class="control"><div class="switch on config-switch" id="apsStrictDeviceCheck"></div><span class="switch-label">严格校验</span></div></div>
 </div>
 </div>
 <div class="section-card">
@@ -1005,7 +1003,6 @@
 <div class="setting-row"><div><div class="setting-name">采购到货安全缓冲</div><div class="setting-help">采购计划到货早于最迟到仓节点但缓冲不足时标记黄色物料风险；晚于节点则标记红色物料风险。</div></div><div class="control"><input class="input number config-input" id="purchaseArrivalBufferDays" max="15" min="0" type="number" value="2"/><span class="unit">天</span></div></div>
 <div class="setting-row"><div><div class="setting-name">钢筘穿综提前时间</div><div class="setting-help">钢筘从穿综开始即形成占用；用于将钢筘占用开始点从织造计划开工时间向前倒推。</div></div><div class="control"><input class="input number config-input" id="reedThreadingLeadHours" max="48" min="0" type="number" value="2"/><span class="unit">小时</span></div></div>
 <div class="setting-row"><div><div class="setting-name">钢筘下机周转缓冲</div><div class="setting-help">织造完成并收到下机反馈后，预留清理、搬运和再次准备时间；采用全局默认值。</div></div><div class="control"><input class="input number config-input" id="reedTurnaroundHours" max="48" min="0" type="number" value="2"/><span class="unit">小时</span></div></div>
-<div class="setting-row"><div><div class="setting-name">长期订单缓冲机台比例</div><div class="setting-help">为长期订单、故障或临时插单预留部分机台。</div></div><div class="control"><input class="input number config-input" id="apsReserveRatio" max="50" min="0" type="number" value="5"/><span class="unit">%</span></div></div>
 <div class="setting-row"><div><div class="setting-name">同色连续生产</div><div class="setting-help">相同颜色任务优先连续安排，减少穿综、改机和清洗。关闭后“同色连续生产”与“减少换色、换型和改机”两个权重一起从优化目标中移除（换色不再计罚分）。</div></div><div class="control"><div class="switch on config-switch" id="apsSameColorSwitch"></div><span class="switch-label">启用</span></div></div>
 <div class="setting-row"><div><div class="setting-name">工序连续性优化</div><div class="setting-help">减少拆单后染色与织造之间的等待断档。关闭后“跨工序等待时间优化”权重从优化目标中移除（工序先后顺序仍按工艺路线硬约束执行）。</div></div><div class="control"><div class="switch on config-switch" id="apsContinuitySwitch"></div><span class="switch-label">启用</span></div></div>
 <div class="setting-row"><div><div class="setting-name">排程可视范围</div><div class="setting-help">系统至少支持未来 3 个月排程数据。</div></div><div class="control"><input class="input number config-input" id="apsHorizonDays" max="365" min="30" type="number" value="90"/><span class="unit">天</span></div></div>
@@ -1023,16 +1020,14 @@
 </div>
 </div>
 <!-- 拆并缸 -->
-<div class="setting-panel" data-search="拆缸 并缸 染缸 最大批量 4000 最小缸数 数量阈值 交期差 颜色" id="panel-batch">
+<div class="setting-panel" data-search="拆缸 并缸 染缸 最大批量 4000 数量阈值 交期差 颜色" id="panel-batch">
 <div class="panel-heading"><div class="panel-icon">◫</div><div><div class="panel-title">拆并缸规则</div><div class="panel-sub">用于计划锁定时生成拆缸建议，并为小批量订单推荐并缸方案。</div></div></div>
 <div class="section-card"><div class="section-head"><span class="section-title">拆缸参数</span></div><div class="section-body">
 <div class="setting-row"><div><div class="setting-name">染缸最大批量</div><div class="setting-help">单个染缸批次允许安排的最大生产数量，同时作为拆合缸页「单批参考容量」的默认值。</div></div><div class="control"><input class="input number config-input" step="500" type="number" value="4000"/><span class="unit">米</span></div></div>
 <div class="setting-row"><div><div class="setting-name">拆缸建议自动生成</div><div class="setting-help">根据规格、颜色、设备与有效历史用轴数据给出建议。</div></div><div class="control"><div class="switch on config-switch"></div><span class="switch-label">启用</span></div></div>
-<div class="setting-row"><div><div class="setting-name">拆缸结果确认方式</div><div class="setting-help">建议保留人工确认与数量调整权限。</div></div><div class="control"><select class="select config-input"><option>人工确认后生效</option><option>自动生效</option><option>仅提示不落库</option></select></div></div>
-<div class="setting-row"><div><div class="setting-name">分批排产模式</div><div class="setting-help">常规订单分批进入排产，避免一次性占用过多织轴。</div></div><div class="control"><div class="radio-group"><label class="radio-item"><input checked="" name="batchMode" type="radio"/>常规分批</label><label class="radio-item"><input name="batchMode" type="radio"/>一次性排产</label></div></div></div>
+<div class="setting-row"><div><div class="setting-name">拆缸结果确认方式</div><div class="setting-help">拆缸方案经人工确认后生效，保留数量调整权限。</div></div><div class="control"><span>人工确认后生效</span></div></div>
 </div></div>
 <div class="section-card"><div class="section-head"><span class="section-title">并缸推荐规则</span><span class="section-tip">全部启用条件同时满足才进入推荐池</span></div><div class="section-body">
-<div class="setting-row"><div><div class="setting-name">最小缸数限制</div><div class="setting-help">低于该缸数的订单可考虑与其他兼容订单并缸。</div></div><div class="control"><input class="input number config-input" min="1" type="number" value="2"/><span class="unit">缸</span></div></div>
 <div class="setting-row"><div><div class="setting-name">小批量数量阈值</div><div class="setting-help">低于该数量的工单进入并缸候选，排产页的并缸规划阈值也取此值。</div></div><div class="control"><input class="input number config-input" step="100" type="number" value="3000"/><span class="unit">米</span></div></div>
 <div class="setting-row"><div><div class="setting-name">最大交期差距</div><div class="setting-help">两个订单交期相差超过该值时不推荐并缸。</div></div><div class="control"><input class="input number config-input" type="number" value="30"/><span class="unit">天</span></div></div>
 <div class="setting-row"><div><div class="setting-name">颜色兼容要求</div><div class="setting-help">控制是否必须同色或允许相近颜色并缸。</div></div><div class="control"><select class="select config-input"><option>必须同色</option><option>允许同色系</option><option>不限制颜色</option></select></div></div>
@@ -1046,14 +1041,13 @@
 <div class="section-card"><div class="section-head"><span class="section-title">锁定触发</span></div><div class="section-body">
 <div class="setting-row"><div><div class="setting-name">计划冷冻期</div><div class="setting-help">进入该时间窗口的待排产任务经确认后转为已排产并锁定，禁止全局重排。</div></div><div class="control"><input class="input number config-input" max="30" min="0" type="number" value="3"/><span class="unit">天</span></div></div>
 <div class="setting-row"><div><div class="setting-name">人工确认锁定</div><div class="setting-help">计划员确认排产后立即锁定生产批次。</div></div><div class="control"><div class="switch on config-switch"></div><span class="switch-label">启用</span></div></div>
-<div class="setting-row"><div><div class="setting-name">首道报工自动锁定</div><div class="setting-help">MES 产生首道报工后，自动锁定当前批次及关联后续工序。</div></div><div class="control"><div class="switch on config-switch"></div><span class="switch-label">启用</span></div></div>
 <div class="setting-row"><div><div class="setting-name">锁定前齐套校验</div><div class="setting-help">机台、织轴不可用，原纱供给数据未同步，或目标织造时窗钢筘规格数量不足时禁止正式排产；已知原纱数量缺口只形成最晚备齐风险。</div></div><div class="control"><div class="switch on config-switch"></div><span class="switch-label">严格校验</span></div></div>
 </div></div>
 <div class="section-card"><div class="section-head"><span class="section-title">解锁与变更控制</span></div><div class="section-body">
 <div class="setting-row"><div><div class="setting-name">最低解锁角色</div><div class="setting-help">仅计划主管及以上角色可执行解锁。</div></div><div class="control"><select class="select config-input"><option>计划主管</option><option>系统管理员</option><option>计划员</option></select></div></div>
 <div class="setting-row"><div><div class="setting-name">解锁原因必填</div><div class="setting-help">设备故障、急单插队、上游工艺版本更新等原因必须留痕。</div></div><div class="control"><div class="switch on param-switch" data-param="xinlan_unlock_reason_required"></div><span class="switch-label">启用</span></div></div>
 <div class="setting-row"><div><div class="setting-name">资源联动释放</div><div class="setting-help">解锁、取消批次、更换织机或调整织造时窗时，同步释放机台、织轴、钢筘规格数量和原纱计划占用，并按新方案重新校验。</div></div><div class="control"><div class="switch on config-switch"></div><span class="switch-label">启用</span></div></div>
-<div class="setting-row"><div><div class="setting-name">锁定冲突保存策略</div><div class="setting-help">存在锁定资源冲突时高亮预警并禁止保存。</div></div><div class="control"><select class="select config-input"><option>禁止保存</option><option>主管确认后保存</option><option>仅预警</option></select></div></div>
+<div class="setting-row"><div><div class="setting-name">锁定冲突保存策略</div><div class="setting-help">存在锁定资源冲突时禁止保存，统一由服务端硬约束执行。</div></div><div class="control"><span class="pill red">禁止保存</span></div></div>
 </div></div>
 </div>
 <!-- 资源预警 -->
@@ -1070,7 +1064,6 @@
 <div class="setting-row"><div><div class="setting-name">纱线风险修正系数</div><div class="setting-help">紧缺纱线、进口纱或长交期品种可上调系数放大缓冲；填 1 表示不修正。纱线档案里人工维护过安全库存的物料仍以档案值为准。</div></div><div class="control"><input class="input number config-input" id="yarnRiskFactor" min="0" step="0.05" type="number" value="1"/><span class="unit">倍</span></div></div>
 </div></div>
 <div class="section-card"><div class="section-head"><span class="section-title">联动规则</span></div><div class="section-body">
-<div class="setting-row"><div><div class="setting-name">排程时自动获取实时库存</div><div class="setting-help">从 ERP/WMS 获取公斤级纱线库存和领用记录。</div></div><div class="control"><div class="switch on config-switch"></div><span class="switch-label">启用</span></div></div>
 <div class="setting-row"><div><div class="setting-name">采购计划到货参与供应保障</div><div class="setting-help">仅作为未来供应保障与风险判断，不计入现货；正式排产后在APS内部形成提前预支。</div></div><div class="control"><div class="switch on config-switch"></div><span class="switch-label">启用</span></div></div>
 <div class="setting-row"><div><div class="setting-name">筒脚料可用性</div><div class="setting-help">退回仓库的剩余纱线可参与后续订单分配。</div></div><div class="control"><div class="switch on config-switch"></div><span class="switch-label">启用</span></div></div>
 </div></div>
@@ -1094,18 +1087,13 @@
 </tbody></table></div></div>
 </div>
 <!-- 客户等级 -->
-<div class="setting-panel" data-search="客户等级 地区 韩国 35天 交期 优先级" id="panel-customer">
-<div class="panel-heading"><div class="panel-icon">♙</div><div><div class="panel-title">客户等级</div><div class="panel-sub">等级按「优先系数」参与排产的客户等级权重（等级越高越早完成），S/A/B/C 默认 1.5/1.25/1.1/1.0；允许延期天数按「交期紧迫度」折算进排产交期（未维护的客户不改动交期）。地区特殊交期当前不参与排产结果计算。</div></div></div>
+<div class="setting-panel" data-search="客户等级 优先级" id="panel-customer">
+<div class="panel-heading"><div class="panel-icon">♙</div><div><div class="panel-title">客户等级</div><div class="panel-sub">等级按「优先系数」参与排产的客户等级权重（等级越高越早完成），S/A/B/C 默认 1.5/1.25/1.1/1.0；允许延期天数按「交期紧迫度」折算进排产交期（未维护的客户不改动交期）。</div></div></div>
 <div class="section-card"><div class="section-head"><span class="section-title">等级规则</span><div class="right"><button class="btn small" id="customerLevelManageBtn">维护等级</button></div></div><div class="table-wrap"><table><thead><tr><th>等级</th><th>优先系数</th><th>允许延期</th><th>典型客户</th><th>操作</th></tr></thead><tbody>
 <tr><td><span class="pill red">S</span></td><td><input class="input number config-input" id="apsCustomerFactorS" min="0" step="0.01" type="number" value="1.50"/></td><td><input class="input number config-input" id="apsCustomerDelayS" min="0" step="1" type="number" value="0"/> 天</td><td>战略客户</td><td><span class="link">编辑</span></td></tr>
 <tr><td><span class="pill blue">A</span></td><td><input class="input number config-input" id="apsCustomerFactorA" min="0" step="0.01" type="number" value="1.25"/></td><td><input class="input number config-input" id="apsCustomerDelayA" min="0" step="1" type="number" value="1"/> 天</td><td>重点客户</td><td><span class="link">编辑</span></td></tr>
 <tr><td><span class="pill green">B</span></td><td><input class="input number config-input" id="apsCustomerFactorB" min="0" step="0.01" type="number" value="1.10"/></td><td><input class="input number config-input" id="apsCustomerDelayB" min="0" step="1" type="number" value="2"/> 天</td><td>稳定客户</td><td><span class="link">编辑</span></td></tr>
 <tr><td><span class="pill gray">C</span></td><td><input class="input number config-input" id="apsCustomerFactorC" min="0" step="0.01" type="number" value="1.00"/></td><td><input class="input number config-input" id="apsCustomerDelayC" min="0" step="1" type="number" value="3"/> 天</td><td>普通客户</td><td><span class="link">编辑</span></td></tr>
-</tbody></table></div></div>
-<div class="section-card"><div class="section-head"><span class="section-title">地区特殊交期</span></div><div class="table-wrap"><table id="customerRegionTable"><thead><tr><th>地区</th><th>默认交期</th><th>运输缓冲</th><th>启用</th><th>操作</th></tr></thead><tbody>
-<tr><td>韩国</td><td><input class="input number config-input" min="0" step="1" type="number" value="35"/> 天</td><td><input class="input number config-input" min="0" step="1" type="number" value="5"/> 天</td><td><input checked="" type="checkbox"/></td><td><span class="link">编辑</span></td></tr>
-<tr><td>国内华东</td><td><input class="input number config-input" min="0" step="1" type="number" value="20"/> 天</td><td><input class="input number config-input" min="0" step="1" type="number" value="2"/> 天</td><td><input checked="" type="checkbox"/></td><td><span class="link">编辑</span></td></tr>
-<tr><td>欧美</td><td><input class="input number config-input" min="0" step="1" type="number" value="45"/> 天</td><td><input class="input number config-input" min="0" step="1" type="number" value="7"/> 天</td><td><input checked="" type="checkbox"/></td><td><span class="link">编辑</span></td></tr>
 </tbody></table></div></div>
 </div>
 <!-- 系统集成 -->

@@ -16846,6 +16846,9 @@
       } catch (error) {
         console.warn("正式排产后织造任务同步失败，页面可刷新后重试", error);
       }
+      // 上面那次局部重绘可能被总览同步占用挡掉，或仍拿的是同步前的任务时窗，
+      // 导致行外壳已变「已排」而行内结论还停在 STEP 3。同步落定后再重绘一次本轮方案。
+      ce(affectedSchemeIds);
     }
     if (locked.length && !blocked.length && !failed.length) he(`${locked.length}条链路已正式排产并锁定资源`, "success");
     else if (locked.length) he(`正式排产完成：成功${locked.length}条，阻断${blocked.length}条，失败${failed.length}条；详情见“失败计算过程与处理建议”`, "warning");

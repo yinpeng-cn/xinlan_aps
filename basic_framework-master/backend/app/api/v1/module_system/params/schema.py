@@ -19,11 +19,12 @@ class ParamsCreateSchema(BaseModel):
     def _validate_preparation_rules(self):
         if self.config_key == "xinlan_operational_rules" and self.config_value:
             import json
-            from app.plugin.module_xinlan.schedule.preparation_windows import preparation_rules
+            from app.plugin.module_xinlan.schedule.preparation_windows import preparation_rules, schedule_timing_rules
             document = json.loads(self.config_value)
             if not isinstance(document, dict):
                 raise ValueError("排产规则必须为JSON对象")
             preparation_rules(document)
+            schedule_timing_rules(document)
             draft = document.get("draft", {})
             if not isinstance(draft, dict):
                 raise ValueError("排产规则草稿必须为对象")
@@ -31,6 +32,7 @@ class ParamsCreateSchema(BaseModel):
                 if not isinstance(draft["settingsPayload"], dict):
                     raise ValueError("排产规则草稿内容必须为对象")
                 preparation_rules(draft["settingsPayload"])
+                schedule_timing_rules(draft["settingsPayload"])
         return self
 
     @field_validator("config_key")

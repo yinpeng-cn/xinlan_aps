@@ -335,6 +335,7 @@
   const EARLIEST_SOURCE_LABELS={
     USER_INPUT:"页面填写的最早开工",
     MATERIAL_READY:"生产批次物料齐套时间",
+    MATERIAL_READY_PAST:"批次登记的齐套时间已过，按当前时间试算",
     NOW:"批次无齐套时间，按当前时间",
   };
   const RESOURCE_STATUS_TEXT={OK:"满足",BLOCKED:"不足",NO_BASIS:"无法核算",NO_REQUIREMENT:"未登记需求",NO_DATA:"无库存快照"};
@@ -465,11 +466,16 @@
         ...warnings.map(text=>`<div class="alert warn"><span>!</span><div><b>数据缺失：</b>${esc(text)}</div></div>`),
       ].join("");
 
+      // 最早开工的时间依据和资源够不够是两件事：缺料时要在标签后面点明，
+      // 否则读者会把「齐套时间已过」当成「纱线都备好了」。
+      const resourceGapNote=[...blockReasons,...warnings].some(text=>/不足|缺口/.test(String(text)))?"资源仍有缺口，见下方校验":"";
+      const earliestBasis=[EARLIEST_SOURCE_LABELS[result.earliest_start_source]||"",resourceGapNote].filter(Boolean).join(" · ");
+
       q("#rushResult").innerHTML=`
         <div class="alert ${tone}"><span>${tone==="good"?"✓":"!"}</span><div><b>${statusText}：</b>${esc(summary)}</div></div>
         ${noticeHtml}
         <div class="metric-grid">
-          ${metric("最早开工",`${dateMD(result.earliest_start)}`,EARLIEST_SOURCE_LABELS[result.earliest_start_source]||"",tone)}
+          ${metric("最早开工",`${dateMD(result.earliest_start)}`,earliestBasis,tone)}
           ${metric("预计完工",`${dateMD(result.final_end_at)}`,[onTimeDiff,dueNote].filter(Boolean).join(" · "),tone)}
           ${metric("受影响任务",`${impactedCount} 条`,impactedCount?`最长后移 ${fmtDuration(maxDelayMinutes)} · 未锁任务共 ${movableCount} 条`:"未挤动任何未锁定任务",impactedCount?"warn":"good")}
           ${metric("冻结已锁计划",`${frozenCount} 项`,"已锁定与执行中任务全部避让，插单不会解锁它们","good")}
