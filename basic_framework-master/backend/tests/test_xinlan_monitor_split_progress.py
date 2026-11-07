@@ -22,7 +22,7 @@ def test_split_example_and_six_cards():
     assert result['weave'] == 10
     assert result['progress'] == 35
     assert result['stage'] == '织造'
-    assert [s['stage'] for s in result['stages']] == ['采购', '备纱', '印染', '织造', '检验', '出货']
+    assert [s['stage'] for s in result['stages']] == ['采购', '领纱', '印染', '织造', '检验', '出货']
 
 
 def test_denominator_does_not_grow_with_production_splits():

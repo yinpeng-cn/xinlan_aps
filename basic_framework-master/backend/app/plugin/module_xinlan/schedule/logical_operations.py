@@ -26,7 +26,7 @@ def logical_leads(route, quantity, minutes):
     return gaps
 
 
-def logical_windows(batches, operations, machine_steps, minutes):
+def logical_windows(batches, operations, machine_steps, minutes, *, readiness_as_risk=False):
     windows, issues = [], []
     for batch in batches:
         route = sorted((o for o in operations if o['route_id'] == batch['route_id']),
@@ -49,12 +49,15 @@ def logical_windows(batches, operations, machine_steps, minutes):
             end = cursor - timedelta(minutes=next_transfer)
             start = end - timedelta(minutes=duration)
             earliest = batch.get('material_ready_at')
+            risk = None
             if earliest and start < earliest:
-                issues.append(f"批次 {batch['id']} 工序 {op['id']} 早于原纱可用时间")
+                risk = f"批次 {batch['id']} 工序 {op['id']} 早于原纱可用时间"
+                if not readiness_as_risk:
+                    issues.append(risk)
             windows.append(dict(batch_id=batch['id'], route_id=batch['route_id'], step_id=op['id'],
                 operation_id=op['operation_id'], operation_code=op['operation_code'], seq_no=op['seq_no'],
                 start_at=start, end_at=end, handover_minutes=max(0, int(op['min_transfer_minutes'] or 0)),
                 quantity=str(batch['quantity']), source='ROUTE_STANDARD_PLANNED',
-                execution_status=None, machine_id=None))
+                execution_status=None, machine_id=None, readiness_risk=risk))
             cursor, next_transfer = start, max(0, int(op['min_transfer_minutes'] or 0))
     return windows, issues

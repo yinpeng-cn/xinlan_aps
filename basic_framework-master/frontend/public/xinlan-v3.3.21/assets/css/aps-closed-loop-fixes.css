@@ -835,10 +835,12 @@
 }
 
 /* V3.1.36 联动状态标签与甘特状态统一 */
+/* 生命周期色只在无异常时生效：已排产异常（chain-risk）与预警（chain-warning）
+   必须保留风险色，否则「STEP 4 已排产异常」配绿色链路会被读成已通过。 */
 .linkage-panel.readable .linkage-row.status-trial{border-left-color:#4d78d5 !important;}
-.linkage-panel.readable .linkage-row.status-formal,.linkage-panel.readable .linkage-row.status-mes{border-left-color:#2f9b77 !important;}
+.linkage-panel.readable .linkage-row.status-formal:not(.chain-risk):not(.chain-warning),.linkage-panel.readable .linkage-row.status-mes:not(.chain-risk):not(.chain-warning){border-left-color:#2f9b77 !important;}
 .linkage-panel.readable .linkage-row.status-trial .linkage-seq{background:#f2f6ff;color:#3f67bd;}
-.linkage-panel.readable .linkage-row.status-formal .linkage-seq,.linkage-panel.readable .linkage-row.status-mes .linkage-seq{background:#eff9f5;color:#238462;}
+.linkage-panel.readable .linkage-row.status-formal:not(.chain-risk):not(.chain-warning) .linkage-seq,.linkage-panel.readable .linkage-row.status-mes:not(.chain-risk):not(.chain-warning) .linkage-seq{background:#eff9f5;color:#238462;}
 
 
 /* ===== V3.1.37 已知设备日历自动避让与试排后动态异常 ===== */
@@ -6263,7 +6265,7 @@ body[data-plan-mode="weaving"] .pool-panel .panel-head .pool-status-pills{
   .chain-inline-repair-action{justify-content:stretch;}
 }
 
-/* ===== V3.3.46 备纱/整经独立任务列（自高保真 V3.3.50 原样移植）=====
+/* ===== V3.3.46 领纱/整经独立任务列（自高保真 V3.3.50 原样移植）=====
    任务按订单批次归组，避免在原纱和染色卡片中重复占位。 */
 .linkage-panel.readable .preparation-task-stage{
   background:#fbfcff !important;
@@ -6689,4 +6691,35 @@ body[data-plan-mode="weaving"] .pool-panel .panel-head .pool-status-pills{
 .linkage-panel.readable .linkage-row > .linkage-actions:has(> .linkage-action[data-scheme-adjust]) > .linkage-action[data-scheme-go="dye"]:not(:disabled){
   background:#fff !important;
   color:#95583b !important;
+}
+
+/* Keep the high-fidelity six-column conclusion table compact. */
+.conclusion-check-list-table{table-layout:fixed;}
+.conclusion-check-list-table th:nth-child(1),.conclusion-check-list-table td:nth-child(1){width:10%;min-width:0;}
+.conclusion-check-list-table th:nth-child(2),.conclusion-check-list-table td:nth-child(2){width:13%;min-width:0;}
+.conclusion-check-list-table th:nth-child(3),.conclusion-check-list-table td:nth-child(3){width:8%;min-width:0;}
+.conclusion-check-list-table th:nth-child(4),.conclusion-check-list-table td:nth-child(4){width:24%;min-width:0;}
+.conclusion-check-list-table th:nth-child(5),.conclusion-check-list-table td:nth-child(5){width:37%;min-width:0;}
+.conclusion-check-list-table .constraint-kind,.conclusion-check-list-table .linkage-status{white-space:nowrap;}
+
+
+/* 方案结论抽屉：为处理按钮保留完整可用宽度 */
+.drawer.overview-detail-drawer.conclusion-detail-drawer{
+  width:min(1200px,98vw) !important;
+  max-width:1200px !important;
+}
+.drawer.overview-detail-drawer.conclusion-detail-drawer .conclusion-check-list-table th:nth-child(1),
+.drawer.overview-detail-drawer.conclusion-detail-drawer .conclusion-check-list-table td:nth-child(1){width:9%;}
+.drawer.overview-detail-drawer.conclusion-detail-drawer .conclusion-check-list-table th:nth-child(2),
+.drawer.overview-detail-drawer.conclusion-detail-drawer .conclusion-check-list-table td:nth-child(2){width:12%;}
+.drawer.overview-detail-drawer.conclusion-detail-drawer .conclusion-check-list-table th:nth-child(3),
+.drawer.overview-detail-drawer.conclusion-detail-drawer .conclusion-check-list-table td:nth-child(3){width:8%;}
+.drawer.overview-detail-drawer.conclusion-detail-drawer .conclusion-check-list-table th:nth-child(4),
+.drawer.overview-detail-drawer.conclusion-detail-drawer .conclusion-check-list-table td:nth-child(4){width:22%;}
+.drawer.overview-detail-drawer.conclusion-detail-drawer .conclusion-check-list-table th:nth-child(5),
+.drawer.overview-detail-drawer.conclusion-detail-drawer .conclusion-check-list-table td:nth-child(5){width:39%;}
+.drawer.overview-detail-drawer.conclusion-detail-drawer .conclusion-check-list-table th:nth-child(6),
+.drawer.overview-detail-drawer.conclusion-detail-drawer .conclusion-check-list-table td:nth-child(6){width:10%;min-width:96px;white-space:nowrap;}
+@media(max-width:900px){
+  .drawer.overview-detail-drawer.conclusion-detail-drawer{width:100vw !important;max-width:100vw !important;}
 }

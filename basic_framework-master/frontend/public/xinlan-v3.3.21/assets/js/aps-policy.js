@@ -8,7 +8,7 @@
     revision:0,
     savedAt:"",
     weights:{due:50,color:20,customer:15,continuity:15},
-    deviceWeights:{completion:35,capacity:30,setup:20,load:10},
+    deviceWeights:{completion:35,capacity:30,setup:20,load:10,energy:5},
     dueSegments:[
       {maxDays:10,factor:1.8,label:"近期0–10天"},
       {maxDays:30,factor:1.35,label:"短期11–30天"},
@@ -45,14 +45,17 @@
   function migrateLegacyRatios(merged){
     if(ratioMigrated())return merged;
     const w=merged.weights||{},d=merged.deviceWeights||{};
-    if(num(w.due,0)===50&&num(w.color,20)===20&&num(w.customer,0)===0&&num(w.continuity,0)===30){w.due=40;w.customer=20;w.continuity=20;}
-    if(num(d.completion,0)===35&&num(d.capacity,0)===30&&num(d.setup,0)===20&&num(d.load,0)===10)d.completion=40;
+    if(num(w.due,0)===50&&num(w.color,20)===20&&num(w.customer,0)===0&&num(w.continuity,0)===30){w.customer=15;w.continuity=15;}
     return merged;
   }
   function ratioMigrated(){try{return localStorage.getItem(RATIO_MIGRATION_KEY)==="1"}catch(_){return false}}
   function markRatioMigrated(commit){if(!commit)return;try{localStorage.setItem(RATIO_MIGRATION_KEY,"1")}catch(_){}}
   function normalize(next){
     const merged=merge(defaults,next||{});
+    const versionRevision=Number(String(merged.version||'').match(/-R(\d+)$/)?.[1]||0);
+    merged.revision=Math.max(0,num(merged.revision),versionRevision);
+    // 四项目标自定义总计已为100的历史版本不擅自改配比；新增成本项为0。
+    if(next?.deviceWeights&&!Object.hasOwn(next.deviceWeights,'energy')&&Object.values(next.deviceWeights).reduce((sum,v)=>sum+num(v),0)===100)merged.deviceWeights.energy=0;
     if(Object.prototype.hasOwnProperty.call(next?.weights||{},"cash"))merged.weights.due=defaults.weights.due;
     migrateLegacyRatios(merged);
     merged.weights=Object.fromEntries(Object.keys(defaults.weights).map(key=>[key,num(merged.weights?.[key],defaults.weights[key])]));
@@ -218,6 +221,11 @@
       setupRaw=sameSetup?100:machine.status==="busy"?55:75,
       loadRaw=machine.status==="normal"?100:machine.status==="standby"?80:machine.status==="busy"?50:0,
       raw={completion:completionRaw,capacity:capacityRaw,setup:setupRaw,load:loadRaw},weighted={};
+    const costs=config.deviceCosts||{},known=candidates.length&&candidates.some(row=>row.id===machine.id)&&candidates.every(row=>costs[row.id]!=null&&Number.isFinite(Number(costs[row.id]))&&Number(costs[row.id])>=0&&capacityOf(row)>0);
+    raw.energy=50;
+    // Same work quantity: cost rate × processing time, rather than rate alone.
+    if(known){const estimated=row=>Number(costs[row.id])/capacityOf(row),max=Math.max(...candidates.map(estimated));raw.energy=max?Math.round(100*(1-estimated(machine)/max)):100;}
+    reasons.push(known?'能耗及运行成本按已维护的同口径数据比较':'候选设备成本数据不完整，成本项不区分设备');
     Object.keys(config.deviceWeights).forEach(key=>{weighted[key]=Number((num(raw[key],50)*config.deviceWeights[key]/100).toFixed(2));score+=weighted[key];});
     if(machine.currentStatus==="fault"&&machine.unavailableUntil)reasons.push(`设备故障至${String(machine.unavailableUntil).replaceAll("-","/")}，仅恢复后的时窗可参与`);
     reasons.push(`最早完成能力${completionRaw}分`,`产品×设备实际产能${cap.toLocaleString()}，候选池比${capacityRaw}%`,sameSetup?"当前颜色一致，无需换色换型":"计入换色、换型及改机准备",`设备负荷得分${loadRaw}`);

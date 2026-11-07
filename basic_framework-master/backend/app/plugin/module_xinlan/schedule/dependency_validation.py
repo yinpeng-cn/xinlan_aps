@@ -7,6 +7,16 @@ from .logical_operations import logical_windows
 
 
 def dependency_issues(steps, relations):
+    def step_label(step):
+        name = str(step.get('step_name') or '').strip()
+        code = str(step.get('step_code') or '').strip()
+        return name or code or str(step.get('step_id'))
+
+    operation_names = {
+        int(step['operation_id']): step_label(step)
+        for step in steps
+        if step.get('operation_id') is not None
+    }
     grouped = defaultdict(dict)
     for row in steps:
         key = (row['batch_id'], row['route_id'])
@@ -18,7 +28,7 @@ def dependency_issues(steps, relations):
         ordered=sorted(values.values(),key=lambda r:(r['seq_no'],r['step_id']))
         for a,b in zip(ordered,ordered[1:]):
             if a['end_at']+timedelta(minutes=b['handover_minutes'])>b['start_at']:
-                issues.append(f"批次 {bid} 工序 {a['step_id']}→{b['step_id']} 交接时窗不足")
+                issues.append(f"批次 {bid} 工序 {step_label(a)}→{step_label(b)} 交接时窗不足")
         by_operation=defaultdict(list)
         for step in ordered:
             by_operation[step['operation_id']].append(step)
@@ -31,7 +41,9 @@ def dependency_issues(steps, relations):
                     left=a['start_at'] if kind in ('SS','SF') else a['end_at']
                     right=b['end_at'] if kind in ('FF','SF') else b['start_at']
                     if left+timedelta(minutes=relation['min_lag_minutes'] or 0)>right:
-                        issues.append(f"批次 {bid} 工序依赖 {kind} 不满足")
+                        predecessor = operation_names.get(int(relation['predecessor_operation_id']), str(relation['predecessor_operation_id']))
+                        successor = operation_names.get(int(relation['successor_operation_id']), str(relation['successor_operation_id']))
+                        issues.append(f"批次 {bid} 工序依赖 {predecessor}→{successor}（{kind}）不满足")
     return issues
 
 
@@ -45,7 +57,8 @@ async def assert_dependency_windows(session,tenant_id,plan_id,batch_ids):
        JOIN public.xinlan_schedule_task t ON t.tenant_id=tb.tenant_id AND t.id=tb.task_id
        WHERE t.tenant_id=:tenant AND t.plan_id=:plan
       )
-      SELECT mb.batch_id,b.route_id,op.id step_id,op.operation_id,op.seq_no,t.start_at,t.end_at,
+      SELECT mb.batch_id,b.route_id,op.id step_id,op.operation_id,op.seq_no,
+       operation.operation_name AS step_name,operation.operation_code AS step_code,t.start_at,t.end_at,
        CASE WHEN upper(m.machine_type) LIKE '%WEAV%' OR upper(m.machine_type) LIKE '%LOOM%' OR m.machine_type LIKE '%织%'
         THEN coalesce(param.preparation_minutes,480)+coalesce(op.min_transfer_minutes,240)
         ELSE coalesce(op.min_transfer_minutes,0) END handover_minutes
@@ -54,6 +67,7 @@ async def assert_dependency_windows(session,tenant_id,plan_id,batch_ids):
       JOIN public.xinlan_process_operation own ON own.id=t.process_operation_id AND own.tenant_id=t.tenant_id
       JOIN public.xinlan_process_operation op ON op.tenant_id=t.tenant_id AND op.route_id=b.route_id
        AND (op.id=own.id OR (own.route_id<>b.route_id AND op.operation_id=own.operation_id))
+      JOIN public.xinlan_operation operation ON operation.tenant_id=op.tenant_id AND operation.id=op.operation_id
       LEFT JOIN public.xinlan_machine m ON m.tenant_id=t.tenant_id AND m.id=t.machine_id
       JOIN public.xinlan_production_order po ON po.tenant_id=b.tenant_id AND po.id=b.production_order_id
       JOIN public.xinlan_sales_order_line sol ON sol.tenant_id=po.tenant_id AND sol.id=po.sales_order_line_id
@@ -72,7 +86,8 @@ async def assert_dependency_windows(session,tenant_id,plan_id,batch_ids):
      WHERE po.tenant_id=:tenant AND po.route_id=ANY(:routes) AND po.status='ACTIVE'"""),
      dict(tenant=tenant_id,routes=list({b['route_id'] for b in batches})))).mappings().all()
     from .service import ScheduleService
-    logical,logical_issues=logical_windows(batches,operations,rows,ScheduleService._operation_minutes)
+    logical,logical_issues=logical_windows(batches,operations,rows,ScheduleService._operation_minutes,
+        readiness_as_risk=True)
     # The preparation+transfer gap for weaving already covers these logical
     # workshop stages. Check the full sequence using each route step's transfer,
     # instead of applying the aggregate preparation again after mounting.

@@ -163,6 +163,16 @@
   .task-bar.reserved{background:#f1eaff;color:#7346ba;border:1px solid #d9c6ff}
   .task-bar.repair{background:#fff0f0;color:#c75353;border:1px solid #f8c2c2}
   .task-bar.free{background:#edf9f4;color:#168865;border:1px dashed #8fd2b8}
+  .task-bar.dyeing{background:#fff6e5;color:#9b6800;border:1px solid #fad07d}
+  .task-bar.mounting{background:#f1eaff;color:#7346ba;border:1px solid #d9c6ff}
+  .task-bar.unknown{background:#f4f4f5;color:#606266;border:1px solid #dcdfe6}
+  .lifecycle-cell{display:flex;flex-direction:column;gap:4px;min-width:0}
+  .gantt-row>div{height:auto;min-height:56px}
+  .gantt-row>.lifecycle-cell{padding:8px 5px}
+  .lifecycle-cell .task-bar{position:static;width:100%;flex-shrink:0}
+  .lifecycle-note{color:#606266;font-size:12px;line-height:1.6;padding-bottom:10px}
+  .lifecycle-cell .task-bar.planned{border-style:dashed}
+  .lifecycle-cell .task-bar.observed{border-style:solid}
   .legend{display:flex;align-items:center;gap:16px;margin-left:auto;color:#606266;font-size:12px}
   .legend-item{display:flex;align-items:center;gap:5px}.legend-dot{width:10px;height:10px;border-radius:3px}
 
@@ -181,6 +191,8 @@
   .bar span{position:absolute;top:-17px;left:50%;transform:translateX(-50%);font-size:10px;color:#606266}
   .bar-label{position:absolute;bottom:-23px;left:50%;transform:translateX(-50%);font-size:11px;color:#606266;white-space:nowrap}
   .forecast-metrics{padding:12px 14px}
+  .forecast-chart-legend{display:flex;justify-content:center;gap:18px;padding:0 12px 14px}
+  .forecast-table table{min-width:1180px}
   .metric-row{display:flex;align-items:center;justify-content:space-between;min-height:48px;border-bottom:1px solid #f0f2f5}
   .metric-row:last-child{border-bottom:none}
   .metric-name{color:#606266}.metric-value{font-size:18px;font-weight:700}.metric-value.green{color:var(--green)}.metric-value.red{color:var(--danger)}.metric-value.orange{color:var(--warning)}
@@ -366,6 +378,9 @@
 #panel-ledger table{width:100%;min-width:1240px;table-layout:fixed}
 /* 「操作」列有 4 个按钮（调整计划/详情/编辑/删除 ≈184px），td 默认 overflow:hidden 会把后面的按钮裁掉 */
 #panel-ledger #beamTable td:last-child{overflow:visible;text-overflow:clip}
+/* Checkbox cells must not inherit text truncation from data columns. */
+#beamTable th:first-child,#beamTable td:first-child{padding-left:0;padding-right:0;text-align:center;overflow:visible;text-overflow:clip}
+#beamTable th:first-child input,#beamTable td:first-child input{display:block;margin:0 auto}
 thead th{position:sticky;top:0;z-index:3;height:42px;background:#f5f7fa;box-shadow:0 1px 0 #ebeef5}
 tbody td{height:56px;padding-top:8px;padding-bottom:8px}
 .row-actions{gap:10px}
@@ -497,3 +512,6 @@ tbody td{height:56px;padding-top:8px;padding-bottom:8px}
 .detail-link{cursor:pointer}
 .gantt-row:hover{background:#fafcff}
 #panel-plan .gantt{background:#fff}
+
+/* Keep ERP archive fields available in editing; creation uses the compact prototype layout. */
+#addModal:not(.beam-editing) [data-beam-archive]{display:none}

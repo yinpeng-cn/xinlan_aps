@@ -11,6 +11,7 @@ from app.core.exceptions import CustomException
 from app.core.logger import log
 from app.core.redis_crud import RedisCURD
 from app.utils.excel_util import ExcelUtil
+from app.utils.system_identity import next_system_id
 
 from .crud import RoleCRUD
 from .model import RoleModel
@@ -83,8 +84,17 @@ class RoleService:
         obj = await RoleCRUD(auth).get(code=data.code)
         if obj:
             raise CustomException(msg="创建失败，编码已存在")
-        new_role = await RoleCRUD(auth).create(data=data)
-        return RoleOutSchema.model_validate(new_role).model_dump()
+        # Serialize before leaving the savepoint: an async relationship-loading
+        # or serialization error must not leave a half-successful role insert.
+        async with auth.db.begin_nested():
+            payload = data.model_dump()
+            allocated = await next_system_id(auth.db, "sys_role")
+            if allocated is not None:
+                payload["id"] = allocated
+            new_role = await RoleCRUD(auth).create(data=payload)
+            await auth.db.refresh(new_role, attribute_names=["menus", "depts"])
+            result = RoleOutSchema.model_validate(new_role).model_dump()
+        return result
 
     @classmethod
     async def update_role_service(cls, auth: AuthSchema, id: int, data: RoleUpdateSchema) -> dict:

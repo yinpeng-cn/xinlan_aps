@@ -1,4 +1,6 @@
 import asyncio
+import hashlib
+import json
 import re
 from datetime import date, datetime, time, timedelta, timezone
 from math import ceil
@@ -408,6 +410,7 @@ class ResourceService:
         return {
             "id": row.id,
             "beam_code": row.beam_code,
+            "asset_code": row.asset_code,
             "beam_type": row.beam_type,
             "specification": row.specification,
             "capacity": row.capacity,
@@ -415,6 +418,7 @@ class ResourceService:
             "width": row.width,
             "workshop_id": row.workshop_id,
             "workshop_name": workshop.workshop_name if workshop else None,
+            "current_workshop_id": row.current_workshop_id,
             "location_code": row.location_code,
             "status": row.status,
             "is_universal": row.is_universal,
@@ -450,6 +454,8 @@ class ResourceService:
             "next_order_no": usage.get("next_order_no"),
             "next_start_at": usage.get("next_start_at"),
             "next_release_at": usage.get("next_release_at"),
+            "next_weaving_start_at": usage.get("next_weaving_start_at"),
+            "next_task_id": usage.get("next_task_id"),
             "created_time": row.created_time,
             "updated_time": row.updated_time,
         }
@@ -499,68 +505,41 @@ class ResourceService:
     async def _beam_schedule_usage(
         session: AsyncSession, tenant_id: str, rows: list[BeamModel]
     ) -> dict[int, dict]:
-        """台账的「当前上机时间」「下一计划占用」按已锁定任务时窗还原。
+        """台账的「当前上机时间」「下一计划占用」按实际事件与有效预占时窗还原。
 
-        当前上机时间取当前周期实际事件；后续计划时窗来自锁定任务，仅为计划展示。
+        当前上机时间取当前周期实际事件；后续计划时窗来自锁定任务的 HELD 预占记录，仅为计划展示。
         正式锁定不改变物理状态，也不推断实际上机时间。
         """
 
         beam_ids = [row.id for row in rows if row.id]
         if not beam_ids:
             return {}
-        # 迁移后任务表里绝大多数行是历次重排留下的非 LOCKED 任务。原先两个分支都从整表开始：
-        # 第二分支先对每条任务展开 beam_ids 再过滤，等于把全表 jsonb 展开一遍（实测 72 秒）。
-        # 现在两个分支各自走自己的索引：单轴列走 (tenant_id, lock_state, beam_id)，
-        # 多轴列走 (tenant_id, lock_state) 前缀，展开只发生在 LOCKED 任务这一小部分行上。
-        # 故意不加 MATERIALIZED：物化会把两路都压成一次全量 LOCKED 扫描，
-        # 让单轴那条本可以用 beam_id 索引探针的路径也跟着读满整段。
+        # Only active formal HELD reservations are occupation facts. Display the complete
+        # dye-to-weave interval, never reconstruct it from weaving task timestamps.
         windows = (
             await session.execute(
                 text(
                     """
-                    WITH locked AS (
-                        SELECT t.beam_id, t.beam_ids, t.batch_id, t.start_at, t.end_at
-                        FROM public.xinlan_schedule_task t
-                        WHERE t.tenant_id = :tenant_id
-                          AND t.lock_state = 'LOCKED'
-                    ),
-                    spans AS (
-                        SELECT locked.beam_id, locked.batch_id, locked.start_at, locked.end_at
-                        FROM locked
-                        WHERE locked.beam_id = ANY(:ids)
-                        UNION
-                        -- 一次锁定多根轴时，第二根及以后只写在 beam_ids 里，台账也要认。
-                        -- 主轴同时出现在 beam_id 和 beam_ids 里，UNION 去重后一根轴只剩一条记录，
-                        -- 否则当前占用的那根轴会把自己的另一份记录当成「下一计划」。
-                        SELECT expanded.beam_id, array_rows.batch_id, array_rows.start_at, array_rows.end_at
-                        FROM (
-                        SELECT locked.batch_id, locked.start_at, locked.end_at, locked.beam_ids
-                            FROM locked
-                            WHERE jsonb_typeof(locked.beam_ids) = 'array'
-                              AND locked.beam_ids <> '[]'::jsonb
-                          -- 必须先按当前请求的织轴 ID 过滤，再展开 JSON 数组；
-                          -- 否则 1.4 万根织轴的详情请求会先展开全部历史锁定任务。
-                          AND locked.beam_ids ?| CAST(:beam_text_ids AS text[])
-                        ) array_rows
-                        CROSS JOIN LATERAL jsonb_array_elements_text(array_rows.beam_ids) AS elem(value)
-                        CROSS JOIN LATERAL (SELECT elem.value::bigint AS beam_id) expanded
-                        WHERE expanded.beam_id = ANY(:ids)
-                    )
-                    SELECT s.beam_id, s.batch_id, b.batch_no, po.production_order_no,
-                           MIN(s.start_at) AS start_at, MAX(s.end_at) AS end_at
-                    FROM spans s
-                    LEFT JOIN public.xinlan_production_batch b
-                      ON b.tenant_id = :tenant_id AND b.id = s.batch_id
-                    LEFT JOIN public.xinlan_production_order po
-                      ON po.tenant_id = :tenant_id AND po.id = b.production_order_id
-                    GROUP BY s.beam_id, s.batch_id, b.batch_no, po.production_order_no
-                    ORDER BY s.beam_id, start_at
+                    SELECT beam.id AS beam_id,t.id AS task_id,t.batch_id,b.batch_no,
+                           po.production_order_no,t.start_at AS weaving_start_at,
+                           min(r.reserved_from) AS start_at,max(r.reserved_to) AS end_at
+                    FROM public.xinlan_resource_reservation r
+                    JOIN public.xinlan_beam beam ON beam.tenant_id=r.tenant_id AND beam.beam_code=r.resource_code
+                    JOIN public.xinlan_schedule_task t ON t.tenant_id=r.tenant_id AND t.id=r.task_id
+                    JOIN public.xinlan_schedule_plan p ON p.tenant_id=t.tenant_id AND p.id=t.plan_id
+                    LEFT JOIN public.xinlan_production_batch b ON b.tenant_id=t.tenant_id AND b.id=t.batch_id
+                    LEFT JOIN public.xinlan_production_order po ON po.tenant_id=b.tenant_id AND po.id=b.production_order_id
+                    WHERE r.tenant_id=:tenant_id AND beam.id=ANY(:ids)
+                      AND r.resource_type='BEAM' AND r.status='HELD'
+                      AND t.lock_state='LOCKED' AND t.status NOT IN ('CANCELLED','CANCELED')
+                      AND p.status NOT IN ('CANCELLED','CANCELED')
+                    GROUP BY beam.id,t.id,t.batch_id,b.batch_no,po.production_order_no,t.start_at
+                    ORDER BY beam.id,start_at,t.id
                     """
                 ),
                 {
                     "tenant_id": tenant_id,
                     "ids": list(set(beam_ids)),
-                    "beam_text_ids": [str(value) for value in set(beam_ids)],
                 },
             )
         ).mappings().all()
@@ -584,7 +563,7 @@ class ResourceService:
                 None,
             )
             upcoming = next(
-                (span for span in spans if span is not current and span["start_at"] and span["start_at"] > now),
+                (span for span in spans if span is not current and span["end_at"] and span["end_at"] > now),
                 None,
             )
             usage[row.id] = {
@@ -593,6 +572,8 @@ class ResourceService:
                 "next_order_no": upcoming["production_order_no"] if upcoming else None,
                 "next_start_at": upcoming["start_at"] if upcoming else None,
                 "next_release_at": upcoming["end_at"] if upcoming else None,
+                "next_weaving_start_at": upcoming["weaving_start_at"] if upcoming else None,
+                "next_task_id": upcoming["task_id"] if upcoming else None,
             }
         return usage
 
@@ -648,6 +629,7 @@ class ResourceService:
             )
             for row, workshop in rows
         ]
+        await cls._attach_current_workshops(session, tenant_id, result)
         # 手工构造 ResourceQuery 时 view 可能是 FastAPI 的 Query 标记对象（不是字符串），
         # 只有真正的 "slim" 字符串才走投影，其余一律全量。
         view = query.view if isinstance(query.view, str) else ""
@@ -656,7 +638,7 @@ class ResourceService:
         return result
 
     @classmethod
-    async def beam_forecast(cls, session: AsyncSession, tenant_id: str) -> dict:
+    async def beam_forecast(cls, session: AsyncSession, tenant_id: str, days_override: int | None = None) -> dict:
         """织轴需求预测：按系统设置「资源与预警」的配比、预测窗口与最低可用阈值核对织轴配置。
 
         配比与最低可用阈值都按织轴台账总轴数判断（页面口径：「台账总轴数低于阈值才提醒」）；
@@ -673,6 +655,8 @@ class ResourceService:
 
         machine_ratio = _number(resource_rules.get("beam_machine_ratio"))
         forecast_days = _number(resource_rules.get("beam_forecast_days"))
+        if days_override is not None:
+            forecast_days = days_override
         min_available = _number(resource_rules.get("beam_min_available"))
 
         machine_count = int(
@@ -699,7 +683,11 @@ class ResourceService:
                         WITH upcoming AS MATERIALIZED (
                             SELECT t.beam_id, t.beam_ids
                             FROM public.xinlan_schedule_task AS t
+                            JOIN public.xinlan_process_operation pop ON pop.id=t.process_operation_id AND pop.tenant_id=t.tenant_id
+                            JOIN public.xinlan_process_route route ON route.id=pop.route_id AND route.tenant_id=t.tenant_id
                             WHERE t.tenant_id = :tenant_id
+                              AND coalesce(upper(trim(route.source_system)),'') NOT IN ('MOCK','TEST','DEMO')
+                              AND route.route_code !~* '^(MOCK|TEST|DEMO)[_-]'
                               AND t.lock_state = 'LOCKED'
                               AND t.start_at > now()
                               AND t.start_at <= now() + make_interval(days => :days)
@@ -805,7 +793,26 @@ class ResourceService:
                 ),
             })
 
+        from .beam_forecast import daily_forecast
+        observed_at = datetime.now(_CN_TZ)
+        tasks = (await session.execute(text("""
+            SELECT t.id,t.batch_id,t.beam_id,t.beam_ids,t.beam_demand_qty,
+                   t.start_at,t.end_at,t.lock_state
+            FROM public.xinlan_schedule_task t
+            JOIN public.xinlan_process_operation pop ON pop.id=t.process_operation_id AND pop.tenant_id=t.tenant_id
+            JOIN public.xinlan_operation op ON op.id=pop.operation_id AND op.tenant_id=t.tenant_id
+            JOIN public.xinlan_process_route route ON route.id=pop.route_id AND route.tenant_id=t.tenant_id
+            WHERE t.tenant_id=:tenant AND t.status<>'CANCELLED'
+              AND coalesce(upper(trim(route.source_system)),'') NOT IN ('MOCK','TEST','DEMO')
+              AND route.route_code !~* '^(MOCK|TEST|DEMO)[_-]'
+              AND t.end_at>:now AND t.start_at<:end
+              AND op.operation_code IN ('OP-001','OP-101','OP-102','OP-107','OP-108','OP-109','OP-110')
+        """), {'tenant':tenant_id,'now':observed_at,
+                 'end':observed_at.replace(hour=0,minute=0,second=0,microsecond=0)+timedelta(days=int(forecast_days))})).mappings().all() if forecast_days>0 else []
+        daily = await asyncio.to_thread(daily_forecast,beams,tasks,observed_at,int(forecast_days),
+            beam_turnover_buffer_minutes(resource_rules.get('beam_turnaround_hours'),0))
         return {
+            **daily,
             "total": total,
             "available": available,
             "occupied": occupied,
@@ -848,6 +855,9 @@ class ResourceService:
                            w.workshop_name,
                            pb.batch_no,
                            po.production_order_no,
+                           t.status AS task_status,
+                           t.lock_state,
+                           o.operation_code,
                            o.operation_name,
                            m.machine_code
                     FROM public.xinlan_resource_reservation r
@@ -897,10 +907,47 @@ class ResourceService:
             )
             or 0
         )
+        # Only accepted physical events establish an actual lifecycle interval.
+        # Expected timestamps and initial ERP/import snapshots are not evidence.
+        lifecycle = (await session.execute(text("""
+            WITH events AS (
+                SELECT e.id, e.beam_id, e.occurred_at AS actual_from,
+                       lead(e.occurred_at) OVER (
+                         PARTITION BY e.beam_id ORDER BY e.occurred_at,e.id
+                       ) AS next_at,
+                       e.event_type, e.source_system,
+                       CASE e.event_type
+                         WHEN 'EMPTY_VERIFIED' THEN 'AVAILABLE'
+                         WHEN 'TURNOVER_COMPLETED' THEN 'AVAILABLE'
+                         WHEN 'DYE_STARTED' THEN 'DYEING'
+                         WHEN 'DYE_COMPLETED' THEN 'FULL'
+                         WHEN 'MOUNT_STARTED' THEN 'MOUNTING'
+                         WHEN 'WEAVE_STARTED' THEN 'OCCUPIED'
+                         WHEN 'OFF_MACHINE' THEN 'TURNAROUND'
+                         WHEN 'RETURNED' THEN 'TURNAROUND'
+                       END AS lifecycle_status
+                FROM public.xinlan_beam_lifecycle_event e
+                WHERE e.tenant_id=:tenant_id AND e.occurred_at<=:observed_at
+                  AND e.event_type IN ('EMPTY_VERIFIED','TURNOVER_COMPLETED',
+                    'DYE_STARTED','DYE_COMPLETED','MOUNT_STARTED','WEAVE_STARTED',
+                    'OFF_MACHINE','RETURNED')
+            )
+            SELECT b.beam_code,b.beam_type,b.specification,w.workshop_name,
+                   e.actual_from,least(coalesce(e.next_at,:observed_at),:observed_at) AS actual_to,
+                   e.lifecycle_status,e.event_type,e.source_system
+            FROM events e
+            JOIN public.xinlan_beam b ON b.id=e.beam_id AND b.tenant_id=:tenant_id
+            LEFT JOIN public.xinlan_workshop w ON w.id=b.workshop_id AND w.tenant_id=b.tenant_id
+            WHERE e.actual_from<:end_at
+              AND least(coalesce(e.next_at,:observed_at),:observed_at)>:start_at
+            ORDER BY b.beam_code,e.actual_from,e.id
+        """), {"tenant_id":tenant_id,"start_at":start_at,"end_at":end_at,
+                 "observed_at":datetime.now(timezone.utc)})).mappings().all()
         return {
             "week_start": start_date.isoformat(),
             "week_end": (start_at + timedelta(days=6)).date().isoformat(),
             "held_total": held_total,
+            "lifecycle_rows": [dict(row) for row in lifecycle],
             "rows": [
                 {
                     "beam_code": row["resource_code"],
@@ -914,6 +961,9 @@ class ResourceService:
                     "batch_no": row["batch_no"],
                     "order_no": row["production_order_no"],
                     "operation_name": row["operation_name"],
+                    "operation_code": row["operation_code"],
+                    "task_status": row["task_status"],
+                    "lock_state": row["lock_state"],
                     "machine_code": row["machine_code"],
                 }
                 for row in rows
@@ -921,22 +971,62 @@ class ResourceService:
         }
 
     @classmethod
-    async def save_beam(cls, session: AsyncSession, tenant_id: str, data: BeamCreate | BeamUpdate, row_id: int | None = None) -> dict | None:
+    async def beam_form_options(cls, session: AsyncSession, tenant_id: str) -> dict:
+        workshops = await cls.workshops(session, tenant_id)
+        current_workshops = list(workshops)
+        workshop_names = {row['id']: row['workshop_name'] for row in workshops}
+        weaving_ids = set((await session.scalars(select(WorkshopModel.id).where(
+            WorkshopModel.tenant_id == tenant_id, cls._weaving_workshop_condition(tenant_id)))).all())
+        workshops = [row for row in workshops if row['id'] in weaving_ids]
+        types = (await session.scalars(select(BeamModel.beam_type).where(BeamModel.tenant_id == tenant_id).distinct().order_by(BeamModel.beam_type))).all()
+        machines = (await session.scalars(select(MachineModel).where(MachineModel.tenant_id == tenant_id, MachineModel.machine_type == 'WEAVING', MachineModel.source_system == 'ORACLE_LOOM_CARD').order_by(MachineModel.machine_code))).all()
+        return {'workshops': workshops, 'beam_types': [x for x in types if x],
+                'current_workshops': current_workshops,
+                'machines': [{'code': x.machine_code, 'name': x.machine_name, 'model': x.machine_model, 'workshop_id': x.workshop_id, 'workshop_name': workshop_names.get(x.workshop_id)} for x in machines]}
+
+    @staticmethod
+    def _weaving_workshop_condition(tenant_id: str):
+        return or_(WorkshopModel.workshop_name.contains('织造'), WorkshopModel.id.in_(
+            select(MachineModel.workshop_id).where(MachineModel.tenant_id == tenant_id, MachineModel.machine_type == 'WEAVING')))
+
+    @staticmethod
+    async def _attach_current_workshops(session: AsyncSession, tenant_id: str, items: list[dict]):
+        ids = {item['current_workshop_id'] for item in items if item.get('current_workshop_id')}
+        names = dict((await session.execute(select(WorkshopModel.id, WorkshopModel.workshop_name).where(
+            WorkshopModel.tenant_id == tenant_id, WorkshopModel.id.in_(ids)))).all()) if ids else {}
+        for item in items:
+            item['current_workshop_name'] = names.get(item.get('current_workshop_id'))
+
+    @classmethod
+    async def save_beam(cls, session: AsyncSession, tenant_id: str, data: BeamCreate | BeamUpdate, row_id: int | None = None, operator_id: int | None = None) -> dict | None:
         supplied = data.model_dump(exclude_unset=True)
-        if row_id is None and supplied.get("status", "UNKNOWN") != "UNKNOWN":
-            raise CustomException(msg="新增织轴为待核验状态，请通过真实空轴核验事件登记实际状态", status_code=400)
+        if row_id is None and supplied.get("status", "UNKNOWN") not in ("UNKNOWN", "AVAILABLE", "DYEING", "FULL", "MOUNTING", "OCCUPIED", "TURNAROUND"):
+            raise CustomException(msg="不支持的织轴初始状态", status_code=400)
+        if supplied.get("workshop_id") is not None and not await session.scalar(select(WorkshopModel.id).where(WorkshopModel.id == supplied['workshop_id'], WorkshopModel.tenant_id == tenant_id, cls._weaving_workshop_condition(tenant_id))):
+            raise CustomException(msg="请选择当前租户的织造车间", status_code=400)
+        if supplied.get('current_workshop_id') is not None and not await session.scalar(select(WorkshopModel.id).where(WorkshopModel.tenant_id == tenant_id, WorkshopModel.id == supplied['current_workshop_id'])):
+            raise CustomException(msg="当前所在车间不存在或不属于当前租户", status_code=400)
+        if supplied.get('compatible_machine_types'):
+            known = (await session.execute(select(MachineModel.machine_code, MachineModel.machine_type, MachineModel.machine_model).where(MachineModel.tenant_id == tenant_id))).all()
+            allowed = {str(value) for item in known for value in item if value}
+            if any(value not in allowed for value in supplied['compatible_machine_types']):
+                raise CustomException(msg="适配织机不存在或不属于当前租户", status_code=400)
         row = None if row_id is None else await session.scalar(select(BeamModel).where(BeamModel.id == row_id, BeamModel.tenant_id == tenant_id).with_for_update())
         if row_id is not None and row is None:
             return None
         if row is None:
+            if await session.scalar(select(BeamModel.id).where(BeamModel.tenant_id == tenant_id, BeamModel.beam_code == data.beam_code)):
+                raise CustomException(msg="织轴编号已存在", status_code=409)
             now = datetime.now(timezone.utc)
+            values = data.model_dump()
+            values['status'] = 'UNKNOWN'
             row = BeamModel(
                 tenant_id=tenant_id,
                 tenant_name=await cls.tenant_name(session, tenant_id),
                 created_time=now,
                 updated_time=now,
                 version=1,
-                **data.model_dump(),
+                **values,
             )
             session.add(row)
         else:
@@ -947,10 +1037,35 @@ class ResourceService:
             row.updated_time = datetime.now(timezone.utc)
             row.version = (row.version or 0) + 1
         await session.flush()
+        if row_id is None and supplied.get('status') == 'AVAILABLE':
+            from .beam_lifecycle import apply_beam_event
+            from .schema import BeamLifecycleEvent
+            await apply_beam_event(session, tenant_id, row.id, BeamLifecycleEvent(
+                event_type='EMPTY_VERIFIED', source_system='APS_BEAM_CREATE',
+                source_event_id=f'create-empty:{row.id}', cycle_id=f'initial:{row.id}',
+                occurred_at=datetime.now(timezone.utc)), operator_id)
+            await session.refresh(row)
+        elif row_id is None and supplied.get('status', 'UNKNOWN') != 'UNKNOWN':
+            # Register the observed initial state, without fabricating historical
+            # dyeing/mounting events, machine assignments or production batches.
+            now = datetime.now(timezone.utc)
+            cycle = f'initial:{row.id}'
+            row.status = supplied['status']
+            row.occupancy_cycle_id = cycle
+            row.cycle_started_at = now
+            row.last_lifecycle_event_at = now
+            payload = json.dumps({'status':row.status,'origin':'MANUAL_INITIAL_REGISTRATION'}, sort_keys=True)
+            result = json.dumps({'beam_id':row.id,'cycle_id':cycle,'status':row.status})
+            await session.execute(text("""INSERT INTO public.xinlan_beam_lifecycle_event
+                (tenant_id,beam_id,cycle_id,source_system,source_event_id,event_type,occurred_at,payload_hash,payload,result,operator_id)
+                VALUES (:tenant,:id,:cycle,'APS_BEAM_CREATE',:source,'INITIAL_REGISTERED',:at,:hash,CAST(:payload AS jsonb),CAST(:result AS jsonb),:operator)"""),
+                {'tenant':tenant_id,'id':row.id,'cycle':cycle,'source':f'create-initial:{row.id}',
+                 'at':now,'hash':hashlib.sha256(payload.encode()).hexdigest(),'payload':payload,'result':result,'operator':operator_id})
+            await session.flush()
         workshop = await session.scalar(select(WorkshopModel).where(WorkshopModel.id == row.workshop_id, WorkshopModel.tenant_id == tenant_id)) if row.workshop_id else None
         machines, batches, orders = await cls._beam_usage_labels(session, tenant_id, [row])
         usage = await cls._beam_schedule_usage(session, tenant_id, [row])
-        return cls._beam_out(
+        result = cls._beam_out(
             row,
             workshop,
             machines.get(row.current_machine_id),
@@ -958,6 +1073,8 @@ class ResourceService:
             orders.get(row.current_batch_id),
             usage.get(row.id),
         )
+        await cls._attach_current_workshops(session, tenant_id, [result])
+        return result
 
     @staticmethod
     async def delete_beam(session: AsyncSession, tenant_id: str, row_id: int) -> bool:
@@ -1045,12 +1162,18 @@ class ResourceService:
         rows = (await session.execute(statement.order_by(CombModel.comb_code))).all()
         dents = await cls._comb_ends_per_dent(session, tenant_id)
         mounted = await cls._comb_mounted_qty(session, tenant_id)
+        # 在机数量可能已包含正式排产预占的钢筘，同一规格两边取大值，避免重复计算。
+        ledger_mounted: dict[str, float] = {}
+        for row, _ in rows:
+            key = " ".join((row.specification or "").replace("/", "·").split()).replace(" ", "")
+            ledger_mounted[key] = ledger_mounted.get(key, 0.0) + float(row.in_machine_qty or 0)
         return [
             cls._comb_out(
                 row,
                 workshop,
                 dents.get(_comb_no_key(row.comb_no), []),
-                mounted.get(" ".join((row.specification or "").replace("/", "·").split()).replace(" ", ""), 0.0),
+                max(mounted.get(" ".join((row.specification or "").replace("/", "·").split()).replace(" ", ""), 0.0),
+                    ledger_mounted.get(" ".join((row.specification or "").replace("/", "·").split()).replace(" ", ""), 0.0)),
             )
             for row, workshop in rows
         ]

@@ -89,11 +89,6 @@ def run(
 
         setup_logging()
 
-        # 显示启动横幅
-        from app.utils.banner import worship
-
-        worship(env.value)
-
         # 启动uvicorn服务
         uvicorn.run(
             app="main:create_app",

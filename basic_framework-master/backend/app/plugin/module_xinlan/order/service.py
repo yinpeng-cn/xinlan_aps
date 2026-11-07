@@ -403,9 +403,9 @@ class OriginalOrderService:
                 c.customer_name AS customer_name
             FROM {cls.TABLE} AS o
             LEFT JOIN public.xinlan_sales_order AS so
-                ON so.sales_order_no = o.order_no
+                ON so.sales_order_no = o.order_no AND so.tenant_id = o.tenant_id
             LEFT JOIN public.xinlan_customer AS c
-                ON c.id = so.customer_id
+                ON c.id = so.customer_id AND c.tenant_id = so.tenant_id
             WHERE o.sync_status = :pending
             ORDER BY o.id
             LIMIT :limit
@@ -428,12 +428,30 @@ class OriginalOrderService:
         cls,
         session: AsyncSession,
         order_nos: list[str],
+        row_ids: list[int] | None = None,
     ) -> dict:
-        """按订单号把待推送(1)的行改成已推送(2)，只改状态列。
+        """优先按实际推送行ID确认；旧订单号调用只允许单明细订单。
 
         幂等：已是 2 的订单号重复传入不会报错、也不会重复计数；
         表里不存在的订单号单独返回，便于调用方核对。
         """
+        if row_ids:
+            result = await session.execute(text(f"""
+                UPDATE {cls.TABLE} SET sync_status=:pushed
+                WHERE id=ANY(:ids) AND sync_status=:pending RETURNING order_no
+            """), {"ids": list(set(row_ids)), "pending": cls.STATUS_PENDING, "pushed": cls.STATUS_PUSHED})
+            rows = list(result)
+            return {"updated_count": len(rows), "updated_order_nos": list(dict.fromkeys(r[0] for r in rows)),
+                    "not_found_order_nos": []}
+        if not order_nos:
+            raise CustomException(msg="请传入实际成功推送的 row_ids")
+        # Legacy callers may confirm a single-detail order. Never mark unseen sibling rows.
+        ambiguous = await session.scalar(text(f"""
+            SELECT count(*) FROM (SELECT order_no FROM {cls.TABLE}
+              WHERE order_no=ANY(:nos) GROUP BY order_no HAVING count(*)>1) x
+        """), {"nos": order_nos})
+        if ambiguous:
+            raise CustomException(msg="多明细订单必须按 row_ids 确认，禁止按订单号批量标记")
         update_stmt = text(
             f"""
             UPDATE {cls.TABLE}

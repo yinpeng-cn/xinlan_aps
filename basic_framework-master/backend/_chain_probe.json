@@ -1,0 +1,220 @@
+{
+ "mcols": [
+  "id",
+  "tenant_id",
+  "tenant_name",
+  "machine_code",
+  "machine_name",
+  "workshop_id",
+  "production_line_code",
+  "machine_type",
+  "machine_model",
+  "batch_capacity",
+  "capacity_unit",
+  "min_width",
+  "max_width",
+  "priority_no",
+  "status",
+  "source_system",
+  "source_version",
+  "created_time",
+  "updated_time",
+  "created_id",
+  "updated_id",
+  "version",
+  "actual_capacity"
+ ],
+ "chain": [
+  {
+   "batch_no": "PB-MW262004-P02",
+   "seq_no": 1,
+   "operation_code": "OP-105",
+   "operation_name": "整经",
+   "duration_mode": "BY_QUANTITY",
+   "standard_minutes": 12,
+   "rate_m_per_min": "600.000000",
+   "min_transfer_minutes": 0
+  },
+  {
+   "batch_no": "PB-MW262004-P02",
+   "seq_no": 2,
+   "operation_code": "OP-101",
+   "operation_name": "片染",
+   "duration_mode": "BY_QUANTITY",
+   "standard_minutes": 23,
+   "rate_m_per_min": "315.000000",
+   "min_transfer_minutes": 0
+  },
+  {
+   "batch_no": "PB-MW262004-P02",
+   "seq_no": 3,
+   "operation_code": "OP-108",
+   "operation_name": "浆纱",
+   "duration_mode": "BY_QUANTITY",
+   "standard_minutes": 117,
+   "rate_m_per_min": "60.000000",
+   "min_transfer_minutes": 0
+  },
+  {
+   "batch_no": "PB-MW262004-P02",
+   "seq_no": 4,
+   "operation_code": "OP-109",
+   "operation_name": "穿综",
+   "duration_mode": "FIXED",
+   "standard_minutes": 480,
+   "rate_m_per_min": null,
+   "min_transfer_minutes": 0
+  },
+  {
+   "batch_no": "PB-MW262004-P02",
+   "seq_no": 5,
+   "operation_code": "OP-110",
+   "operation_name": "上机",
+   "duration_mode": "FIXED",
+   "standard_minutes": 120,
+   "rate_m_per_min": null,
+   "min_transfer_minutes": 0
+  },
+  {
+   "batch_no": "PB-MW262004-P02",
+   "seq_no": 6,
+   "operation_code": "OP-001",
+   "operation_name": "织造",
+   "duration_mode": "BY_QUANTITY",
+   "standard_minutes": 5552,
+   "rate_m_per_min": "1.260837",
+   "min_transfer_minutes": 120
+  },
+  {
+   "batch_no": "PB-MW262009-P01",
+   "seq_no": 1,
+   "operation_code": "OP-106",
+   "operation_name": "球经",
+   "duration_mode": "BY_QUANTITY",
+   "standard_minutes": 17,
+   "rate_m_per_min": "300.000000",
+   "min_transfer_minutes": 0
+  },
+  {
+   "batch_no": "PB-MW262009-P01",
+   "seq_no": 2,
+   "operation_code": "OP-102",
+   "operation_name": "束染",
+   "duration_mode": "BY_QUANTITY",
+   "standard_minutes": 263,
+   "rate_m_per_min": "19.052800",
+   "min_transfer_minutes": 0
+  },
+  {
+   "batch_no": "PB-MW262009-P01",
+   "seq_no": 3,
+   "operation_code": "OP-107",
+   "operation_name": "分经",
+   "duration_mode": "BY_QUANTITY",
+   "standard_minutes": 17,
+   "rate_m_per_min": "300.000000",
+   "min_transfer_minutes": 0
+  },
+  {
+   "batch_no": "PB-MW262009-P01",
+   "seq_no": 4,
+   "operation_code": "OP-109",
+   "operation_name": "穿综",
+   "duration_mode": "FIXED",
+   "standard_minutes": 480,
+   "rate_m_per_min": null,
+   "min_transfer_minutes": 0
+  },
+  {
+   "batch_no": "PB-MW262009-P01",
+   "seq_no": 5,
+   "operation_code": "OP-110",
+   "operation_name": "上机",
+   "duration_mode": "FIXED",
+   "standard_minutes": 120,
+   "rate_m_per_min": null,
+   "min_transfer_minutes": 0
+  },
+  {
+   "batch_no": "PB-MW262009-P01",
+   "seq_no": 6,
+   "operation_code": "OP-001",
+   "operation_name": "织造",
+   "duration_mode": "BY_QUANTITY",
+   "standard_minutes": 4249,
+   "rate_m_per_min": "1.176781",
+   "min_transfer_minutes": 120
+  }
+ ],
+ "machine_types": [
+  {
+   "machine_type": "DYEING",
+   "n": 12
+  },
+  {
+   "machine_type": "FINISHING",
+   "n": 5
+  },
+  {
+   "machine_type": "WARPING",
+   "n": 7
+  },
+  {
+   "machine_type": "WEAVING",
+   "n": 43
+  }
+ ],
+ "task_ops": [],
+ "operations": [
+  {
+   "operation_code": "OP-001",
+   "operation_name": "织造",
+   "operation_category": "PRODUCTION"
+  },
+  {
+   "operation_code": "OP-101",
+   "operation_name": "片染",
+   "operation_category": "PRODUCTION"
+  },
+  {
+   "operation_code": "OP-102",
+   "operation_name": "束染",
+   "operation_category": "PRODUCTION"
+  },
+  {
+   "operation_code": "OP-103",
+   "operation_name": "预缩",
+   "operation_category": "PRODUCTION"
+  },
+  {
+   "operation_code": "OP-105",
+   "operation_name": "整经",
+   "operation_category": "PRODUCTION"
+  },
+  {
+   "operation_code": "OP-106",
+   "operation_name": "球经",
+   "operation_category": "PRODUCTION"
+  },
+  {
+   "operation_code": "OP-107",
+   "operation_name": "分经",
+   "operation_category": "PRODUCTION"
+  },
+  {
+   "operation_code": "OP-108",
+   "operation_name": "浆纱",
+   "operation_category": "PRODUCTION"
+  },
+  {
+   "operation_code": "OP-109",
+   "operation_name": "穿综",
+   "operation_category": "PRODUCTION"
+  },
+  {
+   "operation_code": "OP-110",
+   "operation_name": "上机",
+   "operation_category": "PRODUCTION"
+  }
+ ]
+}

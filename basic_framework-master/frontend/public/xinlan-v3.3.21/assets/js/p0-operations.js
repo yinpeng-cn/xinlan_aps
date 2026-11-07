@@ -72,7 +72,7 @@
   function assignPermission(root,id,permission){const el=root.getElementById?.(id)||root.querySelector?.(`#${CSS.escape(id)}`);if(el)el.dataset.permission=permission}
   function mapPermissionTargets(){
     // 码取该控件实际调用的接口所要求的 AuthPermission 码（后端 AuthPermission 是唯一闸门）。
-    [[document,"autoScheduleBtn","module_xinlan:schedule:generate"],[document,"apsGenerateTrialBtn","module_xinlan:schedule:generate"],[document,"apsConfirmTrialBtn","module_xinlan:schedule:confirm"],[document,"apsDispatchMesBtn","module_xinlan:schedule:dispatch"],[document,"apsUnlockApprovalBtn","module_xinlan:schedule:unlock"],[document,"syncBtn","module_xinlan:schedule:query"],[document,"exportBtn","module_xinlan:schedule:query"]].forEach(x=>assignPermission(...x));
+    [[document,"autoScheduleBtn","module_xinlan:schedule:generate"],[document,"apsGenerateTrialBtn","module_xinlan:schedule:generate"],[document,"apsConfirmTrialBtn","module_xinlan:schedule:confirm"],[document,"apsDispatchMesBtn","module_xinlan:schedule:dispatch"],[document,"apsExportDispatchBtn","module_xinlan:schedule:dispatch"],[document,"apsUnlockApprovalBtn","module_xinlan:schedule:unlock"],[document,"syncBtn","module_xinlan:schedule:query"],[document,"exportBtn","module_xinlan:schedule:query"]].forEach(x=>assignPermission(...x));
     const settings=window.XinlanModuleRegistry?.getHost("system-settings")?.shadowRoot;
     if(settings){[["saveBtn","module_system:param:update"],["restoreBtn","module_system:param:update"],["importBtn","module_system:param:update"],["govRuleTrialBtn","module_xinlan:schedule:generate"],["govRulePublishBtn","module_system:param:update"],["createBackupBtn","module_xinlan:backup:create"],["syncExportBtn","module_xinlan:sync:query"],["auditExportBtn","module_system:log:export"]].forEach(x=>assignPermission(settings,...x));}
     const fault=window.XinlanModuleRegistry?.getHost("equipment-fault")?.shadowRoot;if(fault){[["faultSyncBtn","module_xinlan:equipment_fault:query"],["faultRecalculateBtn","module_xinlan:equipment_fault:query"],["faultExportBtn","module_xinlan:equipment_fault:query"]].forEach(x=>assignPermission(fault,...x));}
@@ -84,7 +84,7 @@
   function applyPermissions(){
     mapPermissionTargets();
     const roleSelect=document.getElementById("currentRoleSelect");if(roleSelect)roleSelect.value=Rbac.preview;
-    allRoots().forEach(root=>root.querySelectorAll?.("[data-permission]").forEach(el=>{const allowed=Permissions.has(el.dataset.permission);el.classList.toggle("permission-denied",!allowed);el.setAttribute("aria-disabled",String(!allowed));if("disabled" in el){if(!allowed)el.disabled=true;else if(!["apsConfirmTrialBtn","apsDispatchMesBtn","govRuleTrialBtn","govRulePublishBtn"].includes(el.id))el.disabled=false}el.title=allowed?(el.dataset.permissionTitle||""):`当前角色“${Permissions.roleLabel()}”无此权限：${el.dataset.permission}`}));
+    allRoots().forEach(root=>root.querySelectorAll?.("[data-permission]").forEach(el=>{const allowed=Permissions.has(el.dataset.permission);el.classList.toggle("permission-denied",!allowed);el.setAttribute("aria-disabled",String(!allowed));if("disabled" in el){if(!allowed)el.disabled=true;else if(!["apsConfirmTrialBtn","apsDispatchMesBtn","apsExportDispatchBtn","govRuleTrialBtn","govRulePublishBtn"].includes(el.id))el.disabled=false}el.title=allowed?(el.dataset.permissionTitle||""):`当前角色“${Permissions.roleLabel()}”无此权限：${el.dataset.permission}`}));
     renderPermissionMatrix();
     queueMicrotask(()=>{window.XinlanDebug?.execution?.refreshBar?.();window.XinlanP1Execution?.renderDispatchOverview?.()});
   }
@@ -386,7 +386,7 @@
   async function loadApiReeds(){
     const rows=await resourceApi('/xinlan/reeds');
     if(!Array.isArray(rows))return;
-    apiReedRows=rows.map(row=>({id:row.id,code:row.comb_code,spec:row.specification||row.comb_no||'未维护规格',combNo:row.comb_no,width:row.width,endsPerDentOptions:Array.isArray(row.ends_per_dent_options)?row.ends_per_dent_options:[],inventoryQty:Number(row.inventory_qty||0),inMachineQty:Number(row.mounted_qty??row.in_machine_qty??0),location:row.location_code||'—',rawStatus:String(row.status||''),workshop:row.workshop_name||'共享工装库',status:row.status==='AVAILABLE'?'idle':row.status==='MAINTENANCE'?'maintenance':'inspection',inspectionStatus:'合格',useCount:0,maxUseCount:300}));
+    apiReedRows=rows.map(row=>({id:row.id,code:row.comb_code,spec:row.specification||row.comb_no||'未维护规格',combNo:row.comb_no,width:row.width,endsPerDentOptions:Array.isArray(row.ends_per_dent_options)?row.ends_per_dent_options:[],inventoryQty:Number(row.inventory_qty||0),specMountedQty:row.mounted_qty==null?null:Number(row.mounted_qty),inMachineQty:Number(row.in_machine_qty||0),location:row.location_code||'—',rawStatus:String(row.status||''),workshop:row.workshop_name||'共享工装库',status:row.status==='AVAILABLE'?'idle':row.status==='MAINTENANCE'?'maintenance':'inspection',inspectionStatus:'合格',useCount:0,maxUseCount:300}));
     window.XinlanMasterData?.registerReeds(apiReedRows);renderReeds();
   }
   // 后端任务映射出来的 plan 只有 reed 键（= 排产参数表里的钢筘规格）；"未提供/不适用"等占位串不能参与规格匹配。
@@ -454,9 +454,11 @@
       locked=weaves.filter(p=>p?.hardReserved||p?.status==="locked"||p?.taskStage==="linkedScheduled"||p?.taskStage==="running"),
       windows=locked.map(p=>reedPlanWindow(p)).filter(Boolean).sort((a,b)=>a.end-b.end),
       // 库存总量取台账实数（xinlan_comb.inventory_qty）；在机把数取后端按 COMB 预占聚合的
-      // mounted_qty（HELD + 任务 LOCKED），数采列 in_machine_qty 无来源不参与；空闲 = 总量 − 在机。
+      // mounted_qty（HELD + 任务 LOCKED）是规格总量，会在同规格每条台账上重复返回，只取一次。
+      // 旧接口未提供 mounted_qty 时才累加各台账的 in_machine_qty；空闲 = 总量 − 在机。
       total=rows.reduce((sum,r)=>sum+Math.max(0,Number(r?.inventoryQty||0)),0),
-      inMachine=rows.reduce((sum,r)=>sum+Math.max(0,Number(r?.inMachineQty||0)),0),
+      mountedRows=rows.filter(r=>Number.isFinite(r.specMountedQty)),
+      inMachine=mountedRows.length?mountedRows.reduce((qty,r)=>Math.max(qty,r.specMountedQty),0):rows.reduce((sum,r)=>sum+Math.max(0,Number(r?.inMachineQty||0)),0),
       currentFree=Math.max(0,total-inMachine);
     return {spec,label:reedSpecLabel(item||rows[0]||{spec}),total,inMachine,currentFree,lockedCount:locked.length,nextRelease:windows[0]?.end||null,nextReleaseDayOnly:Boolean(windows[0]?.dayOnly),weaves,locked};
   }
@@ -708,7 +710,7 @@
   window.addEventListener("xinlan:module-changed",event=>{if(event.detail?.name==="system-settings")setTimeout(initAudit,0)});
 
   /* ===== 跨模块审计捕获 ===== */
-  const knownActions={createBackupBtn:["创建整库备份","备份与恢复","MEDIUM"],saveBackupPolicyBtn:["保存备份策略","备份与恢复","MEDIUM"],runDrillBtn:["恢复演练校验归档","备份与恢复","MEDIUM"],autoScheduleBtn:["执行排产计算","计划排产","HIGH"],apsConfirmTrialBtn:["正式排产","计划排产","HIGH"],apsDispatchMesBtn:["下发MES","联动排产总览","HIGH"],apsUnlockApprovalBtn:["查看解锁审批","计划排产","HIGH"],apsGenerateTrialBtn:["执行排产计算","计划排产","HIGH"],syncBtn:["同步数据","数据同步","MEDIUM"],saveBtn:["保存系统设置草稿","系统设置","HIGH"],govRuleTrialBtn:["规则试算","系统设置","MEDIUM"],govRulePublishBtn:["发布规则","系统设置","HIGH"]};
+    const knownActions={createBackupBtn:["创建整库备份","备份与恢复","MEDIUM"],saveBackupPolicyBtn:["保存备份策略","备份与恢复","MEDIUM"],runDrillBtn:["恢复演练校验归档","备份与恢复","MEDIUM"],autoScheduleBtn:["执行排产计算","计划排产","HIGH"],apsConfirmTrialBtn:["正式排产","计划排产","HIGH"],apsDispatchMesBtn:["下发MES","联动排产总览","HIGH"],apsExportDispatchBtn:["导出派工","联动排产总览","MEDIUM"],apsUnlockApprovalBtn:["查看解锁审批","计划排产","HIGH"],apsGenerateTrialBtn:["执行排产计算","计划排产","HIGH"],syncBtn:["同步数据","数据同步","MEDIUM"],saveBtn:["保存系统设置草稿","系统设置","HIGH"],govRuleTrialBtn:["规则试算","系统设置","MEDIUM"],govRulePublishBtn:["发布规则","系统设置","HIGH"]};
   function bindAuditRoot(root,moduleName){root?.addEventListener("click",e=>{const el=e.target.closest?.("button,.action-link,[data-account-action]");if(!el||el.closest?.("[data-reed-tab],[data-reed-detail],[data-reed-action],[data-sync-run],[data-sync-detail]")||el.id==="auditClearFilterBtn")return;const info=knownActions[el.id],label=(info?.[0]||el.textContent||"").trim().replace(/\s+/g," ").slice(0,50);if(!label)return;const risk=info?.[2]||(/锁定|解锁|发布|删除|恢复默认|导入/.test(label)?"HIGH":/同步|新增|修改|确认/.test(label)?"MEDIUM":"NORMAL");setTimeout(()=>Audit.log(label,el.dataset.detail||el.dataset.id||"页面操作",{module:info?.[1]||moduleName,risk,detail:`按钮操作：${label}`}),0)},true)}
   bindAuditRoot(document,"计划排产");allRoots().filter(x=>x!==document).forEach(root=>bindAuditRoot(root,root.host?.dataset?.integratedModule||"业务模块"));
   window.addEventListener("xinlan:rule-version-published",e=>Audit.log("发布规则",e.detail?.version||"新规则版本",{module:"系统设置",risk:"HIGH",detail:"规则试算完成后发布，影响下一次排产"}));

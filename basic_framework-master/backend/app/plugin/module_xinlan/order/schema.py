@@ -1,4 +1,4 @@
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Annotated, Literal
 
@@ -48,6 +48,7 @@ class SalesOrderOutSchema(BaseModel):
     customer_name: str | None = None
     order_date: date
     promised_date: date
+    promised_at: datetime | None = None
     priority_level: int
     status: str
     source_system: str | None = None
@@ -99,13 +100,41 @@ class SalesOrderLineUpdateSchema(BaseModel):
     status: str | None = Field(default=None, min_length=1, description="明细状态")
 
 
-class SalesOrderCreateSchema(BaseModel):
+class DeliveryInput(BaseModel):
+    @model_validator(mode="before")
+    @classmethod
+    def preserve_delivery_time(cls, values):
+        if not isinstance(values, dict):
+            return values
+        values = dict(values)
+        raw = values.get('promised_date')
+        if isinstance(raw, datetime) or (isinstance(raw, str) and len(raw.strip()) > 10):
+            stamp = raw if isinstance(raw, datetime) else datetime.fromisoformat(raw.strip().replace('Z', '+00:00'))
+            if stamp.tzinfo is None:
+                stamp = stamp.replace(tzinfo=timezone(timedelta(hours=8)))
+            values['promised_date'] = stamp.astimezone(timezone(timedelta(hours=8))).date()
+            values.setdefault('promised_at', stamp)
+        if values.get('promised_at'):
+            stamp = values['promised_at']
+            stamp = stamp if isinstance(stamp, datetime) else datetime.fromisoformat(stamp.replace('Z', '+00:00'))
+            if stamp.tzinfo is None:
+                stamp = stamp.replace(tzinfo=timezone(timedelta(hours=8)))
+            values['promised_at'] = stamp
+            business_date = stamp.astimezone(timezone(timedelta(hours=8))).date()
+            if values.get('promised_date') and str(values['promised_date']) != str(business_date):
+                raise ValueError('交期日期与具体交期时间必须为同一北京时间日期')
+            values['promised_date'] = business_date
+        return values
+
+
+class SalesOrderCreateSchema(DeliveryInput):
     """新增订单，订单至少包含一条明细。"""
 
     sales_order_no: str = Field(..., min_length=1, description="订单号")
     customer_id: int = Field(..., ge=1, description="客户 ID")
     order_date: date = Field(..., description="下单日期")
     promised_date: date = Field(..., description="承诺交期")
+    promised_at: datetime | None = Field(default=None, description="具体交期时间；未提供时按交期当日北京时间零点")
     priority_level: int = Field(default=3, ge=1, le=5, description="优先级 1-5")
     status: str = Field(default="PENDING", min_length=1, description="订单状态")
     source_system: str = Field(default="MANUAL", description="数据来源")
@@ -118,13 +147,14 @@ class SalesOrderCreateSchema(BaseModel):
     )
 
 
-class SalesOrderUpdateSchema(BaseModel):
+class SalesOrderUpdateSchema(DeliveryInput):
     """修改订单主信息，不允许通过主表接口修改租户字段。"""
 
     sales_order_no: str | None = Field(default=None, min_length=1, description="订单号")
     customer_id: int | None = Field(default=None, ge=1, description="客户 ID")
     order_date: date | None = Field(default=None, description="下单日期")
     promised_date: date | None = Field(default=None, description="承诺交期")
+    promised_at: datetime | None = None
     priority_level: int | None = Field(default=None, ge=1, le=5, description="优先级")
     status: str | None = Field(default=None, min_length=1, description="订单状态")
     source_system: str | None = Field(default=None, description="数据来源")
@@ -250,10 +280,11 @@ class MarketingImportResultSchema(BaseModel):
 class OriginalOrderConfirmRequestSchema(BaseModel):
     """前端/同步侧调用 POST /orders/original-orders/confirm 时的请求体。"""
 
+    row_ids: list[int] = Field(default_factory=list, max_length=1000, description="已成功转发的原始订单行ID")
     order_nos: list[str] = Field(
-        min_length=1,
+        default_factory=list,
         max_length=1000,
-        description="要标记为已推送（sync_status=2）的订单号，可批量",
+        description="旧客户端兼容字段；仅允许单明细订单，多明细请传row_ids",
     )
 
 

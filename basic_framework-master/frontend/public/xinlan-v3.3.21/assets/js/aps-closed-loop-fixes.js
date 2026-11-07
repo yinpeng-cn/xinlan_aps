@@ -242,6 +242,7 @@
   };
   const beamTypeFromText=value=>{
     const text=String(value||'');
+    if(/Φ800×2200|Φ800x2200|JZ-230|2\.3米|2300/i.test(text))return '2.3米轴型';
     if(/JZ-250|2\.5米|2500/.test(text))return '2.5米轴型';
     if(/JZ-220|2\.2米|2200/.test(text))return '2.2米轴型';
     if(/JZ-230|2\.3米|2300/.test(text))return '2.3米轴型';
@@ -253,7 +254,7 @@
     const left=String(ledgerType||'').trim(),right=String(requiredType||'').trim();
     if(!left||!right||left===right)return true;
     const ledgerMeters=beamTypeFromText(left),requiredMeters=beamTypeFromText(right);
-    return !ledgerMeters||!requiredMeters||ledgerMeters===requiredMeters;
+    return Boolean(ledgerMeters)!==Boolean(requiredMeters)||Boolean(ledgerMeters&&ledgerMeters===requiredMeters);
   };
   // 「未指定车间」只是空值的展示写法，不能当成一个真实车间名参与匹配：台账 workshop_id 全空时，
   // 这样判定会让每一只轴都判为车间不兼容。
@@ -280,28 +281,27 @@
       sameOrder=Boolean(order&&beamOrder.includes(String(order))),sameBatch=Boolean(batchNo&&beamBatch&&beamBatch===String(batchNo)),ownedByCurrent=Boolean(sameOrder&&(!batchNo||sameBatch)),
       compatibleMachines=Array.isArray(beam?.compatibleMachines)?beam.compatibleMachines.filter(Boolean):[],machine=master()?.getMachine?.(machineId),
       externalTarget=/外协|委外|OUTSOURCE/i.test([machineId,workshop,machine?.name,machine?.workshop].filter(Boolean).join(' ')),
-      machineCompatible=externalTarget||!machineId||!compatibleMachines.length||compatibleMachines.includes(machineId),
+      machineCompatible=externalTarget||!machineId||!compatibleMachines.length||compatibleMachines.some(value=>[String(machineId),String(machine?.model||'')].includes(String(value))),
       machineBeamType=beamTypeFromText(machine?.type),
       typeCompatible=!machine?.type||!beam?.type||!machineBeamType||machineBeamType===String(beam.type||''),
       targetWorkshopName=knownWorkshopName(workshop),ledgerWorkshopName=knownWorkshopName(beam?.workshop),
-      // 跨分厂是软约束：别的分厂的空轴同样算可用（一分厂此刻没有空轴时，硬过滤会让
-      // 三分厂的 10 根空轴全部被排除，齐套恒报缺口）。是否真的跨厂调轴由计划员决定，
-      // 因此只把 crossWorkshop 标出来供排序与文案使用，不再从 compatible 里剔除。
-      workshopCompatible=externalTarget||!targetWorkshopName||Boolean(beam?.universal)||!ledgerWorkshopName||ledgerWorkshopName===targetWorkshopName,crossWorkshop=!workshopCompatible,compatible=machineCompatible&&typeCompatible,
+      // 与服务端一致：非通用织轴不得跨车间计入可用数量。空归属也不能冒充本车间。
+      workshopCompatible=Boolean(beam?.universal)||Boolean(targetWorkshopName&&ledgerWorkshopName===targetWorkshopName),crossWorkshop=!workshopCompatible,compatible=(window.XinlanBeamStrictCheck?.()===false||(machineCompatible&&typeCompatible))&&workshopCompatible,
       startMs=parseDateTime(startAt),requestedEndMs=parseDateTime(endAt),turnaroundHours=Math.max(0,Number(beam?.turnaroundHours??2)),
       actualReturnMs=parseDateTime(beam?.actualReturnAt),actualOffMs=parseDateTime(beam?.actualOffMachineAt),plannedReleaseMs=parseDateTime(beam?.release),
       releaseMs=Number.isFinite(actualReturnMs)?actualReturnMs:Number.isFinite(actualOffMs)?actualOffMs:plannedReleaseMs,
       expectedMs=Number.isFinite(releaseMs)?releaseMs+turnaroundHours*3600000:NaN,
+      overdueRelease=Number.isFinite(plannedReleaseMs)&&plannedReleaseMs<Date.now()&&!Number.isFinite(actualReturnMs)&&!Number.isFinite(actualOffMs)&&status!=='空轴',
       currentOwned=['染色中','满轴','上织机中','使用中','外协染色中','外协织造中','外协返厂中'].includes(status)&&ownedByCurrent,
-      immediate=compatible&&(status==='空轴'||currentOwned),releasedBeforeStart=compatible&&!immediate&&Number.isFinite(expectedMs)&&Number.isFinite(startMs)&&expectedMs<=startMs,
+      immediate=compatible&&(status==='空轴'||currentOwned),releasedBeforeStart=compatible&&!overdueRelease&&!immediate&&Number.isFinite(expectedMs)&&Number.isFinite(startMs)&&expectedMs<=startMs,
       nextStartMs=parseDateTime(beam?.nextStart),nextEndMs=parseDateTime(beam?.nextRelease),nextPlan=String(beam?.nextPlan||''),nextOwned=Boolean(order&&nextPlan.includes(String(order))&&(!batchNo||nextPlan.includes(String(batchNo)))),
       candidateEndMs=Number.isFinite(requestedEndMs)?requestedEndMs+turnaroundHours*3600000:requestedEndMs,
       nextEndWithTurnaroundMs=Number.isFinite(nextEndMs)?nextEndMs+turnaroundHours*3600000:nextEndMs,
       nextConflict=!nextOwned&&Number.isFinite(nextStartMs)&&Number.isFinite(startMs)&&(!Number.isFinite(candidateEndMs)||!Number.isFinite(nextEndWithTurnaroundMs)?startMs<nextStartMs:(startMs<nextEndWithTurnaroundMs&&candidateEndMs>nextStartMs)),
-      blockedStatus=!compatible||((status!=='空轴'&&!currentOwned&&!Number.isFinite(expectedMs)))||nextConflict,
+      blockedStatus=!compatible||(overdueRelease&&!currentOwned)||((status!=='空轴'&&!currentOwned&&!Number.isFinite(expectedMs)))||nextConflict,
       availableByNeed=compatible&&(immediate||releasedBeforeStart)&&!nextConflict,
       lateHours=!availableByNeed&&Number.isFinite(expectedMs)&&Number.isFinite(startMs)?Math.max(0,Math.ceil((expectedMs-startMs)/3600000)):null;
-    return {immediate,currentOwned,compatible,machineCompatible,typeCompatible,workshopCompatible,crossWorkshop,externalTarget,nextConflict,blockedStatus,releaseMs,turnaroundHours,expectedMs,needMs:startMs,startMs,requestedEndMs,availableByNeed,lateHours,expectedAt:formatDateTime(expectedMs),needAt:formatDateTime(startMs),startAt:formatDateTime(startMs),endAt:formatDateTime(requestedEndMs)};
+    return {immediate,currentOwned,compatible,machineCompatible,typeCompatible,workshopCompatible,crossWorkshop,externalTarget,nextConflict,overdueRelease,blockedStatus,releaseMs,turnaroundHours,expectedMs,needMs:startMs,startMs,requestedEndMs,availableByNeed,lateHours,expectedAt:formatDateTime(expectedMs),needAt:formatDateTime(startMs),startAt:formatDateTime(startMs),endAt:formatDateTime(requestedEndMs)};
   }
 
   function reedAvailability(reed,start,end,taskId='',machineId=''){
@@ -363,12 +363,13 @@
       (Array.isArray(plan?.dyeResources?.yarns)?plan.dyeResources.yarns:[]).forEach(y=>{
         if(!y||y.requirement_known!==true||!Number.isFinite(Number(y.required_qty)))return;
         const code=String(y.material_code||'');
-        const cur=merged.get(code)||{code,name:'',spec:'',required:0,stock:0,leftover:0,inbound:0,reserved:0};
+        const cur=merged.get(code)||{code,name:'',spec:'',required:0,stock:0,leftover:0,picked:0,inbound:0,reserved:0};
         // 库存/回用纱/在途/预占是物料级口径，同一物料在多个任务里会重复上报同一个数字，只能取一次。
         const countedKey=batchKey+'@@'+code;
         if(!countedRequirements.has(countedKey)){countedRequirements.add(countedKey);cur.required+=(Number(y.required_qty)||0)*shareRatio;}
         cur.stock=Math.max(cur.stock,Number(y.stock_qty)||0);
         cur.leftover=Math.max(cur.leftover,Number(y.leftover_qty)||0);
+        cur.picked=Math.max(cur.picked,Number(y.picked_qty)||0);
         cur.inbound=Math.max(cur.inbound,Number(y.inbound_qty)||0);
         cur.reserved=Math.max(cur.reserved,Number(y.reserved_qty)||0);
         if(!cur.name&&y.material_name)cur.name=String(y.material_name);
@@ -381,8 +382,8 @@
     rows.sort((a,b)=>b.required-a.required);
     const primary=rows[0];
     const demandKg=Math.max(1,Math.round(primary.required));
-    // 净可用口径与后端 net_available_qty 保持一致：合格库存 + 回用纱 + 节点前在途 - 已预占。
-    const stockQty=Math.max(0,Math.round(primary.stock+primary.leftover+primary.inbound-primary.reserved));
+    // 净可用口径与后端 net_available_qty 保持一致：合格库存 + 回用纱 + 本单已领料 + 节点前在途 - 他单开放预占。
+    const stockQty=Math.max(0,Math.round(primary.stock+primary.leftover+primary.picked+primary.inbound-primary.reserved));
     return {code:primary.code,name:primary.name,spec:primary.spec,demandKg,stockQty,shortage:Math.max(0,demandKg-stockQty)};
   }
   function yarnAvailability(chain){
@@ -419,10 +420,7 @@
       beam.machine=api?.normalizeMachineId?.(beam.machine)||beam.machine;
       beam.order=api?.normalizeOrderNo?.(beam.order)||beam.order;
       beam.turnaroundHours=Math.max(0,Number(beam.turnaroundHours??2));
-      const releaseMs=parseDateTime(beam.release),actualReturnMs=parseDateTime(beam.actualReturnAt),actualOffMs=parseDateTime(beam.actualOffMachineAt),effectiveBaseMs=Number.isFinite(actualReturnMs)?actualReturnMs:Number.isFinite(actualOffMs)?actualOffMs:releaseMs,effectiveReleaseMs=Number.isFinite(effectiveBaseMs)?effectiveBaseMs+beam.turnaroundHours*3600000:NaN;
-      if(['使用中','上织机中','了机待周转','外协织造中','外协返厂中'].includes(beam.status)&&Number.isFinite(effectiveReleaseMs)&&effectiveReleaseMs<now){
-        Object.assign(beam,{status:'空轴',machine:'—',order:'—',batchNo:'—',start:'—',release:'—',actualOffMachineAt:'—',actualReturnAt:'—',location:'厂内空轴区'});
-      }
+      // Actual execution state must only change through execution events, never elapsed estimates.
       if(beam.status==='空闲')beam.status='空轴';
       if(beam.status==='计划预留')beam.status='空轴';
     });
@@ -489,7 +487,7 @@
         .sort((a,b)=>String(a.reed.code).localeCompare(String(b.reed.code)));
       const exact=master()?.getReed?.(weave.reed);
       let reed=exact&&exact.spec===spec?exact:(reedPool[0]?.reed||null);
-      const beamOptions=(state.beams||[]).filter(beam=>beamTypesCompatible(beam.type,type)).map(beam=>({beam,assigned:assignedCodes.has(beam.code),availability:beamAvailability(beam,reserveAt,chain.order,weave.machine,targetWorkshop,weave.batchNo||chain.batchNo,releaseAt)})).filter(row=>row.availability.availableByNeed).sort((a,b)=>Number(b.assigned)-Number(a.assigned)||Number(a.availability.crossWorkshop)-Number(b.availability.crossWorkshop)||Number(b.availability.currentOwned)-Number(a.availability.currentOwned)||Number(b.availability.immediate)-Number(a.availability.immediate)||(a.availability.expectedMs||0)-(b.availability.expectedMs||0)||String(a.beam.code).localeCompare(String(b.beam.code)));
+      const beamOptions=(state.beams||[]).filter(beam=>window.XinlanBeamStrictCheck?.()===false||beamTypesCompatible(beam.type,type)).map(beam=>({beam,assigned:assignedCodes.has(beam.code),availability:beamAvailability(beam,reserveAt,chain.order,weave.machine,targetWorkshop,weave.batchNo||chain.batchNo,releaseAt)})).filter(row=>row.availability.availableByNeed).sort((a,b)=>Number(b.availability.immediate)-Number(a.availability.immediate)||Number(b.assigned)-Number(a.assigned)||Number(a.availability.crossWorkshop)-Number(b.availability.crossWorkshop)||Number(b.availability.currentOwned)-Number(a.availability.currentOwned)||(a.availability.expectedMs||0)-(b.availability.expectedMs||0)||String(a.beam.code).localeCompare(String(b.beam.code)));
       return {weave,type,beamCount,demand,reed,reedPool,spec,needAt,reserveAt,releaseAt,targetWorkshop,external,externalExpectedReturnAt,assignedCodes:[...assignedCodes],beamOptions};
     });
     const beams=[];
@@ -519,6 +517,41 @@
       allocations.set(id,{...base,beams:chosen,materialRemaining:remaining,stockQty,supplyQty,supplyShortage,supplyReady,materialEnough:!!base.material,supplyStatus:supplyQty===0?'现货齐套':supplyReady?'到货保障':'采购待落实',latestAt:base.yarnState?.latestAt||base.yarnState?.estimatedUseAt||'—'});
     });
     return allocations;
+  }
+  // 下发前向数据库只读核对机台/织轴/钢筘/纱线的实际 HELD 预占事实；
+  // 结果挂在链上供 validateLifecycle 使用，并提供后端返回的具体缺口原因。
+  async function hydrateDispatchReceipts(chainIds=[]){
+    const rows=(chainIds||[]).map(id=>findChain(id)).filter(Boolean),
+      batchNos=[...new Set(rows.map(chain=>chain.batchNo||chain.id).filter(Boolean))];
+    if(!batchNos.length||!window.XinlanScheduleApi?.dispatchResourceReceipts)
+      return {ready:false,issues:[{level:'bad',title:'资源锁定回执未校验',detail:'未取得批次或只读回执接口未加载。'}]};
+    let result;
+    try{result=await window.XinlanScheduleApi.dispatchResourceReceipts(batchNos)}
+    catch(error){
+      // 校验失败必须同时作废旧回执，否则 60 秒内的旧结果会让终检误通过。
+      rows.forEach(chain=>{
+        delete chain.resourceReservations;delete chain.databaseResourceCheckedAt;delete chain.databaseResourceIssues;
+      });
+      return {ready:false,issues:[{level:'bad',title:'资源锁定回执校验失败',detail:error?.message||'数据库回执接口不可用。'}]};
+    }
+    const stamp=Date.now(),answered=new Set();
+    (result?.batches||[]).forEach(batch=>{
+      answered.add(batch.batch_no);
+      rows.filter(chain=>(chain.batchNo||chain.id)===batch.batch_no).forEach(chain=>{
+        if(batch.ready&&batch.receipt){
+          chain.resourceReservations=batch.receipt;chain.databaseResourceCheckedAt=stamp;
+          delete chain.databaseResourceIssues;
+        }else{
+          delete chain.resourceReservations;delete chain.databaseResourceCheckedAt;
+          chain.databaseResourceIssues=(batch.issues||[]).map(issue=>issue.detail).filter(Boolean);
+        }
+      });
+    });
+    rows.filter(chain=>!answered.has(chain.batchNo||chain.id)).forEach(chain=>{
+      delete chain.resourceReservations;delete chain.databaseResourceCheckedAt;
+      chain.databaseResourceIssues=['数据库未返回该批次的资源锁定回执。'];
+    });
+    return result;
   }
   function validateLifecycle(version,stage='confirm'){
     const issues=[],allocation=(stage==='lock'||stage==='dispatch')?buildResourceAllocation(version):new Map();
@@ -585,7 +618,7 @@
           issues.push({level:'bad',title:`${chain.order}/${id}织轴需求无法确定`,detail:`${beamDemandRows.map(row=>row.weave?.id||'织造分支').join('、')}缺少有效织造数量或轴型主数据，无法形成织轴预占；请核对批次数量与织轴类型。缺少历史用轴数据本身不阻断正式排产。`});
         }
         if(rc.beams.length<rc.beamCount){
-          const shortageRow=(rc.branchRows||[]).find(row=>(row.beamOptions||[]).length<row.beamCount)||(rc.branchRows||[])[0],needAt=shortageRow?.reserveAt||shortageRow?.needAt||chain.beamNeedAt||'—',sameType=(master()?.state?.beams||[]).filter(beam=>beamTypesCompatible(beam.type,shortageRow?.type)),nearest=sameType.map(beam=>({beam,availability:beamAvailability(beam,needAt,chain.order,shortageRow?.weave?.machine,shortageRow?.targetWorkshop,shortageRow?.weave?.batchNo||chain.batchNo,shortageRow?.releaseAt)})).filter(row=>!row.availability.availableByNeed&&!row.availability.blockedStatus&&Number.isFinite(row.availability.expectedMs)).sort((a,b)=>a.availability.expectedMs-b.availability.expectedMs)[0];
+          const shortageRow=(rc.branchRows||[]).find(row=>(row.beamOptions||[]).length<row.beamCount)||(rc.branchRows||[])[0],needAt=shortageRow?.reserveAt||shortageRow?.needAt||chain.beamNeedAt||'—',sameType=(master()?.state?.beams||[]).filter(beam=>window.XinlanBeamStrictCheck?.()===false||beamTypesCompatible(beam.type,shortageRow?.type)),nearest=sameType.map(beam=>({beam,availability:beamAvailability(beam,needAt,chain.order,shortageRow?.weave?.machine,shortageRow?.targetWorkshop,shortageRow?.weave?.batchNo||chain.batchNo,shortageRow?.releaseAt)})).filter(row=>!row.availability.availableByNeed&&!row.availability.blockedStatus&&Number.isFinite(row.availability.expectedMs)).sort((a,b)=>a.availability.expectedMs-b.availability.expectedMs)[0];
           const nearestText=nearest?`；最近可用${nearest.beam.code}，预计${nearest.availability.expectedAt}可用${nearest.availability.lateHours?`，晚于需求${nearest.availability.lateHours}小时`:''}`:'；当前没有可确认且与目标织机兼容的后续释放织轴';
           issues.push({level:'bad',title:`${chain.order}/${id}织轴不足`,detail:`需要${rc.beamCount}轴${shortageRow?.type||rc.type}，染色预占时点${String(needAt).replaceAll('-','/')}，按目标织机${shortageRow?.weave?.machine||'待分配'}兼容与未来释放校验（跨分厂已放宽为软约束，其他分厂空轴计入可用量）后可分配${rc.beams.length}轴，缺口${Math.max(0,rc.beamCount-rc.beams.length)}轴${nearestText}。`});
         }
@@ -605,7 +638,12 @@
         const yarnDiag=rc.yarnDiagnostic||yarnAvailability(chain);
         if(!rc.material)issues.push({level:'bad',title:`${chain.order}/${id}主纱挂接缺失`,detail:'无法识别主纱规格、需求数量和最晚备齐约束。'});
         else if(yarnDiag.hardBlocked)issues.push({level:'bad',title:`${chain.order}/${id}原纱无法在最晚备齐前满足`,detail:`需求${yarnDiag.demandKg}kg，现货${yarnDiag.stockQty}kg，节点前确认供应${yarnDiag.confirmedBefore}kg，缺口${yarnDiag.shortage}kg；最近供应${yarnDiag.nearest?.po||'—'}预计${yarnDiag.nearest?.eta||'—'}到货，最晚备齐${yarnDiag.latestAt||'—'}${yarnDiag.lateHours?`，晚于${yarnDiag.lateHours}小时`:''}。`});
-        if(stage==='dispatch'&&!(chain.resourceReservations?.source==='database'&&Date.now()-Number(chain.databaseResourceCheckedAt||0)<60000))issues.push({level:'bad',title:`${chain.order}/${id}缺少资源锁定回执`,detail:'必须先形成机台、织轴、钢筘规格数量时窗和纱线的具体锁定明细。'});
+        if(stage==='dispatch'&&!(chain.resourceReservations?.source==='database'&&Date.now()-Number(chain.databaseResourceCheckedAt||0)<60000)){
+          const reasons=(chain.databaseResourceIssues||[]).filter(Boolean);
+          issues.push(reasons.length
+            ?{level:'bad',title:`${chain.order}/${id}资源锁定回执未通过`,detail:reasons.slice(0,5).join('；')}
+            :{level:'bad',title:`${chain.order}/${id}缺少资源锁定回执`,detail:'必须先形成机台、织轴、钢筘规格数量时窗和纱线的具体锁定明细。'});
+        }
       }
     });
     return {ok:issues.length===0,issues};
@@ -678,6 +716,6 @@
     window.addEventListener('xinlan:module-changed',()=>setTimeout(updateBottomBar,0));
     let pending=false;const observer=new MutationObserver(()=>{if(pending)return;pending=true;requestAnimationFrame(()=>{pending=false;updateBottomBar();});});observer.observe(document.body,{childList:true,subtree:true});
   }
-  window.XinlanAPSClosedLoop={today,normalizeOrderReferences,normalizeVirtualResourceData,normalizePastPlans,normalizeCurrentTrial,closeQuantities,recalcChain,validateLifecycle,resourceCandidates,buildResourceAllocation,beamAvailability,reedAvailability,machineAvailability,yarnAvailability,resolveBeamType,formatDateTime,afterLock,showResourceReceipt,updateBottomBar};
+  window.XinlanAPSClosedLoop={today,normalizeOrderReferences,normalizeVirtualResourceData,normalizePastPlans,normalizeCurrentTrial,closeQuantities,recalcChain,validateLifecycle,hydrateDispatchReceipts,resourceCandidates,buildResourceAllocation,beamAvailability,reedAvailability,machineAvailability,yarnAvailability,resolveBeamType,formatDateTime,afterLock,showResourceReceipt,updateBottomBar};
   document.addEventListener('DOMContentLoaded',init);
 })();

@@ -8,48 +8,53 @@ const plans=[1,2,3,4,5].map(id=>({id:`T${id}`,backendTaskId:id,status:'locked',s
   backendTaskStatus:'SCHEDULED',start:'2026-10-27',machine:'P8',backendMachineReservationHeld:true}));
 const chains=[{id:'C1',ids:['T1','T2','T3']},{id:'C2',ids:['T3','T4']},{id:'C3',ids:['T5']}];
 chains.forEach(c=>Object.assign(c,{linkedScheduled:true,resourceReservations:{old:true},databaseResourceCheckedAt:99}));
-let submit,fail='',calls=0;
-const ctx={A:plans,E:chains,M:new Set(['T1']),apsUnlockRequests:[],apsExecutionAudit:[],apsUnlockRequestSeq:1,
-  apsPlanVersions:[],apsCurrentVersion:{versionNo:'V1',state:'LOCKED',lockedChainIds:['C1','C2','C3']},window:{XinlanScheduleApi:{async unlockMany(ids){calls++;
+let submit,fail='',calls=0,syncs=0,refreshes=0,messages=[];
+const ctx={xinlanUnlockDecisions:new Map(),A:plans,E:chains,M:new Set(['T1']),apsUnlockRequests:[],apsExecutionAudit:[],apsUnlockRequestSeq:1,
+  apsPlanVersions:[],apsCurrentVersion:{versionNo:'V1',state:'LOCKED',lockedChainIds:['C1','C2','C3']},window:{XinlanScheduleApi:{async requestUnlock(ids,reason){calls++;
+    assert.deepEqual(Array.from(ids),[1,2,3,4],'request includes shared-task chains');
+    assert.equal(reason,'设备故障需要重排');
     if(fail==='network')throw Error('network');
-    return {released:fail!=='release',task_ids:fail==='partial'?[1]:ids};
-  }}},Ct:c=>c.ids.map(id=>plans.find(p=>p.id===id)),
+    return {requestNo:'ULK-1',status:'PENDING'};
+  },async decideUnlock(no,approve){
+    assert.equal(no,'ULK-1');assert.equal(approve,true);
+    if(fail==='network')throw Error('network');
+    return {released:fail!=='release',task_ids:[1,2,3,4]};
+  },async sync(force){assert.equal(force,true);syncs++;}}},Ct:c=>c.ids.map(id=>plans.find(p=>p.id===id)),
   xinlanUnlockPolicy:()=>({approverRole:'计划主管',requestExpiryHours:24}),
   xinlanChainBatchNo:c=>c.id,Je:(title,html,cb)=>{submit=cb;},F:v=>v,
-  e:id=>({value:id==='unlockReason'?'设备故障':'设备故障需要重排'}),he(){},
+  e:()=>({value:'设备故障需要重排'}),he:(msg)=>messages.push(msg),
   xinlanExecutionCompactDate:()=>'',xinlanExecutionNow:()=>'',xinlanCurrentGanttUser:()=>'',
+  async xinlanRefreshUnlockRequests(){refreshes++;},
   xinlanRenderExecutionBar(){},Pt(){},ce(){},Fe(){}};
 vm.createContext(ctx);
 vm.runInContext(fn('function xinlanFindChainsByPlanIds','function xinlanRejectUnlockRequest')+
-  fn('async function xinlanApproveUnlock','function xinlanShowUnlockApprovals')+
   fn('function Ge()','function Ve()')+
   fn('function xinlanTaskOccupiesMachine','// 校验卡片里的时窗文案'),ctx);
-vm.runInContext('Ge()',ctx);submit();
-const request=ctx.apsUnlockRequests[0];
-assert.deepEqual(Array.from(request.backendTaskIds),[1,2,3,4],'whole chain and merged members, no unrelated chain');
-assert.equal(calls,0,'request alone must keep reservations');
-const fullIds=request.backendTaskIds;
-request.backendTaskIds=[1];
-await assert.rejects(vm.runInContext('xinlanApproveUnlock(apsUnlockRequests[0])',ctx));
-assert.equal(calls,0,'reject stale partial-chain requests before contacting server');
-request.backendTaskIds=fullIds;
-for(const mode of ['network','release','partial']){
+vm.runInContext('Ge()',ctx);
+assert.equal(calls,0,'opening the dialog must not release resources');
+for(const mode of ['network']){
   fail=mode;
-  await assert.rejects(vm.runInContext('xinlanApproveUnlock(apsUnlockRequests[0])',ctx));
-  assert.equal(plans[0].status,'locked');assert.equal(request.status,'PENDING');
+  assert.equal(await submit(),false);
+  assert.equal(syncs,0,'failed/incomplete release cannot refresh as success');
+  assert.equal(ctx.M.size,1,'failed release keeps selection');
+  assert.equal(plans[0].status,'locked','no local success simulation');
 }
 fail='';
-await vm.runInContext('xinlanApproveUnlock(apsUnlockRequests[0])',ctx);
-assert.equal(request.status,'APPROVED');
-for(const plan of plans.slice(0,4)){
-  assert.equal(plan.status,'unscheduled');assert.equal(plan.backendMachineReservationHeld,false);
-  assert.equal(plan.ganttStartAt,'');assert.deepEqual(Array.from(plan.ganttSegments),[]);
+assert.equal(await submit(),true);
+assert.equal(syncs,0,'submitting approval cannot unlock or refresh as released');
+assert.equal(refreshes,1,'pending request is read back from server');
+assert.equal(ctx.M.size,0);
+assert(plans.every(p=>p.status==='locked' && p.backendMachineReservationHeld),'request keeps locks and reservations');
+assert.equal(chains[2].linkedScheduled,true,'unrelated chain is untouched');
+assert(messages.some(x=>x.includes('资源继续锁定')));
+vm.runInContext(fn('async function xinlanApproveUnlock','async function xinlanShowUnlockApprovals'),ctx);
+for (const mode of ['network','release']) {
+  fail=mode;await assert.rejects(()=>ctx.xinlanApproveUnlock({requestNo:'ULK-1',status:'PENDING'}));
+  assert.equal(syncs,0);
 }
-assert.equal(plans[4].status,'locked');assert.equal(chains[2].linkedScheduled,true);
-assert.equal(ctx.apsCurrentVersion.state,'LOCKED');
-assert.deepEqual(Array.from(ctx.apsCurrentVersion.lockedChainIds),['C3']);
-assert.equal(chains[0].resourceReservations,undefined);assert.equal(chains[1].databaseResourceCheckedAt,undefined);
-await assert.rejects(vm.runInContext('xinlanApproveUnlock(apsUnlockRequests[0])',ctx),'no duplicate approval');
+fail='';await ctx.xinlanApproveUnlock({requestNo:'ULK-1',status:'PENDING'});
+assert.equal(syncs,1,'only server approval with complete release re-reads formal plan');
+await assert.rejects(()=>ctx.xinlanApproveUnlock({status:'APPROVED'}));
 
 const occupies=ctx.window.XinlanTaskOccupiesMachine;
 assert.equal(occupies({source:'backend',status:'scheduled',backendPlanStatus:'TRIAL',backendMachineReservationHeld:false}),false);
@@ -70,4 +75,4 @@ const old={...actual,id:2701,status:'scheduled',backendMachineReservationHeld:fa
 assert.equal(ctx.xinlanPlansOverlapInTime(actual,old),false);
 assert.equal(ctx.xinlanPlansOverlapInTime(actual,{...old,backendMachineReservationHeld:true}),true);
 assert.equal(ctx.xinlanPlansOverlapInTime(actual,{...old,backendMachineReservationHeld:true,ganttStartAt:actual.ganttEndAt}),false);
-console.log('PASS: chain scope, shared tasks, approval/API failures, resource cache cleanup, released TRIAL conflicts and exact time boundaries');
+console.log('PASS: approval submission preserves locks; shared chain scope; approval failures; server-confirmed release; released TRIAL conflicts and boundaries');

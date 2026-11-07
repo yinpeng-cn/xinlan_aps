@@ -265,23 +265,19 @@ async def get_pending_original_orders_controller(
 
 @SalesOrderRouter.post(
     "/original-orders/confirm",
-    summary="批量确认原始订单已推送（按订单号置为已推送）",
+    summary="批量确认实际推送的原始订单行",
 )
 async def confirm_original_orders_controller(
     data: OriginalOrderConfirmRequestSchema,
     db: Annotated[AsyncSession, Depends(db_getter)],
     redis: Annotated[Redis | None, Depends(redis_getter)],
 ) -> ResponseSchema[OriginalOrderConfirmResultSchema]:
-    """推送成功后的回传接口：把传入订单号的状态改成 2（已推送）。
+    """按实际成功推送的原始行 row_ids 确认，防止漏读兄弟明细。
 
-    - 请求体：{"order_nos": ["MW261982", ...]}（单个订单也传列表）；
-    - 把这些订单的 sync_status 从 1（待推送）改成 2（已推送），之后
-      查询接口 /original-orders/claim 不会再返回它们；
-    - 幂等：已经是 2 的订单重复传入不会报错；表里不存在的订单号在
-      not_found_order_nos 里单独返回；
-    - 不设鉴权（同一公司内网系统间调用）。
+    旧 order_nos 请求仅兼容单明细订单；多明细订单必须使用 row_ids。
+    重复确认幂等；该内网同步接口沿用现有部署鉴权策略。
     """
-    result = await OriginalOrderService.confirm_pushed_service(db, data.order_nos)
+    result = await OriginalOrderService.confirm_pushed_service(db, data.order_nos, data.row_ids)
     if redis:
         cache = RedisCURD(redis)
         keys = await cache.get_keys("xinlan:orders:original:pending:*")

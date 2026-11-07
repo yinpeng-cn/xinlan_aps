@@ -98,19 +98,12 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[Any, Any]:
             replace_existing=True,
         )
 
-        # 整库自动备份：执行 pg_dump 落盘归档，故不在启动时立即跑。频率与时刻都取自
-        # 系统参数（xinlan_backup_frequency / xinlan_backup_time），在设置页改完需重启
-        # 后端才会按新时间重新登记任务。
+        # 整库自动备份：启动时登记；页面保存策略后在事务提交时重新登记。
         from app.plugin.module_xinlan.integration.backup import BackupService
 
+        await BackupService.recover_drills()
         backup_policy = await BackupService.policy(None)
-        SchedulerUtil.add_cron_job(
-            func=BackupService.run_scheduled_backup,
-            job_id="xinlan_database_backup",
-            cron_expression=backup_policy["cron"],
-            name="整库自动备份",
-            replace_existing=True,
-        )
+        BackupService.register_schedule(backup_policy)
         log.info(
             f"🗄️ 整库自动备份已登记：{backup_policy['frequency_text']} {backup_policy['time']}"
             f"（下次 {backup_policy['next_run']:%Y-%m-%d %H:%M}，保留 {backup_policy['keep_count']} 个版本）"

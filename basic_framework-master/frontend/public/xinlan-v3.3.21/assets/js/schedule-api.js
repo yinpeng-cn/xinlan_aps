@@ -233,7 +233,17 @@
   }
 
   window.XinlanScheduleApi = {
+    mesDispatchHistory: () => request("/xinlan/schedules/mes-dispatches"),
+    mesPreparationStatus: (batchNos) => request("/xinlan/schedules/mes-preparation-status", {method:"POST",body:JSON.stringify({batch_nos:batchNos})}),
+    retryMesCsv: (dispatchNo) => request("/xinlan/schedules/mes-dispatches/"+encodeURIComponent(dispatchNo)+"/retry",{method:"POST"}),
+
+    exportMesCsv: (batchNos, preview = false) => request("/xinlan/schedules/mes-export?preview=" + preview, {
+      method: "POST", body: JSON.stringify({batch_nos: batchNos})
+    }),
     dispatchResourceReceipts: (batchNos) => request("/xinlan/schedules/dispatch-resource-receipts", {
+      method: "POST", body: JSON.stringify({ batch_nos: batchNos }),
+    }),
+    sendMes: (batchNos) => request("/xinlan/schedules/mes-send", {
       method: "POST", body: JSON.stringify({ batch_nos: batchNos }),
     }),
     sync: syncOverview,
@@ -243,10 +253,14 @@
     workshopTasks: () => latestWorkshopTasks,
     syncWorkshop,
     // 原型先展示本地试算，再把同一次操作保存为可刷新读取的后端试排方案。
-    generate: (planName = "试排方案") =>
+    generate: (productionOrderNos = [], planName = "试排方案", batchIds = []) =>
       request("/xinlan/schedules/generate", {
         method: "POST",
-        body: JSON.stringify({ plan_name: planName }),
+        body: JSON.stringify({
+          plan_name: planName,
+          production_order_nos: Array.isArray(productionOrderNos) ? productionOrderNos : [],
+          batch_ids: Array.isArray(batchIds) ? batchIds : [],
+        }),
       }),
     // 插单只做后端试算，不会创建方案、任务或资源锁定记录。
     analyzeInsert: (data) =>
@@ -286,6 +300,9 @@
         method: "POST",
         body: JSON.stringify({ reason }),
       }),
+    unlockRequests: () => request("/xinlan/schedules/unlock-requests"),
+    requestUnlock: (taskIds,reason) => request("/xinlan/schedules/unlock-requests",{method:"POST",body:JSON.stringify({task_ids:taskIds,reason})}),
+    decideUnlock: (no,approve) => request("/xinlan/schedules/unlock-requests/"+encodeURIComponent(no)+"/decision?approve="+approve,{method:"POST"}),
     unlockMany: (taskIds, reason = "") =>
       request("/xinlan/schedules/tasks/unlock-batch", {
         method: "POST",
@@ -376,9 +393,13 @@
   });
   bindBackendActions();
   window.addEventListener("xinlan:module-changed", (event) => {
-    // 计划页内部切换由 plan-schedule.js 处理；进入总览或车间页时会按一次
-    // 用户操作重新读取后端，避免正式排产后继续显示旧方案缓存。
     if (event.detail?.name !== "plan") return;
+    // 从首页首次进入时，原型内部 mode 已是 overview，le() 会直接返回。
+    // 外部模块入口必须启动查询；随后同一次点击触发的 le() 由在途请求去重。
+    const mode = event.detail.mode || document.body.dataset.planMode || "overview";
+    if (mode === "pending") return;
+    const workshop = mode === "weaving" ? "织造" : mode === "dye" ? "染色" : "";
+    void syncOverview(true, workshop ? { workshop } : {});
   });
   // The workshop submenu is handled inside the prototype, so it emits its
   // own event instead of relying on the outer module navigation mode.

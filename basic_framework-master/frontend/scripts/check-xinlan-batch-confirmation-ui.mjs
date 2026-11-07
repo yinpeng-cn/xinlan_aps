@@ -17,8 +17,8 @@ assert.doesNotMatch(
 );
 assert.match(
   source,
-  /kind: index === lastMaterialWaitIndex \? "tail" : "normal"/,
-  "待确认的最后一个数据库批次需要参与尾量处理",
+  /kind: xinlanFiniteNumber\(batch.quantity\) < Math.max\(1, xinlanFiniteNumber\(e.techCard.beamCapacity\)\) \? "tail" : "normal"/,
+  "仅小于单批容量的数据库批次参与尾量处理，完整批次不能误标尾量",
 );
 assert.match(
   source,
@@ -57,17 +57,17 @@ assert.match(
 );
 assert.match(
   source,
-  /const pendingBatches = databaseBatches\.filter\(/,
+  /const openBatches = databaseBatches\.filter\(/,
   "数据库已确认批次不能重复纳入本轮建议",
 );
 assert.match(
   source,
-  /Number\(e\.scheduleQtyOverride \|\| e\.unplannedQty \|\| 0\)/,
+  /manualScheduleQty > 0[\s\S]{0,80}\? manualScheduleQty[\s\S]{0,80}: xinlanFiniteNumber\(e\.unplannedQty\)/,
   "数据库本轮排单数量必须以未排数量为准",
 );
 assert.match(
   source,
-  /=== \"CONFIRMED\" \? \"已确认可用\" : \"方案未确认\"/,
+  /memberConfirmed \? "已确认可用" : "方案未确认"/,
   "数据库候选状态必须映射为原型定义的中文状态",
 );
 assert.match(

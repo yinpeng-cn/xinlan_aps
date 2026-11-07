@@ -337,7 +337,7 @@ def _status(row: dict, progress: Decimal, shortage: Decimal) -> tuple[str, str]:
     """状态沿用页面「关键状态」标签词表，环节只写工序名。
 
     排产事实优先于物料等待：订单里只要有一个批次已排产，就说明排产已经发生，
-    不能被另一个尚未齐套的批次盖成“备纱中”；缺口仍由齐套情况列和风险文案表达。
+    不能被另一个尚未齐套的批次盖成“领纱中”；缺口仍由齐套情况列和风险文案表达。
     """
 
     if not row["production_order_id"] or row["batch_count"] == 0:
@@ -352,7 +352,7 @@ def _status(row: dict, progress: Decimal, shortage: Decimal) -> tuple[str, str]:
     if row.get("planned_task_count") or row.get("task_count"):
         return "排程中", operation or "排程中"
     if row.get("material_wait_batch_count") or shortage > 0:
-        return "备纱中", "备纱"
+        return "领纱中", "领纱"
     return "已建批次", "待排程"
 
 
@@ -462,7 +462,7 @@ def _to_output(row: dict, metrics: dict | None = None) -> dict:
         "batches": row.get("batches", []),
         "stages": [
             _stage("采购", Decimal("0") if purchase_stage != "完成" else planned, planned, purchase_stage),
-            _stage("备纱", planned if material == "已齐套" else Decimal("0"), planned, "完成" if material == "已齐套" else material),
+            _stage("领纱", planned if material == "已齐套" else Decimal("0"), planned, "完成" if material == "已齐套" else material),
             _stage("印染", totals["dye_qty"], planned, "待报工" if not has_actual_report and dye == 0 else "进行中" if dye < 100 else "完成"),
             _stage("织造", totals["weave_qty"], planned, "待报工" if not has_actual_report and weave == 0 else "进行中" if weave < 100 else "完成"),
             _stage("检验", Decimal("0"), planned, "待接入检验实绩"),

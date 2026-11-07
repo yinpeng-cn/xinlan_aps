@@ -2,7 +2,7 @@
   "use strict";
   // 本页的后端能力边界（页面文案必须与之一致）：
   //   备份是真的 —— 后端调 pg_dump --format=custom 整库归档，落在服务器 backend/backups/；
-  //   恢复演练只做 pg_restore --list：验证归档可读、能列出对象清单，不写业务库；
+  //   恢复演练在隔离数据库真实恢复并核验，结束后清理临时库；
   //   没有一键回滚。真正恢复要停服、建空库、pg_restore 再核对，属数据库层操作。
   const host=window.XinlanModuleRegistry?.getHost("system-settings");
   const root=host?.shadowRoot;
@@ -48,6 +48,7 @@
     if(isError)el.dataset.error="1";else delete el.dataset.error;
     setTimeout(()=>{el.classList.remove("show");delete el.dataset.error},3200);
   }
+  let pollTimer=null;
   const state={items:[],latestSuccess:null,latestDrill:null,policy:null,loading:false,busy:false,error:""};
 
   async function load(){
@@ -64,7 +65,10 @@
     }catch(error){
       state.items=[];state.latestSuccess=null;state.latestDrill=null;state.policy=null;
       state.error=error.message||"接口不可用";
-    }finally{state.loading=false;render()}
+    }finally{
+      state.loading=false;render();clearTimeout(pollTimer);
+      if(state.items.some(row=>row.drill_status==='RUNNING'))pollTimer=setTimeout(load,1500);
+    }
   }
 
   function renderPolicy(){
@@ -74,13 +78,17 @@
     if(time&&policy)time.value=policy.time||"02:30";
     if(keep&&policy)keep.value=String(policy.keep_count??7);
     if(next)next.textContent=policy
-      ?`${policy.frequency_text} ${policy.time} 自动备份（下次 ${timeText(policy.next_run)}）；最多保留 ${policy.keep_count} 个成功归档，超出的删文件并把记录标为已过期。自动备份任务在重启后端后才按新时间重新登记。`
+      ?`${policy.frequency_text} ${policy.time} 自动备份（下次 ${timeText(policy.next_run)}）；最多保留 ${policy.keep_count} 个成功归档，超出的删文件并把记录标为已过期。策略保存后自动重新登记任务。每周为周一，每月为1日，时间按北京时间。`
       :"策略读取失败，请刷新页面。";
     const drill=$("backupDrillText");
     if(drill){
       const row=state.latestDrill;
-      drill.textContent=row
-        ?`${timeText(row.drill_at)} · ${row.drill_status==="OK"?"通过":"未通过"} · ${row.backup_no}\n${row.drill_message||""}`
+      const result=row?.drill_result;
+      if(result){
+        const stages={QUEUED:'排队中',PRECHECK:'校验归档',CREATING:'创建隔离数据库',RESTORING:'正在恢复数据',CHECKING:'核对恢复数据',FINISHED:'已结束'};
+        drill.textContent=`${timeText(row.drill_at)} · ${row.drill_status==='RUNNING'?'进行中':row.drill_status==='OK'?'通过':'未通过'} · ${row.backup_no}\n${stages[result.stage]||result.stage}\n${(result.checks||[]).join('；')}${result.table_count!=null?`\n核验${result.table_count}张表、${result.row_count}行`:''}${result.error?`\n${result.error}`:''}${result.warnings?.length?`\n注意：${result.warnings.join('；')}`:''}\n${result.cleanup?'临时库已清理':row.drill_status==='RUNNING'?'演练完成后自动清理':'临时库清理未确认'}`;
+      }else drill.textContent=row
+        ?`历史归档校验（未实际恢复）\n${timeText(row.drill_at)} · ${row.drill_status==="OK"?"通过":"未通过"} · ${row.backup_no}\n${row.drill_message||""}`
         :"尚未执行恢复演练";
       drill.style.whiteSpace="pre-line";
     }
@@ -114,6 +122,9 @@
       }).join("");
     }
     window.XinlanPermissions?.apply?.();
+    const running=state.items.some(row=>row.drill_status==='RUNNING');
+    const drillButton=$('runDrillBtn');if(drillButton)drillButton.disabled=running||!state.latestSuccess;
+    root.querySelectorAll('[data-backup-drill]').forEach(el=>{el.style.pointerEvents=running?'none':'';el.setAttribute('aria-disabled',String(running));});
   }
 
   async function createBackup(){
@@ -153,11 +164,12 @@
     const target=id??state.latestSuccess?.id;
     if(!target){toast("还没有可演练的备份：请先创建一次备份",true);return}
     const btn=$("runDrillBtn");
+    if(state.items.some(row=>row.drill_status==='RUNNING')){toast('已有恢复演练正在执行',true);return}
     if(btn)btn.disabled=true;
-    toast("正在用 pg_restore --list 校验归档，不写业务库…");
+    toast("正在启动隔离数据库真实恢复演练…");
     try{
       const body=await api(`/xinlan/integration/backup/${encodeURIComponent(target)}/verify`,{method:"POST"});
-      toast(body.msg||"恢复演练完成");
+      toast(body.msg||"恢复演练已启动");
     }catch(error){
       toast(`恢复演练未通过：${error.message}`,true);
     }finally{

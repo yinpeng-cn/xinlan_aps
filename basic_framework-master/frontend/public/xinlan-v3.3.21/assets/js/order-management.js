@@ -21,13 +21,17 @@
   const today=()=>new Date().toISOString().slice(0,10);
   let rows=[],editing=null;
   const pager=window.XinlanPager?.create({after:()=>$("orderBody").closest(".order-table-wrap"),counter:()=>$("orderCount"),onChange:()=>render()})||{slice:value=>value,reset(){}};
+  function deliveryInput(row){
+    if(!row?.promised_at)return row?.promised_date||today();
+    return new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'}).format(new Date(row.promised_at)).replace(' ','T');
+  }
   function toast(text,type="success"){const el=$("orderToast");el.textContent=text;el.className=`order-toast show ${type}`;setTimeout(()=>el.classList.remove("show"),2000)}
-  function statusText(value){return ({PENDING:"待确认",CONFIRMED:"已确认",IN_PROGRESS:"生产中",COMPLETED:"已完成",CANCELLED:"已取消"})[value]||value||"未知"}
+  function statusText(value){return ({DRAFT:"草稿",PENDING:"待确认",CONFIRMED:"已确认",IN_PROGRESS:"生产中",COMPLETED:"已完成",CANCELLED:"已取消"})[value]||value||"未知"}
   function statusClass(value){return value==="COMPLETED"||value==="CONFIRMED"?"good":value==="CANCELLED"?"bad":""}
   function render(){
     const search=($("orderSearch").value||"").trim().toLowerCase(),status=$("orderStatusFilter").value;
     const visible=rows.filter(x=>(!search||String(x.sales_order_no).toLowerCase().includes(search))&&(!status||x.status===status));
-    $("orderBody").innerHTML=pager.slice(visible).map(row=>`<tr><td><span class="order-code">${esc(row.sales_order_no)}</span><span class="order-sub">ID ${row.id}</span></td><td>${esc(row.customer_name||`客户 ID ${row.customer_id}`)}</td><td>${esc(row.order_date)}</td><td>${esc(row.promised_date)}</td><td>${row.priority_level}</td><td>${Number(row.line_count||0)} 条</td><td><span class="order-tag ${statusClass(row.status)}">${esc(statusText(row.status))}</span></td><td><button class="order-link" data-edit="${row.id}">编辑</button><button class="order-link danger" data-cancel="${row.id}">取消</button></td></tr>`).join("")||'<tr><td colspan="8" style="text-align:center;padding:40px;color:#909399">暂无订单数据</td></tr>';
+    $("orderBody").innerHTML=pager.slice(visible).map(row=>`<tr><td><span class="order-code">${esc(row.sales_order_no)}</span><span class="order-sub">ID ${row.id}</span></td><td>${esc(row.customer_name||`客户 ID ${row.customer_id}`)}</td><td>${esc(row.order_date)}</td><td>${esc(deliveryInput(row).replace("T"," "))}</td><td>${row.priority_level}</td><td>${Number(row.line_count||0)} 条</td><td><span class="order-tag ${statusClass(row.status)}">${esc(statusText(row.status))}</span></td><td><button class="order-link" data-edit="${row.id}">编辑</button><button class="order-link danger" data-cancel="${row.id}">取消</button></td></tr>`).join("")||'<tr><td colspan="8" style="text-align:center;padding:40px;color:#909399">暂无订单数据</td></tr>';
   }
   function lineEditor(lines){
     // 已取消明细只保留在历史详情中，不放入编辑区，避免保存时被误恢复。
@@ -37,7 +41,7 @@
   }
   function openDialog(row){
     editing=row||null;$("orderDialogTitle").textContent=row?"编辑订单":"新增订单";
-    $("orderNoInput").value=row?.sales_order_no||"";$("orderCustomerInput").value=row?.customer_id||"";$("orderDateInput").value=row?.order_date||today();$("orderDueInput").value=row?.promised_date||today();$("orderPriorityInput").value=row?.priority_level||3;$("orderStatusInput").value=row?.status||"PENDING";$("orderRemarkInput").value=row?.remark||"";lineEditor(row?.lines||[]);$("orderDialogMask").classList.add("open");
+    $("orderNoInput").value=row?.sales_order_no||"";$("orderCustomerInput").value=row?.customer_id||"";$("orderDateInput").value=row?.order_date||today();$("orderDueInput").value=deliveryInput(row);$("orderPriorityInput").value=row?.priority_level??3;$("orderPriorityInput").min=row?.priority_level===0?"0":"1";$("orderStatusInput").value=row?.status||"PENDING";$("orderRemarkInput").value=row?.remark||"";lineEditor(row?.lines||[]);$("orderDialogMask").classList.add("open");
   }
   function closeDialog(){$("orderDialogMask").classList.remove("open");editing=null}
   function collectLines(){return [...root.querySelectorAll(".order-line-row")].map(row=>{const value=name=>row.querySelector(`[data-line="${name}"]`)?.value.trim();return {id:Number(row.dataset.lineId)||null,line_no:Number(value("line_no")),product_id:Number(value("product_id")),color_code:value("color_code")||null,quantity:Number(value("quantity")),quantity_unit:value("quantity_unit")||"M",status:row.dataset.lineStatus||"PENDING"}})}
@@ -48,11 +52,13 @@
     finally{window.dispatchEvent(new CustomEvent("xinlan:initial-data-ready",{detail:{source:"order"}}))}
   }
   async function save(){
-    const payload={sales_order_no:$("orderNoInput").value.trim(),customer_id:Number($("orderCustomerInput").value),order_date:$("orderDateInput").value,promised_date:$("orderDueInput").value,priority_level:Number($("orderPriorityInput").value),status:$("orderStatusInput").value,source_system:"MANUAL",source_version:"V1",remark:$("orderRemarkInput").value.trim()||null};
+    const payload={sales_order_no:$("orderNoInput").value.trim(),customer_id:Number($("orderCustomerInput").value),order_date:$("orderDateInput").value,promised_date:$("orderDueInput").value.slice(0,10),promised_at:$("orderDueInput").value.length>10?$("orderDueInput").value.replace(" ","T")+"+08:00":null,priority_level:Number($("orderPriorityInput").value),status:$("orderStatusInput").value,source_system:"MANUAL",source_version:"V1",remark:$("orderRemarkInput").value.trim()||null};
     const lines=collectLines();
     if(!payload.sales_order_no||!payload.customer_id||!payload.order_date||!payload.promised_date||!lines.length||lines.some(x=>!x.product_id||!x.quantity)){toast("请完整填写订单和明细","error");return}
     try{
       if(editing){
+        // ERP 历史优先级 0 表示未分级；未修改时不写回，避免编辑其他字段意外改成 3。
+        if(payload.priority_level===0&&editing.priority_level===0)delete payload.priority_level;
         await api(`/xinlan/orders/${editing.id}`,{method:"PUT",body:JSON.stringify(payload)});
 
         // 页面中被移除的旧明细，需要调用后端接口进行软删除。

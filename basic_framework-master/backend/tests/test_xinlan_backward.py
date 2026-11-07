@@ -1,7 +1,7 @@
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace as NS
 
-from app.plugin.module_xinlan.schedule.backward import latest_segments, place_backward
+from app.plugin.module_xinlan.schedule.backward import due_end, latest_segments, place_backward, planning_calendar_range
 from app.plugin.module_xinlan.schedule.dependency_validation import dependency_issues
 
 NOW = datetime(2026, 10, 30, tzinfo=timezone.utc)
@@ -41,7 +41,7 @@ def test_component_failure_preserves_all_original_windows():
     tasks,b,ops = fixture()
     old = [(t.start_at,t.end_at) for t in tasks]
     result = run(tasks,b,ops,lambda mid, peers: [] if mid==1 else [(NOW,NOW+timedelta(days=30))])
-    assert result[0]['strategy'] == 'FORWARD_FALLBACK'
+    assert result[0]['strategy'] == 'FAILED'
     assert [(t.start_at,t.end_at) for t in tasks] == old
 
 
@@ -62,7 +62,7 @@ def test_shared_task_connects_members_and_preserves_processing_quantity():
 def test_material_ready_and_missing_due_are_explicit():
     tasks,b,ops = fixture()
     b[1]['material_ready_at'] = NOW+timedelta(days=20)
-    assert run(tasks,b,ops)[0]['strategy'] == 'FORWARD_FALLBACK'
+    assert run(tasks,b,ops)[0]['strategy'] == 'FAILED'
     b[1]['due_at'] = None
     assert '缺少客户交期' in run(tasks,b,ops)[0]['reason']
 
@@ -86,3 +86,47 @@ def test_split_operation_waits_until_all_machine_parts_finish():
           dict(batch_id=1,route_id=10,step_id=2,operation_id=2,seq_no=2,
                start_at=NOW+timedelta(hours=2),end_at=NOW+timedelta(hours=4),handover_minutes=0)]
     assert dependency_issues(rows,[])
+
+
+def test_expired_due_stays_backward_and_does_not_change_with_wall_clock():
+    first, batches, ops = fixture(-20)
+    second, _, _ = fixture(-20)
+    free = lambda mid, peers: [(NOW-timedelta(days=365), NOW+timedelta(days=30))]
+    for tasks, clock in [(first, NOW), (second, NOW+timedelta(days=100))]:
+        result = place_backward(tasks, [(t,1,1000) for t in tasks], batches, ops,
+            [], clock, free, lambda b,o:120, allow_past=True)
+        assert result[0]['strategy'] == 'BACKWARD'
+        assert result[0]['risks']
+        assert tasks[-1].end_at == due_end(batches[1]['due_at'])
+        assert tasks[-1].end_at < clock
+        assert tasks[0].end_at + timedelta(hours=2) == tasks[1].start_at
+    assert [(t.start_at,t.end_at) for t in first] == [(t.start_at,t.end_at) for t in second]
+    assert planning_calendar_range(batches.values(), NOW) == planning_calendar_range(
+        batches.values(), NOW+timedelta(days=100))
+
+
+def test_past_allowed_does_not_fabricate_working_calendar_or_missing_due():
+    tasks, batches, ops = fixture(-20)
+    before = [(t.start_at,t.end_at) for t in tasks]
+    result = place_backward(tasks,[(t,1,1) for t in tasks],batches,ops,[],NOW,
+        lambda mid,peers:[],lambda b,o:0,allow_past=True)
+    assert result[0]['strategy']=='FAILED'
+    assert before==[(t.start_at,t.end_at) for t in tasks]
+    batches[1]['due_at']=None
+    result = place_backward(tasks,[(t,1,1) for t in tasks],batches,ops,[],NOW,
+        lambda mid,peers:[(NOW-timedelta(days=365),NOW)],lambda b,o:0,allow_past=True)
+    assert result[0]['strategy']=='FAILED'
+
+
+def test_due_deadline_is_start_of_customer_day_in_shanghai():
+    from datetime import date
+    assert due_end(date(2026,11,27)) == datetime(2026,11,26,16,tzinfo=timezone.utc)
+    assert due_end(datetime(2026,11,27,12,tzinfo=timezone.utc)) == datetime(2026,11,27,12,tzinfo=timezone.utc)
+
+
+def test_explicit_deadline_time_is_preserved_with_or_without_timezone():
+    assert due_end(datetime(2026,11,27,17,30)) == datetime(2026,11,27,9,30,tzinfo=timezone.utc)
+    tasks,batches,ops=fixture()
+    batches[1]['due_at']=datetime(2026,11,10,17,30,tzinfo=timezone(timedelta(hours=8)))
+    assert run(tasks,batches,ops)[0]['strategy']=='BACKWARD'
+    assert tasks[-1].end_at == datetime(2026,11,10,9,30,tzinfo=timezone.utc)

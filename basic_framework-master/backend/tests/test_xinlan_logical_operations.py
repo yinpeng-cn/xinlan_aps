@@ -35,6 +35,18 @@ def test_material_readiness_and_missing_downstream_are_blockers():
     assert logical_windows(b,o,t,lambda op,qty:op.standard_minutes)[1]
     assert logical_windows(b,o,[],lambda op,qty:op.standard_minutes)[1]
 
+
+def test_due_anchored_readiness_is_risk_but_physical_dependencies_stay_hard():
+    b,o,t=inputs()
+    b[0]['material_ready_at']=NOW+timedelta(days=20)
+    logical,issues=logical_windows(b,o,t,lambda op,qty:op.standard_minutes,readiness_as_risk=True)
+    assert not issues and any(r['readiness_risk'] for r in logical)
+    assert not dependency_issues(t+logical,[])
+    assert logical_windows(b,o,[],lambda op,qty:op.standard_minutes,readiness_as_risk=True)[1]
+    t[-1]['start_at']=t[0]['end_at']+timedelta(minutes=30)
+    logical,issues=logical_windows(b,o,t,lambda op,qty:op.standard_minutes,readiness_as_risk=True)
+    assert issues or dependency_issues(t+logical,[])
+
 def test_ball_warping_uses_the_same_fixed_non_machine_validation():
     b,o,t=inputs();o[0]['operation_code']='OP-106'
     logical,issues=logical_windows(b,o,t,lambda op,qty:op.standard_minutes)

@@ -69,10 +69,40 @@ class ProcessRouteService:
             JOIN public.xinlan_process_route r ON r.id=b.route_id AND r.tenant_id=b.tenant_id
               AND r.product_id=sol.product_id
             WHERE b.tenant_id=:tenant'''), {'tenant': tenant_id})).mappings().all()
+        scheduling = (await session.execute(text('''
+            WITH route_batches AS (
+                SELECT r.route_code, r.product_id,
+                       array_agg(DISTINCT b.batch_no ORDER BY b.batch_no) AS batch_nos
+                FROM public.xinlan_production_batch b
+                JOIN public.xinlan_process_route r
+                  ON r.tenant_id=b.tenant_id AND r.id=b.route_id
+                JOIN public.xinlan_production_order po ON po.tenant_id=b.tenant_id AND po.id=b.production_order_id
+                JOIN public.xinlan_sales_order_line sol ON sol.tenant_id=po.tenant_id AND sol.id=po.sales_order_line_id
+                WHERE b.tenant_id=:tenant GROUP BY r.route_code, r.product_id
+            ), route_plans AS (
+                SELECT x.route_code, x.product_id, x.schedule_version FROM (
+                    SELECT r.route_code, r.product_id, 'V' || pl.version::text AS schedule_version,
+                           row_number() OVER (PARTITION BY r.route_code, r.product_id
+                                              ORDER BY pl.generated_at DESC NULLS LAST, pl.id DESC) AS rn
+                    FROM public.xinlan_production_batch b
+                    JOIN public.xinlan_process_route r
+                      ON r.tenant_id=b.tenant_id AND r.id=b.route_id
+                    JOIN public.xinlan_schedule_task t ON t.tenant_id=b.tenant_id AND t.batch_id=b.id
+                    JOIN public.xinlan_schedule_plan pl ON pl.tenant_id=t.tenant_id AND pl.id=t.plan_id
+                    WHERE b.tenant_id=:tenant AND t.status NOT IN ('CANCELLED','CANCELED')
+                      AND pl.status NOT IN ('CANCELLED','CANCELED')
+                ) x WHERE x.rn=1
+            ) SELECT rb.route_code, rb.product_id, rp.schedule_version, rb.batch_nos
+            FROM route_batches rb LEFT JOIN route_plans rp
+              ON rp.route_code=rb.route_code AND rp.product_id=rb.product_id
+        '''), {'tenant': tenant_id})).mappings().all()
+        scheduling_by_route = {(row['route_code'], row['product_id']): row for row in scheduling}
         specs = resolve_specifications(routes, product_by_id, originals, bindings)
         return [dict(ProcessRouteOutSchema.model_validate(route).model_dump(mode='json'),
                      product_code=product_by_id.get(route.product_id, {}).get('product_code'),
                      product_name=product_by_id.get(route.product_id, {}).get('product_name'),
+                     schedule_version=scheduling_by_route.get((route.route_code, route.product_id), {}).get('schedule_version'),
+                     production_batch_nos=list(scheduling_by_route.get((route.route_code, route.product_id), {}).get('batch_nos') or []),
                      **specs[route.id]) for route in routes]
 
     @staticmethod
@@ -457,7 +487,8 @@ class ProductResourceMappingService:
     ) -> list[dict]:
         """返回产品类别 × 工序 × 设备能力矩阵。
 
-        页面按产品类别合并展示，同一类别下的产品映射保留在 mapping_ids/product_ids
+        页面按产品类别合并展示；分类缺失的记录不进入矩阵展示和统计。
+        同一类别下的产品映射按 mapping.id 对齐保留在 mapping_ids/product_ids
         中，编辑和停用时逐条回写。正式排产仍按产品级映射读取，不因页面合并改变
         产品级设备兼容关系。有效产能按类别内产品设备映射的平均有效产能展示：
         实际产能大于 0 时使用实际产能，否则使用标准产能，再乘效率系数。
@@ -468,7 +499,7 @@ class ProductResourceMappingService:
                 SELECT
                     min(mapping.id)                                    AS id,
                     array_agg(mapping.id ORDER BY mapping.id)           AS mapping_ids,
-                    array_agg(DISTINCT mapping.product_id ORDER BY mapping.product_id)
+                    array_agg(mapping.product_id ORDER BY mapping.id)
                                                                        AS product_ids,
                     COALESCE(
                       NULLIF(btrim(product.product_category), ''),
@@ -500,6 +531,7 @@ class ProductResourceMappingService:
                     machine.machine_type,
                     machine.batch_capacity,
                     machine.actual_capacity,
+                    machine.actual_capacity_source,
                     machine.capacity_unit,
                     machine.priority_no,
                     machine.status                                      AS machine_status,
@@ -511,13 +543,16 @@ class ProductResourceMappingService:
                         NULLIF(machine.batch_capacity, 0)
                       ) * COALESCE(mapping.efficiency_factor, 1)
                     )                                                   AS effective_capacity,
-                    CASE
-                      WHEN machine.actual_capacity IS NOT NULL AND machine.actual_capacity > 0
-                        THEN 'actual'
-                      WHEN machine.batch_capacity IS NOT NULL AND machine.batch_capacity > 0
-                        THEN 'standard_fallback'
-                      ELSE 'missing'
-                    END                                                  AS effective_capacity_source
+                    COALESCE(
+                      NULLIF(machine.actual_capacity_source, ''),
+                      CASE
+                        WHEN machine.actual_capacity IS NOT NULL AND machine.actual_capacity > 0
+                          THEN 'actual'
+                        WHEN machine.batch_capacity IS NOT NULL AND machine.batch_capacity > 0
+                          THEN 'standard_fallback'
+                        ELSE 'missing'
+                      END
+                    )                                                     AS effective_capacity_source
                 FROM public.xinlan_product_resource_mapping AS mapping
                 JOIN public.xinlan_product AS product
                   ON product.id = mapping.product_id
@@ -535,6 +570,7 @@ class ProductResourceMappingService:
                 WHERE mapping.tenant_id = :tenant_id
                   AND mapping.status = 'ACTIVE'
                   AND mapping.resource_type = 'MACHINE'
+                  AND NULLIF(btrim(product.product_category), '') IS NOT NULL
                 GROUP BY
                     COALESCE(
                       NULLIF(btrim(product.product_category), ''),
@@ -547,6 +583,7 @@ class ProductResourceMappingService:
                     machine.machine_type,
                     machine.batch_capacity,
                     machine.actual_capacity,
+                    machine.actual_capacity_source,
                     machine.capacity_unit,
                     machine.priority_no,
                     machine.status,

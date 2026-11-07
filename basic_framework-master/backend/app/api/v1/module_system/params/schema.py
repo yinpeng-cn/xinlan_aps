@@ -1,5 +1,5 @@
 from fastapi import Query
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.core.base_schema import BaseSchema
 from app.core.validator import DateTimeStr
@@ -14,6 +14,24 @@ class ParamsCreateSchema(BaseModel):
     config_type: bool = Field(default=False, description="系统内置(True:是 False:否)")
     status: str = Field(default="0", description="状态(True:正常 False:停用)")
     description: str | None = Field(default=None, max_length=500, description="描述")
+
+    @model_validator(mode="after")
+    def _validate_preparation_rules(self):
+        if self.config_key == "xinlan_operational_rules" and self.config_value:
+            import json
+            from app.plugin.module_xinlan.schedule.preparation_windows import preparation_rules
+            document = json.loads(self.config_value)
+            if not isinstance(document, dict):
+                raise ValueError("排产规则必须为JSON对象")
+            preparation_rules(document)
+            draft = document.get("draft", {})
+            if not isinstance(draft, dict):
+                raise ValueError("排产规则草稿必须为对象")
+            if "settingsPayload" in draft:
+                if not isinstance(draft["settingsPayload"], dict):
+                    raise ValueError("排产规则草稿内容必须为对象")
+                preparation_rules(draft["settingsPayload"])
+        return self
 
     @field_validator("config_key")
     @classmethod

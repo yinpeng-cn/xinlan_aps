@@ -1,5 +1,6 @@
 import atexit
 import logging
+import os
 import sys
 
 from loguru import logger
@@ -106,9 +107,13 @@ def setup_logging() -> None:
     # 确保日志目录存在,如果不存在则创建
     log_dir.mkdir(parents=True, exist_ok=True)
 
+    # Windows 热重载父子进程不能同时轮转同一文件，否则 os.rename 报 WinError 32。
+    # Linux 生产日志路径保持不变。
+    process_suffix = f".{os.getpid()}" if sys.platform == "win32" else ""
+
     # 步骤5：配置常规日志文件（enqueue=True 异步写入，避免阻塞事件循环）
     handler_id = logger.add(
-        str(log_dir / "info.log"),
+        str(log_dir / f"info{process_suffix}.log"),
         format=log_format,
         level="INFO",
         rotation="00:00",  # 每天午夜轮转
@@ -121,7 +126,7 @@ def setup_logging() -> None:
 
     # 步骤6：配置错误日志文件（enqueue=True 异步写入，避免阻塞事件循环）
     handler_id = logger.add(
-        str(log_dir / "error.log"),
+        str(log_dir / f"error{process_suffix}.log"),
         format=log_format,
         level="ERROR",
         rotation="00:00",  # 每天午夜轮转

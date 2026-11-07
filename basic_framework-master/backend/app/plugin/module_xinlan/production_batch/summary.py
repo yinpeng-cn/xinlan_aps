@@ -4,6 +4,8 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .service import _BATCH_SELECT
+from .order_card import ORDER_CARD_SELECT
+from .history_projection import project_contexts
 
 _SUMMARY_SQL = (
     """
@@ -75,10 +77,9 @@ FROM (
     LEFT JOIN public.xinlan_process_route route
       ON route.tenant_id = po.tenant_id AND route.id = first_batch.route_id
     LEFT JOIN LATERAL (
-        SELECT product_spec, ends_per_dent, warp_color, warp_yarns, weft_yarns
-        FROM public.xinlan_original_order
-        WHERE tenant_id = po.tenant_id AND order_no = so.sales_order_no
-        ORDER BY seq_no, id LIMIT 1
+"""
+    + ORDER_CARD_SELECT
+    + """
     ) card ON true
     LEFT JOIN LATERAL (
         SELECT route_id, route_version, technical_owner_name, bound_at, status, remark
@@ -100,7 +101,7 @@ FROM (
             'warp_material_code', warp.material_code, 'warp_material_name', warp.material_name,
             'weft_material_code', weft.material_code, 'weft_material_name', weft.material_name,
             'beam_code', beam.beam_code, 'beam_specification', beam.specification,
-            'beam_type', beam.beam_type, 'beam_width', beam.width,
+            'beam_type', coalesce(beam.beam_type, sp.beam_type), 'beam_width', beam.width,
             'comb_code', comb.comb_code, 'comb_specification', comb.specification,
             'comb_no', comb.comb_no, 'comb_width', comb.width) AS value
         FROM public.xinlan_product_scheduling_parameter sp
@@ -163,7 +164,7 @@ async def list_order_summaries(
         },
     )
     row = result.mappings().one()
-    items = row["items"]
+    items = await project_contexts(session, tenant_id, row["items"])
     total = row["total"]
     return {
         "items": items,

@@ -52,12 +52,18 @@ class ReadinessChain(BaseModel):
     ready: bool = Field(description="没有任何 hard 级 bad 检查项时为 True")
     blocked_by: list[str] = Field(default_factory=list, description="阻断本批次的检查项 key 列表")
     checks: list[ReadinessCheck] = Field(default_factory=list, description="9 项检查明细")
+    plan_id: int | None = None
+    plan_status: str | None = None
+    formally_scheduled: bool = False
+    yarn_task_id: int | None = None
+    yarns: list[dict] = Field(default_factory=list, description="与检查结论同次读取的批次原纱供给")
 
 
 class PlanReadiness(BaseModel):
     """指定排产方案下的就绪性汇总。"""
 
     plan_id: int = Field(description="排产方案主键")
+    plan_status: str | None = None
     plan_no: str | None = Field(default=None, description="排产方案编号")
     chain_count: int = Field(default=0, description="批次链路总数")
     ready_count: int = Field(default=0, description="就绪批次数")
