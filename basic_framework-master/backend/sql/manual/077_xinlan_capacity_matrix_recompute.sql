@@ -20,13 +20,15 @@
 --   · 织造：LENGTH ÷ (LIAOJISHIJIAN − SHANGZHOUSHIJIAN) × 24，仅取了机晚于上轴
 --           标准 = CHESU ÷ (WEIMI × 10) × 1440（转速 × 24h ÷ 每米纬密）
 --   · 无有效窗口的机台：实际 := 标准，来源标 standard_fallback（不把标准冒充实绩）
---   · 最小连续量：ERP 无对应字段，沿用原模拟值；仅当超过「2 小时有效产能」时收敛到
---     该上限（否则出现 14,400 米/批 贴着 14,691 米/日 这种不符合「>>」的值）
+--   · 最小连续量：2026-11-07 起按各机台真实产能折算一个班次（12 小时）产量，
+--     钳到单批上限（详见 079）；原先的「2 小时有效产能封顶」已废弃（只在超标时
+--     下调，导致织造出现 33.58 米/批、同工序 434~1375 参差）
 --
 -- 影响面
 --   · machine.batch_capacity / actual_capacity 只被产能矩阵接口读（显示用）
 --   · 排产时长按 actual_capacity（无则 batch_capacity）× efficiency_factor 折算
---   · min_batch_qty 无后端排产消费（仅 max < min 校验与透传），改它 = 纯显示
+--   · min_batch_qty 供矩阵展示，并在排产里作候选设备选机的软惩罚项
+--     （schedule/service.py 的 capacity_weight 段：连续量越小罚越大，不构成硬约束）
 --
 -- 幂等
 --   · 标准产能只补空值，不覆盖已有值（已有值来自 047，同为 Oracle 反算口径）
@@ -77,9 +79,17 @@ INSERT INTO public.bak_prm_minbatch_077
        (id, resource_code, operation_id, min_batch_qty)
 SELECT r.id, r.resource_code, r.operation_id, r.min_batch_qty
   FROM public.xinlan_product_resource_mapping r
-  JOIN public.xinlan_machine m ON m.machine_code = r.resource_code
- WHERE m.actual_capacity > 0
-   AND r.min_batch_qty > round(m.actual_capacity * COALESCE(r.efficiency_factor, 1) * 2.0 / 24.0)
+  JOIN public.xinlan_operation o ON o.id = r.operation_id
+  JOIN public.xinlan_machine m ON m.tenant_id = r.tenant_id AND m.machine_code = r.resource_code
+ WHERE r.tenant_id = '1'
+   AND r.status = 'ACTIVE'
+   AND r.resource_type = 'MACHINE'
+   AND o.operation_code IN ('OP-101', 'OP-102', 'OP-001')
+   AND COALESCE(m.actual_capacity, m.batch_capacity) IS NOT NULL
+   AND r.min_batch_qty IS DISTINCT FROM LEAST(
+           round(COALESCE(m.actual_capacity, m.batch_capacity) * COALESCE(r.efficiency_factor, 1) / 2.0, 0),
+           COALESCE(r.max_batch_qty,
+                    round(COALESCE(m.actual_capacity, m.batch_capacity) * COALESCE(r.efficiency_factor, 1) / 2.0, 0)))
 ON CONFLICT (id) DO NOTHING;
 
 -- ----------------------------------------------------------------------------
@@ -179,15 +189,29 @@ UPDATE public.xinlan_machine m
         OR m.actual_capacity_source IS DISTINCT FROM 'standard_fallback');
 
 -- ----------------------------------------------------------------------------
--- 4. 最小连续量：超过「2 小时有效产能」的收敛到该上限
---    例：束染原模拟值 14,400 米/批 贴着有效产能 14,691 米/日，不满足「>>」
+-- 4. 最小连续量：按各机台真实产能折算一个班次（12 小时）产量，钳到单批上限
+--    （2026-11-07；详见 079）
 -- ----------------------------------------------------------------------------
 UPDATE public.xinlan_product_resource_mapping r
-   SET min_batch_qty = round(m.actual_capacity * COALESCE(r.efficiency_factor, 1) * 2.0 / 24.0)
-  FROM public.xinlan_machine m
- WHERE m.machine_code = r.resource_code
-   AND m.actual_capacity > 0
-   AND r.min_batch_qty > round(m.actual_capacity * COALESCE(r.efficiency_factor, 1) * 2.0 / 24.0);
+   SET min_batch_qty = LEAST(
+           round(COALESCE(m.actual_capacity, m.batch_capacity) * COALESCE(r.efficiency_factor, 1) / 2.0, 0),
+           COALESCE(r.max_batch_qty,
+                    round(COALESCE(m.actual_capacity, m.batch_capacity) * COALESCE(r.efficiency_factor, 1) / 2.0, 0))),
+       updated_time  = now()
+  FROM public.xinlan_operation o,
+       public.xinlan_machine m
+ WHERE r.operation_id = o.id
+   AND m.tenant_id = r.tenant_id
+   AND m.machine_code = r.resource_code
+   AND o.operation_code IN ('OP-101', 'OP-102', 'OP-001')
+   AND COALESCE(m.actual_capacity, m.batch_capacity) IS NOT NULL
+   AND r.tenant_id = '1'
+   AND r.status = 'ACTIVE'
+   AND r.resource_type = 'MACHINE'
+   AND r.min_batch_qty IS DISTINCT FROM LEAST(
+           round(COALESCE(m.actual_capacity, m.batch_capacity) * COALESCE(r.efficiency_factor, 1) / 2.0, 0),
+           COALESCE(r.max_batch_qty,
+                    round(COALESCE(m.actual_capacity, m.batch_capacity) * COALESCE(r.efficiency_factor, 1) / 2.0, 0)));
 
 COMMIT;
 

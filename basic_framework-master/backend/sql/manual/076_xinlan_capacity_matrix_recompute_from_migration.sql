@@ -30,6 +30,22 @@ UPDATE public.xinlan_machine
    AND (actual_capacity IS DISTINCT FROM batch_capacity
         OR actual_capacity_source IS DISTINCT FROM 'standard_fallback');
 
+-- 1.1 兜底：这 5 台织机的成对时间记录方向相反，修正方向后没有任何可用窗口，
+--     但它们的 actual_capacity_source 还是上一轮算出的 'actual'，上面的通用回落
+--     不会碰它们，会把「长度 ÷ 等轴停机」的假实绩一直留在库里。
+--     按标准产能回落，等源表补出正确的上轴/了机对之后，下面的 actuals 会再覆盖成 'actual'。
+UPDATE public.xinlan_machine
+   SET actual_capacity = batch_capacity,
+       actual_capacity_source = 'standard_fallback',
+       updated_time = CURRENT_TIMESTAMP
+ WHERE tenant_id = '1'
+   AND machine_type = 'WEAVING'
+   AND machine_code IN ('3009', '3030', '3056', '3057', '3099')
+   AND actual_capacity_source = 'actual'
+   AND batch_capacity IS NOT NULL
+   AND (actual_capacity IS DISTINCT FROM batch_capacity
+        OR actual_capacity_source IS DISTINCT FROM 'standard_fallback');
+
 WITH piece_batch AS (
     -- 数量取头表 NOWPLAN（本次安排，米）；窗口 PLANDATA（计划生产时间）→ FINISHTIME
     -- （染色完成时间）。2018 年的历史计划没有明细行，按明细求和恒为 0。
@@ -100,17 +116,22 @@ warping_actual AS (
      GROUP BY machine_code
 ),
 loom_batch AS (
+    -- 织造窗口 = 上轴(SHANGZHOUSHIJIAN) → 了机(LIAOJISHIJIAN)。
+    -- ⚠ 2026-11-07 修正方向：旧写法把了机当开始、上轴当结束，配 WHERE 上轴 > 了机，
+    --   实际算的是「等轴停机」时长（负值取绝对值），5 台机被压到标准的 1/4。
+    --   源表里成对记录是反的（27 行中 5 行上轴晚于了机 3~6 天、0 行正常），
+    --   所以正确方向必然是 0 行，这 5 台由下面的兜底改回 standard_fallback。
     SELECT DISTINCT ON (k.id)
            upper(trim(k.zhijihao)) AS machine_code,
            k.length AS qty,
-           k.liaojishijian AS started_at,
-           k.shangzhoushijian AS finished_at
+           k.shangzhoushijian AS started_at,
+           k.liaojishijian AS finished_at
       FROM stg.stg_raw_x_zhizaozhizhougongyika k
      WHERE nullif(trim(k.zhijihao), '') IS NOT NULL
        AND k.length > 0
        AND k.liaojishijian IS NOT NULL
        AND k.shangzhoushijian IS NOT NULL
-       AND k.shangzhoushijian > k.liaojishijian
+       AND k.liaojishijian > k.shangzhoushijian
      ORDER BY k.id
 ),
 loom_actual AS (

@@ -76,14 +76,6 @@ const timeHtml = context.xinlanYarnUseTimeHtml('2026-11-25T02:00:00+00:00');
 assert(!timeHtml.includes('+00:00') && !timeHtml.includes('T02'));
 assert(timeHtml.includes('</span><span>'));
 assert(context.xinlanYarnUseTimeHtml('').includes('待排产测算'));
-const savedOrder = {order:'MW262018',due:'2026-12-03',schemeHistory:[{status:'有效',tailBatches:[{
-  no:mergedChain.batchNo,status:'merged',mergeId:'MERGE-MW262019-G1',sharedChainId:'DB-LINK-491-84',mergeTotal:2058,
-  mergedWith:[{order:'MW262019',batch:partnerChain.batchNo,qty:1000}],
-}]}]};
-const savedHtml = context.xinlanConfirmedMergeSchemeHtml(savedOrder,[{order:'MW262019',due:'2026-12-08'}]);
-assert(savedHtml.includes('已确认合缸方案') && savedHtml.includes('2,058米'));
-assert(savedHtml.includes(mergedChain.batchNo) && savedHtml.includes(partnerChain.batchNo));
-assert(savedHtml.includes('2026/12/03'));
 Object.assign(context,{
   xinlanMergeDueWindowDays:()=>7,xinlanMergeColorStrict:()=>true,xinlanMergeProcessCheck:()=>true,
   Z:(left,right)=>(new Date(left)-new Date(right))/86400000,

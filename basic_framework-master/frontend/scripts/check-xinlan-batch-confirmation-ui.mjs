@@ -17,9 +17,10 @@ assert.doesNotMatch(
 );
 assert.match(
   source,
-  /kind: xinlanFiniteNumber\(batch.quantity\) < Math.max\(1, xinlanFiniteNumber\(e.techCard.beamCapacity\)\) \? "tail" : "normal"/,
-  "仅小于单批容量的数据库批次参与尾量处理，完整批次不能误标尾量",
+  /kind: !sourceBatches\.length\s*\?\s*"locked"\s*:\s*xinlanFiniteNumber\(batch\.quantity\) < Math\.max\(1, xinlanFiniteNumber\(e\.techCard\.beamCapacity\)\) \? "tail" : "normal"/,
+  "已排产批次只作历史展示，不能进入本轮尾量处理",
 );
+assert.doesNotMatch(source, /已确认合缸方案|confirmed-merge-schemes/, "拆合缸方案页不再重复展示已确认合缸记录");
 assert.match(
   source,
   /const hasMergeCandidates = t\.candidates\.length > 0/,
