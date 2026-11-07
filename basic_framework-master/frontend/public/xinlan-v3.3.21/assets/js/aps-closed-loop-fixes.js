@@ -523,16 +523,20 @@
   async function hydrateDispatchReceipts(chainIds=[]){
     const rows=(chainIds||[]).map(id=>findChain(id)).filter(Boolean),
       batchNos=[...new Set(rows.map(chain=>chain.batchNo||chain.id).filter(Boolean))];
-    if(!batchNos.length||!window.XinlanScheduleApi?.dispatchResourceReceipts)
-      return {ready:false,issues:[{level:'bad',title:'资源锁定回执未校验',detail:'未取得批次或只读回执接口未加载。'}]};
+    if(!batchNos.length||!window.XinlanScheduleApi?.dispatchResourceReceipts){
+      const detail=!batchNos.length?'未取得待下发批次号。':'只读资源回执接口未加载。';
+      rows.forEach(chain=>{delete chain.resourceReservations;delete chain.databaseResourceCheckedAt;chain.databaseResourceIssues=[detail]});
+      return {ready:false,issues:[{level:'bad',title:'资源锁定回执未校验',detail}]};
+    }
     let result;
     try{result=await window.XinlanScheduleApi.dispatchResourceReceipts(batchNos)}
     catch(error){
       // 校验失败必须同时作废旧回执，否则 60 秒内的旧结果会让终检误通过。
+      const detail=error?.message||'数据库回执接口不可用。';
       rows.forEach(chain=>{
-        delete chain.resourceReservations;delete chain.databaseResourceCheckedAt;delete chain.databaseResourceIssues;
+        delete chain.resourceReservations;delete chain.databaseResourceCheckedAt;chain.databaseResourceIssues=[detail];
       });
-      return {ready:false,issues:[{level:'bad',title:'资源锁定回执校验失败',detail:error?.message||'数据库回执接口不可用。'}]};
+      return {ready:false,issues:[{level:'bad',title:'资源锁定回执校验失败',detail}]};
     }
     const stamp=Date.now(),answered=new Set();
     (result?.batches||[]).forEach(batch=>{
@@ -637,7 +641,14 @@
         });
         const yarnDiag=rc.yarnDiagnostic||yarnAvailability(chain);
         if(!rc.material)issues.push({level:'bad',title:`${chain.order}/${id}主纱挂接缺失`,detail:'无法识别主纱规格、需求数量和最晚备齐约束。'});
-        else if(yarnDiag.hardBlocked)issues.push({level:'bad',title:`${chain.order}/${id}原纱无法在最晚备齐前满足`,detail:`需求${yarnDiag.demandKg}kg，现货${yarnDiag.stockQty}kg，节点前确认供应${yarnDiag.confirmedBefore}kg，缺口${yarnDiag.shortage}kg；最近供应${yarnDiag.nearest?.po||'—'}预计${yarnDiag.nearest?.eta||'—'}到货，最晚备齐${yarnDiag.latestAt||'—'}${yarnDiag.lateHours?`，晚于${yarnDiag.lateHours}小时`:''}。`});
+        else if(yarnDiag.hardBlocked){
+          // latestAt 来自后端，是带 T/时区的 ISO 串，直接拼进文案会被误读成本地时间；
+          // 无在途供应时 nearest 为空，也不能留“最近供应—预计—到货”这种半截话。
+          const nearest=yarnDiag.nearest,
+            supplyText=nearest?`最近供应${nearest.po||'（未记采购单号）'}预计${formatDateTime(nearest.etaMs)}到货`:'当前没有可覆盖缺口的在途供应',
+            readyText=Number.isFinite(yarnDiag.latestMs)?formatDateTime(yarnDiag.latestMs):(yarnDiag.latestAt||'—');
+          issues.push({level:'bad',title:`${chain.order}/${id}原纱无法在最晚备齐前满足`,detail:`需求${yarnDiag.demandKg}kg，现货${yarnDiag.stockQty}kg，节点前确认供应${yarnDiag.confirmedBefore}kg，缺口${yarnDiag.shortage}kg；${supplyText}；最晚备齐${readyText}${yarnDiag.lateHours?`，晚于${yarnDiag.lateHours}小时`:''}。`});
+        }
         if(stage==='dispatch'&&!(chain.resourceReservations?.source==='database'&&Date.now()-Number(chain.databaseResourceCheckedAt||0)<60000)){
           const reasons=(chain.databaseResourceIssues||[]).filter(Boolean);
           issues.push(reasons.length

@@ -2182,8 +2182,11 @@ class ProductionBatchService:
                 existing_ids[row_no] = int(row["id"])
                 if str(row["status"]) in locked_statuses:
                     locked_nos.add(row_no)
-            else:
+            elif str(row["status"]) not in locked_statuses:
                 # 同一订单的历史方案（含早期按来源单命名的两两配对编号）不再作候选。
+                # 已被接受/确认的提案不能因为本轮没再算出同一组合就判废：它不是候选，
+                # 而是计划员已经拍板的业务结果。判废会让重排时合缸静默失效，链路
+                # 只剩单个批次，总览再报“缺少织造任务”。
                 stale_ids.append(int(row["id"]))
         if stale_ids:
             await session.execute(

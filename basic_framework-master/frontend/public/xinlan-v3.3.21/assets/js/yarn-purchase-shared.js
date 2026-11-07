@@ -215,8 +215,10 @@ return pcApplySaved(await yarnApi(`/purchase-plans/${encodeURIComponent(plan.pla
 async function receivePurchasePlanToBackend(planNo,quantity,warehouse,location,requestId,evidence={}){
 return yarnApi(`/purchase-plans/${encodeURIComponent(planNo)}/receipts`,{method:'POST',body:JSON.stringify({quantity,warehouse_code:warehouse,location_code:location,request_id:requestId,...evidence})});
 }
-function daysUntilEta(t){const eta=parseDateOnly(t.eta);const today=todayStart();return Math.floor(daySerial(eta)-daySerial(today))}
-function transitDateText(t,long=true){const d=parseDateOnly(t.eta);return long?`${d.getFullYear()}/${String(d.getMonth()+1).padStart(2,'0')}/${String(d.getDate()).padStart(2,'0')}`:`${d.getMonth()+1}/${d.getDate()}`}
+// ERP 里有部分采购待到只维护了数量、没维护预计到货日（eta 为空）。直接 format 会输出
+// NaN/NaN/NaN 和「NaN 天」，所以日期缺失时统一显示「—」，不参与天数计算。
+function daysUntilEta(t){const eta=parseDateOnly(t.eta),days=daySerial(eta)-daySerial(todayStart());return Number.isFinite(days)?Math.floor(days):null}
+function transitDateText(t,long=true){const d=parseDateOnly(t.eta);if(!Number.isFinite(+d))return '—';return long?`${d.getFullYear()}/${String(d.getMonth()+1).padStart(2,'0')}/${String(d.getDate()).padStart(2,'0')}`:`${d.getMonth()+1}/${d.getDate()}`}
 function transitDeadlineDaysTo(t){const d=parseDateOnly(t.eta);return Math.floor(daySerial(d)-daySerial(todayStart()))}
 function effectiveTransitsOf(m,h){return transitsOfCode(m.code).flatMap(t=>{
 if(t.status==='received'||t.arrivalConfirmed===false)return [];
@@ -1089,7 +1091,7 @@ const kw=$('transitSearch').value.trim().toLowerCase(),st=$('transitStatus').val
 const all=transits.filter(t=>{const m=materials.find(m=>m.code===t.code);return (!kw||[t.po,t.code,t.supplier,m?.spec,t.orderNo].join(' ').toLowerCase().includes(kw))&&(!st||t.status===st)}),data=transitPager.slice(all);
 $('transitBody').innerHTML=data.length?data.map(t=>{
 const m=materials.find(x=>x.code===t.code),pending=Math.max(0,t.qty-t.received),days=daysUntilEta(t);
-return `<tr><td class="number">${all.indexOf(t)+1}</td><td>${escapeHtml(t.po)}</td><td><button type="button" class="code-link transit-detail" data-id="${t.id}">${escapeHtml(t.code)}</button></td><td>${escapeHtml(m?.spec||'—')}</td><td>${escapeHtml(t.supplier||'—')}</td><td>${fmt(pending)} kg</td><td>${fmt(t.received)} kg</td><td>${pending?(t.arrivalConfirmed===false?'待确认':transitDateText(t,true)):'—'}${t.batches?.length>1?`<small>（${t.batches.length}批）</small>`:''}</td><td>${pending?(t.arrivalConfirmed===false?'—':days<0?`逾期 ${-days} 天`:`${days} 天`):'—'}</td><td><span class="stock-status ${t.status==='delayed'?'shortage':t.status==='received'?'sufficient':'tight'}">${transitText[t.status]||'采购待到'}</span></td><td><button class="btn small transit-detail" data-id="${t.id}" type="button">到货明细</button></td></tr>`;
+return `<tr><td class="number">${all.indexOf(t)+1}</td><td>${escapeHtml(t.po)}</td><td><button type="button" class="code-link transit-detail" data-id="${t.id}">${escapeHtml(t.code)}</button></td><td>${escapeHtml(m?.spec||'—')}</td><td>${escapeHtml(t.supplier||'—')}</td><td>${fmt(pending)} kg</td><td>${fmt(t.received)} kg</td><td>${pending?(t.arrivalConfirmed===false?'待确认':transitDateText(t,true)):'—'}${t.batches?.length>1?`<small>（${t.batches.length}批）</small>`:''}</td><td>${pending?(t.arrivalConfirmed===false||days===null?'—':days<0?`逾期 ${-days} 天`:`${days} 天`):'—'}</td><td><span class="stock-status ${t.status==='delayed'?'shortage':t.status==='received'?'sufficient':'tight'}">${transitText[t.status]||'采购待到'}</span></td><td><button class="btn small transit-detail" data-id="${t.id}" type="button">到货明细</button></td></tr>`;
 }).join(''):'<tr><td colspan="11"><div class="empty">没有符合条件的采购待到记录</div></td></tr>';
 }
 async function openTransitDetail(id){

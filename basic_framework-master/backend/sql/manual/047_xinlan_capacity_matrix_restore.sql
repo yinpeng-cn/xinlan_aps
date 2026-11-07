@@ -140,14 +140,15 @@ UPDATE public.xinlan_machine
 --    单批上限 = 按技术协议 §351 的历史测算口径重算（2026-10-14）：
 --      **先去重到业务粒度**（计划 / 织轴 / 明细行）→ 取**算术平均** → **向上取整**。
 --      数据源＝164 线上整窗镜像（stg_raw_*），不是 dev 的部分抽取切片。
---    min := 上限（10-08 最终口径）
 --    ⚠ 旧值（2700/2320/5100/1667/2320）作废：一是取自 dev 切片小样本，
 --      二是 X_CRAFT_PIANRANPLANDETAIL.LENGTH 与 ZONGGANGSHU 同为**计划级重复列**
 --      （164 实测：4,382/4,458 个计划内 length 恒定），按明细行直接聚合会重复计数。
+--    ⚠ 2026-11-07：本段不再写 min_batch_qty（原为「min := 上限」）。最小连续量改由
+--      078_xinlan_capacity_matrix_min_continuous_fix.sql 按工序拍板值维护；
+--      在此重放会把 5,000/1,200 重新抹成 6,773，并使 20 台片染机的 min 追上上限。
 -- ----------------------------------------------------------------------------
 UPDATE public.xinlan_product_resource_mapping m
    SET max_batch_qty = v.max_qty,
-       min_batch_qty = v.max_qty,
        source        = '近30天报工均值',
        updated_time  = CURRENT_TIMESTAMP
   FROM (VALUES
@@ -161,10 +162,8 @@ UPDATE public.xinlan_product_resource_mapping m
  WHERE o.id = m.operation_id
    AND o.operation_code = v.operation_code
    AND (m.max_batch_qty IS DISTINCT FROM v.max_qty
-        OR m.min_batch_qty IS DISTINCT FROM v.max_qty
         OR m.source IS DISTINCT FROM '近30天报工均值');
 -- 首次 542 行 / 重放 0 行。
--- 若库里仍是 ×50% 旧口径（min 1350/1160/2550/834/1160），重放本段即对齐为 =上限
 
 -- 5.1 预缩 OP-103 残留行删除（09-23 后整理段已从工艺路线移除；重灌不会重新引入，防御性保留）
 DELETE FROM public.xinlan_product_resource_mapping m

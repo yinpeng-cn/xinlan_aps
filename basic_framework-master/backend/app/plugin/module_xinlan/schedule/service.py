@@ -2382,11 +2382,12 @@ class ScheduleService:
         solver = cp_model.CpSolver()
         # 链路生成是交互请求，CP-SAT 不应为了继续优化而长时间占住请求。
         # 可通过 xinlan_operational_rules.policy.cp_sat_time_limit_seconds 调整，
-        # 默认 30 秒；资源硬约束仍由 confirm_plan 复核，FEASIBLE 解可以安全确认。
+        # 默认 12 秒（solve_policy_stages 再对半切成两段目标各 6 秒）；
+        # 资源硬约束仍由 confirm_plan 复核，FEASIBLE 解可以安全确认。
         try:
-            configured_limit = float((policy or {}).get("cp_sat_time_limit_seconds", 30))
+            configured_limit = float((policy or {}).get("cp_sat_time_limit_seconds", 12))
         except (TypeError, ValueError):
-            configured_limit = 30.0
+            configured_limit = 12.0
         solver.parameters.max_time_in_seconds = min(60.0, max(5.0, configured_limit))
         solver.parameters.num_search_workers = 8
         print(
@@ -4795,6 +4796,7 @@ class ScheduleService:
                     )
                 ).mappings().all()
                 full_cancel_plan_ids: list[int] = []
+                partial_cancel_plan_ids: list[int] = []
                 partial_cancel_task_ids: list[int] = []
                 for coverage in coverage_rows:
                     linked = {int(batch_id) for batch_id in (coverage["batch_ids"] or [])}
@@ -4828,8 +4830,14 @@ class ScheduleService:
                             },
                         )
                     ).scalars().all()
+                    if in_scope_task_ids:
+                        partial_cancel_plan_ids.append(plan_id)
                     partial_cancel_task_ids.extend(int(task_id) for task_id in in_scope_task_ids)
+                # 部分取消的方案虽然还留着范围外任务，但它原本的"已确认建链"审计
+                # 描述的方案已被本次重排拆开；不把审计跟到新方案，新方案不会出现在
+                # 总览里，被拆出去的那部分批次在页面上就凭空消失。
                 superseded_plan_ids.extend(full_cancel_plan_ids)
+                superseded_plan_ids.extend(partial_cancel_plan_ids)
                 full_cancel_task_ids = (
                     await session.execute(
                         select(ScheduleTaskModel.id).where(

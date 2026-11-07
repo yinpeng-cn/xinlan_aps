@@ -334,10 +334,12 @@ async def ensure_xinlan_rbac(db: AsyncSession) -> None:
             db.add(menu)
             await db.flush()
         else:
-            menu.title = title
-            menu.order = order
-            menu.type = 3
-            menu.status = "0"
+            # 页面菜单（type 1/2）自带同名 permission 时不能降级成按钮权限：
+            # 一旦改成 type=3，动态路由就不再生成，页面会从侧边栏消失。
+            if menu.type == 3:
+                menu.title = title
+                menu.order = order
+                menu.status = "0"
         menus[permission] = menu
 
     # 系统管理员拥有全部启用的按钮权限；其他角色只补齐代码定义的默认权限。

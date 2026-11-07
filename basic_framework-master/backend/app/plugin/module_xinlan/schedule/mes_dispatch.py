@@ -203,23 +203,33 @@ async def _yarn_pick_status(session,tenant_id,batch_nos):
     return result
 
 
+# 导出派工/生成表格只产出 CSV，不算下发；只有真正推送到 MES（SENT 及之后）才允许
+# 任务卡展示执行状态。EXPORTED/FAILED 仍停留在「逻辑时间窗」。
+_DISPATCHED_STATUSES=('WAITING_RECEIPT','SENT','PARTIAL','RECEIVED','RUNNING','COMPLETED')
+
+
 async def preparation_status(session,tenant_id,batch_nos):
     if not batch_nos:
         return {}
-    # 整经维持原约定：无回执按完成展示。领纱不再默认完成，MES 下发后必须能在
-    # 纱线出库表里找到对应订单+纱种的明细，否则只能是待领纱/领纱中。
-    result={no:{'WARP':{'status':'COMPLETED','source':'DEFAULT_NO_RECEIPT','defaulted':True,
-                        'actual_at':None,'message':'无回执默认完成'}} for no in batch_nos}
+    # 整经维持原约定：无回执按完成展示，但同样必须等 MES 下发后才成立。
+    # 领纱不再默认完成，MES 下发后必须能在纱线出库表里找到对应订单+纱种的明细，
+    # 否则只能是待领纱/领纱中。
+    result={no:{} for no in batch_nos}
+    dispatched=set((await session.execute(text("""SELECT DISTINCT batch_no FROM public.xinlan_mes_csv_dispatch
+        WHERE tenant_id=:t AND batch_no=ANY(:b) AND status=ANY(:s)"""),
+        dict(t=tenant_id,b=batch_nos,s=list(_DISPATCHED_STATUSES)))).scalars().all())
+    for no in dispatched:
+        result[no]['WARP']={'status':'COMPLETED','source':'DEFAULT_NO_RECEIPT','defaulted':True,
+                            'actual_at':None,'message':'无回执默认完成'}
     rows=(await session.execute(text("""SELECT DISTINCT ON (d.batch_no,e.payload->>'stage') d.batch_no,e.payload,e.receipt_no
         FROM public.xinlan_mes_preparation_event e JOIN public.xinlan_mes_csv_dispatch d
         ON d.tenant_id=e.tenant_id AND d.dispatch_no=e.dispatch_no
-        WHERE e.tenant_id=:t AND d.batch_no=ANY(:b) AND d.status<>'INVALIDATED'
-        ORDER BY d.batch_no,e.payload->>'stage',(e.payload->>'actual_at')::timestamptz DESC"""),dict(t=tenant_id,b=batch_nos))).mappings().all()
+        WHERE e.tenant_id=:t AND d.batch_no=ANY(:b) AND d.status=ANY(:s)
+        ORDER BY d.batch_no,e.payload->>'stage',(e.payload->>'actual_at')::timestamptz DESC"""),
+        dict(t=tenant_id,b=batch_nos,s=list(_DISPATCHED_STATUSES)))).mappings().all()
     for row in rows:
         feedback=dict(row['payload'],defaulted=False,receipt_no=row['receipt_no'])
         result[row['batch_no']][feedback['stage']]=feedback
-    dispatched=set((await session.execute(text("""SELECT DISTINCT batch_no FROM public.xinlan_mes_csv_dispatch
-        WHERE tenant_id=:t AND batch_no=ANY(:b) AND status<>'INVALIDATED'"""),dict(t=tenant_id,b=batch_nos))).scalars().all())
     pending=[no for no in batch_nos if no in dispatched and 'YARN' not in result[no]]
     if pending:
         for no,state in (await _yarn_pick_status(session,tenant_id,pending)).items():

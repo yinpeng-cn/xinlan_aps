@@ -4,8 +4,8 @@
   window.__xinlanAccountMenuReady = true;
 
   const API = "/api/v1";
-  const ICONS = { profile: "♙", permission: "▣", password: "⌁", security: "◇", logout: "↪" };
-  const LABELS = { profile: "个人信息", permission: "角色与权限", password: "修改密码", security: "登录与安全", logout: "退出登录" };
+  const ICONS = { profile: "♙", permission: "▣", manage: "☰", password: "⌁", security: "◇", logout: "↪" };
+  const LABELS = { profile: "个人信息", permission: "角色与权限", manage: "用户与角色管理", password: "修改密码", security: "登录与安全", logout: "退出登录" };
 
   const style = document.createElement("style");
   style.id = "xinlanAccountMenuStyle";
@@ -63,7 +63,7 @@
       </div>
     </div>
     <div class="xl-am-sep"></div>
-    ${["profile", "permission", "password", "security"].map(action => `
+    ${["profile", "permission", "manage", "password", "security"].map(action => `
       <div class="xl-am-item" data-xl-action="${action}"><span class="xl-am-icon">${ICONS[action]}</span><span>${LABELS[action]}</span></div>
     `).join("")}
     <div class="xl-am-sep"></div>
@@ -250,6 +250,11 @@
     }
   }
 
+  function openAdminConsole() {
+    // 鑫兰页作为 embedded 路由不渲染基础框架的侧边菜单，只能切路由进用户管理。
+    window.location.hash = "#/system/user";
+  }
+
   function field(labelText, inputId, placeholder) {
     const wrap = el("div", "xl-am-field");
     wrap.appendChild(el("label", "", labelText));
@@ -338,6 +343,7 @@
     currentAction = action;
     if (action === "profile") return openProfile();
     if (action === "permission") return openPermission();
+    if (action === "manage") return openAdminConsole();
     if (action === "password") return openPassword();
     if (action === "security") return openSecurity();
     if (action === "logout") {
