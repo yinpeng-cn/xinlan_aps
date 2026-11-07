@@ -3978,6 +3978,30 @@ class ScheduleService:
             ).scalars().all()
         )
         chain_plan_ids.update(reschedule_plan_ids)
+        # 正式排产允许只确认本轮范围内的一部分批次：这种方案会保持 TRIAL，
+        # 但任务已经是 SCHEDULED+LOCKED，并在 summary 里留下 partial_confirm 与
+        # confirmed_batch_ids。总览若只认 CONFIRMED 状态，部分确认过的整条链路
+        # 会全部消失（只剩更早的确认方案），页面看起来就像“只排了两个批次”。
+        partial_confirm_plan_ids = set(
+            (
+                await session.execute(
+                    text(
+                        """
+                        SELECT DISTINCT p.id
+                        FROM public.xinlan_schedule_plan AS p
+                        JOIN public.xinlan_schedule_task AS t
+                          ON t.tenant_id = p.tenant_id
+                         AND t.plan_id = p.id
+                         AND t.status NOT IN ('CANCELLED', 'CANCELED')
+                        WHERE p.tenant_id = :tenant_id
+                          AND p.summary ->> 'partial_confirm' = 'true'
+                        """
+                    ),
+                    {"tenant_id": tenant_id},
+                )
+            ).scalars().all()
+        )
+        chain_plan_ids.update(partial_confirm_plan_ids)
         # 先过滤再批量水合：历史方案越攒越多时，不再为每个未取消方案
         # 各查一轮任务、设备和指标。
         live_plans = await cls._plans_out(
