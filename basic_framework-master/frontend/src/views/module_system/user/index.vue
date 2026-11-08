@@ -262,7 +262,7 @@
             </el-table-column>
             <el-table-column label="部门" prop="dept" min-width="100">
               <template #default="scope">
-                {{ scope.row.dept ? scope.row.dept.name : "" }}
+                {{ scope.row.dept_name }}
               </template>
             </el-table-column>
             <el-table-column label="角色" prop="roles" min-width="160">
@@ -383,12 +383,10 @@
             <el-tag v-else type="info">未知</el-tag>
           </el-descriptions-item>
           <el-descriptions-item label="部门" :span="2">
-            {{ detailFormData.dept ? detailFormData.dept.name : "" }}
+            {{ detailFormData.dept_name }}
           </el-descriptions-item>
           <el-descriptions-item label="角色" :span="2">
-            {{
-              formatRoleNames(detailFormData.roles)
-            }}
+            {{ formatRoleNames(detailFormData.roles) }}
           </el-descriptions-item>
           <el-descriptions-item label="岗位" :span="2">
             {{
@@ -412,8 +410,8 @@
             </el-tag>
           </el-descriptions-item>
           <el-descriptions-item label="状态" :span="2">
-            <el-tag :type="detailFormData.status ? 'success' : 'danger'">
-              {{ detailFormData.status ? "启用" : "停用" }}
+            <el-tag :type="detailFormData.status === '0' ? 'success' : 'danger'">
+              {{ detailFormData.status === "0" ? "启用" : "停用" }}
             </el-tag>
           </el-descriptions-item>
           <el-descriptions-item label="上次登录时间" :span="2">
@@ -474,7 +472,11 @@
           </el-form-item>
 
           <el-form-item label="业务员邮箱" prop="sales_email">
-            <el-input v-model="formData.sales_email" placeholder="请输入业务员邮箱（选填）" maxlength="50" />
+            <el-input
+              v-model="formData.sales_email"
+              placeholder="请输入业务员邮箱（选填）"
+              maxlength="50"
+            />
           </el-form-item>
 
           <el-form-item v-if="hasTenantPerm" label="租户" prop="tenant_id">
@@ -557,21 +559,22 @@
               placeholder="请输入描述"
             />
           </el-form-item>
-
         </el-form>
       </template>
 
       <template #footer>
         <div class="dialog-footer">
           <el-button
-            v-if="dialogVisible.type === 'create' || dialogVisible.type === 'update'"
+            v-if="dialogVisible.type === 'detail'"
             type="primary"
-            @click="handleSubmit"
+            @click="handleCloseDialog"
           >
-            确定
+            关闭
           </el-button>
-          <el-button v-else type="primary" @click="handleCloseDialog">确定</el-button>
-          <el-button @click="handleCloseDialog">取消</el-button>
+          <template v-else>
+            <el-button type="primary" @click="handleSubmit">确定</el-button>
+            <el-button @click="handleCloseDialog">取消</el-button>
+          </template>
         </div>
       </template>
     </el-drawer>
@@ -588,8 +591,8 @@
       v-model="exportsDialogVisible"
       :content-config="curdContentConfig"
       :query-params="queryFormData"
-      :page-data="pageTableData"
-      :selection-data="selectionRows"
+      :page-data="exportPageData"
+      :selection-data="exportSelectionData"
     />
   </div>
 </template>
@@ -628,7 +631,7 @@ const appStore = useAppStore();
 const userStore = useUserStore();
 
 // 当前用户是否有租户查询权限
-const hasTenantPerm = computed(() => userStore.getPerms.includes('module_system:tenant:query'));
+const hasTenantPerm = computed(() => userStore.getPerms.includes("module_system:tenant:query"));
 
 const queryFormRef = ref();
 const dataFormRef = ref();
@@ -696,7 +699,12 @@ const formData = reactive<UserForm>({
 
 // 弹窗状态
 function formatRoleNames(roles: UserInfo["roles"]) {
-  return roles?.map((item) => item.name).filter(Boolean).join("、") || "";
+  return (
+    roles
+      ?.map((item) => item.name)
+      .filter(Boolean)
+      .join("、") || ""
+  );
 }
 
 const dialogVisible = reactive({
@@ -752,11 +760,15 @@ const rules = reactive({
 
 // 编辑用户时后端不接收密码（update_user_service 已排除该字段），
 // 密码必填规则只在新增时生效，否则「确定」会被空着的密码框拦住。
+// 邮箱同理：历史用户可能没有邮箱，编辑时不强制必填，但保留格式校验。
 const formRules = computed(() => {
   if (!formData.id) return rules;
-  return Object.fromEntries(
-    Object.entries(rules).filter(([key]) => key !== "password")
-  ) as typeof rules;
+  const editRules: Record<string, any> = {
+    ...rules,
+    email: rules.email.filter((rule: any) => !rule.required),
+  };
+  delete editRules.password;
+  return editRules as typeof rules;
 });
 
 // 日期范围临时变量
@@ -777,6 +789,22 @@ const exportColumns = [
   { prop: "updated_time", label: "更新时间" },
 ];
 
+// 导出时把状态/性别/超管的码值转成中文，避免业务拿到 0/1 看不懂
+function toExportRow(row: UserInfo) {
+  return {
+    ...row,
+    status: row.status === "0" ? "启用" : "停用",
+    gender: row.gender === "0" ? "男" : row.gender === "1" ? "女" : "未知",
+    is_superuser: row.is_superuser ? "是" : "否",
+  };
+}
+
+const exportPageData = computed(() => pageTableData.value.map(toExportRow));
+const exportSelectionData = computed(() => selectionRows.value.map(toExportRow));
+
+// 接口 page_size 上限 100，导出远程数据按页取完
+const EXPORT_PAGE_SIZE = 100;
+
 // 导入/导出配置
 const curdContentConfig = {
   permPrefix: "module_system:user",
@@ -784,17 +812,14 @@ const curdContentConfig = {
   importTemplate: () => UserAPI.downloadTemplateUser(),
   exportsAction: async (params: any) => {
     const query: any = { ...params };
-    if (typeof query.status === "string") {
-      query.status = query.status === "true";
-    }
     query.page_no = 1;
-    query.page_size = 9999;
+    query.page_size = EXPORT_PAGE_SIZE;
     const all: any[] = [];
     while (true) {
       const res = await UserAPI.listUser(query);
       const items = res.data?.data?.items || [];
       const total = res.data?.data?.total || 0;
-      all.push(...items);
+      all.push(...items.map(toExportRow));
       if (all.length >= total || items.length === 0) break;
       query.page_no += 1;
     }
@@ -822,13 +847,29 @@ async function loadTenantOptions() {
   }
 }
 
+// 角色/岗位下拉需要全量数据，接口 page_size 上限 100，按页取完
+async function fetchAllOptions(fetcher: (pageNo: number) => Promise<any>) {
+  const all: any[] = [];
+  for (let pageNo = 1; ; pageNo += 1) {
+    const res = await fetcher(pageNo);
+    const items = res.data?.data?.items || [];
+    const total = res.data?.data?.total || 0;
+    all.push(...items);
+    if (items.length === 0 || all.length >= total) break;
+  }
+  return all;
+}
+
 // 加载角色下拉选项（搜索用）
 async function loadRoleSearchOptions() {
   try {
-    const res = await RoleAPI.listRole({ page_no: 1, page_size: 100 });
-    const items = res.data?.data?.items || [];
+    const items = await fetchAllOptions((pageNo) =>
+      RoleAPI.listRole({ page_no: pageNo, page_size: 100 })
+    );
     roleSearchOptions.value = items
-      .filter((item: any) => item.id !== undefined && item.name !== undefined && item.status !== "1")
+      .filter(
+        (item: any) => item.id !== undefined && item.name !== undefined && item.status !== "1"
+      )
       .map((item: any) => ({
         value: item.id as number,
         label: item.name as string,
@@ -930,43 +971,32 @@ async function handleSelectionChange(selection: any) {
 
 // 重置密码
 function hancleResetPassword(row: UserInfo) {
-  ElMessageBox.prompt("请输入用户【" + row.username + "】的新密码", "重置密码", {
+  ElMessageBox.prompt(`请输入用户【${row.username}】的新密码`, "重置密码", {
     confirmButtonText: "确定",
     cancelButtonText: "取消",
-  }).then(
-    async (result: any) => {
-      const value = result.value;
-      if (!value) {
-        ElMessage.warning("密码不能为空");
-        return false;
-      }
-      if (value.length < 6 || value.length > 8) {
-        ElMessage.warning("密码长度必须为6-8位");
-        return false;
-      }
-      if (!/[a-z]/.test(value)) {
-        ElMessage.warning("密码必须包含小写字母");
-        return false;
-      }
-      if (!/\d/.test(value)) {
-        ElMessage.warning("密码必须包含数字");
-        return false;
-      }
-      if (!/[^a-zA-Z0-9]/.test(value)) {
-        ElMessage.warning("密码必须包含特殊字符（如 @#$%! 等）");
-        return false;
-      }
-      await UserAPI.resetUserPassword({ id: row.id!, password: value });
+    inputType: "password",
+    inputValidator: (value: string) => {
+      if (!value) return "密码不能为空";
+      if (value.length < 6 || value.length > 8) return "密码长度必须为6-8位";
+      if (!/[a-z]/.test(value)) return "密码必须包含小写字母";
+      if (!/\d/.test(value)) return "密码必须包含数字";
+      if (!/[^a-zA-Z0-9]/.test(value)) return "密码必须包含特殊字符（如 @#$%! 等）";
+      return true;
     },
-    () => {
-      ElMessageBox.close();
-    }
-  );
+  })
+    .then(async (result: any) => {
+      await UserAPI.resetUserPassword({ id: row.id!, password: result.value });
+      ElMessage.success(`用户【${row.username}】的密码已重置`);
+    })
+    .catch(() => {
+      // 取消或接口报错（错误提示由请求拦截器统一弹出）
+    });
 }
 
 // 关闭弹窗
 async function handleCloseDialog() {
   dialogVisible.visible = false;
+  detailFormData.value = {};
   resetForm();
 }
 
@@ -978,13 +1008,15 @@ async function handleOpenDialog(type: "create" | "update" | "detail", id?: numbe
       const response = await UserAPI.detailUser(id);
       if (type === "detail") {
         dialogVisible.title = "用户详情";
-        Object.assign(detailFormData.value, response.data.data);
+        detailFormData.value = { ...response.data.data };
       } else if (type === "update") {
         dialogVisible.title = "修改用户";
         Object.assign(formData, response.data.data);
         // 确保角色和岗位ID正确设置
         formData.role_ids = (response.data.data.roles || []).map((item) => item.id as number);
-        formData.position_ids = (response.data.data.positions || []).map((item) => item.id as number);
+        formData.position_ids = (response.data.data.positions || []).map(
+          (item) => item.id as number
+        );
       }
     } else {
       dialogVisible.title = "新增用户";
@@ -998,44 +1030,48 @@ async function handleOpenDialog(type: "create" | "update" | "detail", id?: numbe
 
     // 获取部门树、角色列表、岗位列表、租户列表（并行请求，减少弹窗打开延迟）
     const parallelPromises: Promise<any>[] = [
-      DeptAPI.listDept(queryFormData).then((res) => {
+      DeptAPI.listDept().then((res) => {
         deptOptions.value = formatTree(res.data.data);
       }),
-      RoleAPI.listRole({ page_no: 1, page_size: 100 }).then((res) => {
-        roleOptions.value = res.data.data.items
+      fetchAllOptions((pageNo) => RoleAPI.listRole({ page_no: pageNo, page_size: 100 })).then(
+        (items) => {
+          roleOptions.value = items
+            .filter((item) => item.id !== undefined && item.name !== undefined)
+            .map((item) => ({
+              value: item.id as number,
+              label: item.name as string,
+              disabled: item.status === "1",
+            }));
+        }
+      ),
+      fetchAllOptions((pageNo) =>
+        PositionAPI.listPosition({ page_no: pageNo, page_size: 100 })
+      ).then((items) => {
+        positionOptions.value = items
           .filter((item) => item.id !== undefined && item.name !== undefined)
           .map((item) => ({
             value: item.id as number,
             label: item.name as string,
             disabled: item.status === "1",
-          }))
-          .filter((opt) => !opt.disabled);
-      }),
-      PositionAPI.listPosition({ page_no: 1, page_size: 100 }).then((res) => {
-        positionOptions.value = res.data.data.items
-          .filter((item) => item.id !== undefined && item.name !== undefined)
-          .map((item) => ({
-            value: item.id as number,
-            label: item.name as string,
-            disabled: item.status === "1",
-          }))
-          .filter((opt) => !opt.disabled);
+          }));
       }),
     ];
 
     // 获取可用租户列表（只在有权限时加载）
     if (hasTenantPerm.value) {
       parallelPromises.push(
-        TenantAPI.listTenantAvailable().then((res) => {
-          tenantOptions.value = (res.data.data || [])
-            .filter((item) => item.tenant_id !== undefined && item.name !== undefined)
-            .map((item) => ({
-              value: item.tenant_id as string,
-              label: item.name as string,
-            }));
-        }).catch(() => {
-          tenantOptions.value = [];
-        })
+        TenantAPI.listTenantAvailable()
+          .then((res) => {
+            tenantOptions.value = (res.data.data || [])
+              .filter((item) => item.tenant_id !== undefined && item.name !== undefined)
+              .map((item) => ({
+                value: item.tenant_id as string,
+                label: item.name as string,
+              }));
+          })
+          .catch(() => {
+            tenantOptions.value = [];
+          })
       );
     } else {
       tenantOptions.value = [];
@@ -1056,11 +1092,19 @@ async function handleSubmit() {
       // 根据弹窗传入的参数(deatil\create\update)判断走什么逻辑
       const id = formData.id;
       try {
+        // 空字符串会让后端 EmailStr 校验失败，未填的选填项按 undefined 提交
+        const payload = {
+          ...formData,
+          email: formData.email || undefined,
+          sales_email: formData.sales_email || undefined,
+          mobile: formData.mobile || undefined,
+        };
         if (id) {
-          await UserAPI.updateUser(id, { id, ...formData });
+          await UserAPI.updateUser(id, { ...payload, id });
         } else {
-          await UserAPI.createUser(formData);
+          await UserAPI.createUser(payload);
         }
+        ElMessage.success(id ? "修改成功" : "新增成功");
         dialogVisible.visible = false;
         resetForm();
         handleResetQuery();
@@ -1082,6 +1126,16 @@ async function handleSubmit() {
 
 // 删除、批量删除
 async function handleDelete(ids: number[]) {
+  // 后端只允许删除已停用的用户，提前拦下避免确认后才报错
+  const rows = [...pageTableData.value, ...selectionRows.value];
+  const enabledNames = ids
+    .map((item) => rows.find((row) => row.id === item))
+    .filter((row) => row?.status === "0")
+    .map((row) => row!.username);
+  if (enabledNames.length) {
+    ElMessage.warning(`启用状态的用户不能删除，请先停用：${enabledNames.join("、")}`);
+    return;
+  }
   ElMessageBox.confirm("确认删除该项数据?", "警告", {
     confirmButtonText: "确定",
     cancelButtonText: "取消",
@@ -1091,6 +1145,7 @@ async function handleDelete(ids: number[]) {
       try {
         loading.value = true;
         await UserAPI.deleteUser(ids);
+        ElMessage.success("删除成功");
         handleResetQuery();
       } catch (error: any) {
         console.error(error);
@@ -1115,6 +1170,7 @@ async function handleMoreClick(status: string) {
         try {
           loading.value = true;
           await UserAPI.batchUser({ ids: selectIds.value, status });
+          ElMessage.success(status === "0" ? "已批量启用" : "已批量停用");
           handleResetQuery();
         } catch (error: any) {
           console.error(error);

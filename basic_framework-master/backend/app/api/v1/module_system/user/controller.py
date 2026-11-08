@@ -294,6 +294,7 @@ async def create_obj_controller(
     response_model=UserOutSchema,
 )
 async def update_obj_controller(
+    request: Request,
     data: UserUpdateSchema,
     id: Annotated[int, Path(description="用户ID")],
     auth: Annotated[AuthSchema, Depends(AuthPermission(["module_system:user:update"], check_data_scope=False))],
@@ -305,11 +306,17 @@ async def update_obj_controller(
     - data (UserUpdateSchema): 用户修改模型
     - id (int): 用户ID
     - auth (AuthSchema): 认证信息模型
+    - request (Request): 请求对象
 
     返回:
     - JSONResponse: 修改用户JSON响应
     """
-    result_dict = await UserService.update_user_service(id=id, data=data, auth=auth)
+    result_dict = await UserService.update_user_service(
+        id=id,
+        data=data,
+        auth=auth,
+        redis=getattr(request.app.state, "redis", None),
+    )
     log.info(f"修改用户成功: {result_dict}")
     return SuccessResponse(data=result_dict, msg="修改用户成功")
 
@@ -344,6 +351,7 @@ async def delete_obj_controller(
     description="批量修改用户状态",
 )
 async def batch_set_available_obj_controller(
+    request: Request,
     data: BatchSetAvailable,
     auth: Annotated[AuthSchema, Depends(AuthPermission(["module_system:user:patch"], check_data_scope=False))],
 ) -> JSONResponse:
@@ -353,11 +361,16 @@ async def batch_set_available_obj_controller(
     参数:
     - data (BatchSetAvailable): 批量修改用户状态模型
     - auth (AuthSchema): 认证信息模型
+    - request (Request): 请求对象
 
     返回:
     - JSONResponse: 批量修改用户状态JSON响应
     """
-    await UserService.set_user_available_service(data=data, auth=auth)
+    await UserService.set_user_available_service(
+        data=data,
+        auth=auth,
+        redis=getattr(request.app.state, "redis", None),
+    )
     log.info(f"批量修改用户状态成功: {data.ids}")
     return SuccessResponse(msg="批量修改用户状态成功")
 

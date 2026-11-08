@@ -11,6 +11,7 @@ from app.core.dependencies import AuthPermission, db_getter, redis_getter
 from app.core.redis_crud import RedisCURD
 from app.core.router_class import OperationLogRoute
 
+from .dependencies import original_order_auth
 from .schema import (
     MarketingImportRequestSchema,
     MarketingImportResultSchema,
@@ -25,6 +26,11 @@ from .schema import (
     SalesOrderUpdateSchema,
 )
 from .service import OriginalOrderService, SalesOrderService
+
+
+def _cache_json_default(value: Any) -> str:
+    """缓存里保留日期 ISO 格式，避免读缓存的响应与直查响应的日期格式不一致。"""
+    return value.isoformat() if hasattr(value, "isoformat") else str(value)
 
 SalesOrderRouter = APIRouter(
     route_class=OperationLogRoute,
@@ -227,6 +233,10 @@ async def import_from_marketing_controller(
 async def get_pending_original_orders_controller(
     db: Annotated[AsyncSession, Depends(db_getter)],
     redis: Annotated[Redis | None, Depends(redis_getter)],
+    auth: Annotated[
+        AuthSchema,
+        Depends(original_order_auth(["module_xinlan:order:query"])),
+    ],
     limit: Annotated[
         int,
         Query(ge=1, le=1000, description="单次最多返回的条数，默认 200"),
@@ -234,14 +244,14 @@ async def get_pending_original_orders_controller(
 ) -> ResponseSchema[list[dict[str, Any]]]:
     """供 node-red 定时（如每 2 小时）调用。
 
-    - 返回所有待推送的原始订单（sync_status=1，按 id 顺序，最多 limit 条）；
+    - 返回当前租户待推送的原始订单（sync_status=1，按 id 顺序，最多 limit 条）；
     - 只读接口：查询多少次都返回同样内容，不修改任何数据；
       状态变更由后续环节（node-red 处理完确认后）负责；
-    - 不设鉴权（同一公司内网系统间调用），表结构见
+    - 鉴权：JWT 或 X-Internal-Key 共享密钥，见 dependencies.py；表结构见
       backend/sql/manual/028_xinlan_original_order.sql。
     """
     cache = RedisCURD(redis) if redis else None
-    cache_key = f"xinlan:orders:original:pending:{limit}"
+    cache_key = f"xinlan:orders:original:pending:{auth.tenant_id}:{limit}"
     rows = None
     if cache:
         cached = await cache.get(cache_key)
@@ -251,10 +261,10 @@ async def get_pending_original_orders_controller(
             except (TypeError, json.JSONDecodeError):
                 rows = None
     if rows is None:
-        rows = await OriginalOrderService.get_pending_service(db, limit)
+        rows = await OriginalOrderService.get_pending_service(db, auth.tenant_id, limit)
         if cache:
             # 3 秒短缓存只用于削峰，避免外部同步或确认后长期读到旧状态。
-            await cache.set(cache_key, rows, expire=3)
+            await cache.set(cache_key, json.dumps(rows, default=_cache_json_default), expire=3)
     msg = (
         f"待推送的原始订单共 {len(rows)} 条"
         if rows
@@ -271,13 +281,19 @@ async def confirm_original_orders_controller(
     data: OriginalOrderConfirmRequestSchema,
     db: Annotated[AsyncSession, Depends(db_getter)],
     redis: Annotated[Redis | None, Depends(redis_getter)],
+    auth: Annotated[
+        AuthSchema,
+        Depends(original_order_auth(["module_xinlan:order:update"])),
+    ],
 ) -> ResponseSchema[OriginalOrderConfirmResultSchema]:
     """按实际成功推送的原始行 row_ids 确认，防止漏读兄弟明细。
 
     旧 order_nos 请求仅兼容单明细订单；多明细订单必须使用 row_ids。
-    重复确认幂等；该内网同步接口沿用现有部署鉴权策略。
+    重复确认幂等；鉴权同 claim，支持 JWT 或 X-Internal-Key。
     """
-    result = await OriginalOrderService.confirm_pushed_service(db, data.order_nos, data.row_ids)
+    result = await OriginalOrderService.confirm_pushed_service(
+        db, auth.tenant_id, data.order_nos, data.row_ids
+    )
     if redis:
         cache = RedisCURD(redis)
         keys = await cache.get_keys("xinlan:orders:original:pending:*")
