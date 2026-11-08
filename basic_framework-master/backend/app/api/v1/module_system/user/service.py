@@ -1,5 +1,5 @@
 ﻿import io
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pandas as pd
 from fastapi import UploadFile
@@ -7,6 +7,7 @@ from sqlalchemy import select
 
 from app.api.v1.module_system.auth.schema import AuthSchema
 from app.api.v1.module_system.dept.crud import DeptCRUD
+from app.api.v1.module_system.dept.model import DeptModel
 from app.api.v1.module_system.menu.crud import MenuCRUD
 from app.api.v1.module_system.menu.model import MenuModel
 from app.api.v1.module_system.menu.schema import MenuOutSchema
@@ -16,9 +17,11 @@ from app.api.v1.module_system.role.crud import RoleCRUD
 from app.api.v1.module_system.role.model import RoleMenusModel
 from app.api.v1.module_system.tenant.model import TenantModel
 from app.api.v1.module_system.user.model import UserRolesModel
+from app.common.enums import RedisInitKeyConfig
 from app.core.base_schema import BatchSetAvailable, UploadResponseSchema
 from app.core.exceptions import CustomException
 from app.core.logger import log
+from app.core.redis_crud import RedisCURD
 from app.utils.common_util import traversal_to_tree
 from app.utils.excel_util import ExcelUtil
 from app.utils.hash_bcrpy_util import PwdUtil
@@ -38,6 +41,30 @@ from .schema import (
     UserRegisterSchema,
     UserUpdateSchema,
 )
+
+if TYPE_CHECKING:
+    from redis.asyncio.client import Redis
+
+
+async def _clear_user_permission_cache(redis: "Redis | None", user_ids: list[int]) -> None:
+    """
+    清除用户权限集缓存
+
+    参数:
+    - redis (Redis | None): Redis 连接
+    - user_ids (list[int]): 用户ID列表
+
+    返回:
+    - None
+    """
+    if not redis or not user_ids:
+        return
+    try:
+        crud = RedisCURD(redis)
+        for user_id in user_ids:
+            await crud.delete(f"{RedisInitKeyConfig.USER_PERMISSIONS.key}:{user_id}")
+    except Exception as e:
+        log.warning(f"清除用户权限集缓存失败: {e}")
 
 
 class UserService:
@@ -60,13 +87,13 @@ class UserService:
             raise CustomException(msg="用户不存在")
 
         # 如果用户绑定了部门,则获取部门名称
+        dept_name = None
         if user.dept_id:
             dept = await DeptCRUD(auth).get_by_id_crud(id=user.dept_id)
-            UserOutSchema.dept_name = dept.name if dept else None
-        else:
-            UserOutSchema.dept_name = None
+            dept_name = dept.name if dept else None
 
         user_dict = UserOutSchema.model_validate(user).model_dump()
+        user_dict["dept_name"] = dept_name
 
         # 获取租户名称（直接注入，绕过类属性设值不可靠的问题）
         if user.tenant_id:
@@ -139,6 +166,21 @@ class UserService:
             if tid:
                 item["tenant_name"] = tenant_map.get(tid)
 
+        # 批量获取部门名称（UserModel 没有 dept 关系，只能按 dept_id 反查）
+        dept_ids = list({item.get("dept_id") for item in user_items if item.get("dept_id")})
+        dept_map: dict[int, str] = {}
+        if dept_ids:
+            dept_result = await auth.db.execute(
+                select(DeptModel).where(DeptModel.id.in_(dept_ids))
+            )
+            dept_map = {dept.id: dept.name for dept in dept_result.scalars().all()}
+
+        # 注入部门名称
+        for item in user_items:
+            did = item.get("dept_id")
+            if did:
+                item["dept_name"] = dept_map.get(did)
+
         if paginated:
             paginated["items"] = user_items
             return paginated
@@ -196,7 +238,9 @@ class UserService:
         return new_user_dict
 
     @classmethod
-    async def update_user_service(cls, id: int, data: UserUpdateSchema, auth: AuthSchema) -> dict:
+    async def update_user_service(
+        cls, id: int, data: UserUpdateSchema, auth: AuthSchema, redis: "Redis | None" = None
+    ) -> dict:
         """
         更新用户
 
@@ -219,6 +263,10 @@ class UserService:
         # 检查是否尝试修改超级管理员
         if user.is_superuser:
             raise CustomException(msg="超级管理员不允许修改")
+
+        # 新增接口已禁止创建超管，更新接口同样不允许把普通用户提权为超管
+        if data.is_superuser:
+            raise CustomException(msg="不允许设置超级管理员")
 
         # 检查用户名是否重复
         exist_user = await UserCRUD(auth).get_by_username_crud(username=data.username)
@@ -255,8 +303,11 @@ class UserService:
             roles = await RoleCRUD(auth).get_list_crud(search={"id": ("in", data.role_ids)})
             if len(roles) != len(data.role_ids):
                 raise CustomException(msg="部分角色不存在")
-            if not all(role.status for role in roles):
-                raise CustomException(msg="部分角色已被禁用")
+            if any(role.status == "1" for role in roles):
+                # 已挂在该用户身上的停用角色保持原样，只拦截新分配的停用角色
+                current_role_ids = {item.id for item in user.roles or []}
+                if any(role.status == "1" and role.id not in current_role_ids for role in roles):
+                    raise CustomException(msg="部分角色已被禁用")
             await UserCRUD(auth).set_user_roles_crud(user_ids=[id], role_ids=data.role_ids)
 
         if data.position_ids and len(data.position_ids) > 0:
@@ -266,11 +317,19 @@ class UserService:
             )
             if len(positions) != len(data.position_ids):
                 raise CustomException(msg="部分岗位不存在")
-            if not all(position.status for position in positions):
-                raise CustomException(msg="部分岗位已被禁用")
+            if any(position.status == "1" for position in positions):
+                current_position_ids = {item.id for item in user.positions or []}
+                if any(
+                    position.status == "1" and position.id not in current_position_ids
+                    for position in positions
+                ):
+                    raise CustomException(msg="部分岗位已被禁用")
             await UserCRUD(auth).set_user_positions_crud(
                 user_ids=[id], position_ids=data.position_ids
             )
+
+        # 角色/岗位/状态等变更后清除权限集缓存，避免 10 分钟内仍持有旧权限
+        await _clear_user_permission_cache(redis, [id])
 
         user_dict = UserOutSchema.model_validate(new_user).model_dump()
         return user_dict
@@ -432,13 +491,16 @@ class UserService:
         return UserOutSchema.model_validate(new_user).model_dump()
 
     @classmethod
-    async def set_user_available_service(cls, auth: AuthSchema, data: BatchSetAvailable) -> None:
+    async def set_user_available_service(
+        cls, auth: AuthSchema, data: BatchSetAvailable, redis: "Redis | None" = None
+    ) -> None:
         """
         设置用户状态
 
         参数:
         - auth (AuthSchema): 认证信息模型
         - data (BatchSetAvailable): 批量设置用户状态数据
+        - redis (Redis | None): Redis 连接，用于清除权限缓存
 
         返回:
         - None
@@ -450,6 +512,9 @@ class UserService:
             if user.is_superuser:
                 raise CustomException(msg="超级管理员状态不能修改")
         await UserCRUD(auth).set_available_crud(ids=data.ids, status=data.status)
+
+        # 停用/启用后清除权限集缓存
+        await _clear_user_permission_cache(redis, list(data.ids))
 
     @classmethod
     async def upload_avatar_service(cls, base_url: str, file: UploadFile) -> dict:
@@ -660,7 +725,7 @@ class UserService:
             # 预先解析所有行数据
             rows_data = []
             for _index, row in df.iterrows():
-                gender = 1 if row["gender"] == "男" else (2 if row["gender"] == "女" else 1)
+                gender = 0 if row["gender"] == "男" else (1 if row["gender"] == "女" else 2)
                 status = "0" if row["status"] == "正常" else "1"
                 rows_data.append({
                     "username": str(row["username"]).strip(),
@@ -670,7 +735,7 @@ class UserService:
                     "gender": gender,
                     "status": status,
                     "dept_id": int(row["dept_id"]),
-                    "password": PwdUtil.set_password_hash(password="123456"),
+                    "password": PwdUtil.set_password_hash(password="xl@12345"),
                 })
 
             # 批量查询已存在的用户（1次查询代替N次逐条查询）
@@ -802,7 +867,7 @@ class UserService:
         for item in data:
             item["status"] = "启用" if item.get("status") == "0" else "停用"
             gender = item.get("gender")
-            item["gender"] = "男" if gender == "1" else ("女" if gender == "2" else "未知")
+            item["gender"] = "男" if gender == "0" else ("女" if gender == "1" else "未知")
             item["is_superuser"] = "是" if item.get("is_superuser") else "否"
             item["creator"] = (
                 item.get("creator", {}).get("name", "未知")

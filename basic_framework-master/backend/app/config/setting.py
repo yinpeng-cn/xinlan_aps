@@ -304,6 +304,12 @@ class Settings(BaseSettings):
 	MARKETING_MOCK: bool = True            # 强制走 mock；true 时即使配了 BASE_URL 也走 mock
 
 	# ================================================= #
+	# ******************* 内网同步鉴权 ****************** #
+	# ================================================= #
+	XINLAN_INTERNAL_KEY: str = ""          # Node-RED 等内网同步调用的共享密钥；空字符串表示关闭该通道
+	XINLAN_INTERNAL_TENANT_ID: str = "1"   # 共享密钥绑定的租户ID
+
+	# ================================================= #
 	# ******************* 请求限制配置 ****************** #
 	# ================================================= #
 	REQUEST_LIMITER_REDIS_PREFIX: str = "fastapiadmin:request_limiter:"

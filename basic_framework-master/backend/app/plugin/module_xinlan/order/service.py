@@ -392,6 +392,7 @@ class OriginalOrderService:
     async def get_pending_service(
         cls,
         session: AsyncSession,
+        tenant_id: str,
         limit: int,
     ) -> list[dict]:
         """查询最多 limit 条待推送的原始订单，只读不改状态。"""
@@ -407,13 +408,14 @@ class OriginalOrderService:
             LEFT JOIN public.xinlan_customer AS c
                 ON c.id = so.customer_id AND c.tenant_id = so.tenant_id
             WHERE o.sync_status = :pending
+              AND o.tenant_id = :tenant
             ORDER BY o.id
             LIMIT :limit
             """
         )
         result = await session.execute(
             stmt,
-            {"pending": cls.STATUS_PENDING, "limit": limit},
+            {"pending": cls.STATUS_PENDING, "tenant": tenant_id, "limit": limit},
         )
         return [
             {
@@ -427,6 +429,7 @@ class OriginalOrderService:
     async def confirm_pushed_service(
         cls,
         session: AsyncSession,
+        tenant_id: str,
         order_nos: list[str],
         row_ids: list[int] | None = None,
     ) -> dict:
@@ -438,8 +441,9 @@ class OriginalOrderService:
         if row_ids:
             result = await session.execute(text(f"""
                 UPDATE {cls.TABLE} SET sync_status=:pushed
-                WHERE id=ANY(:ids) AND sync_status=:pending RETURNING order_no
-            """), {"ids": list(set(row_ids)), "pending": cls.STATUS_PENDING, "pushed": cls.STATUS_PUSHED})
+                WHERE id=ANY(:ids) AND tenant_id=:tenant AND sync_status=:pending RETURNING order_no
+            """), {"ids": list(set(row_ids)), "tenant": tenant_id,
+                   "pending": cls.STATUS_PENDING, "pushed": cls.STATUS_PUSHED})
             rows = list(result)
             return {"updated_count": len(rows), "updated_order_nos": list(dict.fromkeys(r[0] for r in rows)),
                     "not_found_order_nos": []}
@@ -448,15 +452,16 @@ class OriginalOrderService:
         # Legacy callers may confirm a single-detail order. Never mark unseen sibling rows.
         ambiguous = await session.scalar(text(f"""
             SELECT count(*) FROM (SELECT order_no FROM {cls.TABLE}
-              WHERE order_no=ANY(:nos) GROUP BY order_no HAVING count(*)>1) x
-        """), {"nos": order_nos})
+              WHERE tenant_id=:tenant AND order_no=ANY(:nos)
+              GROUP BY order_no HAVING count(*)>1) x
+        """), {"tenant": tenant_id, "nos": order_nos})
         if ambiguous:
             raise CustomException(msg="多明细订单必须按 row_ids 确认，禁止按订单号批量标记")
         update_stmt = text(
             f"""
             UPDATE {cls.TABLE}
             SET sync_status = :pushed
-            WHERE order_no IN :order_nos AND sync_status = :pending
+            WHERE tenant_id = :tenant AND order_no IN :order_nos AND sync_status = :pending
             RETURNING order_no
             """
         ).bindparams(bindparam("order_nos", expanding=True))
@@ -465,15 +470,18 @@ class OriginalOrderService:
             {
                 "pushed": cls.STATUS_PUSHED,
                 "pending": cls.STATUS_PENDING,
+                "tenant": tenant_id,
                 "order_nos": order_nos,
             },
         )
         updated = list(dict.fromkeys(row[0] for row in result))
 
         exist_stmt = text(
-            f"SELECT DISTINCT order_no FROM {cls.TABLE} WHERE order_no IN :order_nos"
+            f"SELECT DISTINCT order_no FROM {cls.TABLE} WHERE tenant_id = :tenant AND order_no IN :order_nos"
         ).bindparams(bindparam("order_nos", expanding=True))
-        exist_result = await session.execute(exist_stmt, {"order_nos": order_nos})
+        exist_result = await session.execute(
+            exist_stmt, {"tenant": tenant_id, "order_nos": order_nos}
+        )
         exist = {row[0] for row in exist_result}
 
         return {
