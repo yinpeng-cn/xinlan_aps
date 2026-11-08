@@ -85,6 +85,10 @@ const initialDataSources = new Set(["customer", "order", "process"]);
 const initialDataReady = new Set<string>();
 let legacyScriptsLoaded = false;
 let initialLoadTimer: ReturnType<typeof setTimeout> | undefined;
+// 旧页面是 31 个脚本顺序注入同一个 document，脚本本身不会因为组件卸载而撤销。
+// 离开路由时递增该标记，正在注入的那一轮就会在下一个检查点退出，
+// 否则再次进入页面会挂出第二套脚本，页面出现重复的列表、翻页条和事件监听。
+let mountGeneration = 0;
 
 function reloadPage() {
   window.location.reload();
@@ -386,7 +390,9 @@ function appendStyles(sourceDocument: Document, baseUrl: string) {
   });
 }
 
-async function appendScript(source: string, baseUrl: string) {
+async function appendScript(source: string, baseUrl: string, generation: number) {
+  // 组件已卸载或再次挂载时，上一轮的脚本队列必须停止，否则同一个 document 里会跑第二套页面脚本。
+  if (generation !== mountGeneration) return;
   await new Promise<void>((resolve, reject) => {
     const script = document.createElement("script");
     script.src = new URL(source, baseUrl).href;
@@ -432,15 +438,18 @@ const LEGACY_PROTOTYPE_STORAGE_KEYS = [
   "xinlanYarnAllocationSnapshotV2",
 ];
 
-async function mountLegacyPage() {
+async function mountLegacyPage(generation: number) {
+  const stale = () => generation !== mountGeneration;
   const baseUrl = new URL("/xinlan-v3.3.21/index.html", window.location.origin).href;
   const response = await fetch(baseUrl, { cache: "no-store" });
   if (!response.ok) throw new Error(`原页面请求失败（${response.status}）`);
+  if (stale()) return;
 
   const sourceDocument = new DOMParser().parseFromString(await response.text(), "text/html");
   const scriptSources = Array.from(sourceDocument.body.querySelectorAll<HTMLScriptElement>("script[src]")).map(
     (script) => script.getAttribute("src") || ""
   );
+  if (stale()) return;
 
   sourceDocument.body.querySelectorAll("script").forEach((script) => script.remove());
   appendStyles(sourceDocument, baseUrl);
@@ -453,26 +462,31 @@ async function mountLegacyPage() {
 
   // 原脚本有顺序依赖：应用外壳先创建模块容器，其余模块脚本再挂载内容。
   for (const source of scriptSources) {
-    await appendScript(source, baseUrl);
+    await appendScript(source, baseUrl, generation);
   }
+  if (stale()) return;
   shouldSyncCustomerChanges = true;
 }
 
 onMounted(async () => {
+  const generation = ++mountGeneration;
   initialLoadTimer = setTimeout(initialLoadTimedOut, 60_000);
   try {
     window.addEventListener("xinlan:initial-data-ready", markInitialDataReady);
     installCustomerBridge();
-    await mountLegacyPage();
+    await mountLegacyPage(generation);
+    if (generation !== mountGeneration) return;
     legacyScriptsLoaded = true;
     updateInitialReadiness();
   } catch (error) {
+    if (generation !== mountGeneration) return;
     clearTimeout(initialLoadTimer);
     loadError.value = error instanceof Error ? error.message : "未知错误";
   }
 });
 
 onBeforeUnmount(() => {
+  mountGeneration += 1;
   clearTimeout(initialLoadTimer);
   // 避免离开后再进入页面时，同一次客户保存触发多次后端同步。
   window.removeEventListener("xinlan:customer-master-changed", syncCustomerChanges);
