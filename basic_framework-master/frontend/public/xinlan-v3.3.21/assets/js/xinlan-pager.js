@@ -3,7 +3,8 @@
 (function(){
   "use strict";
 
-  const STYLE_FLAG="data-xinlan-pager";
+  const MARK="data-xinlan-pager";
+  const BOUND_FLAG="data-xinlan-pager-bound";
   const CSS=[
     ".pagination-bar{min-height:50px;padding:10px 14px;border-top:1px solid #ebeef5;display:flex;align-items:center;justify-content:flex-end;gap:10px;flex-wrap:wrap;background:#fff}",
     ".pagination-total{margin-right:auto;color:#606266;font-size:12px}",
@@ -39,11 +40,27 @@
   function ensureStyle(node){
     const root=node.getRootNode?node.getRootNode():document;
     const holder=root===document?document.head:(root&&root.host?root:null);
-    if(!holder||holder.querySelector("style["+STYLE_FLAG+"]"))return;
+    if(!holder||holder.querySelector("style["+MARK+"]"))return;
     const style=document.createElement("style");
-    style.setAttribute(STYLE_FLAG,"");
+    style.setAttribute(MARK,"");
     style.textContent=CSS;
     holder.appendChild(style);
+  }
+
+  // 锚点后面若有本控件创建过的翻页条（脚本被重复执行时会出现），复用它并删掉多余的那几条，
+  // 避免同一块列表下方叠出两三条一模一样的翻页条；只认自己打的标记，不碰页面写死的静态翻页条。
+  function claimBar(anchor){
+    const owned=[];
+    for(let node=anchor.nextSibling;node&&node.nodeType===1&&node.classList.contains("pagination-bar")&&node.getAttribute(MARK)==="1";node=node.nextSibling){
+      owned.push(node);
+    }
+    owned.slice(1).forEach(node=>node.remove());
+    if(owned.length)return owned[0];
+    const bar=document.createElement("div");
+    bar.className="pagination-bar";
+    bar.setAttribute(MARK,"1");
+    anchor.parentNode.insertBefore(bar,anchor.nextSibling);
+    return bar;
   }
 
   function create(options){
@@ -56,9 +73,7 @@
     if(!bar){
       const anchor=resolve(opt.after);
       if(anchor&&anchor.parentNode){
-        bar=document.createElement("div");
-        bar.className="pagination-bar";
-        anchor.parentNode.insertBefore(bar,anchor.nextSibling);
+        bar=claimBar(anchor);
       }
     }
     if(!bar)return {slice:rows=>Array.isArray(rows)?rows:[],reset(){page=1}};
@@ -89,22 +104,27 @@
       refresh();
     }
 
-    bar.addEventListener("click",event=>{
-      const btn=event.target.closest("[data-page]");
-      if(!btn||btn.disabled)return;
-      go(btn.dataset.page);
-    });
-    bar.addEventListener("change",event=>{
-      if(!event.target.matches("[data-page-size]"))return;
-      pageSize=Number(event.target.value)||20;
-      page=1;
-      totalPages=Math.max(1,Math.ceil(total/pageSize));
-      refresh();
-    });
-    bar.addEventListener("keydown",event=>{
-      if(!event.target.matches("[data-page-jump]")||event.key!=="Enter")return;
-      go(event.target.value);
-    });
+    // 同一条翻页条只绑一次：脚本重复执行时第二条实例复用同一个 DOM，
+    // 再绑一遍会让一次点击翻两页、列表被渲染两次。
+    if(!bar.getAttribute(BOUND_FLAG)){
+      bar.setAttribute(BOUND_FLAG,"1");
+      bar.addEventListener("click",event=>{
+        const btn=event.target.closest("[data-page]");
+        if(!btn||btn.disabled)return;
+        go(btn.dataset.page);
+      });
+      bar.addEventListener("change",event=>{
+        if(!event.target.matches("[data-page-size]"))return;
+        pageSize=Number(event.target.value)||20;
+        page=1;
+        totalPages=Math.max(1,Math.ceil(total/pageSize));
+        refresh();
+      });
+      bar.addEventListener("keydown",event=>{
+        if(!event.target.matches("[data-page-jump]")||event.key!=="Enter")return;
+        go(event.target.value);
+      });
+    }
 
     function slice(rows){
       const list=Array.isArray(rows)?rows:[];

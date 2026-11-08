@@ -441,7 +441,7 @@
         <el-form
           ref="dataFormRef"
           :model="formData"
-          :rules="rules"
+          :rules="formRules"
           label-suffix=":"
           label-width="auto"
           label-position="right"
@@ -461,8 +461,8 @@
           <el-form-item label="密码" prop="password">
             <el-input
               v-model="formData.password"
-              :readonly="!!formData.id"
-              placeholder="请输入密码"
+              :disabled="!!formData.id"
+              :placeholder="formData.id ? '如需修改密码，请使用列表中的「重置密码」' : '请输入密码'"
               type="password"
               show-password
               clearable
@@ -748,6 +748,15 @@ const rules = reactive({
   ],
   is_superuser: [{ required: true, message: "请选择是否超管", trigger: "blur" }],
   status: [{ required: true, message: "请选择状态", trigger: "blur" }],
+});
+
+// 编辑用户时后端不接收密码（update_user_service 已排除该字段），
+// 密码必填规则只在新增时生效，否则「确定」会被空着的密码框拦住。
+const formRules = computed(() => {
+  if (!formData.id) return rules;
+  return Object.fromEntries(
+    Object.entries(rules).filter(([key]) => key !== "password")
+  ) as typeof rules;
 });
 
 // 日期范围临时变量
