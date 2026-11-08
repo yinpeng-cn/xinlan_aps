@@ -1,0 +1,63 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+
+# Virtual Environment
+#venv/
+#ENV/
+#env/
+#.venv
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Environment Variables
+.env
+.env.*
+!.env.*.example
+
+# Encryption Key - NEVER commit this file!
+env/.crypto_key
+.crypto_key
+
+# Database
+*.db
+*.sqlite
+*.sqlite3
+
+# Logs
+logs/
+*.log
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Static files
+static/upload/*
+!static/upload/.gitkeep
+
+# 数据库备份归档（pg_dump .dump，只落盘不入库）
+backups/

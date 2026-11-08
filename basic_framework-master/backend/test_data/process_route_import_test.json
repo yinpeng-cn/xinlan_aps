@@ -1,0 +1,39 @@
+[
+  {
+    "route_code": "IMPORT-TEST-20260818",
+    "route_version": "V1",
+    "product_id": 1,
+    "effective_from": "2026-08-18T00:00:00Z",
+    "status": "DRAFT",
+    "source_system": "FILE_IMPORT",
+    "source_version": "TEST-V1",
+    "operations": [
+      {
+        "operation_code": "NOT_EXIST",
+        "seq_no": 1,
+        "duration_mode": "BY_QUANTITY",
+        "standard_qty": 100,
+        "quantity_unit": "米",
+        "standard_minutes": 60,
+        "setup_minutes": 10,
+        "changeover_minutes": 5,
+        "min_transfer_minutes": 0,
+        "resource_type": "MACHINE",
+        "can_outsource": false
+      },
+      {
+        "operation_code": "DYEING",
+        "seq_no": 2,
+        "duration_mode": "BY_QUANTITY",
+        "standard_qty": 100,
+        "quantity_unit": "米",
+        "standard_minutes": 90,
+        "setup_minutes": 15,
+        "changeover_minutes": 10,
+        "min_transfer_minutes": 30,
+        "resource_type": "MACHINE",
+        "can_outsource": false
+      }
+    ]
+  }
+]

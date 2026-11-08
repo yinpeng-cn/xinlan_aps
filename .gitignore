@@ -1,0 +1,35 @@
+# Local environment files can contain passwords and application secrets.
+.env
+.env.*
+!.env.example
+!.env.*.example
+
+# Local package-manager cache and development runtime logs.
+.pnpm-store/
+**/.runlogs/
+
+# Local scratch/build artifacts and deployment notes: never commit.
+# tmp/ contains build copies (node_modules) and probe output with credentials.
+/tmp/
+/etl_repair_test/
+/node_red_aps_safe_migration/*
+!/node_red_aps_safe_migration/sync-api/
+!/node_red_aps_safe_migration/connect_sync_api.py
+!/node_red_aps_safe_migration/fix_batch_authority.py
+!/node_red_aps_safe_migration/fix_sync_schema_compat.py
+!/node_red_aps_safe_migration/sync_oracle_looms.py
+!/node_red_aps_safe_migration/sync_oracle_looms.sql
+!/node_red_aps_safe_migration/sync_beam_loom_links.py
+!/node_red_aps_safe_migration/sync_beam_loom_links.sql
+!/node_red_aps_safe_migration/fix_purchase_arrivals.py
+!/node_red_aps_safe_migration/fix_yarn_inventory_semantics.py
+!/node_red_aps_safe_migration/fix_yarn_suppliers.py
+!/node_red_aps_safe_migration/fix_yarn_inventory_demo_filter.py
+!/node_red_aps_safe_migration/99_all_in_one_corrected.sql
+!/node_red_aps_safe_migration/test-sync-api.mjs
+!/node_red_aps_safe_migration/test-business-sync.mjs
+!/node_red_aps_safe_migration/flows_latest_fixed_迁移单页版.json
+!/node_red_aps_safe_migration/同步运营数据按钮接入说明.md
+/_migration_extracted.sql
+/flows_aps_sales_split_route_fixed.json
+/*.docx

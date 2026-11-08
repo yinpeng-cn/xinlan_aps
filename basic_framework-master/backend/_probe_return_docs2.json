@@ -1,0 +1,78 @@
+{
+ "return_docs": [
+  {
+   "id": 142.0,
+   "code": "22110015",
+   "batch_no": null,
+   "stock": "经纱仓库",
+   "qty_in": 1150.0,
+   "in_time": "2022-11-25 00:00:00",
+   "area": "原库区",
+   "supplier": "鑫兰纺织库存",
+   "requist_no": null
+  },
+  {
+   "id": 144.0,
+   "code": "22110017",
+   "batch_no": null,
+   "stock": "经纱仓库",
+   "qty_in": 2750.0,
+   "in_time": "2022-11-25 00:00:00",
+   "area": "原库区",
+   "supplier": "鑫兰纺织库存",
+   "requist_no": null
+  },
+  {
+   "id": 198.0,
+   "code": "22120039",
+   "batch_no": null,
+   "stock": "经纱仓库",
+   "qty_in": 425.0,
+   "in_time": "2022-11-25 00:00:00",
+   "area": "原库区",
+   "supplier": "鑫兰纺织库存",
+   "requist_no": null
+  },
+  {
+   "id": 199.0,
+   "code": "22120040",
+   "batch_no": null,
+   "stock": "经纱仓库",
+   "qty_in": 200.0,
+   "in_time": "2022-11-25 00:00:00",
+   "area": "原库区",
+   "supplier": "鑫兰纺织库存",
+   "requist_no": null
+  }
+ ],
+ "return_dtl": [],
+ "dtl_mid_link": [
+  {
+   "tot": 120,
+   "mid_nn": 120,
+   "linked": 80
+  }
+ ],
+ "code_prefix": [
+  {
+   "p": "26",
+   "ret": false,
+   "n": 80
+  },
+  {
+   "p": "22",
+   "ret": false,
+   "n": 36
+  },
+  {
+   "p": "22",
+   "ret": true,
+   "n": 4
+  }
+ ],
+ "supplier_is_code": [
+  {
+   "n": 11
+  }
+ ]
+}

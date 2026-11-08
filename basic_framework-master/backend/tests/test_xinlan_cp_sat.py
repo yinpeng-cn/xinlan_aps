@@ -1,0 +1,55 @@
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
+from types import SimpleNamespace
+
+import pytest
+
+from app.plugin.module_xinlan.schedule.service import ScheduleService, cp_model
+
+
+@pytest.mark.skipif(cp_model is None, reason="OR-Tools 未安装")
+def test_cp_sat_assigns_batches_without_machine_overlap():
+    now = datetime(2026, 8, 26, 8, 0, tzinfo=timezone.utc)
+    machine = SimpleNamespace(id=1, machine_code="WEAVE-01", priority_no=1)
+    operation = SimpleNamespace(
+        id=10,
+        operation_id=100,
+        seq_no=1,
+        standard_qty=Decimal("100"),
+        setup_minutes=0,
+        changeover_minutes=0,
+        standard_minutes=30,
+        min_transfer_minutes=0,
+        resource_type="WEAVING",
+    )
+    batches = [
+        {"id": 1, "route_id": 7, "product_id": 3, "quantity": Decimal("100"), "material_ready_at": now},
+        {"id": 2, "route_id": 7, "product_id": 3, "quantity": Decimal("100"), "material_ready_at": now},
+    ]
+    mapping = SimpleNamespace(
+        product_id=3,
+        operation_id=100,
+        resource_type="WEAVING",
+        resource_code="WEAVE-01",
+        mapping_type="ALLOWED",
+        status="ACTIVE",
+    )
+
+    result = ScheduleService._solve_cp_sat(
+        batches,
+        {7: [operation]},
+        [machine],
+        [mapping],
+        [],
+        [],
+        [],
+        now,
+    )
+
+    assert result is not None
+    first = result[(1, 10)]
+    second = result[(2, 10)]
+    assert first[0].id == second[0].id == 1
+    assert first[2] <= second[1] or second[2] <= first[1]
+    assert first[2] - first[1] == timedelta(minutes=30)
+    assert second[2] - second[1] == timedelta(minutes=30)

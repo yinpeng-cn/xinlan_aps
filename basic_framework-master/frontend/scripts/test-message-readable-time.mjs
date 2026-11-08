@@ -1,0 +1,32 @@
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import vm from 'node:vm';
+const src=readFileSync(new URL('../public/xinlan-v3.3.21/assets/js/message-center.js',import.meta.url),'utf8');
+const extract=(from,to)=>src.slice(src.indexOf(from),src.indexOf(to,src.indexOf(from)));
+let requests=[{requestNo:'ULK-b8c3c879-93cf-47fe-9c56-1f99f73bae51',status:'PENDING',chainNos:['PB-MW262000-P02'],requestedAt:'2026-11-05T10:28:59.199834Z',reason:'重新排产'}];
+const els={msgVisibleCount:{},msgBody:{}};
+const ctx={unlockRequests:()=>requests,$:id=>els[id],esc:String,selectedKey:'',activeTab:'todo',noticeError:'',riskText:()=>'',statusText:x=>x,actionableStatus:()=>false,isDoneStatus:()=>false,renderSide(){}};
+vm.createContext(ctx);
+vm.runInContext(extract('  function formatMessageTime','  function statusText')+
+extract('  function approvals()','  function notifications()')+
+extract('  function normalizeApproval','  function normalizeNotice'),ctx);
+assert.equal(ctx.formatMessageTime('2026-11-05T10:28:59.199834Z'),'2026-11-05 18:28:59');
+assert.equal(ctx.formatMessageTime('2026-11-05T18:28:59+08:00'),'2026-11-05 18:28:59');
+assert.equal(ctx.formatMessageTime('2026-11-05 18:28:59'),'2026-11-05 18:28:59');
+assert.equal(ctx.formatMessageTime(null),'—');assert.equal(ctx.formatMessageTime('未知'),'未知');
+let approval=ctx.approvals()[0];
+assert.equal(approval.title,'计划解锁申请');
+assert.equal(approval.object,'PB-MW262000-P02');
+assert.equal(approval.updatedAt,requests[0].requestedAt);
+ctx.filteredRows=()=>[ctx.normalizeApproval(ctx.approvals()[0])];
+vm.runInContext(extract('  function renderTable()','  function findRow'),ctx);
+ctx.renderTable();
+assert(els.msgBody.innerHTML.includes('PB-MW262000-P02'));
+assert(els.msgBody.innerHTML.includes('2026-11-05 18:28:59'));
+assert(!els.msgBody.innerHTML.includes('计划解锁申请 ULK-'));
+assert(!els.msgBody.innerHTML.includes('>ULK-'),'full ID only belongs to tooltip/details');
+requests=[{...requests[0],status:'APPROVED',approvedAt:'2026-11-05T11:00:00Z'}];
+assert.equal(ctx.formatMessageTime(ctx.approvals()[0].updatedAt),'2026-11-05 19:00:00');
+requests=[{...requests[0],status:'REJECTED',approvedAt:null,rejectedAt:'2026-11-05T12:00:00Z'}];
+assert.equal(ctx.formatMessageTime(ctx.approvals()[0].updatedAt),'2026-11-05 20:00:00');
+console.log('PASS: readable approval/batch labels, full ID retained, Shanghai timezone, pending/approved/rejected update times');
