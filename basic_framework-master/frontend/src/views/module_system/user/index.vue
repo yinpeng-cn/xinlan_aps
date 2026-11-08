@@ -721,7 +721,7 @@ const rules = reactive({
   role_ids: [{ required: true, message: "请选择角色", trigger: "change" }],
   password: [
     { required: true, message: "请输入密码", trigger: "blur" },
-    { min: 6, max: 8, message: "密码长度必须为6-8位", trigger: "blur" },
+    { min: 6, max: 13, message: "密码长度必须为6-13位", trigger: "blur" },
     {
       pattern: /[a-z]/,
       message: "密码必须包含小写字母",
@@ -977,7 +977,7 @@ function hancleResetPassword(row: UserInfo) {
     inputType: "password",
     inputValidator: (value: string) => {
       if (!value) return "密码不能为空";
-      if (value.length < 6 || value.length > 8) return "密码长度必须为6-8位";
+      if (value.length < 6 || value.length > 13) return "密码长度必须为6-13位";
       if (!/[a-z]/.test(value)) return "密码必须包含小写字母";
       if (!/\d/.test(value)) return "密码必须包含数字";
       if (!/[^a-zA-Z0-9]/.test(value)) return "密码必须包含特殊字符（如 @#$%! 等）";

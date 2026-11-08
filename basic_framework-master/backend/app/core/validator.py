@@ -134,7 +134,7 @@ def password_validator(value: str | None) -> str | None:
     密码复杂度验证器。
 
     规则:
-    - 长度 6-8 位
+    - 长度 6-13 位
     - 必须包含小写字母
     - 必须包含数字
     - 必须包含特殊字符
@@ -151,10 +151,10 @@ def password_validator(value: str | None) -> str | None:
     if not value:
         return value
 
-    if len(value) < 6 or len(value) > 8:
+    if len(value) < 6 or len(value) > 13:
         raise CustomException(
             code=RET.ERROR.code,
-            msg="密码长度必须为6-8位",
+            msg="密码长度必须为6-13位",
         )
 
     if not re.search(r"[a-z]", value):
