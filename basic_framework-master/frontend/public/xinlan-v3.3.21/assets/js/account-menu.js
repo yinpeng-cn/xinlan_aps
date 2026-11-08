@@ -273,7 +273,7 @@
     modalBody.appendChild(field("当前密码", "xlPwdOld"));
     modalBody.appendChild(field("新密码", "xlPwdNew"));
     modalBody.appendChild(field("确认新密码", "xlPwdConfirm"));
-    modalBody.appendChild(el("div", "xl-am-hint", "6–8 位，且同时包含小写字母、数字和特殊字符。"));
+    modalBody.appendChild(el("div", "xl-am-hint", "6–13 位，且同时包含小写字母、数字和特殊字符。"));
     modalBody.appendChild(error);
 
     modalOk.onclick = async () => {
@@ -287,7 +287,7 @@
       error.classList.remove("show");
       if (!oldPassword || !newPassword || !confirmPassword) return fail("请完整填写三个密码框");
       if (newPassword !== confirmPassword) return fail("两次输入的新密码不一致");
-      if (newPassword.length < 6 || newPassword.length > 8) return fail("密码长度必须为 6-8 位");
+      if (newPassword.length < 6 || newPassword.length > 13) return fail("密码长度必须为 6-13 位");
       if (!/[a-z]/.test(newPassword)) return fail("密码必须包含小写字母");
       if (!/\d/.test(newPassword)) return fail("密码必须包含数字");
       if (!/[^A-Za-z0-9]/.test(newPassword)) return fail("密码必须包含特殊字符");
