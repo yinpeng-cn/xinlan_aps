@@ -135,7 +135,7 @@ def test_real_formal_refresh_rebuilds_or_restores_without_accepting_stale_envelo
         async def execute(self,statement,params=None):
             if str(statement).startswith('DELETE'):
                 self.deleted+=1;return Result([])
-            return Result(next(self.reads))
+            return Result(next(self.reads, []))
         async def scalars(self,statement):return Result(next(self.scalar_reads))
         def add(self,value):self.added.append(value)
         async def flush(self):self.flushed+=1
@@ -147,7 +147,7 @@ def test_real_formal_refresh_rebuilds_or_restores_without_accepting_stale_envelo
     monkeypatch.setattr(ScheduleService,'_load_preparation_minutes',AsyncMock(return_value={}))
     monkeypatch.setattr(ScheduleService,'_calendar_availability',lambda *a: {i:[(NOW-timedelta(days=365),NOW+timedelta(days=10))] if has_calendar else [] for i in (1,2)})
     monkeypatch.setattr(ScheduleService,'_resource_blockers',lambda *a: [])
-    monkeypatch.setattr(ScheduleService,'_machine_minutes',lambda op,*a:180 if op.id==1 else 240)
+    monkeypatch.setattr(ScheduleService,'_machine_minutes',lambda op,*a,**kw:180 if op.id==1 else 240)
     plan=NS(id=7, summary={'keep':42})
     session=Session()
     if not has_calendar:
@@ -195,7 +195,7 @@ def test_formal_refresh_falls_back_to_forward_with_due_risk(monkeypatch):
         async def execute(self,statement,params=None):
             if str(statement).startswith('DELETE'):
                 self.deleted+=1;return Result([])
-            return Result(next(self.reads))
+            return Result(next(self.reads, []))
         async def scalars(self,statement):return Result(next(self.scalar_reads))
         def add(self,value):self.added.append(value)
         async def flush(self):self.flushed+=1
@@ -206,7 +206,7 @@ def test_formal_refresh_falls_back_to_forward_with_due_risk(monkeypatch):
         (NOW-timedelta(days=10),NOW-timedelta(days=10)+timedelta(hours=1)),
         (NOW,NOW+timedelta(days=10))] for i in (1,2)})
     monkeypatch.setattr(ScheduleService,'_resource_blockers',lambda *a: [])
-    monkeypatch.setattr(ScheduleService,'_machine_minutes',lambda op,*a:180 if op.id==1 else 240)
+    monkeypatch.setattr(ScheduleService,'_machine_minutes',lambda op,*a,**kw:180 if op.id==1 else 240)
     plan=NS(id=7, summary={'keep':42})
     session=Session()
     asyncio.run(ScheduleService._refresh_formal_candidate(session,'1',plan,tasks))
@@ -246,7 +246,7 @@ def test_formal_refresh_asap_anchor_never_plans_in_the_past(monkeypatch):
         async def execute(self,statement,params=None):
             if str(statement).startswith('DELETE'):
                 self.deleted+=1;return Result([])
-            return Result(next(self.reads))
+            return Result(next(self.reads, []))
         async def scalars(self,statement):return Result(next(self.scalar_reads))
         def add(self,value):self.added.append(value)
         async def flush(self):self.flushed+=1
@@ -258,7 +258,7 @@ def test_formal_refresh_asap_anchor_never_plans_in_the_past(monkeypatch):
     monkeypatch.setattr(ScheduleService,'_calendar_availability',lambda *a:{i:[
         (NOW-timedelta(days=30),NOW+timedelta(days=10))] for i in (1,2)})
     monkeypatch.setattr(ScheduleService,'_resource_blockers',lambda *a:[])
-    monkeypatch.setattr(ScheduleService,'_machine_minutes',lambda op,*a:180 if op.id==1 else 240)
+    monkeypatch.setattr(ScheduleService,'_machine_minutes',lambda op,*a,**kw:180 if op.id==1 else 240)
     plan=NS(id=7, summary={'keep':42})
     asyncio.run(ScheduleService._refresh_formal_candidate(Session(),'1',plan,tasks))
     assert plan.summary['placement_anchor']=='asap'

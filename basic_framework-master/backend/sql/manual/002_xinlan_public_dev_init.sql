@@ -41,6 +41,7 @@ CREATE TABLE IF NOT EXISTS public.xinlan_sales_order (
   created_id BIGINT,
   updated_id BIGINT,
   version INTEGER NOT NULL DEFAULT 1,
+  color_number VARCHAR(50),
   UNIQUE (tenant_id, sales_order_no)
 );
 

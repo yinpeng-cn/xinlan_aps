@@ -22,12 +22,13 @@ def test_batch_window_50_columns_no_fake_execution_and_stable_uuid():
     content,exported,warnings=build_csv(groups,revisions)
     parsed=list(csv.DictReader(io.StringIO(content.lstrip('\ufeff'))))
     assert len(COLUMNS)==50 and list(parsed[0])[-1]=='GONGDANDTLID'
-    assert len(parsed)==2 and [r['GONGXUNAME'] for r in parsed]==['片染工序','织造工序']
+    assert len(parsed)==2 and [r['GONGXUNAME'] for r in parsed]==['织造工序','片染工序']
+    assert [r['GONXUHAOS'] for r in parsed]==['1','2']
     assert all(r['STARTTIME']=='2026-11-03 08:00:00' and r['ENDTIME']=='2026-11-03 12:00:00' for r in parsed)
     assert all(r['JIHUALIANG']=='40' and r['PEIBUAMOUNT']=='110' for r in parsed)
     assert parsed[0]['ORDERID']=='2' and parsed[0]['GUIGE']=='规格,带逗号'
     assert all(r['SHENGCHANJINDU']==r['GONGDANID']==r['PLANNAME']=='' for r in parsed)
-    assert all(r['GONGDANDTLID']=='PB-1' for r in parsed)
+    assert all(r['GONGDANDTLID']=='' for r in parsed)
     assert str(UUID(parsed[0]['IDKEY']))==parsed[0]['IDKEY']
     assert build_csv(groups,revisions)[0]==content
     assert build_csv(groups,{'PB-1':(2,START)})[1][0]['IDKEY']!=exported[0]['IDKEY']
@@ -94,10 +95,11 @@ def test_item_code_uses_dye_plan_productcode_per_stage():
     for task in rows:
         task['pianran_productcode']='PR-CODE';task['shuran_productcode']='SR-CODE'
     _,exported,_=build_csv(validate_rows(rows,['PB-1']),{'PB-1':(1,START)})
-    assert exported[0]['ITEMBIANHAO']=='PR-CODE' and exported[1]['ITEMBIANHAO']=='PR-CODE'
+    assert {r['ITEMBIANHAO'] for r in exported}=={'PR-CODE'}
     rows[1]['operation_name']='束染'
     _,exported,_=build_csv(validate_rows(rows,['PB-1']),{'PB-1':(1,START)})
-    assert exported[0]['ITEMBIANHAO']=='SR-CODE' and exported[1]['ITEMBIANHAO']=='PR-CODE'
+    by_stage={r['GONGXUNAME']:r['ITEMBIANHAO'] for r in exported}
+    assert by_stage=={'织造工序':'PR-CODE','束染工序':'SR-CODE'}
 
 
 def test_missing_selected_beam_stays_empty_instead_of_using_order_requirement():
@@ -119,15 +121,27 @@ def test_export_rule_change_requires_new_revision(monkeypatch):
 
 def test_approved_initial_status_weaving_workshop_and_production_length():
     rows=tasks()
-    for task in rows:task['workshop_name']='染色二车间'
+    for task in rows:
+        task['workshop_name']='染色二车间'
+        task['pianran_nowplans']=['100']
     rows[-1]['workshop_name']='织造三车间'
     _,exported,_=build_csv(validate_rows(rows,['PB-1']),{'PB-1':(1,START)})
-    assert [r['JIHUAZHUANGTAI'] for r in exported]==['计划整经','织造工艺']
-    assert all(r['ZHIZAOJIAGONGHU']=='织造三车间' and r['CHANGDU']=='100' for r in exported)
-    assert exported[0]['CHEJIAN']=='染色二车间'
+    assert [r['JIHUAZHUANGTAI'] for r in exported]==['织造工艺','计划整经']
+    # 工厂 ZHIZAOJIAGONGHU 只写织造单位名，不带「织造」前缀。
+    assert all(r['ZHIZAOJIAGONGHU']=='三车间' and r['CHANGDU']=='100' for r in exported)
+    assert exported[1]['CHEJIAN']=='染色二车间'
     rows[1]['operation_name']='束染'
     _,exported,_=build_csv(validate_rows(rows,['PB-1']),{'PB-1':(1,START)})
-    assert exported[0]['JIHUAZHUANGTAI']=='计划球经'
+    assert exported[1]['JIHUAZHUANGTAI']=='计划球经'
+
+
+def test_factory_workshop_unit_name_and_row_sequence_per_batch():
+    a=tasks();b=tasks('PB-2','D-2','P-2',60,60)
+    a[-1]['workshop_name']='织造二分厂(未来工厂)';b[-1]['workshop_name']='织造二分厂(未来工厂)'
+    _,exported,_=build_csv(validate_rows(a+b,['PB-1','PB-2']),{'PB-1':(1,START),'PB-2':(1,START)})
+    assert {r['ZHIZAOJIAGONGHU'] for r in exported}=={'二分厂(未来工厂)'}
+    for batch in ('PB-1','PB-2'):
+        assert [r['GONXUHAOS'] for r in exported if r['GONGDANDTLID']==batch]==['1','2']
 
 
 def test_missing_weaving_workshop_and_production_length_are_not_guessed():

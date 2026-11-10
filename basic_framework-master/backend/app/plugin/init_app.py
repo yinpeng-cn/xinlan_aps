@@ -101,7 +101,12 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[Any, Any]:
         # 整库自动备份：启动时登记；页面保存策略后在事务提交时重新登记。
         from app.plugin.module_xinlan.integration.backup import BackupService
 
-        await BackupService.recover_drills()
+        # 恢复演练收尾要额外连维护库（postgres），数据库连接打满时会被拒。
+        # 它只清理上次中断的演练记录，不该因为连不上库就让整个后端起不来。
+        try:
+            await BackupService.recover_drills()
+        except Exception as error:
+            log.error(f"⚠️ 恢复演练收尾跳过（{type(error).__name__}）：{error!s}")
         backup_policy = await BackupService.policy(None)
         BackupService.register_schedule(backup_policy)
         log.info(

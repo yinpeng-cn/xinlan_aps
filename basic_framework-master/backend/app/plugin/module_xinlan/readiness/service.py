@@ -550,7 +550,11 @@ class ReadinessService:
     # ------------------------------------------------------------------
     @staticmethod
     async def _load_operation_mappings(session: AsyncSession, tenant_id: str, pairs: list[tuple[int, int]]) -> dict[tuple[int, int], list[dict]]:
-        """读取 产品-工序 对应的 ACTIVE 设备映射（照抄 confirm_plan 的 mappings 查询）。"""
+        """读取 产品-工序 对应的 ACTIVE 设备映射（照抄 confirm_plan 的 mappings 查询）。
+
+        设备能力按面料类别维护，因此同类产品在同一工序上的映射也算该产品的候选
+        设备；返回的键仍然是待判定产品自己的 (product_id, operation_id)。
+        """
         unique_pairs = sorted({(int(product_id), int(operation_id)) for product_id, operation_id in pairs})
         if not unique_pairs:
             return {}
@@ -558,15 +562,30 @@ class ReadinessService:
             await session.execute(
                 text(
                     """
-                    SELECT map.product_id, map.operation_id, map.resource_type,
-                           map.resource_code, map.status
-                    FROM public.xinlan_product_resource_mapping map
-                    JOIN unnest(CAST(:product_ids AS bigint[]), CAST(:operation_ids AS bigint[]))
+                    SELECT want.product_id AS scope_product_id, map.operation_id,
+                           map.resource_type, map.resource_code, map.status
+                    FROM unnest(CAST(:product_ids AS bigint[]), CAST(:operation_ids AS bigint[]))
                       AS want(product_id, operation_id)
-                      ON want.product_id = map.product_id
-                     AND want.operation_id = map.operation_id
+                    JOIN public.xinlan_product AS target
+                      ON target.tenant_id = :tenant_id
+                     AND target.id = want.product_id
+                    JOIN public.xinlan_product_resource_mapping map
+                      ON map.tenant_id = :tenant_id
+                     AND map.operation_id = want.operation_id
+                     AND map.status = 'ACTIVE'
+                    JOIN public.xinlan_product AS src
+                      ON src.tenant_id = map.tenant_id
+                     AND src.id = map.product_id
                     WHERE map.tenant_id = :tenant_id
                       AND map.status = 'ACTIVE'
+                      AND (
+                          map.product_id = want.product_id
+                          OR (
+                              NULLIF(btrim(target.product_category), '') IS NOT NULL
+                              AND NULLIF(btrim(target.product_category), '')
+                                  = NULLIF(btrim(src.product_category), '')
+                          )
+                      )
                     """
                 ),
                 {
@@ -578,7 +597,9 @@ class ReadinessService:
         ).mappings().all()
         mapping_map: dict[tuple[int, int], list[dict]] = {}
         for item in rows:
-            mapping_map.setdefault((int(item["product_id"]), int(item["operation_id"])), []).append(dict(item))
+            mapping_map.setdefault(
+                (int(item["scope_product_id"]), int(item["operation_id"])), []
+            ).append(dict(item))
         return mapping_map
 
     @classmethod

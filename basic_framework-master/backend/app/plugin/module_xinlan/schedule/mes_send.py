@@ -17,9 +17,8 @@ from app.core.exceptions import CustomException
 
 from .mes_export import NAMESPACE, export_mes_csv
 
-# 工序号：协议不提供该字段，导出里恒为空；ERP 用 GONXUHAOS 排工序顺序，
-# 按固定工序先后生成 1..N，保证同一批次的片染/束染在前、织造在后。
-STAGE_SEQUENCE = ('片染工序', '束染工序', '织造工序', '分经工序', '浆纱工序', '穿综工序', '上机工序')
+# 工序号：与工厂排产表一致，按行号编 1..N——织造行是基础行恒为 1，染色行随后追加。
+STAGE_SEQUENCE = ('织造工序', '片染工序', '束染工序', '分经工序', '浆纱工序', '穿综工序', '上机工序')
 
 
 def _endpoint():
@@ -72,6 +71,8 @@ def _erp_rows(tenant_id, batch_no, rows):
     for row in rows:
         item = dict(row)
         item['IDKEY'] = _erp_idkey(tenant_id, batch_no, item.get('GONGXUNAME') or '')
+        # 工厂排产表 GONGDANDTLID 全空；批次归属由 IDKEY/ORDERID 表达。
+        item['GONGDANDTLID'] = ''
         if not str(item.get('GONXUHAOS') or '').strip():
             item['GONXUHAOS'] = order.get(item.get('GONGXUNAME'), 1)
             derived.append(item.get('GONGXUNAME') or '')

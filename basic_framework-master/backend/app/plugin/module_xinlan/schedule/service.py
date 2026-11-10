@@ -459,6 +459,7 @@ class ScheduleService:
         quantity: Decimal,
         operation_mappings: list[ProductResourceMappingModel],
         capacity_basis: str,
+        owner_product_id: int | None = None,
     ) -> int:
         """米制设备任务按产能矩阵的有效日产能计算，不以最小批量冒充速度。
 
@@ -469,7 +470,9 @@ class ScheduleService:
         if not quantity_unit:
             raise CustomException(msg=f"工序 {getattr(operation, 'id', '')} 缺少加工计量单位，不能计算设备工时", status_code=400)
         if quantity_unit in ("M", "米"):
-            capacity = cls._effective_capacity(machine, operation_mappings, capacity_basis)
+            capacity = cls._effective_capacity(
+                machine, operation_mappings, capacity_basis, owner_product_id,
+            )
             if capacity > 0:
                 overhead = (getattr(operation, "setup_minutes", 0) or 0) + (
                     getattr(operation, "changeover_minutes", 0) or 0
@@ -479,38 +482,26 @@ class ScheduleService:
         return cls._operation_minutes(operation, quantity)
 
     @staticmethod
-    def _effective_min_continuous_qty(
-        machine: MachineModel,
-        operation_mappings: list[ProductResourceMappingModel],
-    ) -> float:
-        """读取产品×设备矩阵中的最小连续量，单位为米/批（批量约束，不是日产能）。"""
-        machine_code = str(getattr(machine, "machine_code", "") or "").strip()
-        row = next(
-            (
-                item
-                for item in operation_mappings
-                if str(getattr(item, "resource_code", "") or "").strip() == machine_code
-            ),
-            None,
-        )
-        try:
-            value = float(getattr(row, "min_batch_qty", 0) or 0)
-        except (TypeError, ValueError):
-            value = 0.0
-        return value if value > 0 else 0.0
-
-    @staticmethod
     def _machine_matches_operation(
         machine: MachineModel,
         operation: ProcessOperationModel,
         mappings: list[ProductResourceMappingModel],
+        owner_product_id: int | None = None,
     ) -> bool:
-        """按产品-工序资源映射筛选设备，避免工序被排到错误类型的设备。"""
+        """按产品-工序资源映射筛选设备，避免工序被排到错误类型的设备。
+
+        mappings 已按面料类别并入同类产品的映射；FIXED 是产品级硬约束，只在
+        本产品自己的映射里生效，不能因为同类别的其他产品锁死机台而窄化整类。
+        """
         if mappings:
             fixed_codes = {
                 item.resource_code for item in mappings
                 if getattr(item, "mapping_type", "") == "FIXED"
                 and item.status == "ACTIVE" and item.resource_type == operation.resource_type
+                and (
+                    owner_product_id is None
+                    or getattr(item, "product_id", None) == owner_product_id
+                )
             }
             if fixed_codes and machine.machine_code not in fixed_codes:
                 return False
@@ -527,6 +518,7 @@ class ScheduleService:
     def _preferred_machine_ids(
         operation_mappings: list[ProductResourceMappingModel],
         eligible_machines: list[MachineModel],
+        owner_product_id: int | None = None,
     ) -> set[int]:
         """该产品这道工序标了 PREFERRED 的机台集合。
 
@@ -539,6 +531,10 @@ class ScheduleService:
             for mapping in operation_mappings
             if str(mapping.mapping_type or "").strip().upper() == "PREFERRED"
             and str(mapping.status or "ACTIVE").upper() == "ACTIVE"
+            and (
+                owner_product_id is None
+                or getattr(mapping, "product_id", None) == owner_product_id
+            )
         }
         if not codes:
             return set()
@@ -553,15 +549,18 @@ class ScheduleService:
         machine: MachineModel,
         operation_mappings: list[ProductResourceMappingModel],
         basis: str,
+        owner_product_id: int | None = None,
     ) -> float:
         """该产品在这台设备上的有效产能（与产能矩阵页「有效产能」同口径）。
 
         日产能基准：优先取设备实绩 xinlan_machine.actual_capacity，无实绩时回落到设备
         台账标准产能 batch_capacity；再乘该产品在本设备上的效率系数。「设备额定产能」
-        口径只用标准产能、不乘产品级效率系数。没有产能数据的设备返回 0，调用方按
-        「不计罚分」处理，不用假数据填充。
+        口径只用标准产能、不乘产品级效率系数；「产品类别 × 设备平均产能」口径取同类
+        产品在这台设备上有效产能的平均值，与产能矩阵页的类别均值一致。没有产能数据的
+        设备返回 0，调用方按「不计罚分」处理，不用假数据填充。
         """
         basis_is_rated = basis == "设备额定产能"
+        basis_is_category_avg = basis == "产品类别 × 设备平均产能"
 
         def _positive(value) -> float:
             try:
@@ -570,6 +569,13 @@ class ScheduleService:
                 return 0.0
             return number if number > 0 else 0.0
 
+        def _factor(row) -> float:
+            try:
+                value = float(getattr(row, "efficiency_factor", None))
+            except (TypeError, ValueError):
+                return 1.0
+            return value if value > 0 else 1.0
+
         capacity = 0.0 if basis_is_rated else _positive(
             getattr(machine, "actual_capacity", None)
         )
@@ -577,39 +583,134 @@ class ScheduleService:
             capacity = _positive(getattr(machine, "batch_capacity", None))
         if capacity <= 0:
             return 0.0
-        if not basis_is_rated:
-            row = next(
-                (item for item in operation_mappings if item.resource_code == machine.machine_code),
-                None,
-            )
-            factor = getattr(row, "efficiency_factor", None) if row is not None else None
-            try:
-                if factor is not None and float(factor) > 0:
-                    capacity *= float(factor)
-            except (TypeError, ValueError):
-                pass
-        return capacity
+        if basis_is_rated:
+            return capacity
+        matching = [
+            item for item in operation_mappings
+            if item.resource_code == machine.machine_code
+        ]
+        if basis_is_category_avg:
+            # 同一产品可能有多条历史映射，按产品去重后取均值，避免行数多的产品被加权。
+            per_product: dict[object, float] = {}
+            for item in matching:
+                key = getattr(item, "product_id", None)
+                if key in per_product:
+                    continue
+                per_product[key] = capacity * _factor(item)
+            if per_product:
+                return sum(per_product.values()) / len(per_product)
+        # 「产品 × 设备实际产能」：只认本产品自己的效率系数；本产品没维护映射时
+        # 按设备实绩原值计算，不借用同类产品的系数。
+        row = next(
+            (
+                item for item in matching
+                if owner_product_id is None
+                or getattr(item, "product_id", None) == owner_product_id
+            ),
+            None,
+        )
+        return capacity * (_factor(row) if row is not None else 1.0)
 
     @staticmethod
     def _has_machine_capability(
         operation: ProcessOperationModel,
         product_id: int,
         mappings: list[ProductResourceMappingModel],
+        scope_product_ids: set[int] | None = None,
     ) -> bool:
         """该产品的这道工序是否维护过设备能力映射。
 
         ERP 里有些工序不落在编号机台上（整经、球经在车间按单组织，穿综在穿综架
         完成，只登记车间和筘号），因此不会有产品-工序设备映射。这类工序按「不占
         用设备」跳过，不参与设备分配也不阻断后续工序；与「有映射但当前无可用
-        设备」区分开，后者仍按数据/产能问题处理。
+        设备」区分开，后者仍按数据/产能问题处理。设备能力按面料类别组织，同类别
+        其他产品维护过的设备同样算本产品具备能力。
         """
+        allowed = scope_product_ids or {product_id}
         return any(
-            mapping.product_id == product_id
+            mapping.product_id in allowed
             and mapping.operation_id == operation.operation_id
             and mapping.resource_type == operation.resource_type
             and mapping.status == "ACTIVE"
             for mapping in mappings
         )
+
+    @classmethod
+    async def _load_mapping_scope(
+        cls,
+        session: AsyncSession,
+        tenant_id: str,
+        product_ids,
+    ) -> dict[int, set[int]]:
+        """按面料类别把订单产品映射到候选产品集合（含自身）。
+
+        设备能力在系统设置里是按面料类别维护的，订单产品常常是新开发的颜色或
+        规格，自身没有历史映射；这时同类产品的设备能力就是它的候选设备来源。
+        面料类别为空的产品只保留自身，不跨类借用。
+        """
+        ids = {int(value) for value in product_ids if value is not None}
+        if not ids:
+            return {}
+        rows = (
+            await session.execute(
+                text(
+                    """
+                    SELECT id, NULLIF(btrim(product_category), '') AS category
+                    FROM public.xinlan_product
+                    WHERE tenant_id = :tenant_id
+                      AND id = ANY(CAST(:ids AS BIGINT[]))
+                    """
+                ),
+                {"tenant_id": tenant_id, "ids": sorted(ids)},
+            )
+        ).mappings().all()
+        category_of = {int(row["id"]): row["category"] for row in rows}
+        categories = {value for value in category_of.values() if value}
+        siblings: dict[str, set[int]] = {}
+        if categories:
+            rows = (
+                await session.execute(
+                    text(
+                        """
+                        SELECT id, NULLIF(btrim(product_category), '') AS category
+                        FROM public.xinlan_product
+                        WHERE tenant_id = :tenant_id
+                          AND NULLIF(btrim(product_category), '') = ANY(CAST(:categories AS TEXT[]))
+                        """
+                    ),
+                    {"tenant_id": tenant_id, "categories": sorted(categories)},
+                )
+            ).mappings().all()
+            for row in rows:
+                siblings.setdefault(row["category"], set()).add(int(row["id"]))
+        return {
+            product_id: (siblings.get(category_of.get(product_id)) or {product_id})
+            for product_id in ids
+        }
+
+    @staticmethod
+    def _scoped_mappings(
+        mappings: list[ProductResourceMappingModel],
+        product_id: int,
+        operation_id: int,
+        scope_product_ids: set[int] | None = None,
+    ) -> list[ProductResourceMappingModel]:
+        """本产品映射在前、同面料类别其他产品的映射在后。
+
+        顺序有业务含义：有效产能按顺序取到本产品自己的效率系数，同类产品的映射
+        只提供候选设备与类别均值，不覆盖本产品维护过的数据。
+        """
+        scope = scope_product_ids or {product_id}
+        own: list = []
+        siblings: list = []
+        for mapping in mappings:
+            if mapping.operation_id != operation_id or mapping.product_id not in scope:
+                continue
+            if mapping.product_id == product_id:
+                own.append(mapping)
+            else:
+                siblings.append(mapping)
+        return own + siblings
 
     @classmethod
     async def _drop_unscheduled_operations(
@@ -1837,7 +1938,18 @@ class ScheduleService:
                     if block_end < end_at:
                         next_segments.append((block_end, end_at))
                 merged = next_segments
-            result[machine.id] = merged
+            # 日历行按「当日 23:59:59」存储，连续可用日之间会留下 1 秒缝隙。
+            # 这 1 秒放不下任何 ≥1 分钟的生产片段，却会把 24 小时连续可用的
+            # 设备切成一天一个窗口：82 天视界 = 82 段/（任务×设备），实测 6 个
+            # 普通任务就要 19,900 个变量、60 秒还拿不到可行解。小于 1 分钟的
+            # 缝隙按连续处理，可行解集合不变。
+            contiguous: list[tuple[datetime, datetime]] = []
+            for start_at, end_at in merged:
+                if contiguous and (start_at - contiguous[-1][1]).total_seconds() < 60:
+                    contiguous[-1] = (contiguous[-1][0], max(contiguous[-1][1], end_at))
+                else:
+                    contiguous.append((start_at, end_at))
+            result[machine.id] = contiguous
         return result
 
     # 车间作息时区。班次模板存的是北京时间墙钟，车间日历行按北京当天 00:00 落库，
@@ -1870,6 +1982,11 @@ class ScheduleService:
     # 总工期在目标里的基础权重。没有它，交期宽松的订单会被一路推到交期前一天，
     # 排出来的计划不具可执行性。
     MAKESPAN_BASE_WEIGHT = 10
+    # 贴交期锚点下「开工尽量靠后」的权重。它并进订单侧第一段，必须压过订单侧
+    # 任意一分钟的加权（客户等级、跨工序等待等系数最大只有几十到几百），
+    # 才等价于把倒排放在单独一段求最优——实测单独一段要多花 10 秒，经常把预算
+    # 吃光、拿不到解。
+    DUE_SLACK_WEIGHT = 10_000
     # 客户等级 → 允许延期天数，与页面「客户等级」面板的默认档一致。
     # 有效交期 = 订单承诺交期 + 该等级的延期天数，只用于排产目标（交期紧迫度分段
     # 与延误惩罚）；页面展示交期与交期基础预检仍用原始承诺交期。
@@ -1960,8 +2077,8 @@ class ScheduleService:
             early_days = 10
         tie_break = str(device_config.get("tieBreak") or "五项目标综合评分")
         # 开工锚点：asap=齐套（且不早于当前时间）即尽早开工，交期只作上限并记交期风险；
-        # due=贴着交期往回倒排。两种口径的定时都发生在 place_forward / place_backward，
-        # CP-SAT 只决定设备与顺序，所以这个键必须同时管住那两处调用。
+        # due=贴着交期往回倒排。贴交期时 CP-SAT 直接按「完工 <= 交期 + 开工尽量靠后」
+        # 建模定时，place_backward 只负责复核和兜底；尽早开工仍由 place_forward 定时。
         anchor = str(general.get("placementAnchor") or "asap").strip().lower()
         return {
             "placement_anchor": anchor if anchor in {"asap", "due"} else "asap",
@@ -1973,6 +2090,7 @@ class ScheduleService:
             "load_weight": percent(device_weights, "load", default_device_weights["load"]),
             "customer_weight": percent(weights, "customer", default_weights["customer"]),
             "capacity_weight": percent(device_weights, "capacity", default_device_weights["capacity"]) if high_capacity else 0,
+            "high_capacity": high_capacity,
             "capacity_basis": str(device_config.get("capacityBasis") or "产品 × 设备实际产能"),
             "early_days": early_days,
             "tie_break": tie_break,
@@ -2035,6 +2153,7 @@ class ScheduleService:
         preparation_by_product_route: dict[tuple[int, int], int] | None = None,
         horizon_minutes: int | None = None,
         initial_solution: dict[tuple[int, int], tuple[MachineModel, datetime, datetime, list[tuple[datetime, datetime]] | None]] | None = None,
+        mapping_scope: dict[int, set[int]] | None = None,
     ) -> dict[tuple[int, int], tuple[MachineModel, datetime, datetime, list[tuple[datetime, datetime]] | None]] | None:
         """用 CP-SAT 做全局设备分配；返回 None 时由调用方使用顺序启发式。
 
@@ -2058,7 +2177,9 @@ class ScheduleService:
         operation_vars: dict[int, dict[int, dict]] = {}
         objective_terms = []
         order_terms = []
+        capacity_terms = []
         tie_break_terms = []
+        due_alap_terms = []
         params = cls._planning_objective_params(policy or {})
         due_weight = params["due_weight"]
         completion_weight = params["completion_weight"]
@@ -2066,6 +2187,7 @@ class ScheduleService:
         load_weight = params["load_weight"]
         customer_weight = params["customer_weight"]
         capacity_weight = params["capacity_weight"]
+        high_capacity = params["high_capacity"]
         capacity_basis = params["capacity_basis"]
         early_days = params["early_days"]
         tie_break = params["tie_break"]
@@ -2138,15 +2260,21 @@ class ScheduleService:
             previous_end = None
             operation_vars[batch["id"]] = {}
             for operation in operations:
-                operation_mappings = [
-                    mapping
-                    for mapping in mappings
-                    if mapping.product_id == batch["product_id"]
-                    and mapping.operation_id == operation.operation_id
+                scope_product_ids = (mapping_scope or {}).get(batch["product_id"])
+                operation_mappings = cls._scoped_mappings(
+                    mappings, batch["product_id"], operation.operation_id, scope_product_ids,
+                )
+                eligible = [
+                    machine for machine in machines
+                    if cls._machine_matches_operation(
+                        machine, operation, operation_mappings,
+                        owner_product_id=batch["product_id"],
+                    )
                 ]
-                eligible = [machine for machine in machines if cls._machine_matches_operation(machine, operation, operation_mappings)]
                 if not eligible:
-                    if not cls._has_machine_capability(operation, batch["product_id"], mappings):
+                    if not cls._has_machine_capability(
+                        operation, batch["product_id"], mappings, scope_product_ids,
+                    ):
                         # 未维护设备能力的工序不占设备，CP-SAT 直接跳过该工序；
                         # 整条路线已有无设备工序时不应放弃建模退回顺序启发式。
                         print(f"[CP-SAT] 跳过无设备能力工序: 批次 {batch['batch_no']}({batch['id']}) "
@@ -2160,42 +2288,25 @@ class ScheduleService:
                 # 优先机台偏好：本工序有 PREFERRED 映射时才罚分，一道工序都没标的
                 # 产品不凭空造偏好。量纲与「设备最早可完成时间」一致，所以关掉该
                 # 权重时退回 1，至少不让偏好凭空消失。
-                preferred_ids = cls._preferred_machine_ids(operation_mappings, eligible)
+                preferred_ids = cls._preferred_machine_ids(
+                    operation_mappings, eligible, owner_product_id=batch["product_id"],
+                )
                 preference_cost = (
                     cls.PREFERRED_MACHINE_DEVIATION_MINUTES * max(1, completion_weight)
                     if preferred_ids
                     else 0
                 )
-                # 每台候选设备按产品×设备最小连续量各自折算时长，模型按实际
+                # 每台候选设备按产品×设备有效产能各自折算时长，模型按实际
                 # 分配到的设备计算工期与负荷。
                 quantity = Decimal(str(batch["quantity"]))
                 durations = {
                     machine.id: cls._machine_minutes(
                         operation, machine, quantity, operation_mappings, capacity_basis,
+                        owner_product_id=batch["product_id"],
                     )
                     for machine in eligible
                 }
-                # 「候选设备最小连续量高低」：同一工序的候选设备最小连续量不一致时，
-                # 选较小连续量设备的代价按分钟当量计算，再按原产能权重缩放。
                 costs = device_cost_penalties(eligible, durations, policy)
-                capacity_penalty: dict[int, int] = {}
-                if capacity_weight:
-                    caps = {
-                        machine.id: cls._effective_min_continuous_qty(machine, operation_mappings)
-                        for machine in eligible
-                    }
-                    best_cap = max(caps.values(), default=0.0)
-                    if best_cap > 0:
-                        for machine in eligible:
-                            cap = caps.get(machine.id, 0.0)
-                            if cap <= 0 or cap >= best_cap:
-                                continue
-                            ratio_percent = int(round((best_cap - cap) / best_cap * 100))
-                            coefficient = ratio_percent * capacity_weight // 100
-                            if coefficient:
-                                capacity_penalty[machine.id] = max(
-                                    1, durations[machine.id] * coefficient // 100
-                                )
                 start = model.NewIntVar(0, horizon, f"start_{batch['id']}_{operation.id}")
                 end = model.NewIntVar(0, horizon, f"end_{batch['id']}_{operation.id}")
                 choices = []
@@ -2233,9 +2344,22 @@ class ScheduleService:
                             flag = model.NewBoolVar(
                                 f"calendar_{batch['id']}_{operation.id}_{machine.id}_{segment_index}"
                             )
-                            chunk_start = model.NewIntVar(0, horizon, f"chunk_start_{batch['id']}_{operation.id}_{machine.id}_{segment_index}")
-                            chunk_end = model.NewIntVar(0, horizon, f"chunk_end_{batch['id']}_{operation.id}_{machine.id}_{segment_index}")
-                            chunk_size = model.NewIntVar(0, seg_end - seg_start, f"chunk_size_{batch['id']}_{operation.id}_{machine.id}_{segment_index}")
+                            # 变量域按片段本身收缩：选中时片段必然落在 [seg_start, seg_end]
+                            # 且不超过本工序的总需求；未选中时分别取 horizon / 0 占位。
+                            # 只是把下面几条 OnlyEnforceIf 已经蕴含的范围写进定义域，
+                            # 可行解集合不变，但能显著减少求解器在段内拆分上的搜索。
+                            chunk_start = model.NewIntVar(
+                                seg_start, horizon,
+                                f"chunk_start_{batch['id']}_{operation.id}_{machine.id}_{segment_index}",
+                            )
+                            chunk_end = model.NewIntVar(
+                                0, seg_end,
+                                f"chunk_end_{batch['id']}_{operation.id}_{machine.id}_{segment_index}",
+                            )
+                            chunk_size = model.NewIntVar(
+                                0, min(seg_end - seg_start, durations[machine.id]),
+                                f"chunk_size_{batch['id']}_{operation.id}_{machine.id}_{segment_index}",
+                            )
                             # 这条等式必须跟着 flag 走：若无条件成立，flag 为假时
                             # chunk_start=horizon、chunk_end=0、chunk_size=0 会直接矛盾，
                             # 从而把所有片段逼成"必选"，与"未选中设备的 total 必须为 0"冲突，
@@ -2299,10 +2423,10 @@ class ScheduleService:
                             tie_break_terms.append(selected * completion_reference)
                     if tie_break == "当前负荷低的设备优先":
                         tie_break_terms.append(selected * machine_locked_minutes.get(machine.id, 0))
-                    # 设备侧「产品 × 设备实际产能」：产能越低于候选池最高值的设备罚分越大。
-                    capacity_term = capacity_penalty.get(machine.id)
-                    if capacity_term:
-                        objective_terms.append(selected * capacity_term)
+                    # 设备侧「高产能设备优先」：同一工序分配到的设备产能越高、折算时长越短，
+                    # 单独作为一个决策阶段，先于其他设备目标求最小，不受权重稀释。
+                    if high_capacity:
+                        capacity_terms.append(selected * durations[machine.id])
                     # 设备侧「优先机台尽量先用」：本工序标了 PREFERRED 时，派到非优先台
                     # 按偏离当量罚分（相当于让它晚一天开工）。
                     if preference_cost and machine.id not in preferred_ids:
@@ -2386,7 +2510,18 @@ class ScheduleService:
                     for operation in operations
                     if operation.operation_id in operation_vars[batch["id"]]
                 ]
-                if batch_ends:
+                if batch_ends and placement_anchor == "due":
+                    # 贴交期锚点：交期是硬约束，倒排时间直接由求解器给出。
+                    # 「完工 <= 交期」保证不违约；「开工尽量靠后」是经典 ALAP 口径。
+                    # 不能按「完工尽量靠后」写：那样慢机台反而更贴交期，求解器会
+                    # 故意派最慢的设备（实测同一批货派到日产能 1/8 的织机）。
+                    model.Add(batch_ends[-1] <= due_minute)
+                    due_alap_terms.extend(
+                        -operation_vars[batch["id"]][operation.operation_id]["start"]
+                        for operation in operations
+                        if operation.operation_id in operation_vars[batch["id"]]
+                    )
+                elif batch_ends:
                     late = model.NewIntVar(0, horizon, f"late_{batch['id']}")
                     model.Add(late >= batch_ends[-1] - due_minute)
                     # 「交期紧迫度」叠加「交期分段权重」：命中哪一段，就用哪一段的
@@ -2411,6 +2546,12 @@ class ScheduleService:
                 ]
                 if batch_end_vars and grade_coefficient:
                     order_terms.append(batch_end_vars[-1] * grade_coefficient)
+
+        if due_alap_terms:
+            # 贴交期锚点：交期已是硬约束，「开工尽量靠后」压在订单侧第一段里求最优。
+            # 权重压过订单侧任何一分钟的加权，所以它等价于独立的第一段，但不额外
+            # 占用一段求解预算（实测独立成段要多花 10 秒，常把预算吃光拿不到解）。
+            order_terms.append(sum(due_alap_terms) * cls.DUE_SLACK_WEIGHT)
 
         # 「设备负荷均衡」：让最忙的那台设备尽量不忙。已锁定任务占用作为常量计入，
         # 否则刚排过活的设备会显得很空闲而被重复塞单。
@@ -2454,21 +2595,24 @@ class ScheduleService:
                 model.AddHint(item["start"], max(0, minute(hint_start)))
                 model.AddHint(item["end"], max(0, minute(hint_end)))
         solver = cp_model.CpSolver()
-        # 链路生成是交互请求，CP-SAT 不应为了继续优化而长时间占住请求。
+        # CP-SAT 负责选机台、排序和（贴交期锚点）定时，预算必须够它把第一段
+        # 目标解到最优：实测 12 秒连第一段都解不出、直接退回顺序启发式。
         # 可通过 xinlan_operational_rules.policy.cp_sat_time_limit_seconds 调整，
-        # 默认 12 秒（solve_policy_stages 再对半切成两段目标各 6 秒）；
+        # 默认 60 秒（solve_policy_stages 按占比切给各段：尽早开工第一段占一半，
+        # 贴交期倒排第一段占 0.75，其余各段均分）；
         # 资源硬约束仍由 confirm_plan 复核，FEASIBLE 解可以安全确认。
         try:
-            configured_limit = float((policy or {}).get("cp_sat_time_limit_seconds", 12))
+            configured_limit = float((policy or {}).get("cp_sat_time_limit_seconds", 60))
         except (TypeError, ValueError):
-            configured_limit = 12.0
+            configured_limit = 60.0
         solver.parameters.max_time_in_seconds = min(60.0, max(5.0, configured_limit))
         solver.parameters.num_search_workers = 8
         print(
             f"[CP-SAT] 目标系数: 交期={due_weight}(分段={due_segments}) 客户等级={customer_weight}(系数={grade_factors}) "
             f"最早完成={completion_weight} 产能={capacity_weight}(口径={capacity_basis}) "
             f"跨工序等待={continuity_weight} 换色换型={changeover_weight}(单次{changeover_cost}分钟) "
-            f"负荷均衡={load_weight} 总工期={cls.MAKESPAN_BASE_WEIGHT}",
+            f"负荷均衡={load_weight} 总工期={cls.MAKESPAN_BASE_WEIGHT} "
+            f"定位={'贴交期倒排(交期硬约束+开工尽量靠后)' if due_alap_terms else '尽早开工'}",
             flush=True,
         )
         print(
@@ -2478,7 +2622,12 @@ class ScheduleService:
         t0 = datetime.now()
         solver, status = solve_policy_stages(
             model, order_terms, device_objective,
-            solver.parameters.max_time_in_seconds, tie_break_objective=sum(tie_break_terms) if tie_break_terms else None,
+            solver.parameters.max_time_in_seconds,
+            tie_break_objective=sum(tie_break_terms) if tie_break_terms else None,
+            capacity_objective=sum(capacity_terms) if capacity_terms else None,
+            # 贴交期倒排的第一段同时定时间，实测要 35~45 秒才出最优解；
+            # 它定完以后设备侧各段总共只要 2 秒左右，所以把时间给它。
+            first_share=0.75 if due_alap_terms else 0.5,
         )
         elapsed = (datetime.now() - t0).total_seconds()
         print(f"[CP-SAT] 求解完成: status={status} (OPTIMAL={cp_model.OPTIMAL}, FEASIBLE={cp_model.FEASIBLE}), 耗时={elapsed:.1f}s, objective={solver.ObjectiveValue() if status in (cp_model.OPTIMAL, cp_model.FEASIBLE) else 'N/A'}")
@@ -5145,14 +5294,22 @@ class ScheduleService:
         operations_by_route = await cls._drop_unscheduled_operations(
             session, tenant_id, operations_by_route
         )
+        # 设备能力按面料类别维护：订单产品自身没有历史映射时，同类产品的映射就是
+        # 它的候选设备来源，因此这里按类别展开产品范围再读映射。
+        mapping_scope = await cls._load_mapping_scope(
+            session, tenant_id, [row["product_id"] for row in batch_rows],
+        )
+        scope_product_ids = {
+            product_id
+            for product_ids in mapping_scope.values()
+            for product_id in product_ids
+        }
         mappings = (
             await session.scalars(
                 select(ProductResourceMappingModel).where(
                     ProductResourceMappingModel.tenant_id == tenant_id,
                     ProductResourceMappingModel.status == "ACTIVE",
-                    ProductResourceMappingModel.product_id.in_(
-                        {int(row["product_id"]) for row in batch_rows if row["product_id"] is not None}
-                    ),
+                    ProductResourceMappingModel.product_id.in_(scope_product_ids),
                     ProductResourceMappingModel.operation_id.in_(
                         {
                             int(operation.operation_id)
@@ -5209,16 +5366,19 @@ class ScheduleService:
         selected_machine_ids: set[int] = set()
         for batch in batch_rows:
             for operation in operations_by_route.get(batch["route_id"], []):
-                operation_mappings = [
-                    mapping
-                    for mapping in mappings
-                    if mapping.product_id == batch["product_id"]
-                    and mapping.operation_id == operation.operation_id
-                ]
+                operation_mappings = cls._scoped_mappings(
+                    mappings,
+                    batch["product_id"],
+                    operation.operation_id,
+                    mapping_scope.get(batch["product_id"]),
+                )
                 selected_machine_ids.update(
                     machine.id
                     for machine in machines
-                    if cls._machine_matches_operation(machine, operation, operation_mappings)
+                    if cls._machine_matches_operation(
+                        machine, operation, operation_mappings,
+                        owner_product_id=batch["product_id"],
+                    )
                     and _has_real_capacity_and_calendar(machine)
                 )
         if selected_machine_ids:
@@ -5313,19 +5473,22 @@ class ScheduleService:
         skip_marker = object()
 
         def _operation_mappings(batch: dict, operation: ProcessOperationModel) -> list:
-            return [
-                mapping
-                for mapping in mappings
-                if mapping.product_id == batch["product_id"]
-                and mapping.operation_id == operation.operation_id
-            ]
+            return cls._scoped_mappings(
+                mappings,
+                batch["product_id"],
+                operation.operation_id,
+                mapping_scope.get(batch["product_id"]),
+            )
 
         def _eligible_machines(batch: dict, operation: ProcessOperationModel) -> list:
             operation_mappings = _operation_mappings(batch, operation)
             return [
                 machine
                 for machine in machines
-                if cls._machine_matches_operation(machine, operation, operation_mappings)
+                if cls._machine_matches_operation(
+                    machine, operation, operation_mappings,
+                    owner_product_id=batch["product_id"],
+                )
                 and _has_real_capacity_and_calendar(machine)
             ]
 
@@ -5337,6 +5500,7 @@ class ScheduleService:
             return {
                 machine.id: cls._machine_minutes(
                     operation, machine, total, operation_mappings, capacity_basis,
+                    owner_product_id=batch["product_id"],
                 )
                 for machine in eligible
             }
@@ -5464,7 +5628,11 @@ class ScheduleService:
             # 排不下（window=None 根本不进候选）或明显更晚时，自动落到其他相符设备。
             preferred_ids = cls._preferred_machine_ids(
                 _operation_mappings(batch, operation), eligible_machines,
+                owner_product_id=batch["product_id"],
             )
+            # 「高产能设备优先」与 CP-SAT 同一层级：符合硬约束的候选里先按折算时长
+            # （产能越高越长越短）排序，产能相同时才比较完成时间、换色与负荷。
+            high_capacity = planning_params["high_capacity"]
             batch_color = str(batch.get("color_code") or "").strip().upper()
             candidates = []
             for machine_candidate in eligible_machines:
@@ -5493,6 +5661,7 @@ class ScheduleService:
                         for block_start, block_end in blockers
                     ))
                     candidates.append((
+                        durations[machine_candidate.id] if high_capacity else 0,
                         effective_completion * max(1, completion_weight) + deviation,
                         occupied_minutes if tie_break == "当前负荷低的设备优先" else 0,
                         changeover,
@@ -5502,8 +5671,9 @@ class ScheduleService:
                     ))
             if not candidates:
                 return None
-            _, _, _, _, machine, (start_at, end_at, segments) = min(
-                candidates, key=lambda item: (item[0], item[1], item[2], item[3], item[4].id)
+            _, _, _, _, _, machine, (start_at, end_at, segments) = min(
+                candidates,
+                key=lambda item: (item[0], item[1], item[2], item[3], item[4], item[5].id),
             )
             return machine, start_at, end_at, segments
 
@@ -5567,7 +5737,10 @@ class ScheduleService:
             ]
             eligible_machines = _eligible_machines(batch, operation)
             if not eligible_machines:
-                if not cls._has_machine_capability(operation, batch["product_id"], mappings):
+                if not cls._has_machine_capability(
+                    operation, batch["product_id"], mappings,
+                    mapping_scope.get(batch["product_id"]),
+                ):
                     warnings.append(
                         f"批次 {batch['batch_no']} 的工序 {operation.seq_no} "
                         "未维护产品-工序设备映射（ERP 无对应机台），按无设备工序跳过，不占用设备"
@@ -5645,7 +5818,10 @@ class ScheduleService:
                 batch = member["batch"]
                 for operation in operations_by_route.get(batch["route_id"], []):
                     # 无设备能力工序本来就不占设备，不参与合缸可行性预检。
-                    if not cls._has_machine_capability(operation, batch["product_id"], mappings):
+                    if not cls._has_machine_capability(
+                        operation, batch["product_id"], mappings,
+                        mapping_scope.get(batch["product_id"]),
+                    ):
                         continue
                     if not _eligible_machines(batch, operation):
                         warnings.append(
@@ -5793,6 +5969,7 @@ class ScheduleService:
             preparation_by_product_route,
             horizon_minutes=horizon,
             initial_solution=heuristic_solution,
+            mapping_scope=mapping_scope,
         )
         plan.solver_status = "CP_SAT" if cp_solution else "SEQUENTIAL_HEURISTIC"
 
@@ -5852,6 +6029,67 @@ class ScheduleService:
             return (min(dues) if dues else datetime.max.replace(tzinfo=timezone.utc),
                     task.sequence_no, task.task_no)
 
+        def _cp_placement_issues():
+            """复核 CP-SAT 直接给出的倒排时间：空列表才允许沿用 solver 的定时。
+
+            三项校验：任务仍是求解器给的那一份机台与时间（联合选轴会换机台、
+            合缸共享任务没有求解变量、时间窗冲突会让生成阶段退回启发式）、任务
+            片段不与设备既有占用重叠、每个批次完工不晚于有效交期。
+            """
+            issues: list[str] = []
+            for task in generated_tasks:
+                assignment = (cp_solution or {}).get(
+                    (task.batch_id, task.process_operation_id)
+                )
+                if assignment is None:
+                    issues.append(f"任务 {task.task_no} 没有求解器时间（合缸共享任务或启发式回退）")
+                elif (assignment[0].id, assignment[1], assignment[2]) != (
+                    task.machine_id, task.start_at, task.end_at,
+                ):
+                    issues.append(f"任务 {task.task_no} 的机台或时间已偏离求解结果")
+            for task in generated_tasks:
+                machine = machine_by_id[task.machine_id]
+                segments = getattr(task, "_calendar_segments", None) or [(task.start_at, task.end_at)]
+                peers = task_windows + [peer for peer in generated_tasks if peer is not task]
+                if any(
+                    cls._has_resource_conflict(
+                        machine, start_at, end_at, peers, reservations, exception_calendars,
+                    )
+                    for start_at, end_at in segments
+                ):
+                    issues.append(f"任务 {task.task_no} 与设备 {machine.machine_code} 上的占用重叠")
+            batch_ends: dict[int, datetime] = {}
+            for task, bid, _quantity in task_batch_links:
+                batch_ends[bid] = max(batch_ends.get(bid, task.end_at), task.end_at)
+            for bid, end_at in batch_ends.items():
+                batch = batch_by_id.get(bid) or {}
+                if not batch.get("due_at"):
+                    continue
+                delay_days = customer_delay_days.get(
+                    str(batch.get("customer_level") or "").strip().upper(), 0)
+                if end_at > due_end(batch["due_at"]) + timedelta(days=delay_days):
+                    issues.append(f"批次 {batch['batch_no']} 完工晚于有效交期")
+            return issues
+
+        def _cp_placement_results():
+            """沿用求解器定时时的 placement 摘要；风险口径与倒排一致。"""
+            starts: dict[int, datetime] = {}
+            for task, bid, _quantity in task_batch_links:
+                starts[bid] = min(starts.get(bid, task.start_at), task.start_at)
+            results = []
+            for bid, start_at in sorted(starts.items()):
+                batch = batch_by_id[bid]
+                risks = []
+                if start_at < now:
+                    risks.append(f"批次 {batch['batch_no']} 按交期倒排的计划时间早于当前时间")
+                ready = batch.get("material_ready_at")
+                if ready and start_at < ready:
+                    risks.append(f"批次 {batch['batch_no']} 按交期倒排的开工早于预计物料就绪时间")
+                results.append({
+                    "batch_ids": [bid], "strategy": "CP_SAT", "reason": None, "risks": risks,
+                })
+            return results
+
         def _place_with_risk():
             """按选定锚点定时：asap=齐套即尽早开工、交期只当上限；due=贴着交期倒排。"""
             if placement_anchor == "asap":
@@ -5870,7 +6108,15 @@ class ScheduleService:
                     if text not in placement_warnings:
                         placement_warnings.append(text)
                 return results
-            # 倒排锚点：不成立的组件改从当前时间顺排并记录交期风险。
+            # 贴交期锚点：求解器已按「完工 <= 交期」+「开工尽量靠后」给出倒排时间，
+            # place_backward 降级为复核；只有复核不通过（没有求解器时间、机台被
+            # 联合选轴改掉、或时间与占用已偏离）才整份重新倒排。
+            if cp_solution:
+                issues = _cp_placement_issues()
+                if not issues:
+                    return _cp_placement_results()
+                print("[CP-SAT] 倒排时间复核未通过，回退 place_backward 重新定时："
+                      + "；".join(issues[:3]), flush=True)
             results = place_backward(generated_tasks, task_batch_links,
                 batch_by_id, operation_by_id, precedence_rows,
                 now, _backward_free, _backward_handover, allow_past=True, working=_backward_working)
@@ -6025,7 +6271,10 @@ class ScheduleService:
             operation = operations[task.process_operation_id]
             candidates = eligible(batch, operation)
             minutes = durations(batch, operation, candidates)
-            preferred = cls._preferred_machine_ids(mappings(batch, operation), candidates)
+            preferred = cls._preferred_machine_ids(
+                mappings(batch, operation), candidates,
+                owner_product_id=batch.get('product_id'),
+            )
             options[id(task)] = [(m.id, minutes[m.id],
                 cls.PREFERRED_MACHINE_DEVIATION_MINUTES if preferred and m.id not in preferred else 0)
                 for m in candidates]
@@ -6243,14 +6492,23 @@ class ScheduleService:
         mappings = (await session.scalars(select(ProductResourceMappingModel).where(
             ProductResourceMappingModel.tenant_id == tenant_id,
             ProductResourceMappingModel.status == "ACTIVE"))).all()
+        formal_scope = await cls._load_mapping_scope(
+            session, tenant_id, [batch["product_id"] for batch in batches.values()],
+        )
         # 试排后维护的产能与批次数量也必须参与正式倒排，不能继续沿用旧时长。
         for task in tasks:
             batch, op = batches[task.batch_id], by_operation[task.process_operation_id]
             total = sum((Decimal(str(l.quantity)) for l in links if l.task_id == task.id), Decimal(0))
             if not total:
                 total = Decimal(str(batch["quantity"]))  # explicit legacy mode validated above
-            minutes = cls._machine_minutes(op, machine_by_id[task.machine_id], total,
-                [m for m in mappings if m.product_id == batch["product_id"] and m.operation_id == op.operation_id], basis)
+            minutes = cls._machine_minutes(
+                op, machine_by_id[task.machine_id], total,
+                cls._scoped_mappings(
+                    mappings, batch["product_id"], op.operation_id,
+                    formal_scope.get(batch["product_id"]),
+                ),
+                basis, owner_product_id=batch["product_id"],
+            )
             task._calendar_segments = [(task.start_at, task.start_at + timedelta(minutes=minutes))]
         def free(mid, peers):
             return cls._subtract_spans(available.get(mid) or [],
@@ -6550,6 +6808,10 @@ class ScheduleService:
             )
         ).mappings().all()
         product_by_batch = {row["batch_id"]: row["product_id"] for row in batch_products}
+        # 与会话产一致：候选设备按面料类别展开，同类产品维护过的设备本产品同样可用。
+        mapping_scope = await cls._load_mapping_scope(
+            session, tenant_id, product_by_batch.values(),
+        )
         mappings = (
             await session.scalars(
                 select(ProductResourceMappingModel).where(
@@ -6558,14 +6820,11 @@ class ScheduleService:
                 )
             )
         ).all()
-        mappings_by_product_operation: dict[tuple[int, int], list[ProductResourceMappingModel]] = {}
-        for mapping in mappings:
-            if mapping.product_id is None or mapping.operation_id is None:
-                continue
-            mappings_by_product_operation.setdefault(
-                (int(mapping.product_id), int(mapping.operation_id)),
-                [],
-            ).append(mapping)
+        def _scoped(product_id, operation_ref_id):
+            return cls._scoped_mappings(
+                mappings, int(product_id), int(operation_ref_id),
+                mapping_scope.get(int(product_id)),
+            )
         machine_calendars = (
             await session.scalars(
                 select(ResourceCalendarModel).where(
@@ -6631,11 +6890,11 @@ class ScheduleService:
                 raise CustomException(msg=f"任务 {task.task_no} 的设备不可用，不能确认", status_code=400)
             if operation is None or product_id is None:
                 raise CustomException(msg=f"任务 {task.task_no} 缺少工艺或产品关联，不能确认", status_code=400)
-            operation_mappings = mappings_by_product_operation.get(
-                (int(product_id), int(operation.operation_id)),
-                [],
-            )
-            if not cls._machine_matches_operation(machine, operation, operation_mappings):
+            operation_mappings = _scoped(product_id, operation.operation_id)
+            if not cls._machine_matches_operation(
+                machine, operation, operation_mappings,
+                owner_product_id=int(product_id),
+            ):
                 raise CustomException(
                     msg=f"任务 {task.task_no} 的设备不符合产品工序资源映射，不能确认",
                     status_code=400,
@@ -7330,11 +7589,19 @@ class ScheduleService:
                     JOIN xinlan_production_order po ON po.id=b.production_order_id AND po.tenant_id=b.tenant_id
                     JOIN xinlan_sales_order_line sol ON sol.id=po.sales_order_line_id AND sol.tenant_id=po.tenant_id
                     WHERE b.id=:batch AND b.tenant_id=:tenant"""), {"batch": task.batch_id, "tenant": tenant_id})
+                adjust_scope = (
+                    await cls._load_mapping_scope(session, tenant_id, [product_id])
+                    if product_id else {}
+                )
                 mappings = (await session.scalars(select(ProductResourceMappingModel).where(
                     ProductResourceMappingModel.tenant_id == tenant_id,
-                    ProductResourceMappingModel.product_id == product_id,
-                    ProductResourceMappingModel.operation_id == operation.operation_id))).all() if operation else []
-                if not operation or not product_id or not cls._machine_matches_operation(machine, operation, mappings):
+                    ProductResourceMappingModel.product_id.in_(
+                        adjust_scope.get(int(product_id)) or {int(product_id)}
+                    ),
+                    ProductResourceMappingModel.operation_id == operation.operation_id))).all() if operation and product_id else []
+                if not operation or not product_id or not cls._machine_matches_operation(
+                    machine, operation, mappings, owner_product_id=int(product_id),
+                ):
                     raise CustomException(msg="目标设备不符合产品工序资源映射", status_code=400)
                 calendars = (await session.scalars(select(ResourceCalendarModel).where(
                     ResourceCalendarModel.tenant_id == tenant_id,
@@ -8298,6 +8565,8 @@ class ScheduleService:
         quantity: Decimal,
         product_id: int,
         capacity_basis: str,
+        scope_product_ids: set[int] | None = None,
+        high_capacity: bool = True,
         forced_machine: dict[int, int] | None = None,
     ) -> dict:
         """逐工序在已锁计划之外找连续时窗（纯内存，不落库）。
@@ -8322,10 +8591,15 @@ class ScheduleService:
             eligible_machines = [
                 machine
                 for machine in machines
-                if cls._machine_matches_operation(machine, operation, operation_mappings)
+                if cls._machine_matches_operation(
+                    machine, operation, operation_mappings,
+                    owner_product_id=product_id,
+                )
             ]
             if not eligible_machines:
-                if not cls._has_machine_capability(operation, product_id, mappings):
+                if not cls._has_machine_capability(
+                    operation, product_id, mappings, scope_product_ids,
+                ):
                     steps.append({
                         "process_operation_id": operation.id,
                         "seq_no": operation.seq_no,
@@ -8347,6 +8621,7 @@ class ScheduleService:
             durations = {
                 machine.id: cls._machine_minutes(
                     operation, machine, quantity, operation_mappings, capacity_basis,
+                    owner_product_id=product_id,
                 )
                 for machine in eligible_machines
             }
@@ -8360,7 +8635,9 @@ class ScheduleService:
             candidates = []
             # 与正式排产同一口径：优先机台（PREFERRED）按「晚一天开工」当量参与排序，
             # 优先台排得下就用它，排不下仍落到其他相符设备。
-            preferred_ids = cls._preferred_machine_ids(operation_mappings, eligible_machines)
+            preferred_ids = cls._preferred_machine_ids(
+                operation_mappings, eligible_machines, owner_product_id=product_id,
+            )
             for machine in eligible_machines:
                 window = cls._find_available_window(
                     machine, cursor, durations[machine.id],
@@ -8385,7 +8662,11 @@ class ScheduleService:
                     "reason": "在已锁计划、设备预占和停机日历之外没有找到连续时间窗",
                 })
                 break
-            ranked = sorted(candidates, key=lambda item: (item[0], item[1], item[2].id))
+            # 高产能设备优先与正式排产同一层级：产能相同时才比较可开工时刻与台账顺序。
+            ranked = sorted(
+                candidates,
+                key=lambda item: (item[4] if high_capacity else 0, item[0], item[1], item[2].id),
+            )
             option_pools.append((operation, [
                 {
                     "machine_id": item[2].id,
@@ -8570,11 +8851,17 @@ class ScheduleService:
         if not operations:
             raise CustomException(msg="生产批次没有可用工艺步骤", status_code=400)
 
+        # 与正式排产一致：候选设备按面料类别展开，同类产品维护过的设备同样可用。
+        mapping_scope = await cls._load_mapping_scope(
+            session, tenant_id, [batch["product_id"]],
+        )
         mappings = (
             await session.scalars(
                 select(ProductResourceMappingModel).where(
                     ProductResourceMappingModel.tenant_id == tenant_id,
-                    ProductResourceMappingModel.product_id == batch["product_id"],
+                    ProductResourceMappingModel.product_id.in_(
+                        mapping_scope.get(batch["product_id"]) or {batch["product_id"]}
+                    ),
                     ProductResourceMappingModel.status == "ACTIVE",
                 )
             )
@@ -8632,9 +8919,8 @@ class ScheduleService:
         ).all()
 
         # 插单试算的时长口径必须与正式排产一致：按产能矩阵给每台候选设备各自折算。
-        capacity_basis = cls._planning_objective_params(
-            operational_rules.get("policy") or {}
-        )["capacity_basis"]
+        insert_params = cls._planning_objective_params(operational_rules.get("policy") or {})
+        capacity_basis = insert_params["capacity_basis"]
         insert_kwargs = {
             "operations": operations,
             "operation_names": operation_names,
@@ -8649,6 +8935,8 @@ class ScheduleService:
             "quantity": quantity,
             "product_id": batch["product_id"],
             "capacity_basis": capacity_basis,
+            "scope_product_ids": mapping_scope.get(batch["product_id"]),
+            "high_capacity": insert_params["high_capacity"],
         }
         simulation = cls._simulate_insert_steps(**insert_kwargs)
         steps = simulation["steps"]

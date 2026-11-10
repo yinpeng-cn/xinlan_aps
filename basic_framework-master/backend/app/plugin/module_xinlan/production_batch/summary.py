@@ -115,23 +115,57 @@ FROM (
     ) parameters ON true
     LEFT JOIN LATERAL (
         SELECT jsonb_agg(jsonb_build_object(
-            'operation_id', m.operation_id, 'resource_type', m.resource_type,
-            'resource_code', m.resource_code, 'mapping_type', m.mapping_type,
-            'min_batch_qty', m.min_batch_qty, 'max_batch_qty', m.max_batch_qty,
-            'operation_code', op.operation_code, 'operation_name', op.operation_name,
-            'machine_id', machine.id, 'machine_name', machine.machine_name,
-            'machine_code', machine.machine_code, 'machine_type', machine.machine_type,
-            'machine_model', machine.machine_model, 'machine_status', machine.status,
-            'workshop_id', workshop.id, 'workshop_code', workshop.workshop_code,
-            'workshop_name', workshop.workshop_name) ORDER BY m.operation_id, m.id) AS rows,
-            MIN(m.max_batch_qty) FILTER (WHERE m.max_batch_qty > 0) AS capacity
-        FROM public.xinlan_product_resource_mapping m
-        LEFT JOIN public.xinlan_operation op ON op.tenant_id = m.tenant_id AND op.id = m.operation_id
-        LEFT JOIN public.xinlan_machine machine
-          ON machine.tenant_id = m.tenant_id AND machine.machine_code = m.resource_code
-        LEFT JOIN public.xinlan_workshop workshop
-          ON workshop.tenant_id = machine.tenant_id AND workshop.id = machine.workshop_id
-        WHERE m.tenant_id = po.tenant_id AND m.product_id = p.id AND m.status = 'ACTIVE'
+                   'operation_id', ranked.operation_id, 'resource_type', ranked.resource_type,
+                   'resource_code', ranked.resource_code, 'mapping_type', ranked.mapping_type,
+                   'min_batch_qty', ranked.min_batch_qty, 'max_batch_qty', ranked.max_batch_qty,
+                   'operation_code', ranked.operation_code, 'operation_name', ranked.operation_name,
+                   'machine_id', ranked.machine_id, 'machine_name', ranked.machine_name,
+                   'machine_code', ranked.machine_code, 'machine_type', ranked.machine_type,
+                   'machine_model', ranked.machine_model, 'machine_status', ranked.machine_status,
+                   'workshop_id', ranked.workshop_id, 'workshop_code', ranked.workshop_code,
+                   'workshop_name', ranked.workshop_name)
+                   ORDER BY ranked.operation_id, ranked.resource_type, ranked.resource_code) AS rows,
+               -- 单批容量只取本产品自己的映射，同类产品的映射只提供候选设备。
+               (SELECT MIN(m2.max_batch_qty)
+                  FROM public.xinlan_product_resource_mapping m2
+                 WHERE m2.tenant_id = po.tenant_id AND m2.product_id = p.id
+                   AND m2.status = 'ACTIVE' AND m2.max_batch_qty > 0) AS capacity
+        FROM (
+            -- 候选设备按面料类别展开，与排产 _load_mapping_scope 同口径；同一工序
+            -- 同一设备只保留一行，本产品自己的映射优先。
+            SELECT DISTINCT ON (m.operation_id, m.resource_type, m.resource_code)
+                   m.operation_id, m.resource_type, m.resource_code, m.mapping_type,
+                   m.min_batch_qty, m.max_batch_qty, op.operation_code, op.operation_name,
+                   machine.id AS machine_id, machine.machine_name, machine.machine_code,
+                   machine.machine_type, machine.machine_model, machine.status AS machine_status,
+                   workshop.id AS workshop_id, workshop.workshop_code, workshop.workshop_name
+            FROM public.xinlan_product_resource_mapping m
+            LEFT JOIN public.xinlan_operation op
+              ON op.tenant_id = m.tenant_id AND op.id = m.operation_id
+            LEFT JOIN public.xinlan_machine machine
+              ON machine.tenant_id = m.tenant_id AND machine.machine_code = m.resource_code
+            LEFT JOIN public.xinlan_workshop workshop
+              ON workshop.tenant_id = machine.tenant_id AND workshop.id = machine.workshop_id
+            WHERE m.tenant_id = po.tenant_id AND m.status = 'ACTIVE'
+              AND m.operation_id IN (
+                  SELECT o.operation_id FROM public.xinlan_process_operation o
+                  WHERE o.tenant_id = po.tenant_id AND o.route_id = first_batch.route_id
+              )
+              AND m.product_id IN (
+                  SELECT sibling.id FROM public.xinlan_product sibling
+                  WHERE sibling.tenant_id = po.tenant_id
+                    AND (
+                        sibling.id = p.id
+                        OR (
+                            NULLIF(btrim(p.product_category), '') IS NOT NULL
+                            AND NULLIF(btrim(sibling.product_category), '')
+                                = NULLIF(btrim(p.product_category), '')
+                        )
+                    )
+              )
+            ORDER BY m.operation_id, m.resource_type, m.resource_code,
+                     CASE WHEN m.product_id = p.id THEN 0 ELSE 1 END, m.id
+        ) ranked
     ) resources ON true
     LEFT JOIN LATERAL (
         SELECT jsonb_agg(to_jsonb(b) ORDER BY CASE WHEN b.batch_no ~ '-P[0-9]+$'
