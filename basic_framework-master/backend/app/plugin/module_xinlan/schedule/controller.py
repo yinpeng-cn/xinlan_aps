@@ -63,6 +63,21 @@ async def send_mes_controller(
     return ResponseSchema(data=await send_mes(db, auth.tenant_id, data.batch_nos, auth.user.id if auth.user else None))
 
 
+@ScheduleRouter.post("/mes-verify", summary="只读核对APS批次与ERP排产表是否一一对应")
+async def verify_mes_controller(
+    data: ScheduleDispatchReceiptSchema,
+    db: Annotated[AsyncSession, Depends(db_getter)],
+    auth: Annotated[AuthSchema, Depends(AuthPermission(_QUERY))],
+) -> ResponseSchema[dict]:
+    from app.core.exceptions import CustomException
+    from .mes_numbering import NumberingUnavailable
+    from .mes_verify import verify_batches
+    try:
+        return ResponseSchema(data=await verify_batches(db, auth.tenant_id, data.batch_nos))
+    except NumberingUnavailable as exc:
+        raise CustomException(msg=exc.msg, status_code=503) from None
+
+
 @ScheduleRouter.get("/mes-dispatches", summary="查询持久化MES下发包及真实回执")
 async def mes_dispatch_history_controller(
     db: Annotated[AsyncSession, Depends(db_getter)],

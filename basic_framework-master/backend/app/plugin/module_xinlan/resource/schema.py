@@ -41,11 +41,13 @@ class CalendarQuery:  # noqa: B903 - FastAPI 通过 Depends 收集查询参数
         start_at: datetime | None = Query(default=None, description="开始时间"),
         end_at: datetime | None = Query(default=None, description="结束时间"),
         calendar_type: str | None = Query(default=None, description="日历类型"),
+        definitions_only: bool = Query(default=False, description="仅返回人工维护的日历定义，不含展开到设备的派生行"),
     ) -> None:
         self.resource_code = resource_code
         self.start_at = start_at
         self.end_at = end_at
         self.calendar_type = calendar_type
+        self.definitions_only = definitions_only
 
 
 class CalendarCreate(BaseModel):
@@ -60,6 +62,22 @@ class CalendarCreate(BaseModel):
     reason: str | None = None
     source_system: str = "MANUAL"
     source_version: str = "V1"
+    status: str = "ACTIVE"
+
+
+class CalendarDefinitionSave(BaseModel):
+    """资源日历按「一个资源一条定义」保存：生效日之后的日历行整体重写后再展开到设备。"""
+
+    resource_type: str = Field(default="WORKSHOP", min_length=1)
+    resource_code: str = Field(..., min_length=1, max_length=64)
+    calendar_type: str = Field(default="WORK")
+    shift_template_id: int | None = None
+    shift_name: str | None = None
+    inherit_parent: bool = True
+    weekdays: list[int] = Field(default_factory=list)
+    effective_from: date
+    effective_to: date | None = None
+    reason: str | None = None
     status: str = "ACTIVE"
 
 

@@ -297,6 +297,7 @@ def test_inventory_keeps_real_trial_demand_without_fake_history(monkeypatch):
     for method, result in {
         "get_yarn_materials": [material], "material_profiles": {}, "supplier_suggestions": {1:["S1"]},
         "scheme_reservations_by_material": {1:[pending]}, "stock_sums": {1:Decimal(2)},
+        "stock_balances": {1:{"book":Decimal(2),"returned":Decimal(0),"usable":Decimal(2)}},
         "leftover_sums": {}, "purchase_demand_sums": {1:(Decimal(7),Decimal(8),Decimal(9))},
     }.items():
         monkeypatch.setattr(YarnCRUD, method, AsyncMock(return_value=result))

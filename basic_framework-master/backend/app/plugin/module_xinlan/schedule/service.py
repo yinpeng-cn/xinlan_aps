@@ -3771,6 +3771,52 @@ class ScheduleService:
         return rows
 
     @staticmethod
+    def _yarn_display_fields(material: dict, yarn: dict | None) -> dict[str, str]:
+        """为排产页面整理可读的纱线名称、规格和厂家。
+
+        ``xinlan_material`` 是库存/物料主数据，历史迁移中有些记录的
+        ``material_name`` 只保存了物料编码、``specification`` 只保存了数字纱支。
+        订单工艺卡已经带有纤维、纱支、颜色和品牌，这些字段用于展示补全，
+        不改变库存物料的主键和库存计算口径。
+        """
+        material = material or {}
+        yarn = yarn or {}
+        code = str(material.get("material_code") or "").strip()
+        raw_name = str(material.get("material_name") or "").strip()
+        raw_spec = str(material.get("specification") or "").strip()
+
+        fiber = str(yarn.get("fiber") or yarn.get("material_name") or "").strip()
+        if fiber and not fiber.endswith("纱"):
+            fiber = f"{fiber}纱"
+        # 只有在主数据为空或等于编码时才使用工艺卡名称，避免覆盖已经维护好的名称。
+        name = raw_name if raw_name and raw_name.casefold() != code.casefold() else fiber
+        name = name or raw_name or code
+
+        count = str(yarn.get("yarn_count") or yarn.get("count") or "").strip()
+        color = str(yarn.get("color") or yarn.get("yarn_color") or "").strip()
+        card_spec = " ".join(part for part in (count, color) if part)
+        # 迁移后的纯数字 specification 只是纱支，工艺卡规格更完整时优先使用。
+        specification = card_spec if card_spec and (not raw_spec or raw_spec.isdigit()) else (raw_spec or card_spec)
+        brand = str(
+            yarn.get("brand")
+            or yarn.get("supplier")
+            or yarn.get("manufacturer")
+            or yarn.get("gongyingshang")
+            or ""
+        ).strip()
+        return {
+            "display_name": name,
+            "display_specification": specification,
+            "supplier": brand,
+            "brand": brand,
+            "fiber": str(yarn.get("fiber") or "").strip(),
+            "color": color,
+            "yarn_count": count,
+            "yarn_type": str(yarn.get("yarn_type") or "").strip(),
+            "yarn_code": str(yarn.get("yarn_code") or "").strip(),
+        }
+
+    @staticmethod
     def _yarn_material_code(row: dict) -> str:
         # yarn_material_code = Oracle JINSHAMEMO/WEISHAMEMO，
         # yarn_code = Oracle JGUIGE/WGUIGE，兼容早期只迁入代号的记录。
@@ -3902,6 +3948,20 @@ class ScheduleService:
             if material_id is not None:
                 role = "经纱" if str(yarn.get("role") or "").upper() == "WARP" else "纬纱"
                 material_roles.setdefault(int(material_id), []).append(role)
+        # 同一物料可能在经纬纱位重复出现；首条工艺卡记录作为展示元数据，
+        # 需求、库存和预占仍按 material_id 汇总。
+        yarn_display_by_material: dict[int, dict[str, str]] = {}
+        for yarn in ScheduleService._order_yarn_rows(context):
+            material_id = yarn.get("material_id")
+            if material_id is None:
+                material_id = material_code_to_id.get(
+                    ScheduleService._yarn_material_code(yarn).casefold()
+                )
+            if material_id is None or int(material_id) in yarn_display_by_material:
+                continue
+            material = material_by_id.get(int(material_id))
+            if material is not None:
+                yarn_display_by_material[int(material_id)] = cls._yarn_display_fields(material, yarn)
         if context["warp_material_id"] is not None:
             material_roles.setdefault(int(context["warp_material_id"]), []).append("经纱")
         if context["weft_material_id"] is not None:
@@ -4019,6 +4079,13 @@ class ScheduleService:
                     "material_code": material["material_code"],
                     "material_name": material["material_name"],
                     "specification": material["specification"],
+                    **yarn_display_by_material.get(
+                        material_id,
+                        cls._yarn_display_fields(material, None),
+                    ),
+                    # 保留主数据原值，便于接口调试和后续数据治理，不供页面默认展示。
+                    "master_material_name": material["material_name"],
+                    "master_specification": material["specification"],
                     "quantity_unit": material["quantity_unit"] or "kg",
                     "quantity_per": quantity_per,
                     "roles": material_roles.get(material_id, []),

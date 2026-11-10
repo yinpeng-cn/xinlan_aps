@@ -163,7 +163,18 @@
     const routePairs=new Set(md.state.processRoutes.flatMap(route=>route.steps.map(step=>({product:String(route.product||""),process:String(step.process||"")}))));routePairs.forEach(pair=>{if(!md.state.capacityMatrix.some(row=>row.active&&row.process===pair.process&&(row.product===pair.product||row.productCodes?.includes(pair.product))))issues.push(`${pair.product}/${pair.process}没有产能记录`);});return issues;
   }
   function calendarIssues(){
-    const issues=[];md.state.resourceCalendars.forEach(row=>{if(!md.state.shiftTemplates.some(t=>String(t.id)===String(row.shiftTemplateId)))issues.push(`${row.id}引用不存在的班次模板`);if(row.scope==="machine"&&!md.getMachine(row.resourceId))issues.push(`${row.id}设备${row.resourceId}不存在`);});return issues;
+    const issues=[];
+    if(backendCalendarReady){
+      backendCalendars.forEach(row=>{
+        const name=calendarResourceName(row);
+        if(!row.templateId&&!row.shiftName)issues.push(`${name}未绑定班次模板`);
+        if(!row.days.size)issues.push(`${name}没有生产日`);
+        if(row.scope==="machine"&&!md.getMachine(row.resourceCode))issues.push(`设备${row.resourceCode}不在设备台账`);
+      });
+      return issues;
+    }
+    md.state.resourceCalendars.forEach(row=>{if(!md.state.shiftTemplates.some(t=>String(t.id)===String(row.shiftTemplateId)))issues.push(`${row.id}引用不存在的班次模板`);if(row.scope==="machine"&&!md.getMachine(row.resourceId))issues.push(`${row.id}设备${row.resourceId}不存在`);});
+    return issues;
   }
   function renderCapacity(){
     const rows=md.state.capacityMatrix.filter(row=>String(row.category||"").trim()),avg=rows.length?Math.round(rows.reduce((n,x)=>n+x.efficiency,0)/rows.length):0;
@@ -177,62 +188,73 @@
       return `<tr><td title="${escapeHtml(row.category?`覆盖 ${row.coverage||1} 个产品`:'产品分类未维护；未使用产品编码代替')}"><b>${escapeHtml(row.category||"")}</b></td><td>${escapeHtml(row.process)}</td><td><span class="p0-code">${escapeHtml(row.machineId)}</span><div class="p0-sub">${escapeHtml(machine?.name||row.machineName||"设备缺失")}</div></td><td>${standard.toLocaleString()} ${unit}</td><td>${actual==null?"—":`${actual.toLocaleString()} ${unit}`}</td><td>${efficiency}%</td><td><b>${effective>0?effective.toLocaleString():"—"}</b>${effective>0?` ${unit}`:""}<div class="p0-sub">${effectiveSource}</div></td><td>${minRun>0?`${minRun.toLocaleString()} 米/批`:"—"}</td><td>${escapeHtml(row.source||"—")}</td><td><span class="p0-action" data-capacity-edit="${row.id}">编辑</span><span class="p0-action danger" data-capacity-delete="${row.id}">删除</span></td></tr>`;
     }).join("")||'<tr><td colspan="10" class="empty-cell">暂无产能记录</td></tr>';
   }
-  const scopeName={factory:"工厂",workshop:"车间",workCenter:"工作中心",machine:"设备"},weekName=["日","一","二","三","四","五","六"];
+  const scopeName={factory:"工厂",workshop:"车间",work_center:"工作中心",machine:"设备"},weekName=["日","一","二","三","四","五","六"];
   // 排产判设备时窗只读 xinlan_resource_calendar 里 resource_type=MACHINE 的行；车间级日历保存时按
-  // WSFAN:<车间行id> 展开到所属每台设备。本表把库里的真值按「车间 → 所属设备」聚合成只读台账。
+  // WSFAN:<车间行id> 展开到所属每台设备。本表只列人工维护的日历定义（不含展开行），
+  // 同一资源按最近一次生效的定义显示；历史定义仍在库里，可到「车间日历」按日期查看。
   const calendarTypeLabel={WORK:"工作日历",MAINTENANCE:"保养日历",STOP:"停产日历",HOLIDAY:"节假日"};
   const calendarTypeOrder=["WORK","MAINTENANCE","STOP","HOLIDAY"];
-  let backendCalendars=[],backendCalendarReady=false,calendarPager=null;
+  const scopeOrder={factory:0,workshop:1,work_center:2,machine:3};
+  const weekdayOrder=[1,2,3,4,5,6,0];
+  let backendCalendars=[],backendCalendarReady=false,backendWorkshops=[],calendarPager=null;
   const beijingDay=value=>{const date=new Date(value);return Number.isNaN(date.getTime())?null:new Date(date.getTime()+8*36e5)};
   const dayKey=date=>`${date.getUTCFullYear()}-${String(date.getUTCMonth()+1).padStart(2,"0")}-${String(date.getUTCDate()).padStart(2,"0")}`;
-  const dayText=key=>key?key.replaceAll("-","/"):"—";
-  function weekdaySummary(days){
-    const list=[...days].sort((a,b)=>a-b);
-    if(!list.length)return "";
-    if(list.length===7)return "每日";
-    const contiguous=list.every((value,index)=>index===0||value===list[index-1]+1);
-    return contiguous&&list.length>1?`周${weekName[list[0]]}~周${weekName[list[list.length-1]]}`:list.map(value=>`周${weekName[value]}`).join("、");
+  function weekdayText(days){
+    const set=new Set([...days].map(Number));
+    return weekdayOrder.filter(day=>set.has(day)).map(day=>`周${weekName[day]}`).join("、")||"—";
   }
   function aggregateCalendars(rows){
-    const groups=new Map();
+    const resources=new Map();
     (rows||[]).forEach(row=>{
       const calendarType=String(row.calendar_type||"").toUpperCase();
       // AVAILABLE / OCCUPIED 是排产运行时的设备预占记录，不是工作日历配置，不进继承台账。
       if(!calendarTypeLabel[calendarType])return;
-      const fanout=String(row.source_system||"").toUpperCase()==="WORKSHOP_FANOUT";
-      const signature=[row.resource_type,row.resource_code,calendarType,row.shift_template_id||"",row.shift_name||"",fanout?"F":"O"].join("|");
-      let group=groups.get(signature);
-      if(!group){
-        group={scope:String(row.resource_type||"").toLowerCase(),resourceCode:String(row.resource_code||""),workshopName:String(row.workshop_name||row.resource_code||""),calendarType,shiftTemplateId:row.shift_template_id,shiftName:row.shift_name||"",fanout,days:new Set(),weekdays:new Set(),from:"",to:""};
-        groups.set(signature,group);
-      }
+      const scope=String(row.resource_type||"").toLowerCase();
+      if(!(scope in scopeName))return;
       const day=beijingDay(row.start_at);
       if(!day)return;
-      const key=dayKey(day);
-      group.days.add(key);
-      group.weekdays.add(day.getUTCDay());
-      if(!group.from||key<group.from)group.from=key;
-      if(!group.to||key>group.to)group.to=key;
+      const key=[scope,row.resource_code,calendarType].join("|");
+      let resource=resources.get(key);
+      if(!resource){
+        resource={key,scope,resourceCode:String(row.resource_code||""),calendarType,resourceName:String(row.workshop_name||row.resource_code||""),tenantName:String(row.tenant_name||""),definitions:new Map()};
+        resources.set(key,resource);
+      }
+      const signature=[row.shift_template_id||"",row.shift_name||"",row.inherit_parent?"1":"0"].join("|");
+      let definition=resource.definitions.get(signature);
+      if(!definition){
+        definition={templateId:row.shift_template_id||null,shiftName:String(row.shift_name||""),inherit:row.inherit_parent!==false,days:new Set(),weekdays:new Set(),from:"",to:""};
+        resource.definitions.set(signature,definition);
+      }
+      const text=dayKey(day);
+      definition.days.add(text);
+      definition.weekdays.add(day.getUTCDay());
+      if(!definition.from||text<definition.from)definition.from=text;
+      if(!definition.to||text>definition.to)definition.to=text;
     });
-    return [...groups.values()].sort((a,b)=>{
-      const byWorkshop=a.workshopName.localeCompare(b.workshopName,"zh");
-      if(byWorkshop)return byWorkshop;
-      if(a.scope!==b.scope)return a.scope==="workshop"?-1:1;
-      return a.resourceCode.localeCompare(b.resourceCode)||calendarTypeOrder.indexOf(a.calendarType)-calendarTypeOrder.indexOf(b.calendarType);
+    return [...resources.values()].map(resource=>{
+      // 同一资源换过班次时，取最近一次生效的定义展示，避免同一车间在表里出现两行。
+      const latest=[...resource.definitions.values()].sort((a,b)=>a.from.localeCompare(b.from)).pop();
+      return {...resource,...latest,dayCount:latest.days.size};
+    }).sort((a,b)=>{
+      const byScope=(scopeOrder[a.scope]??9)-(scopeOrder[b.scope]??9);
+      if(byScope)return byScope;
+      return a.resourceName.localeCompare(b.resourceName,"zh")||a.resourceCode.localeCompare(b.resourceCode)||calendarTypeOrder.indexOf(a.calendarType)-calendarTypeOrder.indexOf(b.calendarType);
     });
+  }
+  function calendarResourceName(row){
+    if(row.scope==="workshop")return row.resourceName||row.resourceCode;
+    if(row.scope==="machine")return md.getMachine(row.resourceCode)?.name||row.resourceCode;
+    if(row.scope==="factory")return row.resourceCode==="XL-FACTORY"?"鑫兰工厂":(row.resourceName||row.tenantName||row.resourceCode);
+    return row.resourceName||row.resourceCode;
   }
   function calendarPagerFor(){
     if(!calendarPager)calendarPager=window.XinlanPager?.create({after:()=>$("#p0CalendarBody")?.closest(".table-wrap"),unit:"条",pageSize:20,onChange:()=>renderCalendar()})||{slice:rows=>rows,reset(){}};
     return calendarPager;
   }
   function calendarLedgerRow(row){
-    const isWorkshop=row.scope==="workshop";
-    const template=md.state.shiftTemplates.find(item=>String(item.id)===String(row.shiftTemplateId));
-    const resourceName=isWorkshop?row.workshopName:(md.getMachine(row.resourceCode)?.name||row.resourceCode);
-    const period=row.from?(row.from===row.to?dayText(row.from):`${dayText(row.from)}<div class="p0-sub">~ ${dayText(row.to)}</div>`):"—";
-    const workingDays=row.days.size?`${weekdaySummary(row.weekdays)}<div class="p0-sub">共 ${row.days.size} 天</div>`:"—";
-    const inherit=isWorkshop||!row.fanout?"独立日历":`继承 ${escapeHtml(row.workshopName)}`;
-    return `<tr><td>${scopeName[row.scope]||row.scope}<div class="p0-sub">${calendarTypeLabel[row.calendarType]||row.calendarType}</div></td><td${isWorkshop?"":' style="padding-left:22px"'}>${isWorkshop?"":'<span class="p0-sub">└ </span>'}<span class="p0-code">${escapeHtml(resourceName)}</span><div class="p0-sub">${escapeHtml(row.resourceCode)}</div></td><td>${escapeHtml(template?.name||row.shiftName||"—")}</td><td>${workingDays}</td><td>${period}</td><td>${inherit}</td><td><span class="p0-action" data-calendar-goto="${escapeHtml(row.resourceCode)}">去车间日历维护</span></td></tr>`;
+    const template=md.state.shiftTemplates.find(item=>String(item.id)===String(row.templateId));
+    const typeHint=row.calendarType==="WORK"?"":`<div class="p0-sub">${calendarTypeLabel[row.calendarType]||row.calendarType}</div>`;
+    return `<tr><td>${scopeName[row.scope]||row.scope}${typeHint}</td><td><span class="p0-code">${escapeHtml(calendarResourceName(row))}</span><div class="p0-sub">${escapeHtml(row.resourceCode)}</div></td><td>${escapeHtml(template?.name||row.shiftName||"—")}</td><td>${weekdayText(row.weekdays)}</td><td>${escapeHtml(row.from||"—")}</td><td>${row.inherit?"继承上级例外":"独立日历"}</td><td><span class="p0-action" data-calendar-edit="${escapeHtml(row.key)}">编辑</span><span class="p0-action danger" data-calendar-delete="${escapeHtml(row.key)}">删除</span></td></tr>`;
   }
   function renderCalendar(){
     $("#p0ShiftBody").innerHTML=md.state.shiftTemplates.map(row=>`<tr><td><span class="p0-code">${escapeHtml(row.code||row.id)}</span><div class="p0-sub">${escapeHtml(row.name)}</div></td><td>${row.shifts.length}班</td><td>${workingHours(row)}小时/日</td><td>${row.shifts.map(s=>`${escapeHtml(s.name)} ${s.start}-${s.end}`).join("<br>")}</td><td><span class="p0-status ${row.active?'on':'off'}">${row.active?'启用':'停用'}</span></td><td><span class="p0-action" data-shift-edit="${row.id}">编辑</span><span class="p0-action danger" data-shift-delete="${row.id}">删除</span></td></tr>`).join("")||'<tr><td colspan="6" class="empty-cell">暂无班次模板</td></tr>';
@@ -245,7 +267,7 @@
   }
   async function loadResourceCalendars(){
     try{
-      const rows=await shiftApi("/xinlan/workshop-calendars");
+      const rows=await shiftApi("/xinlan/workshop-calendars?definitions_only=true");
       backendCalendars=aggregateCalendars(rows);
       backendCalendarReady=true;
       calendarPager?.reset();
@@ -259,10 +281,9 @@
       return false;
     }
   }
-  function gotoWorkshopCalendar(){
-    const item=document.querySelector('.sidebar .menu-item[data-app-module="workshop-calendar"]');
-    if(item){item.click();return}
-    window.XinlanModuleRegistry?.show?.("workshop-calendar");
+  async function loadWorkshops(){
+    try{backendWorkshops=await shiftApi("/xinlan/workshops")||[]}catch(_){backendWorkshops=[]}
+    return backendWorkshops;
   }
   function ensureSourceBadges(){
     const calendarPanel=$("#panel-shiftcalendar .panel-heading");
@@ -349,9 +370,54 @@
     $("#p0ModalBody").onclick=e=>{if(e.target.classList.contains("p0-shift-remove"))e.target.closest('[data-shift-line]').remove();};
   }
   function calendarForm(row){
-    row=row||{id:nextId("RCAL",md.state.resourceCalendars),scope:"machine",resourceId:"",resourceName:"",shiftTemplateId:md.state.shiftTemplates[0]?.id||"",weekdays:[1,2,3,4,5,6],inherit:true,effectiveFrom:today(),active:true};
-    const scopeOptions=[["factory","工厂"],["workshop","车间"],["workCenter","工作中心"],["machine","设备"]].map(x=>`<option value="${x[0]}" ${row.scope===x[0]?'selected':''}>${x[1]}</option>`).join("");const shifts=md.state.shiftTemplates.map(x=>`<option value="${x.id}" ${String(x.id)===String(row.shiftTemplateId)?'selected':''}>${escapeHtml(x.name)}</option>`).join("");const weekdays=[0,1,2,3,4,5,6].map((d,i)=>`<label><input type="checkbox" data-weekday="${d}" ${row.weekdays.includes(d)?'checked':''}>周${'日一二三四五六'[i]}</label>`).join("");
-    openModal("维护资源日历",`<div class="p0-form-grid"><div class="p0-form-label">日历编号</div><div class="p0-form-control"><input id="p0CalId" value="${row.id}" readonly></div><div class="p0-form-label">生效日期</div><div class="p0-form-control"><input id="p0CalEffective" type="date" value="${row.effectiveFrom}"></div><div class="p0-form-label">日历层级</div><div class="p0-form-control"><select id="p0CalScope">${scopeOptions}</select></div><div class="p0-form-label">班次模板</div><div class="p0-form-control"><select id="p0CalShift">${shifts}</select></div><div class="p0-form-label">资源编码</div><div class="p0-form-control"><input id="p0CalResourceId" value="${escapeHtml(row.resourceId)}"></div><div class="p0-form-label">资源名称</div><div class="p0-form-control"><input id="p0CalResourceName" value="${escapeHtml(row.resourceName||row.resourceId)}"></div><div class="p0-form-label">生产日</div><div class="p0-form-control full"><div class="p0-weekdays">${weekdays}</div></div><div class="p0-form-label">继承规则</div><div class="p0-form-control"><select id="p0CalInherit"><option value="1" ${row.inherit?'selected':''}>继承上级例外</option><option value="0" ${!row.inherit?'selected':''}>独立日历</option></select></div><div class="p0-form-label">状态</div><div class="p0-form-control"><select id="p0CalActive"><option value="1" ${row.active?'selected':''}>启用</option><option value="0" ${!row.active?'selected':''}>停用</option></select></div></div>`,()=>{const next={id:$("#p0CalId").value,scope:$("#p0CalScope").value,resourceId:$("#p0CalResourceId").value.trim(),resourceName:$("#p0CalResourceName").value.trim(),shiftTemplateId:$("#p0CalShift").value,weekdays:$$('[data-weekday]',$("#p0ModalBody")).filter(x=>x.checked).map(x=>Number(x.dataset.weekday)),inherit:$("#p0CalInherit").value==="1",effectiveFrom:$("#p0CalEffective").value,active:$("#p0CalActive").value==="1"};if(!next.resourceId)throw new Error("请填写资源编码");if(!next.weekdays.length)throw new Error("至少选择一个生产日");md.upsertResourceCalendar(next);markChanged("资源日历");});
+    const templates=md.state.shiftTemplates;
+    const scope=row?.scope||"workshop";
+    const weekdays=row?.weekdays?.size?[...row.weekdays]:[1,2,3,4,5,6];
+    // 编辑时不能拿第一个模板兜底：没绑模板的历史行只有班次文本，兜底会把 24 小时全天静默写回去。
+    const templateId=row?(row.templateId??""):(templates[0]?.id||"");
+    const effectiveFrom=row?.from||today();
+    const scopeOptions=[["factory","工厂"],["workshop","车间"],["machine","设备"]].map(([value,label])=>`<option value="${value}" ${scope===value?'selected':''}>${label}</option>`).join("");
+    const unboundOption=row&&!row.templateId?`<option value="" selected>未绑定班次模板${row.shiftName?`（当前：${escapeHtml(row.shiftName)}）`:""}</option>`:"";
+    const shiftOptions=unboundOption+templates.map(item=>`<option value="${item.id}" ${String(item.id)===String(templateId)?'selected':''}>${escapeHtml(item.name||item.code)}</option>`).join("");
+    const weekdayBoxes=weekdayOrder.map(day=>`<label><input type="checkbox" data-weekday="${day}" ${weekdays.includes(day)?'checked':''}>周${weekName[day]}</label>`).join("");
+    // 下拉只列当前层级可选的资源，避免选了车间还能挑到设备编码。
+    const scopeResources={
+      factory:[["XL-FACTORY","鑫兰工厂（工厂）"]],
+      workshop:backendWorkshops.map(item=>[item.workshop_code,`${item.workshop_name}（${item.workshop_code}）`]),
+      machine:md.getMachines().map(item=>[item.id,`${item.name||item.id}（${item.id}）`])
+    };
+    const resourceOptionsHtml=target=>scopeResources[target].map(([value,label])=>`<option value="${escapeHtml(value)}">${escapeHtml(label)}</option>`).join("");
+    const resourcePlaceholder={factory:"工厂编码，如 XL-FACTORY",workshop:"车间编码，如 WS-WP-01",machine:"设备编码，如 W1-08"};
+    openModal("维护资源日历",`<div class="p0-form-grid"><div class="p0-form-label">日历编号</div><div class="p0-form-control"><input id="p0CalId" value="${escapeHtml(row?`RCAL-${row.resourceCode}`:"按资源编码生成")}" readonly></div><div class="p0-form-label">生效日期</div><div class="p0-form-control"><input id="p0CalEffective" type="date" value="${escapeHtml(effectiveFrom)}"></div><div class="p0-form-label">日历层级</div><div class="p0-form-control"><select id="p0CalScope">${scopeOptions}</select></div><div class="p0-form-label">班次模板</div><div class="p0-form-control"><select id="p0CalShift">${shiftOptions}</select></div><div class="p0-form-label">资源编码</div><div class="p0-form-control"><input id="p0CalResourceId" list="p0CalResourceList" value="${escapeHtml(row?.resourceCode||"")}" placeholder="${resourcePlaceholder[scope]}"><datalist id="p0CalResourceList">${resourceOptionsHtml(scope)}</datalist></div><div class="p0-form-label">资源名称</div><div class="p0-form-control"><input id="p0CalResourceName" value="${escapeHtml(row?calendarResourceName(row):"")}" readonly></div><div class="p0-form-label">生产日</div><div class="p0-form-control full"><div class="p0-weekdays">${weekdayBoxes}</div></div><div class="p0-form-label">继承规则</div><div class="p0-form-control"><select id="p0CalInherit"><option value="1" ${row?.inherit!==false?'selected':''}>继承上级例外</option><option value="0" ${row?.inherit===false?'selected':''}>独立日历</option></select></div><div class="p0-form-label">状态</div><div class="p0-form-control"><select id="p0CalActive"><option value="1" selected>启用</option><option value="0">停用</option></select></div><div class="p0-form-label"></div><div class="p0-form-control full"><div class="p0-inline-note">保存后按所选生产日生成自生效日起 12 个月的日历，车间级日历同时展开到该车间每台设备；排产只在已维护的日期内搜索时窗。</div></div></div>`,async()=>{
+      const nextScope=$("#p0CalScope").value;
+      const code=$("#p0CalResourceId").value.trim();
+      if(!code)throw new Error("请填写资源编码");
+      if(nextScope==="factory"&&code!=="XL-FACTORY")throw new Error("工厂级日历只支持 XL-FACTORY");
+      if(nextScope==="workshop"&&!backendWorkshops.some(item=>item.workshop_code===code||item.workshop_name===code))throw new Error(`车间 ${code} 不存在，请从列表选择车间编码`);
+      if(nextScope==="machine"&&!md.getMachine(code))throw new Error(`设备 ${code} 不在设备台账`);
+      const pickedDays=$$('[data-weekday]',$("#p0ModalBody")).filter(item=>item.checked).map(item=>Number(item.dataset.weekday));
+      if(!pickedDays.length)throw new Error("请至少选择一个生产日");
+      const template=$("#p0CalShift").value;
+      if(!template)throw new Error("请选择班次模板");
+      const result=await shiftApi("/xinlan/workshop-calendars/bulk",{method:"POST",body:JSON.stringify({resource_type:nextScope==="factory"?"FACTORY":nextScope==="machine"?"MACHINE":"WORKSHOP",resource_code:code,calendar_type:"WORK",shift_template_id:Number(template),inherit_parent:$("#p0CalInherit").value==="1",weekdays:pickedDays,effective_from:$("#p0CalEffective").value,reason:"系统设置-统一资源日历",status:$("#p0CalActive").value==="1"?"ACTIVE":"INACTIVE"})});
+      await loadResourceCalendars();
+      const fanout=result?.machine_calendar_rows?`，展开 ${result.machine_calendar_rows} 条设备日历`:"";
+      toast(`${result?.resource_name||code} 日历已保存（${result?.calendar_days||0} 天${fanout}）`);
+    });
+    // 名称只用于确认选中了哪个资源，真值由后端按编码解析；切换编码时同步回填。
+    const syncName=()=>{const code=$("#p0CalResourceId").value.trim();const workshop=backendWorkshops.find(item=>item.workshop_code===code||item.workshop_name===code);$("#p0CalResourceName").value=workshop?.workshop_name||(code==="XL-FACTORY"?"鑫兰工厂":md.getMachine(code)?.name||"");$("#p0CalId").value=code?`RCAL-${code}`:"按资源编码生成"};
+    $("#p0CalResourceId").oninput=syncName;
+    const scopeSelect=$("#p0CalScope");
+    scopeSelect.onchange=()=>{
+      const nextScope=scopeSelect.value;
+      $("#p0CalResourceList").innerHTML=resourceOptionsHtml(nextScope);
+      $("#p0CalResourceId").placeholder=resourcePlaceholder[nextScope];
+      if(!scopeResources[nextScope].some(([value])=>value===$("#p0CalResourceId").value.trim())){
+        $("#p0CalResourceId").value="";
+        $("#p0CalResourceName").value="";
+        $("#p0CalId").value="按资源编码生成";
+      }
+    };
   }
   function showCheck(id,issues,okText){const node=$(id);node.className=`p0-check-result show ${issues.length?'error':''}`;node.innerHTML=issues.length?`<b>发现 ${issues.length} 项问题：</b><br>${issues.map(escapeHtml).join("<br>")}`:`<b>检查通过：</b>${escapeHtml(okText)}`;}
   async function removeCapacity(row){
@@ -386,8 +452,8 @@
     };
     if(capacityCheck)capacityCheck.onclick=()=>showCheck("#p0CapacityCheckResult",capacityIssues(),`当前${md.state.capacityMatrix.length}条产能记录已覆盖生效工艺。`);
     if(addShift)addShift.onclick=()=>shiftForm(null);
-    // 资源日历的真值在车间日历页维护（保存后按车间展开到设备），本页只做只读台账。
-    if(addCalendar)addCalendar.onclick=()=>gotoWorkshopCalendar();
+    // 资源日历直接在本页维护：保存后后端按车间展开到设备，排产读取的仍是逐日设备日历行。
+    if(addCalendar)addCalendar.onclick=()=>calendarForm(null);
     if(syncCalendar)syncCalendar.onclick=async()=>{
       syncCalendar.disabled=true;
       try{
@@ -400,8 +466,7 @@
     if(calendarBound)return;
     calendarBound=true;
     root.addEventListener("click",e=>{
-      const editCap=e.target.closest('[data-capacity-edit]'),deleteCap=e.target.closest('[data-capacity-delete]'),editShift=e.target.closest('[data-shift-edit]'),deleteShift=e.target.closest('[data-shift-delete]'),editCal=e.target.closest('[data-calendar-edit]'),deleteCal=e.target.closest('[data-calendar-delete]'),gotoCal=e.target.closest('[data-calendar-goto]');
-      if(gotoCal)gotoWorkshopCalendar();
+      const editCap=e.target.closest('[data-capacity-edit]'),deleteCap=e.target.closest('[data-capacity-delete]'),editShift=e.target.closest('[data-shift-edit]'),deleteShift=e.target.closest('[data-shift-delete]'),editCal=e.target.closest('[data-calendar-edit]'),deleteCal=e.target.closest('[data-calendar-delete]');
       if(editCap)capacityForm(md.state.capacityMatrix.find(x=>x.id===editCap.dataset.capacityEdit));
       if(deleteCap&&confirm(`确认停用产能记录 ${deleteCap.dataset.capacityDelete}？`)){
         const row=md.state.capacityMatrix.find(x=>x.id===deleteCap.dataset.capacityDelete);
@@ -412,19 +477,32 @@
         if(md.state.resourceCalendars.some(x=>String(x.shiftTemplateId)===String(deleteShift.dataset.shiftDelete))){toast("该班次模板仍被资源日历引用，不能删除","error");}
         else shiftApi(`/xinlan/shift-templates/${deleteShift.dataset.shiftDelete}`,{method:"DELETE"}).then(loadShiftTemplates).then(()=>toast("班次模板已删除")).catch(error=>toast(`删除失败：${error.message}`,"error"));
       }
-      if(editCal)calendarForm(md.state.resourceCalendars.find(x=>x.id===editCal.dataset.calendarEdit));
-      if(deleteCal&&confirm(`确认删除资源日历 ${deleteCal.dataset.calendarDelete}？`)){md.removeResourceCalendar(deleteCal.dataset.calendarDelete);markChanged("资源日历");}
+      if(editCal){
+        const row=backendCalendars.find(x=>x.key===editCal.dataset.calendarEdit);
+        if(row)calendarForm(row);
+        else toast("资源日历需要连接后端服务维护","error");
+      }
+      if(deleteCal){
+        const row=backendCalendars.find(x=>x.key===deleteCal.dataset.calendarDelete);
+        if(!row){toast("资源日历需要连接后端服务维护","error");return}
+        const label=`${scopeName[row.scope]||row.scope}「${calendarResourceName(row)}」`;
+        if(!confirm(`确认删除${label}的${calendarTypeLabel[row.calendarType]||row.calendarType}？\n将删除该资源已配置的全部日期，并按车间重新展开设备日历。`))return;
+        const scopeCode=row.scope==="work_center"?"WORK_CENTER":row.scope.toUpperCase();
+        shiftApi(`/xinlan/workshop-calendars/definition?resource_type=${encodeURIComponent(scopeCode)}&resource_code=${encodeURIComponent(row.resourceCode)}&calendar_type=${encodeURIComponent(row.calendarType)}`,{method:"DELETE"})
+          .then(async result=>{await loadResourceCalendars();toast(`已删除 ${result?.deleted||0} 条日历${result?.machine_calendar_rows?`，重建 ${result.machine_calendar_rows} 条设备展开行`:""}`);})
+          .catch(error=>toast(`删除失败：${error.message}`,"error"));
+      }
     });
     // 车间日历页改完班次模板后切回来要看到最新结果；面板是模板克隆出来的，只能挂标记做幂等。
-    window.addEventListener("xinlan:module-changed",event=>{if(event.detail?.name==="system-settings"){renderAll();bind();loadShiftTemplates();loadResourceCalendars();}});
+    window.addEventListener("xinlan:module-changed",event=>{if(event.detail?.name==="system-settings"){renderAll();bind();loadShiftTemplates();loadWorkshops();loadResourceCalendars();}});
     root.addEventListener("click",event=>{
-      if(event.target.closest('.setting-nav-item[data-panel="shiftcalendar"]')){loadShiftTemplates();loadResourceCalendars();}
+      if(event.target.closest('.setting-nav-item[data-panel="shiftcalendar"]')){loadShiftTemplates();loadWorkshops();loadResourceCalendars();}
       if(event.target.closest('.setting-nav-item[data-panel="capacity"]'))refreshBackendCapacity(true);
     });
     window.addEventListener("focus",()=>refreshBackendCapacity());
     document.addEventListener("visibilitychange",()=>{if(document.visibilityState==="visible")refreshBackendCapacity();});
     $("#saveBtn")?.addEventListener("click",()=>persist(),true);
   }
-  load();renderAll();bind();loadShiftTemplates();loadResourceCalendars();loadBackendCapacity();
+  load();renderAll();bind();loadShiftTemplates();loadWorkshops();loadResourceCalendars();loadBackendCapacity();
   window.XinlanP0Foundation={render:renderAll,validate:()=>({process:processIssues(),capacity:capacityIssues(),calendar:calendarIssues()}),persist};
 })();

@@ -55,6 +55,7 @@ def test_xinlan_routes_require_business_permissions() -> None:
         ("DELETE", "/process-routes/{route_id}"): "module_xinlan:process_route:delete",
         ("POST", "/process-routes/import"): "module_xinlan:process_route:create",
         ("POST", "/process-routes/sync"): "module_xinlan:process_route:query",
+        ("GET", "/process-routes/operations"): "module_xinlan:process_operation:query",
     }
 
     actual_permissions: dict[tuple[str, str], str] = {}
@@ -86,10 +87,22 @@ def test_xinlan_resource_routes_require_expected_permissions() -> None:
         ("PUT", "/workshop-calendars/{row_id}"): "module_xinlan:calendar:update",
         ("DELETE", "/workshop-calendars/{row_id}"): "module_xinlan:calendar:delete",
         ("POST", "/workshop-calendars/sync"): "module_xinlan:calendar:query",
+        ("POST", "/workshop-calendars/bulk"): "module_xinlan:calendar:update",
+        ("DELETE", "/workshop-calendars/definition"): "module_xinlan:calendar:delete",
+        ("GET", "/workshops"): "module_xinlan:calendar:query",
+        ("GET", "/shift-templates"): "module_xinlan:calendar:query",
+        ("POST", "/shift-templates"): "module_xinlan:calendar:create",
+        ("PUT", "/shift-templates/{row_id}"): "module_xinlan:calendar:update",
+        ("DELETE", "/shift-templates/{row_id}"): "module_xinlan:calendar:delete",
         ("GET", "/beams"): "module_xinlan:beam:query",
         ("GET", "/beams/forecast"): "module_xinlan:beam:query",
+        ("GET", "/beams/form-options"): "module_xinlan:beam:query",
+        ("GET", "/beams/meters-baseline"): "module_xinlan:beam:query",
+        ("GET", "/beams/occupancy"): "module_xinlan:beam:query",
         ("GET", "/beams/{row_id}"): "module_xinlan:beam:query",
         ("POST", "/beams"): "module_xinlan:beam:create",
+        ("POST", "/beams/history/import"): "module_xinlan:beam:update",
+        ("POST", "/beams/{row_id}/events"): "module_xinlan:beam:update",
         ("PUT", "/beams/{row_id}"): "module_xinlan:beam:update",
         ("DELETE", "/beams/{row_id}"): "module_xinlan:beam:delete",
         ("GET", "/reeds"): "module_xinlan:reed:query",
@@ -130,6 +143,17 @@ def test_xinlan_schedule_routes_require_expected_permissions() -> None:
         ("POST", "/schedules/tasks/{task_id}/lock"): "module_xinlan:schedule:lock",
         ("POST", "/schedules/tasks/{task_id}/unlock"): "module_xinlan:schedule:unlock",
             ("POST", "/schedules/tasks/unlock-batch"): "module_xinlan:schedule:unlock",
+        ("GET", "/schedules/mes-dispatches"): "module_xinlan:schedule:query",
+        ("POST", "/schedules/mes-dispatches/{dispatch_no}/retry"): "module_xinlan:schedule:dispatch",
+        ("POST", "/schedules/mes-export"): "module_xinlan:schedule:dispatch",
+        ("POST", "/schedules/mes-send"): "module_xinlan:schedule:dispatch",
+        ("POST", "/schedules/mes-verify"): "module_xinlan:schedule:query",
+        ("POST", "/schedules/mes-receipts"): "module_xinlan:schedule:dispatch",
+        ("POST", "/schedules/mes-preparation-status"): "module_xinlan:schedule:query",
+        ("POST", "/schedules/dispatch-resource-receipts"): "module_xinlan:schedule:query",
+        ("GET", "/schedules/unlock-requests"): "module_xinlan:schedule:query",
+        ("POST", "/schedules/unlock-requests"): "module_xinlan:schedule:query",
+        ("POST", "/schedules/unlock-requests/{request_no}/decision"): "module_xinlan:schedule:unlock",
     }
 
     actual = {}
@@ -493,10 +517,15 @@ def test_xinlan_openapi_uses_unified_response_schema() -> None:
     openapi = create_app().openapi()
     expected_fields = {"code", "msg", "data", "status_code", "success"}
 
+    # 两个下载接口返回文件流，不适用统一 JSON 响应外层。
+    file_download_paths = {
+        "/xinlan/integration/export/{table_name}",
+        "/xinlan/integration/backup/{backup_id}/download",
+    }
     xinlan_operations = [
         operation
         for path, path_item in openapi["paths"].items()
-        if path.startswith("/xinlan/")
+        if path.startswith("/xinlan/") and path not in file_download_paths
         for method, operation in path_item.items()
         if method in {"get", "post", "put", "delete"}
     ]
@@ -511,9 +540,17 @@ def test_xinlan_openapi_uses_unified_response_schema() -> None:
         assert set(schema_properties) == expected_fields
 
 
-def test_schedule_adjust_rejects_invalid_final_window() -> None:
+def test_schedule_adjust_rejects_invalid_final_window(monkeypatch) -> None:
     """只修改结束时间时，也必须校验与数据库中原开始时间的组合结果。"""
 
+    monkeypatch.setattr(
+        "app.plugin.module_xinlan.schedule.mes_dispatch.assert_not_dispatched",
+        AsyncMock(),
+    )
+    monkeypatch.setattr(
+        "app.plugin.module_xinlan.schedule.service.assert_plan_quantities",
+        AsyncMock(),
+    )
     start_at = datetime.now(timezone.utc)
     task = SimpleNamespace(
         id=1,
@@ -525,6 +562,8 @@ def test_schedule_adjust_rejects_invalid_final_window() -> None:
         process_operation_id=1,
         machine_id=1,
         beam_id=1,
+        beam_ids=None,
+        beam_demand_qty=1,
         start_at=start_at,
         end_at=start_at + timedelta(hours=2),
         status="SCHEDULED",
@@ -534,6 +573,7 @@ def test_schedule_adjust_rejects_invalid_final_window() -> None:
         version=1,
     )
     session = SimpleNamespace(
+        execute=AsyncMock(),
         scalar=AsyncMock(return_value=task),
         flush=AsyncMock(),
         add=lambda _item: None,

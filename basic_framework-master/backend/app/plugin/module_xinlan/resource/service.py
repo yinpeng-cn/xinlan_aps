@@ -5,7 +5,7 @@ import re
 from datetime import date, datetime, time, timedelta, timezone
 from math import ceil
 
-from sqlalchemy import and_, func, or_, select, text
+from sqlalchemy import and_, delete, func, insert, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.module_system.tenant.model import TenantModel
@@ -23,6 +23,7 @@ from .schema import (
     BeamCreate,
     BeamUpdate,
     CalendarCreate,
+    CalendarDefinitionSave,
     CalendarQuery,
     CalendarUpdate,
     CombCreate,
@@ -201,6 +202,7 @@ class ResourceService:
             "source_system": row.source_system,
             "source_version": row.source_version,
             "status": row.status,
+            "tenant_name": row.tenant_name,
             "workshop_name": workshop.workshop_name if workshop else row.resource_code,
         }
 
@@ -237,6 +239,16 @@ class ResourceService:
             statement = statement.where(ResourceCalendarModel.end_at >= query.start_at)
         if query.end_at:
             statement = statement.where(ResourceCalendarModel.start_at <= query.end_at)
+        if query.definitions_only:
+            # 设备行是车间日历展开出来的派生行（含旧的演示展开行），设置页只列人工维护的定义，
+            # 否则同一份班次会以「车间 + 每台设备」重复出现。
+            statement = statement.where(
+                ResourceCalendarModel.resource_type != "COMB",
+                or_(
+                    ResourceCalendarModel.source_system.is_(None),
+                    ResourceCalendarModel.source_system.notin_(cls.DERIVED_CALENDAR_SOURCES),
+                ),
+            )
         rows = (await session.execute(statement.order_by(ResourceCalendarModel.start_at))).all()
         return [cls._calendar_out(row, workshop) for row, workshop in rows]
 
@@ -275,99 +287,418 @@ class ResourceService:
     # 排产引擎判定设备可用时窗只认「resource_type=MACHINE + resource_code=设备编码」，
     # 车间级工作日历和例外日历都必须展开到车间内每台设备，否则界面配置不会进入排产。
     WORKSHOP_CALENDAR_TYPES = {"WORK", "MAINTENANCE", "STOP", "HOLIDAY"}
+    # 设备行只由车间日历展开产生，设置页不把它们当独立日历维护。
+    DERIVED_CALENDAR_SOURCES = ("WORKSHOP_FANOUT", "MOCK_CALENDAR_FANOUT")
+    CALENDAR_RESOURCE_TYPES = {"FACTORY", "WORKSHOP", "WORK_CENTER", "MACHINE"}
+    # 车间日历行按北京时间当天 00:00~23:59:59 落库；这里不用 ZoneInfo，
+    # 避免 Windows 运行时缺 tzdata，固定 +08 与现库数据一致。
+    CALENDAR_TZ = timezone(timedelta(hours=8))
+
+    @classmethod
+    def _calendar_day_start(cls, day: date) -> datetime:
+        return datetime(day.year, day.month, day.day, tzinfo=cls.CALENDAR_TZ)
+
+    @classmethod
+    def _calendar_day_end(cls, day: date) -> datetime:
+        return datetime(day.year, day.month, day.day, 23, 59, 59, tzinfo=cls.CALENDAR_TZ)
+
+    @classmethod
+    async def _resolve_calendar_resource(
+        cls, session: AsyncSession, tenant_id: str, resource_type: str, resource_code: str
+    ) -> tuple[str, str | None, int | None]:
+        """把页面填写的资源编码/名称换成库里稳定的编码，并带回展示名称与所属车间。"""
+
+        code = (resource_code or "").strip()
+        if not code:
+            raise CustomException(msg="请填写资源编码", status_code=400)
+        if resource_type == "WORKSHOP":
+            workshop = await session.scalar(
+                select(WorkshopModel).where(
+                    WorkshopModel.tenant_id == tenant_id,
+                    or_(WorkshopModel.workshop_code == code, WorkshopModel.workshop_name == code),
+                )
+            )
+            if workshop is None:
+                raise CustomException(msg=f"车间 {code} 不存在", status_code=404)
+            return workshop.workshop_code, workshop.workshop_name, workshop.id
+        if resource_type == "MACHINE":
+            machine = await session.scalar(
+                select(MachineModel).where(
+                    MachineModel.tenant_id == tenant_id, MachineModel.machine_code == code
+                )
+            )
+            if machine is None:
+                raise CustomException(msg=f"设备 {code} 不存在", status_code=404)
+            return machine.machine_code, machine.machine_name, machine.workshop_id
+        return code, None, None
+
+    @classmethod
+    async def _workshop_machines(
+        cls, session: AsyncSession, tenant_id: str, workshop_id: int
+    ) -> list[MachineModel]:
+        return list(
+            (
+                await session.scalars(
+                    select(MachineModel)
+                    .where(MachineModel.tenant_id == tenant_id, MachineModel.workshop_id == workshop_id)
+                    .order_by(MachineModel.id)
+                )
+            ).all()
+        )
+
+    @classmethod
+    async def _materialize_machine_calendars(
+        cls,
+        session: AsyncSession,
+        tenant_id: str,
+        machine_codes: list[str] | None = None,
+        since: datetime | None = None,
+    ) -> int:
+        """按 设备>车间>工厂 的优先级把日历展开成设备级行，返回新写入的派生行数。
+
+        同一 (设备, 日历类型, 日期) 只保留优先级最高的一条：设备人工行 > 车间行 > 工厂行。
+        设备人工行本身不重写，只跳过被它覆盖的派生行；since 为空表示全量重建。
+        """
+
+        machine_statement = select(MachineModel).where(MachineModel.tenant_id == tenant_id)
+        if machine_codes is not None:
+            machine_statement = machine_statement.where(MachineModel.machine_code.in_(machine_codes))
+        machines = [
+            m
+            for m in (await session.scalars(machine_statement.order_by(MachineModel.id))).all()
+            if m.machine_code
+        ]
+        if not machines:
+            return 0
+        codes = [m.machine_code for m in machines]
+        workshop_ids = {m.workshop_id for m in machines if m.workshop_id is not None}
+        workshop_code_by_id: dict[int, str] = {}
+        if workshop_ids:
+            for workshop in (
+                await session.scalars(
+                    select(WorkshopModel).where(
+                        WorkshopModel.tenant_id == tenant_id, WorkshopModel.id.in_(workshop_ids)
+                    )
+                )
+            ).all():
+                workshop_code_by_id[workshop.id] = workshop.workshop_code
+
+        stale = [
+            ResourceCalendarModel.tenant_id == tenant_id,
+            ResourceCalendarModel.resource_type == "MACHINE",
+            ResourceCalendarModel.resource_code.in_(codes),
+            ResourceCalendarModel.source_system.in_(cls.DERIVED_CALENDAR_SOURCES),
+        ]
+        if since is not None:
+            stale.append(ResourceCalendarModel.start_at >= since)
+        await session.execute(delete(ResourceCalendarModel).where(*stale))
+
+        explicit_statement = select(ResourceCalendarModel).where(
+            ResourceCalendarModel.tenant_id == tenant_id,
+            ResourceCalendarModel.resource_type == "MACHINE",
+            ResourceCalendarModel.resource_code.in_(codes),
+            or_(
+                ResourceCalendarModel.source_system.is_(None),
+                ResourceCalendarModel.source_system.notin_(cls.DERIVED_CALENDAR_SOURCES),
+            ),
+        )
+        if since is not None:
+            explicit_statement = explicit_statement.where(ResourceCalendarModel.start_at >= since)
+        explicit_keys = {
+            (row.resource_code, str(row.calendar_type or "").upper(), row.start_at)
+            for row in (await session.scalars(explicit_statement)).all()
+        }
+
+        workshop_rows: dict[tuple[str, str, datetime], ResourceCalendarModel] = {}
+        workshop_codes = set(workshop_code_by_id.values())
+        if workshop_codes:
+            workshop_statement = select(ResourceCalendarModel).where(
+                ResourceCalendarModel.tenant_id == tenant_id,
+                ResourceCalendarModel.resource_type == "WORKSHOP",
+                ResourceCalendarModel.resource_code.in_(workshop_codes),
+                ResourceCalendarModel.calendar_type.in_(cls.WORKSHOP_CALENDAR_TYPES),
+            )
+            if since is not None:
+                workshop_statement = workshop_statement.where(ResourceCalendarModel.start_at >= since)
+            for row in (await session.scalars(workshop_statement)).all():
+                workshop_rows[(row.resource_code, str(row.calendar_type or "").upper(), row.start_at)] = row
+
+        factory_rows: dict[tuple[str, datetime], ResourceCalendarModel] = {}
+        factory_statement = select(ResourceCalendarModel).where(
+            ResourceCalendarModel.tenant_id == tenant_id,
+            ResourceCalendarModel.resource_type == "FACTORY",
+            ResourceCalendarModel.calendar_type.in_(cls.WORKSHOP_CALENDAR_TYPES),
+        )
+        if since is not None:
+            factory_statement = factory_statement.where(ResourceCalendarModel.start_at >= since)
+        for row in (await session.scalars(factory_statement)).all():
+            factory_rows[(str(row.calendar_type or "").upper(), row.start_at)] = row
+
+        now = datetime.now(timezone.utc)
+        payload = []
+        for machine in machines:
+            workshop_code = workshop_code_by_id.get(machine.workshop_id)
+            candidates: dict[tuple[str, datetime], tuple[str, ResourceCalendarModel]] = {}
+            if workshop_code:
+                for (code, calendar_type, start_at), row in workshop_rows.items():
+                    if code == workshop_code:
+                        candidates[(calendar_type, start_at)] = ("WS", row)
+            for key, row in factory_rows.items():
+                candidates.setdefault(key, ("FAC", row))
+            for (calendar_type, start_at), (level, row) in candidates.items():
+                if (machine.machine_code, calendar_type, start_at) in explicit_keys:
+                    continue
+                payload.append(
+                    {
+                        "tenant_id": tenant_id,
+                        "tenant_name": row.tenant_name,
+                        "resource_type": "MACHINE",
+                        "resource_code": machine.machine_code,
+                        "calendar_type": row.calendar_type,
+                        "start_at": row.start_at,
+                        "end_at": row.end_at,
+                        "shift_name": row.shift_name,
+                        "shift_template_id": row.shift_template_id,
+                        "inherit_parent": True,
+                        "reason": row.reason,
+                        "source_system": "WORKSHOP_FANOUT",
+                        "source_version": f"{'WSFAN' if level == 'WS' else 'FACFAN'}:{row.id}",
+                        "status": row.status,
+                        "created_time": now,
+                        "updated_time": now,
+                        "version": 1,
+                    }
+                )
+        if payload:
+            await session.execute(insert(ResourceCalendarModel), payload)
+        return len(payload)
+
+    @classmethod
+    async def _resync_resource(
+        cls,
+        session: AsyncSession,
+        tenant_id: str,
+        resource_type: str,
+        resource_code: str,
+        since: datetime | None = None,
+    ) -> int:
+        """某个资源的日历变更后，按继承优先级重算受影响设备的展开行。"""
+
+        rtype = str(resource_type or "").upper()
+        if rtype == "WORKSHOP":
+            workshop = await session.scalar(
+                select(WorkshopModel).where(
+                    WorkshopModel.tenant_id == tenant_id,
+                    or_(
+                        WorkshopModel.workshop_code == resource_code,
+                        WorkshopModel.workshop_name == resource_code,
+                    ),
+                )
+            )
+            if workshop is None:
+                return 0
+            codes = [
+                m.machine_code
+                for m in await cls._workshop_machines(session, tenant_id, workshop.id)
+                if m.machine_code
+            ]
+            if not codes:
+                return 0
+            return await cls._materialize_machine_calendars(session, tenant_id, codes, since)
+        if rtype == "MACHINE":
+            return await cls._materialize_machine_calendars(session, tenant_id, [resource_code], since)
+        if rtype == "FACTORY":
+            return await cls._materialize_machine_calendars(session, tenant_id, None, since)
+        return 0
+
+    @classmethod
+    async def save_calendar_definition(
+        cls,
+        session: AsyncSession,
+        tenant_id: str,
+        data: CalendarDefinitionSave,
+        user_id: int | None = None,
+    ) -> dict:
+        """按「资源 + 日历类型」整体重写生效日之后的日历行，并重新展开到设备。"""
+
+        resource_type = str(data.resource_type or "WORKSHOP").upper()
+        if resource_type not in cls.CALENDAR_RESOURCE_TYPES:
+            raise CustomException(msg="日历层级仅支持工厂、车间、工作中心、设备", status_code=400)
+        calendar_type = str(data.calendar_type or "WORK").upper()
+        code, resource_name, workshop_id = await cls._resolve_calendar_resource(
+            session, tenant_id, resource_type, data.resource_code
+        )
+        weekdays = {int(item) % 7 for item in (data.weekdays or [])}
+        if not weekdays:
+            raise CustomException(msg="请至少选择一个生产日", status_code=400)
+        effective_from = data.effective_from
+        effective_to = data.effective_to or (effective_from + timedelta(days=365))
+        if effective_to < effective_from:
+            raise CustomException(msg="生效截止日期不能早于生效日期", status_code=400)
+
+        shift_name = (data.shift_name or "").strip() or None
+        if data.shift_template_id:
+            template = await session.scalar(
+                select(ShiftTemplateModel).where(
+                    ShiftTemplateModel.id == data.shift_template_id,
+                    ShiftTemplateModel.tenant_id == tenant_id,
+                )
+            )
+            if template is None:
+                raise CustomException(msg="班次模板不存在", status_code=404)
+            if not shift_name:
+                shift_name = "、".join(
+                    f"{item.get('name') or '班次'} {item.get('start') or ''}—{item.get('end') or ''}"
+                    for item in (template.shifts or [])
+                )
+        if calendar_type == "WORK" and data.shift_template_id is None and not shift_name:
+            raise CustomException(msg="请选择班次模板", status_code=400)
+
+        boundary = cls._calendar_day_start(effective_from)
+        await session.execute(
+            delete(ResourceCalendarModel).where(
+                ResourceCalendarModel.tenant_id == tenant_id,
+                ResourceCalendarModel.resource_type == resource_type,
+                ResourceCalendarModel.resource_code == code,
+                ResourceCalendarModel.calendar_type == calendar_type,
+                ResourceCalendarModel.start_at >= boundary,
+            )
+        )
+        # 设备级日历优先：被覆盖的日期要先清掉车间展开行，否则同一天会出现两套班次。
+        derived_codes: list[str] = []
+        if resource_type == "MACHINE":
+            derived_codes = [code]
+        elif resource_type == "WORKSHOP" and workshop_id is not None:
+            derived_codes = [
+                m.machine_code
+                for m in await cls._workshop_machines(session, tenant_id, workshop_id)
+                if m.machine_code
+            ]
+        if derived_codes:
+            await session.execute(
+                delete(ResourceCalendarModel).where(
+                    ResourceCalendarModel.tenant_id == tenant_id,
+                    ResourceCalendarModel.resource_type == "MACHINE",
+                    ResourceCalendarModel.resource_code.in_(derived_codes),
+                    ResourceCalendarModel.source_system.in_(cls.DERIVED_CALENDAR_SOURCES),
+                    ResourceCalendarModel.start_at >= boundary,
+                )
+            )
+
+        now = datetime.now(timezone.utc)
+        tenant_label = await cls.tenant_name(session, tenant_id)
+        payload = []
+        day = effective_from
+        while day <= effective_to:
+            if (day.isoweekday() % 7) in weekdays:
+                payload.append(
+                    {
+                        "tenant_id": tenant_id,
+                        "tenant_name": tenant_label,
+                        "resource_type": resource_type,
+                        "resource_code": code,
+                        "calendar_type": calendar_type,
+                        "start_at": cls._calendar_day_start(day),
+                        "end_at": cls._calendar_day_end(day),
+                        "shift_name": shift_name,
+                        "shift_template_id": data.shift_template_id,
+                        "inherit_parent": data.inherit_parent,
+                        "reason": data.reason,
+                        "source_system": "MANUAL",
+                        "source_version": "V1",
+                        "status": (data.status or "ACTIVE").upper(),
+                        "created_time": now,
+                        "updated_time": now,
+                        "created_id": user_id,
+                        "updated_id": user_id,
+                        "version": 1,
+                    }
+                )
+            day += timedelta(days=1)
+        if payload:
+            await session.execute(insert(ResourceCalendarModel), payload)
+
+        machine_rows = await cls._resync_resource(
+            session, tenant_id, resource_type, code, boundary
+        )
+        return {
+            "resource_type": resource_type,
+            "resource_code": code,
+            "resource_name": resource_name,
+            "calendar_type": calendar_type,
+            "effective_from": effective_from.isoformat(),
+            "effective_to": effective_to.isoformat(),
+            "weekdays": sorted(weekdays),
+            "calendar_days": len(payload),
+            "machine_calendar_rows": machine_rows,
+        }
+
+    @classmethod
+    async def delete_calendar_definition(
+        cls,
+        session: AsyncSession,
+        tenant_id: str,
+        resource_type: str,
+        resource_code: str,
+        calendar_type: str = "WORK",
+    ) -> dict:
+        resource_type = str(resource_type or "WORKSHOP").upper()
+        if resource_type not in cls.CALENDAR_RESOURCE_TYPES:
+            raise CustomException(msg="日历层级仅支持工厂、车间、工作中心、设备", status_code=400)
+        calendar_type = str(calendar_type or "WORK").upper()
+        code, _name, _workshop_id = await cls._resolve_calendar_resource(
+            session, tenant_id, resource_type, resource_code
+        )
+        result = await session.execute(
+            delete(ResourceCalendarModel).where(
+                ResourceCalendarModel.tenant_id == tenant_id,
+                ResourceCalendarModel.resource_type == resource_type,
+                ResourceCalendarModel.resource_code == code,
+                ResourceCalendarModel.calendar_type == calendar_type,
+            )
+        )
+        machine_rows = await cls._resync_resource(
+            session, tenant_id, resource_type, code
+        )
+        return {
+            "resource_type": resource_type,
+            "resource_code": code,
+            "calendar_type": calendar_type,
+            "deleted": result.rowcount or 0,
+            "machine_calendar_rows": machine_rows,
+        }
 
     @classmethod
     async def _sync_workshop_fanout(
         cls, session: AsyncSession, tenant_id: str, row: ResourceCalendarModel
     ) -> int:
-        """重建某条车间日历对应的设备级日历行，返回展开台数。"""
+        """单条日历变更后按继承优先级重算受影响设备，返回展开行数。"""
 
-        tag = f"WSFAN:{row.id}"
-        await session.execute(
-            text("DELETE FROM public.xinlan_resource_calendar WHERE tenant_id = :tenant_id AND source_version = :tag"),
-            {"tenant_id": tenant_id, "tag": tag},
+        return await cls._resync_resource(
+            session, tenant_id, row.resource_type, row.resource_code, row.start_at
         )
-        await session.flush()
-        if row.resource_type != "WORKSHOP" or str(row.calendar_type or "").upper() not in cls.WORKSHOP_CALENDAR_TYPES:
-            return 0
-        workshop = await session.scalar(
-            select(WorkshopModel).where(
-                WorkshopModel.tenant_id == tenant_id,
-                or_(WorkshopModel.workshop_code == row.resource_code,
-                    WorkshopModel.workshop_name == row.resource_code),
-            )
-        )
-        if workshop is None:
-            return 0
-        machines = list(
-            (
-                await session.scalars(
-                    select(MachineModel)
-                    .where(MachineModel.tenant_id == tenant_id, MachineModel.workshop_id == workshop.id)
-                    .order_by(MachineModel.id)
-                )
-            ).all()
-        )
-        now = datetime.now(timezone.utc)
-        for machine in machines:
-            if not machine.machine_code:
-                continue
-            session.add(
-                ResourceCalendarModel(
-                    tenant_id=tenant_id,
-                    tenant_name=row.tenant_name,
-                    resource_type="MACHINE",
-                    resource_code=machine.machine_code,
-                    calendar_type=row.calendar_type,
-                    start_at=row.start_at,
-                    end_at=row.end_at,
-                    shift_name=row.shift_name,
-                    shift_template_id=row.shift_template_id,
-                    inherit_parent=True,
-                    reason=row.reason,
-                    source_system="WORKSHOP_FANOUT",
-                    source_version=tag,
-                    status=row.status,
-                    created_time=now,
-                    updated_time=now,
-                    version=1,
-                )
-            )
-        await session.flush()
-        return len(machines)
 
     @classmethod
     async def sync_workshop_calendars(cls, session: AsyncSession, tenant_id: str) -> dict:
-        """把全部车间日历重新展开为设备级日历，供排产引擎读取。"""
-        rows = list((
-            await session.scalars(
-                select(ResourceCalendarModel)
-                .where(
-                    ResourceCalendarModel.tenant_id == tenant_id,
-                    ResourceCalendarModel.resource_type == "WORKSHOP",
-                )
-                .order_by(ResourceCalendarModel.id)
+        """把工厂/车间日历按 设备>车间>工厂 优先级全量展开为设备级日历，供排产引擎读取。"""
+        workshop_count = await session.scalar(
+            select(func.count(ResourceCalendarModel.id)).where(
+                ResourceCalendarModel.tenant_id == tenant_id,
+                ResourceCalendarModel.resource_type == "WORKSHOP",
             )
-        ).all())
-        # 全量重建：先清掉所有旧展开行，避免已删除/改类型的车间日历残留成
-        # 设备级幽灵班次（排产只认 MACHINE 行）。
-        await session.execute(
-            text(
-                "DELETE FROM public.xinlan_resource_calendar "
-                "WHERE tenant_id = :tenant_id AND source_system = 'WORKSHOP_FANOUT'"
-            ),
-            {"tenant_id": tenant_id},
         )
-        await session.flush()
-        machine_row_count = 0
-        for row in rows:
-            if str(row.calendar_type or "").upper() not in cls.WORKSHOP_CALENDAR_TYPES:
-                continue
-            machine_row_count += await cls._sync_workshop_fanout(session, tenant_id, row)
+        factory_count = await session.scalar(
+            select(func.count(ResourceCalendarModel.id)).where(
+                ResourceCalendarModel.tenant_id == tenant_id,
+                ResourceCalendarModel.resource_type == "FACTORY",
+            )
+        )
+        machine_row_count = await cls._materialize_machine_calendars(session, tenant_id, None, None)
         return {
-            "mode": "WORKSHOP_FANOUT",
+            "mode": "INHERIT_FANOUT",
             "count": machine_row_count,
-            "workshop_calendar_count": len(rows),
+            "workshop_calendar_count": int(workshop_count or 0),
+            "factory_calendar_count": int(factory_count or 0),
             "machine_calendar_count": machine_row_count,
         }
 
@@ -384,17 +715,21 @@ class ResourceService:
         await cls._sync_workshop_fanout(session, tenant_id, row)
         return cls._calendar_out(row)
 
-    @staticmethod
-    async def delete_calendar(session: AsyncSession, tenant_id: str, row_id: int) -> bool:
+    @classmethod
+    async def delete_calendar(cls, session: AsyncSession, tenant_id: str, row_id: int) -> bool:
         row = await session.scalar(select(ResourceCalendarModel).where(ResourceCalendarModel.id == row_id, ResourceCalendarModel.tenant_id == tenant_id))
         if row is None:
             return False
+        resource_type, resource_code = row.resource_type, row.resource_code
         # 先连带删掉本条日历展开出的设备级日历行，否则排产仍会按已删除的停机日避让。
         await session.execute(
             text("DELETE FROM public.xinlan_resource_calendar WHERE tenant_id = :tenant_id AND source_version = :tag"),
             {"tenant_id": tenant_id, "tag": f"WSFAN:{row.id}"},
         )
         await session.delete(row)
+        await session.flush()
+        # 删除后按继承优先级重算，让上级（车间/工厂）日历回填被删日期。
+        await cls._resync_resource(session, tenant_id, resource_type, resource_code)
         return True
 
     @staticmethod

@@ -5,9 +5,9 @@ The packet is the export content itself (same rows, same revision). One HTTP
 request per dispatch record keeps each batch atomic: Node-RED runs every MERGE
 of a batch in a single PL/SQL block with one COMMIT.
 """
-from collections import defaultdict
 import json
-from uuid import uuid4, uuid5
+from collections import defaultdict
+from uuid import uuid4
 
 import httpx
 from sqlalchemy import text
@@ -15,10 +15,7 @@ from sqlalchemy import text
 from app.config.setting import settings
 from app.core.exceptions import CustomException
 
-from .mes_export import NAMESPACE, export_mes_csv
-
-# 工序号：与工厂排产表一致，按行号编 1..N——织造行是基础行恒为 1，染色行随后追加。
-STAGE_SEQUENCE = ('织造工序', '片染工序', '束染工序', '分经工序', '浆纱工序', '穿综工序', '上机工序')
+from .mes_export import erp_idkey, export_mes_csv
 
 
 def _endpoint():
@@ -58,26 +55,15 @@ async def _push(packet):
     return body
 
 
-def _erp_idkey(tenant_id, batch_no, stage):
-    # 跨版本稳定：同一批次同一工序在ERP只有一行，重排后原地更新而不是堆叠新行。
-    return str(uuid5(NAMESPACE, f'APS-ERPPLAN|{tenant_id}|{batch_no}|{stage}')).replace('-', '').upper()
-
-
 def _erp_rows(tenant_id, batch_no, rows):
-    stages = {row.get('GONGXUNAME') for row in rows}
-    sequence = [name for name in STAGE_SEQUENCE if name in stages] or sorted(stages - {None})
-    order = {name: index + 1 for index, name in enumerate(sequence)}
-    prepared, derived = [], []
+    prepared = []
     for row in rows:
         item = dict(row)
-        item['IDKEY'] = _erp_idkey(tenant_id, batch_no, item.get('GONGXUNAME') or '')
+        item['IDKEY'] = erp_idkey(tenant_id, batch_no, item.get('GONGXUNAME') or '')
         # 工厂排产表 GONGDANDTLID 全空；批次归属由 IDKEY/ORDERID 表达。
         item['GONGDANDTLID'] = ''
-        if not str(item.get('GONXUHAOS') or '').strip():
-            item['GONXUHAOS'] = order.get(item.get('GONGXUNAME'), 1)
-            derived.append(item.get('GONGXUNAME') or '')
         prepared.append(item)
-    return prepared, derived
+    return prepared
 
 
 async def _mark(session, tenant_id, dispatch_no, status, row_ids):
@@ -94,19 +80,43 @@ async def _mark(session, tenant_id, dispatch_no, status, row_ids):
 
 
 async def send_mes(session, tenant_id, batch_nos, operator_id=None):
+    from . import mes_numbering, mes_verify
+
     _endpoint()  # 未配置服务时先失败，不要先建出版本再报错
     exported = await export_mes_csv(session, tenant_id, batch_nos, False, operator_id,
                                     include_rows=True, allow_resend=True)
+    rows = exported.get('rows') or []
     by_batch = defaultdict(list)
-    for row in exported.get('rows') or []:
+    for row in rows:
         by_batch[row['GONGDANDTLID']].append(row)
-    sent, failures, derived_fields = [], [], set()
+    warnings = list(exported.get('warnings') or [])
+    erp_rows = exported.get('erp_rows')
+    verification = {'pre': None, 'post': None}
+    verify_warnings = []
+    blocked = {}
+    if erp_rows is not None:
+        # 方向一：APS 行 → ERP 行。IDKEY 落在别的订单产品上就不能写，否则会改掉别人的行。
+        known = await mes_verify.known_batches(
+            session, tenant_id, [(row['ORDERNO'], row['ITEMNO']) for row in rows])
+        pre = mes_verify.compare(rows, erp_rows, mes_verify.candidates(tenant_id, known))
+        verification['pre'] = pre
+        verify_warnings = mes_verify.warnings(pre)
+        warnings.extend(verify_warnings)
+        for conflict in pre['conflicts']:
+            blocked.setdefault(conflict['batch_no'], conflict)
+    sent, failures = [], []
     rows_written = 0
     unreachable = None
     for record in exported.get('dispatch_records') or []:
         batch_no = record['batchNo']
-        rows, derived = _erp_rows(tenant_id, batch_no, by_batch.get(batch_no) or [])
-        derived_fields.update(derived)
+        batch_rows = _erp_rows(tenant_id, batch_no, by_batch.get(batch_no) or [])
+        if batch_no in blocked:
+            conflict = blocked[batch_no]
+            reason = (f"ERP行{conflict['IDKEY']}已属于{conflict['erp_ORDERNO']}/{conflict['erp_ITEMNO']}，"
+                      f"与{conflict['ORDERNO']}/{conflict['ITEMNO']}不是同一订单产品，已阻断，需人工核对")
+            await _mark(session, tenant_id, record['id'], 'FAILED', [r['IDKEY'] for r in batch_rows])
+            failures.append({'batch_no': batch_no, 'dispatch_no': record['id'], 'message': reason})
+            continue
         if unreachable:
             failures.append({'batch_no': batch_no, 'dispatch_no': record['id'], 'message': unreachable})
             continue
@@ -117,7 +127,7 @@ async def send_mes(session, tenant_id, batch_nos, operator_id=None):
             'dispatch_no': record['id'],
             'batch_no': batch_no,
             'revision': exported.get('revisions', {}).get(batch_no),
-            'rows': rows,
+            'rows': batch_rows,
         }
         try:
             body = await _push(packet)
@@ -127,22 +137,53 @@ async def send_mes(session, tenant_id, batch_nos, operator_id=None):
                 unreachable = exc.msg
             else:
                 # 连接失败或Node-RED明确报错时整个PL/SQL块已回滚，标记失败可重试。
-                await _mark(session, tenant_id, record['id'], 'FAILED', [r['IDKEY'] for r in rows])
+                await _mark(session, tenant_id, record['id'], 'FAILED', [r['IDKEY'] for r in batch_rows])
             failures.append({'batch_no': batch_no, 'dispatch_no': record['id'], 'message': exc.msg})
             continue
-        await _mark(session, tenant_id, record['id'], 'SENT', [r['IDKEY'] for r in rows])
-        rows_written += len(rows)
+        await _mark(session, tenant_id, record['id'], 'SENT', [r['IDKEY'] for r in batch_rows])
+        rows_written += len(batch_rows)
         sent.append({'batch_no': batch_no, 'dispatch_no': record['id'],
-                     'rows': len(rows), 'revision': packet['revision'],
+                     'rows': len(batch_rows), 'revision': packet['revision'],
                      'message': body.get('message')})
+    pushed = [row for row in rows if row['GONGDANDTLID'] not in blocked]
+    post_warning = None
+    if pushed and not unreachable and erp_rows is not None:
+        # 方向二：ERP 回读 → 本次下发行。写没写进去以回读为准，不信 Node-RED 的成功报文。
+        try:
+            keys = list({(row['ORDERNO'], row['ITEMNO']) for row in pushed})
+            confirmed = mes_verify.confirm(pushed, await mes_numbering.fetch_rows(tenant_id, keys))
+        except mes_numbering.NumberingUnavailable as exc:
+            post_warning = f'{exc.msg}；下发后未回读ERP，请人工核对排产表'
+            warnings.append(post_warning)
+        else:
+            verification['post'] = confirmed
+            sent_batches = {item['batch_no'] for item in sent}
+            bad = {item['batch_no'] for item in confirmed['missing'] + confirmed['mismatch']} & sent_batches
+            if bad:
+                kept = []
+                for item in sent:
+                    if item['batch_no'] not in bad:
+                        kept.append(item)
+                        continue
+                    await _mark(session, tenant_id, item['dispatch_no'], 'FAILED',
+                                [r['IDKEY'] for r in by_batch.get(item['batch_no']) or []])
+                    failures.append({'batch_no': item['batch_no'], 'dispatch_no': item['dispatch_no'],
+                                     'message': 'ERP回读与下发不一致，已标失败可重试'})
+                sent = kept
+                rows_written = sum(item['rows'] for item in sent)
     ok = not failures
     message = (f'已下发{len(sent)}个批次、{rows_written}行到ERP排产表' if ok else
                f'{len(sent)}个批次已写入ERP，{len(failures)}个失败：'
                + '；'.join(f"{f['batch_no']} {f['message']}" for f in failures[:3]))
+    if verification['pre'] is not None:
+        message += '；' + mes_verify.summary(verification['pre'], verification['post'])
+    else:
+        message += '；ERP序号查询不可用，GONXUHAOS按本次导出顺序编号，未做双向核对'
+    notes = ([post_warning] if post_warning else []) + verify_warnings
+    message += ''.join(f'；{note}' for note in notes)
     return {
         'ok': ok, 'sent': len(sent), 'failed': len(failures), 'rows_written': rows_written,
         'batches': sent, 'failures': failures,
-        'derived_fields': sorted(derived_fields),
-        'warnings': exported.get('warnings') or [],
+        'warnings': warnings, 'verification': verification,
         'message': message,
     }

@@ -13,7 +13,8 @@ from .mes_export import COLUMNS, NAMESPACE
 def csv_content(items):
     stream=io.StringIO(newline='')
     writer=csv.DictWriter(stream,fieldnames=COLUMNS,lineterminator='\r\n',extrasaction='ignore')
-    writer.writeheader();writer.writerows(i['row'] for i in items)
+    # 与正常导出同一口径：GONGDANDTLID 只在本系统内部标批次，不写进给工厂的文件。
+    writer.writeheader();writer.writerows({**i['row'],'GONGDANDTLID':''} for i in items)
     return '\ufeff'+stream.getvalue()
 
 
@@ -259,10 +260,18 @@ async def retry(session,tenant_id,dispatch_no,operator_id):
     if not selected:raise CustomException(msg='没有失败任务可重试')
     for item in selected:
         if any(versions.get(tid)!=v for tid,v in item['task_versions'].items()):raise CustomException(msg='任务版本已变更，不能重试旧派工')
+    from . import mes_numbering
+    retry_warnings=[]
+    try:
+        # 重新导出按 ERP 现值续号：库里已有这行就沿用原号，没有就接现有最大值往后排；不改派工记录本身。
+        keys=list(dict.fromkeys([(i['row'].get('ORDERNO'),i['row'].get('ITEMNO')) for i in selected]))
+        mes_numbering.renumber([i['row'] for i in selected],await mes_numbering.fetch(tenant_id,keys))
+    except mes_numbering.NumberingUnavailable as exc:
+        retry_warnings.append(f'{exc.msg}；本次沿用原派工里的GONXUHAOS')
     attempt=row['attempt']+1
     await session.execute(text("UPDATE public.xinlan_mes_csv_dispatch SET attempt=:a,updated_at=now() WHERE tenant_id=:t AND dispatch_no=:d"),dict(a=attempt,t=tenant_id,d=dispatch_no))
     await session.execute(text("INSERT INTO public.xinlan_mes_csv_dispatch_attempt (tenant_id,dispatch_no,attempt,row_ids,exported_by) VALUES (:t,:d,:a,CAST(:ids AS jsonb),:u)"),dict(t=tenant_id,d=dispatch_no,a=attempt,ids=json.dumps([i['row']['IDKEY'] for i in selected]),u=operator_id))
-    return dict(csv=csv_content(selected),filename=f'{dispatch_no}_export_{attempt}.csv',row_count=len(selected),export_only=True,warnings=[])
+    return dict(csv=csv_content(selected),filename=f'{dispatch_no}_export_{attempt}.csv',row_count=len(selected),export_only=True,warnings=retry_warnings)
 
 
 async def assert_snapshot_current(session, tenant_id, row):

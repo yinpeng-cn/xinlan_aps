@@ -72,8 +72,10 @@ async def _verify_loader():
         ''')
         schema = await conn.fetchval('SELECT nspname FROM pg_namespace WHERE oid=pg_my_temp_schema()')
         sql = (DIRECTORY / '99_all_in_one_corrected.sql').read_text(encoding='utf8')
-        start = sql.index('DO $$', sql.index('-- APS_PROCESS_ROUTE_GUARD_V1_END'))
-        end = sql.index('-- ----------------------------------------------------------------------------\n-- 复核 1', start)
+        # 按配置锚点定位回写 DO 块，不依赖后续章节标题（标题会随清洗段调整改名）。
+        cfg_anchor = sql.index('cfg constant jsonb := jsonb_build_array(')
+        start = sql.rindex('DO $$', 0, cfg_anchor)
+        end = sql.index('\nEND $$;', cfg_anchor) + len('\nEND $$;')
         loader = sql[start:end]
         cfg_start = loader.index('jsonb_build_array(')
         cfg_end = loader.index('\n\n    v_batch', cfg_start)

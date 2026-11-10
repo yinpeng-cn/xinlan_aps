@@ -10,16 +10,24 @@ from uuid import UUID, uuid5
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import text
+
 from app.core.exceptions import CustomException
+
+from . import mes_numbering
 
 COLUMNS = "IDKEY GONXUHAOS ORDERNO PONO ORDERID ITEMNO ITEMBIANHAO GONGYIBIANMA GUIGE ZUZHI JIAOQI JIHUALIANG STARTTIME ENDTIME SHENGCHANJINDU STATUS MEMO PLANTIME PLANNAME GONGXUNAME ZHOULEI CHEJIAN JITAI DANWEI YEWUYUAN RANSELEIXING PEIBUAMOUNT PLANSTATUS PLANSEQ GONGXUCHANLIANG GONGXUCHANLIANGFEN1 GONGXUCHANLIANGFEN2 GONGXUCHANLIANGFEN3 GONGXUCHANLIANGFEN4 GONGXUCHANLIANGFEN5 JIHUAZHUANGTAI ZHIZAOJIAGONGHU ZHENGLICHEJIAN GANGHAO CHANGDU RUKO PEIBUMENFU KOHAO KOFU DAILIIDKEY GANGCI BANBENHAO JIANGRANLENGTH GONGDANID GONGDANDTLID".split()
 NAMESPACE = UUID('d229c10e-c8f0-5d7f-9dc3-2278ae68d95d')
-# 工厂 X_CUSTOMORDERPLAN 的 GONXUHAOS 是订单明细内的行号，不是工艺先后：
-# 织造行是排产时先建的基础行，恒为 1，染色行随后追加（MW261845=1织造/2束染/3束染）。
+# MES 主生产计划只认织造/片染/束染三种工序行；每个生产批次只出其中一行，取路线 seq_no 最靠前的那个。
 STAGES = {'织造': '织造工序', '片染': '片染工序', '束染': '束染工序'}
-INITIAL_STAGE_STATUS = {'片染': '计划整经', '束染': '计划球经', '织造': '织造工艺'}
 CHINA = ZoneInfo('Asia/Shanghai')
-CSV_RULE_VERSION = 'APS-MES-CSV-20261110-09'
+CSV_RULE_VERSION = 'APS-MES-CSV-20261110-12'
+
+
+def erp_idkey(tenant_id, batch_no, stage):
+    """ERP 主键 = 租户+生产批次+工序；同一批次同一工序在 MES 永远只有一行，
+    重排后原地更新而不是堆叠新行，回执也能按它反查回批次。"""
+    return str(uuid5(NAMESPACE, f'APS-ERPPLAN|{tenant_id}|{batch_no}|{stage}')).replace('-', '').upper()
+
 
 # Associations take precedence: a shared task's representative batch is not an extra member.
 SQL = """
@@ -34,14 +42,10 @@ WITH members AS (
  (SELECT 1 FROM public.xinlan_schedule_task_batch tb WHERE tb.tenant_id=t.tenant_id AND tb.task_id=t.id)
 )
 SELECT b.id batch_id,b.batch_no,b.quantity batch_qty,t.id task_id,t.version task_version,t.plan_id,
- p.version plan_version,p.manual_change_seq,p.status plan_status,t.status task_status,t.lock_state,
- t.start_at,t.end_at,mem.member_qty,op.operation_name,op.operation_code,
+ p.version plan_version,p.manual_change_seq,p.generated_at plan_generated_at,p.status plan_status,t.status task_status,t.lock_state,
+ t.start_at,t.end_at,mem.member_qty,op.operation_name,op.operation_code,pop.seq_no operation_seq,
  m.machine_code,w.workshop_name,beam.beam_types selected_beam_type,
- so.sales_order_no,pd.product_code,sol.source_detail_key,to_jsonb(d) detail,h.salesname salesperson,
- pir.productcode pianran_productcode,pir.ganghao pianran_ganghao,pir.ganghao_count pianran_ganghaos,
- pir.nowplans pianran_nowplans,
- shu.productcode shuran_productcode,shu.ganghao shuran_ganghao,shu.ganghao_count shuran_ganghaos,
- shu.nowplans shuran_nowplans
+ so.sales_order_no,pd.product_code,sol.source_detail_key,to_jsonb(d) detail,h.salesname salesperson
 FROM members mem JOIN public.xinlan_schedule_task t ON t.id=mem.task_id AND t.tenant_id=:tenant_id
 JOIN public.xinlan_schedule_plan p ON p.id=t.plan_id AND p.tenant_id=t.tenant_id
 JOIN public.xinlan_production_batch b ON b.id=mem.batch_id AND b.tenant_id=t.tenant_id
@@ -63,33 +67,6 @@ LEFT JOIN LATERAL (
 LEFT JOIN stg.aps_order_detail d ON trim(d.idkey)=sol.source_detail_key
  AND upper(trim(d.orderid))=upper(trim(so.sales_order_no)) AND upper(trim(d.itemno))=upper(trim(pd.product_code))
 LEFT JOIN stg.stg_raw_x_customorder h ON upper(trim(h.orderno))=upper(trim(d.orderid))
--- MES 录入编码 ITEMBIANHAO 取对应订单产品的染色计划 PRODUCTCODE（片染/束染表）。
--- 染色计划表的 ORDERID 带拆单后缀（如 MW262000-1），明细是裸订单号，按去后缀比对。
--- GANGHAO/CHANGDU/JIHUALIANG 同源染色计划：取首缸缸号，NOWPLAN 取回首段与各段算式。
-LEFT JOIN LATERAL (
- SELECT min(nullif(trim(p.productcode),'')) AS productcode,
-        split_part((array_agg(trim(p.ganghao) ORDER BY p.planid)
-          FILTER (WHERE nullif(trim(p.ganghao),'') IS NOT NULL))[1], '/', 1) AS ganghao,
-        count(DISTINCT nullif(regexp_replace(split_part(trim(p.ganghao),'/',1),'[AB]$',''),''))
-          AS ganghao_count,
-        array_agg(p.nowplan::text ORDER BY p.planid) FILTER (WHERE p.nowplan IS NOT NULL) AS nowplans
-   FROM stg.stg_raw_x_craft_pianranplan p
-  WHERE upper(trim(p.itemno))=upper(trim(d.itemno))
-    AND regexp_replace(trim(p.orderid),'-[0-9]+$','')
-      = regexp_replace(trim(d.orderid),'-[0-9]+$','')
-) pir ON true
-LEFT JOIN LATERAL (
- SELECT min(nullif(trim(s.productcode),'')) AS productcode,
-        split_part((array_agg(trim(s.ganghao) ORDER BY s.planid)
-          FILTER (WHERE nullif(trim(s.ganghao),'') IS NOT NULL))[1], '/', 1) AS ganghao,
-        count(DISTINCT nullif(regexp_replace(split_part(trim(s.ganghao),'/',1),'[AB]$',''),''))
-          AS ganghao_count,
-        array_agg(s.nowplan ORDER BY s.planid) FILTER (WHERE nullif(trim(s.nowplan),'') IS NOT NULL) AS nowplans
-   FROM stg.stg_raw_x_craft_shuranplan s
-  WHERE upper(trim(s.itemno))=upper(trim(d.itemno))
-    AND regexp_replace(trim(s.orderid),'-[0-9]+$','')
-      = regexp_replace(trim(d.orderid),'-[0-9]+$','')
-) shu ON true
 WHERE b.batch_no=ANY(:batch_nos) AND t.status NOT IN ('CANCELLED','CANCELED')
  AND p.status='CONFIRMED'
 ORDER BY b.batch_no,t.id
@@ -111,6 +88,17 @@ def date_text(value):
     if isinstance(value, datetime):
         return value.astimezone(CHINA).strftime('%Y-%m-%d %H:%M:%S')
     return str(value).strip()
+
+
+def day_text(value):
+    """工厂 STARTTIME/ENDTIME 是 DATE 且只到日（零点），带时分秒没有意义。"""
+    if not value:
+        return ''
+    if isinstance(value, datetime):
+        return value.astimezone(CHINA).strftime('%Y-%m-%d')
+    text = str(value).strip()
+    m = re.match(r'(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})', text)
+    return f'{int(m.group(1)):04d}-{int(m.group(2)):02d}-{int(m.group(3)):02d}' if m else text
 
 
 MONTHS = {name: index for index, name in enumerate(
@@ -143,22 +131,19 @@ def due_date_text(value):
         return ''
 
 
-def plan_length(values):
-    """工厂 CHANGDU 写单缸计划量：束染 NOWPLAN 形如 '13500/13500'（A/B 缸对）取前一段，
-    片染是单值直接取用。全 0 表示染色还没排量，不是「单缸 0 米」，留空。"""
-    for raw in values or ():
-        for part in re.split(r'[/,，;；]', str(raw)):
-            segment = number(part)
-            if segment is not None and segment > 0:
-                return quantity_text(segment)
-    return ''
-
-
 def quantity_text(value):
     n = number(value)
     if n is None:
         return ''
     return str(n.to_integral_value()) if n == n.to_integral_value() else str(n.normalize())
+
+
+def peibu_text(value):
+    """工厂 PEIBUMENFU 写成整数（206、161），镜像里带 .0；非数值原样保留。"""
+    n = number(value)
+    if n is None:
+        return '' if value in (None, '') else str(value).strip()
+    return quantity_text(n)
 
 
 def validate_rows(rows, batch_nos):
@@ -178,13 +163,13 @@ def validate_rows(rows, batch_nos):
             if not t['start_at'] or not t['end_at'] or t['end_at'] <= t['start_at']:
                 raise ValueError(f'{no} 任务计划时窗无效')
             d = t.get('detail') or {}
-            if not t.get('source_detail_key') or str(d.get('idkey','')).strip() != t['source_detail_key']:
+            if not t.get('source_detail_key') or str(d.get('idkey', '')).strip() != t['source_detail_key']:
                 raise ValueError(f'{no} 缺少有订单主表的精确订单明细，不能派工')
-        if any(t['operation_name'] not in ('整经','球经','片染','束染','分经','浆纱','穿综','上机','织造') for t in tasks):
+        if any(t['operation_name'] not in ('整经', '球经', '片染', '束染', '分经', '浆纱', '穿综', '上机', '织造') for t in tasks):
             raise ValueError(f'{no} 含本次织造边界之外的工序，请先处理旧路线')
         if not any(t['operation_name'] == '织造' for t in tasks):
             raise ValueError(f'{no} 没有织造任务，无法确定完整批次窗口')
-        weaving_end = max(t['end_at'] for t in tasks if t['operation_name']=='织造')
+        weaving_end = max(t['end_at'] for t in tasks if t['operation_name'] == '织造')
         if any(t['end_at'] > weaving_end for t in tasks):
             raise ValueError(f'{no} 前置工序晚于织造结束，请检查正式方案')
         batch_qty = number(tasks[0]['batch_qty'])
@@ -211,14 +196,28 @@ def fingerprint(tasks):
     ).encode()).hexdigest()
 
 
-def build_csv(groups, revisions):
+def first_stage(tasks):
+    """该批次唯一主生产计划行所用的工序：路线 seq_no 最靠前的可下发工序。"""
+    first = min((t for t in tasks if t['operation_name'] in STAGES),
+                key=lambda t: (t['operation_seq'] if t.get('operation_seq') is not None else 10 ** 6,
+                               list(STAGES).index(t['operation_name'])))
+    return first['operation_name'], STAGES[first['operation_name']]
+
+
+def build_csv(groups, revisions, existing=None):
+    """existing：ERP 现有 GONXUHAOS（{(订单号,品号): {'max': n, 'by_idkey': {IDKEY: n}}}）。
+    读不到时传 None，本次按调用方给出的顺序从 1 起编号。"""
     result, warnings = [], []
     for no, tasks in groups.items():
-        base = tasks[0]; d = base['detail']; rev, exported_at = revisions[no]
-        start = min(t['start_at'] for t in tasks)
-        end = max(t['end_at'] for t in tasks)
+        base = tasks[0]; d = base['detail']; _rev, exported_at = revisions[no]
+        # 工厂 JITAI/CHEJIAN 是浆染侧的两列（字典名即「浆染机台」「浆染车间名称」），
+        # 织造工序行也写染色任务的那台机、那个车间（47 行 0 例外）。
+        dye_machines = ','.join(sorted({
+            t['machine_code'] for t in tasks
+            if t['operation_name'] in ('片染', '束染') and t.get('machine_code')}))
+        if not dye_machines:
+            warnings.append(f'{no}: 没有染色任务，JITAI 按本工序机台填写')
         # Beam selection belongs to the member batch, including its weaving tasks.
-        # Repeat the same selected models on every MES stage row for that batch.
         batch_beam_types = '、'.join(sorted({
             beam_type.strip()
             for task in tasks
@@ -233,59 +232,45 @@ def build_csv(groups, revisions):
                               and t['workshop_name'].strip())
             if unit
         }))
-        seq = 0
-        for stage, stage_name in STAGES.items():
-            members = [t for t in tasks if t['operation_name'] == stage]
-            if not members:
-                continue
-            stage_plans = {
-                '片染': (base.get('pianran_ganghao'), base.get('pianran_ganghaos'),
-                         base.get('pianran_nowplans')),
-                '束染': (base.get('shuran_ganghao'), base.get('shuran_ganghaos'),
-                         base.get('shuran_nowplans')),
-            }
-            # 一个品号只走片染或束染；织造行沿用该品号染色计划的缸号与计划量。
-            ordered = [stage] if stage in stage_plans else []
-            ordered += [name for name in stage_plans if name != stage]
-            plan_ganghao, plan_ganghaos, plan_nowplans = next(
-                (stage_plans[name] for name in ordered if stage_plans[name][0] or stage_plans[name][2]),
-                ('', 0, None))
-            changdu = plan_length(plan_nowplans)
-            seq += 1
-            row = dict.fromkeys(COLUMNS, '')
-            row.update(IDKEY=str(uuid5(NAMESPACE, f"{base['tenant_id']}|{base['plan_id']}|{no}|{base['source_detail_key']}|{stage}|{rev}")),
-                       GONXUHAOS=str(seq),
-                       ORDERNO=base['sales_order_no'], ITEMNO=base['product_code'], ORDERID=str(d.get('batchno') or '').strip(),
-                       PONO=d.get('pono') or '', GONGYIBIANMA=d.get('craftcode') or '', GUIGE=d.get('item_c_spec') or '',
-                       ITEMBIANHAO={'片染': base.get('pianran_productcode'),
-                                    '束染': base.get('shuran_productcode')}.get(stage)
-                                   or base.get('pianran_productcode') or base.get('shuran_productcode') or '',
-                       ZUZHI=d.get('shangjizuzhi') or '', JIAOQI=due_date_text(d.get('deliverydate1')),
-                       # 工厂排产表 JIHUALIANG 恒等于明细计划量（21/21 例），每行都写同一值。
-                       JIHUALIANG=quantity_text(base.get('batch_qty')),
-                       PEIBUAMOUNT='' if d.get('peibuamount') is None else str(d['peibuamount']), STARTTIME=date_text(start), ENDTIME=date_text(end),
-                       STATUS='正常', PLANSTATUS='排产中', PLANTIME=date_text(exported_at), PLANNAME='',
-                       GONGXUNAME=stage_name,
-                       JITAI=','.join(sorted({t['machine_code'] for t in members if t.get('machine_code')})),
-                       CHEJIAN=','.join(sorted({t['workshop_name'] for t in members if t.get('workshop_name')})),
-                       ZHOULEI=batch_beam_types,
-                       JIHUAZHUANGTAI=INITIAL_STAGE_STATUS[stage],
-                       ZHIZAOJIAGONGHU=weaving_workshops,
-                       CHANGDU=changdu, GANGHAO=plan_ganghao,
-                       DANWEI=d.get('orderunit') or '', YEWUYUAN=base.get('salesperson') or '', RANSELEIXING=d.get('fyproductcode') or '',
-                       RUKO=d.get('ruko') or '', PEIBUMENFU=d.get('peibumenfu') or '', KOHAO=d.get('kohao') or '', KOFU=d.get('kofu') or '',
-                       BANBENHAO=str(rev), GONGDANDTLID=no)
-            for col in ('JIHUAZHUANGTAI','ITEMBIANHAO','GONGYIBIANMA','GUIGE','ZUZHI','JIAOQI','JIHUALIANG','PEIBUAMOUNT','ZHOULEI','JITAI','CHEJIAN','ZHIZAOJIAGONGHU','GANGHAO','CHANGDU'):
-                if row[col] == '':
-                    warnings.append(f'{no}/{stage_name}: {col}缺失，已留空')
-            if plan_ganghaos and plan_ganghaos > 1:
-                warnings.append(f'{no}/{stage_name}: 该品号染色计划有 {plan_ganghaos} 个缸号，'
-                                f'GANGHAO 取首缸 {plan_ganghao}，其余缸需按批次指定')
-            if changdu and changdu != quantity_text(base.get('batch_qty')):
-                # 工厂一行一缸：CHANGDU 是单缸量，JIHUALIANG 是整行计划量，多缸时两者不等。
-                warnings.append(f'{no}/{stage_name}: CHANGDU 取染色计划单缸 {changdu}，'
-                                f'批次总量 {base.get("batch_qty")}，多缸需按缸拆行')
-            result.append(row)
+        # 一条生产批次只出一条主生产计划行：工序取路线 seq_no 最靠前的可下发工序。
+        stage, stage_name = first_stage(tasks)
+        members = [t for t in tasks if t['operation_name'] == stage]
+        # 工厂每行写该行自己工序的计划起止日，不是整批窗口（47 行实测）。
+        start = min(t['start_at'] for t in members)
+        end = max(t['end_at'] for t in members)
+        # 录入编码只取明细 LURUBIANMA，缺失留空并告警，不用染色计划 PRODUCTCODE 顶替。
+        item_code = str(d.get('lurubianma') or '').strip()
+        idkey = erp_idkey(base['tenant_id'], no, stage_name)
+        row = dict.fromkeys(COLUMNS, '')
+        row.update(IDKEY=idkey,
+                   ORDERNO=base['sales_order_no'], ITEMNO=base['product_code'], ORDERID=str(d.get('batchno') or '').strip(),
+                   PONO=d.get('pono') or '', GONGYIBIANMA=d.get('craftcode') or '', GUIGE=d.get('item_c_spec') or '',
+                   ITEMBIANHAO=item_code,
+                   ZUZHI=d.get('shangjizuzhi') or '', JIAOQI=due_date_text(d.get('deliverydate1')),
+                   # JIHUALIANG = 该生产批次的批次数量。
+                   JIHUALIANG=quantity_text(base.get('batch_qty')),
+                   PEIBUAMOUNT='' if d.get('peibuamount') is None else str(d['peibuamount']),
+                   STARTTIME=day_text(start), ENDTIME=day_text(end),
+                   STATUS='正常', PLANSTATUS='排产中', MEMO='APS',
+                   # 工厂 PLANTIME 是计划生成日；没有方案时间才退回导出时间。
+                   PLANTIME=date_text(base.get('plan_generated_at') or exported_at), PLANNAME='',
+                   GONGXUNAME=stage_name,
+                   JITAI=dye_machines or ','.join(sorted({t['machine_code'] for t in members if t.get('machine_code')})),
+                   CHEJIAN=','.join(sorted({t['workshop_name'] for t in members if t.get('workshop_name')})),
+                   ZHOULEI=batch_beam_types,
+                   # 下发即未计划：后续工艺由工厂在 ERP 主生产计划里自行排。
+                   JIHUAZHUANGTAI='未计划',
+                   ZHIZAOJIAGONGHU=weaving_workshops,
+                   CHANGDU='', GANGHAO='',
+                   DANWEI=d.get('orderunit') or '', YEWUYUAN=base.get('salesperson') or '', RANSELEIXING=d.get('fyproductcode') or '',
+                   RUKO=d.get('ruko') or '', PEIBUMENFU=peibu_text(d.get('peibumenfu')), KOHAO=d.get('kohao') or '', KOFU=d.get('kofu') or '',
+                   BANBENHAO='1', GONGDANDTLID=no)
+        for col in ('ITEMBIANHAO', 'GONGYIBIANMA', 'GUIGE', 'ZUZHI', 'JIAOQI', 'JIHUALIANG', 'PEIBUAMOUNT', 'ZHOULEI', 'JITAI', 'CHEJIAN', 'ZHIZAOJIAGONGHU'):
+            if row[col] == '':
+                warnings.append(f'{no}/{stage_name}: {col}缺失，已留空')
+        result.append(row)
+    # 工厂 GONXUHAOS = 同一订单产品导入的第几个批次；ERP 已有的行沿用原号，新行接现有最大值往后排。
+    mes_numbering.renumber(result, existing)
     buf = io.StringIO(newline=''); writer = csv.DictWriter(buf, fieldnames=COLUMNS, lineterminator='\r\n')
     # 工厂 GONGDANDTLID 全空；GONGDANDTLID 只在本系统内部当成员批次键，不写进下发文件。
     writer.writeheader(); writer.writerows([{**row, 'GONGDANDTLID': ''} for row in result])
@@ -294,8 +279,8 @@ def build_csv(groups, revisions):
 
 async def export_mes_csv(session, tenant_id, batch_nos, preview=False, operator_id=None,
                          *, include_rows=False, allow_resend=False):
-    from .mes_preflight import assert_dispatch_ready
     from .mes_dispatch import register_exports
+    from .mes_preflight import assert_dispatch_ready
     await session.execute(text("SELECT pg_advisory_xact_lock(hashtext(:key))"),
                           {"key": f"formal-schedule:{tenant_id}"})
     batch_nos = list(dict.fromkeys(batch_nos))
@@ -309,7 +294,7 @@ async def export_mes_csv(session, tenant_id, batch_nos, preview=False, operator_
     if preview:
         return {'ready': True, 'batch_nos': batch_nos, 'mes_connected': False}
     # Serialize revisions per tenant. Audit entries do not freeze plans or acknowledge MES.
-    await session.execute(text('SELECT pg_advisory_xact_lock(hashtextextended(:key,0))'), {'key': 'aps-mes-csv:'+str(tenant_id)})
+    await session.execute(text('SELECT pg_advisory_xact_lock(hashtextextended(:key,0))'), {'key': 'aps-mes-csv:' + str(tenant_id)})
     revisions = {}
     for no, tasks in groups.items():
         digest = fingerprint(tasks)
@@ -319,19 +304,35 @@ async def export_mes_csv(session, tenant_id, batch_nos, preview=False, operator_
         if last and last['fingerprint'] == digest:
             revisions[no] = (last['revision'], last['exported_at'])
         else:
-            rev = last['revision']+1 if last else 1
+            rev = last['revision'] + 1 if last else 1
             at = datetime.now(CHINA)
             await session.execute(text('''INSERT INTO public.xinlan_mes_csv_export
                 (tenant_id,batch_no,revision,fingerprint,exported_at) VALUES (:tenant,:batch,:rev,:digest,:at)'''),
                 {'tenant': tenant_id, 'batch': no, 'rev': rev, 'digest': digest, 'at': at})
             revisions[no] = (rev, at)
-    content, exported, warnings = build_csv(groups, revisions)
-    records=await register_exports(session,tenant_id,groups,revisions,exported,warnings,operator_id,
+    # GONXUHAOS 只在下发文件里出现，APS 不落库；跨批次续号必须读 ERP 现值。
+    keys = []
+    for tasks in groups.values():
+        base = tasks[0]
+        keys.append((str(base.get('sales_order_no') or ''), str(base.get('product_code') or '')))
+    try:
+        erp_rows = await mes_numbering.fetch_rows(tenant_id, list(dict.fromkeys(keys)))
+        existing = mes_numbering.numbering(erp_rows)
+        numbering_warning = None
+    except mes_numbering.NumberingUnavailable as exc:
+        erp_rows, existing = None, None
+        numbering_warning = f'{exc.msg}；本次GONXUHAOS按导出顺序从1起编号'
+    content, exported, warnings = build_csv(groups, revisions, existing)
+    if numbering_warning:
+        warnings.insert(0, numbering_warning)
+    records = await register_exports(session, tenant_id, groups, revisions, exported, warnings, operator_id,
                                    allow_resend=allow_resend)
-    result = {'dispatch_records':records,'csv': content, 'filename': 'APS_MES_'+datetime.now(CHINA).strftime('%Y%m%d_%H%M%S')+'.csv',
+    result = {'dispatch_records': records, 'csv': content, 'filename': 'APS_MES_' + datetime.now(CHINA).strftime('%Y%m%d_%H%M%S') + '.csv',
               'row_count': len(exported), 'warnings': warnings, 'mes_connected': False, 'export_only': True}
     if include_rows:
         # 下发MES复用同一份导出内容：行、版本号与派工记录必须来自同一次计算。
         result['rows'] = exported
         result['revisions'] = {no: rev for no, (rev, _at) in revisions.items()}
+        # 下发前核对复用同一次 ERP 读取，不再多发一次请求；读不到时为 None（已写进 warnings）。
+        result['erp_rows'] = erp_rows
     return result

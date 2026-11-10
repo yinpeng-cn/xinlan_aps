@@ -45,7 +45,7 @@ def scheduler_fixture():
     now = datetime(2026, 11, 3, tzinfo=timezone.utc)
     op = SimpleNamespace(id=10, operation_id=100, seq_no=1, resource_type='MACHINE',
         quantity_unit='M', rate_m_per_min=1, setup_minutes=0, changeover_minutes=0, min_transfer_minutes=0)
-    machines = [SimpleNamespace(id=i,machine_code=f'TEST-{i}',batch_capacity=0,actual_capacity=0) for i in (1,2)]
+    machines = [SimpleNamespace(id=i,machine_code=f'TEST-{i}',batch_capacity=1000,actual_capacity=0) for i in (1,2)]
     mappings = [SimpleNamespace(product_id=1,operation_id=100,resource_type='MACHINE',resource_code=m.machine_code,
         status='ACTIVE',mapping_type='ALLOWED',min_batch_qty=None) for m in machines]
     batches = [dict(id=i,route_id=1,product_id=1,batch_no=f'TEST-{i}',quantity=60,material_ready_at=None,

@@ -1730,7 +1730,7 @@ class ProductionBatchService:
                        p.default_color, p.standard_width, p.width_unit,
                        r.route_code, r.route_version, r.status AS route_status,
                        card.product_spec, card.ends_per_dent, card.warp_color,
-                       card.warp_yarns, card.weft_yarns
+                       card.warp_yarns, card.weft_yarns, card.reed_spec, card.loom_width
                 FROM public.xinlan_production_order po
                 LEFT JOIN public.xinlan_sales_order_line sol
                   ON sol.tenant_id = po.tenant_id AND sol.id = po.sales_order_line_id
@@ -2009,10 +2009,11 @@ class ProductionBatchService:
                 key: order_row[key]
                 for key in ("sales_order_line_id", "line_no", "color_code", "sales_order_quantity", "quantity_unit")
             } if order_row else None,
-            # 订单工艺卡上的成品规格、穿入数（钢筘「… 入」展示口径）与经/纬纱线明细
+            # 订单工艺卡原值：成品规格、钢筘要求（筘号 KOHAO / 穿入数 RUKO / 筘幅 KOFU）与经/纬纱线明细
             "order_process_card": {
                 key: order_row[key]
-                for key in ("product_spec", "ends_per_dent", "warp_color", "warp_yarns", "weft_yarns")
+                for key in ("product_spec", "ends_per_dent", "warp_color", "warp_yarns", "weft_yarns",
+                            "reed_spec", "loom_width")
             } if order_row else None,
             "process_card": {
                 "route_id": route_id,

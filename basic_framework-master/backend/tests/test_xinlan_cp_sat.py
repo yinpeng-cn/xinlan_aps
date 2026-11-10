@@ -21,6 +21,7 @@ def test_cp_sat_assigns_batches_without_machine_overlap():
         standard_minutes=30,
         min_transfer_minutes=0,
         resource_type="WEAVING",
+        quantity_unit="件",
     )
     batches = [
         {"id": 1, "route_id": 7, "product_id": 3, "quantity": Decimal("100"), "material_ready_at": now},

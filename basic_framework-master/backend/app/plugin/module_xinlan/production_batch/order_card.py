@@ -3,7 +3,8 @@
 # JCOLOR is stored in warp_color. Never substitute product defaults or WCOLOR.
 # Legacy rows without a source key may use only an unambiguous order/product card.
 ORDER_CARD_SELECT = """
-    SELECT product_spec, ends_per_dent, warp_color, warp_yarns, weft_yarns
+    SELECT product_spec, ends_per_dent, warp_color, warp_yarns, weft_yarns,
+           reed_spec, loom_width
     FROM (
         SELECT oo.*, COUNT(*) OVER () AS matching_cards
         FROM public.xinlan_original_order oo

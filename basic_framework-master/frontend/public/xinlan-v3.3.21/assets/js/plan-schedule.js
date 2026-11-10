@@ -675,8 +675,9 @@
       //   纱线 = ERP 订单明细 1~4 位纱线明细（JINGSHAZHI/JLEIXING/JSHACHENGF/CHANDIBATCHNO/
       //         JGUIGE/JYANSE/JINSHAMEMO 系列），每位按「纱支 · 类型 · 成分 · 厂家 · 代号 · 颜色 · 编码」
       //         的取值顺序展开、多位各占一行；product_spec（ITEM_C_SPEC）是成品规格不是经纬纱规格，只作末位兜底。
-      //   织轴 = 台账 GEIGE 规格 · 轴类 · 配布门幅；钢筘 = 幅宽(米) · 筘号# · 穿入数，对齐「2.3米 · 70# · 2穿」样式。
-      //   宽度源列是 cm（钢筘档案 LENGTH / 织轴台账 PEIBUMENFU），穿入数来自订单工艺卡。
+      //   织轴 = 台账 GEIGE 规格 · 轴类 · 配布门幅；钢筘 = 订单要求原值 KOFU(米) · KOHAO# · RUKO穿
+      //         （2026-11-10 改：不再显示实物台账筘幅宽），对齐「2.01米 · 5.9# · 4穿」样式。
+      //   宽度源列是 cm（订单 KOFU / 织轴台账 PEIBUMENFU），穿入数来自订单工艺卡。
       const yarnRows = (value) => {
         if (Array.isArray(value)) return value;
         if (typeof value === "string" && value.trim()) {
@@ -720,8 +721,12 @@
         String(scheduling.beam_type || "").trim(),
         metersLabel(scheduling.beam_width),
       ].filter(Boolean).join(" · ");
-      // 钢筘台账兜底：排产参数表（psp）只有 12 行，多数订单取不到 comb_no/comb_width，
-      // 只靠 psp 会让卡片只剩「N穿」；这里按 comb_code / 规格串回查钢筘台账补筘号与幅宽。
+      // 钢筘规格显示订单要求原值（2026-11-10 拍板）：筘幅 KOFU(米) · 筘号 KOHAO# · 穿入数 RUKO，
+      // 全部取订单工艺卡（xinlan_original_order ← X_CUSTOMORDERDETAIL），与 MES 下发同口径；
+      // 实物台账筘（psp.comb_id 绑定）只用于资源校验，不再上卡片。订单无钢筘要求才退回台账口径。
+      const orderReedNo = String(context.order_process_card?.reed_spec ?? "").trim();
+      const orderReedWidth = numberValue(context.order_process_card?.loom_width);
+      // 台账兜底（仅订单无钢筘要求时）：psp 没有 comb_no/comb_width 时按 comb_code/规格串回查钢筘台账。
       const combSpec = String(scheduling.comb_specification || scheduling.comb_code || "").trim();
       const combParts = combSpec.match(/^(\d+(?:\.\d+)?)\s*-\s*(\d+(?:\.\d+)?)$/);
       const combLedger = (() => {
@@ -735,11 +740,16 @@
       const combWidth = numberValue(scheduling.comb_width) || Number(combLedger?.width ?? combParts?.[2]) || 0;
       const combDents = (Array.isArray(combLedger?.endsPerDentOptions) ? combLedger.endsPerDentOptions : []).map(Number).filter(Number.isFinite);
       const dentValue = numberValue(endsPerDent) > 0 ? String(numberValue(endsPerDent)) : combDents.join("/");
-      // 筘号与幅宽都取不到时（psp 没有该「产品 × 路线」行）不能只显示「4穿」这种片段，
-      // 否则「钢筘规格」一栏看起来就是错的；改为标注待维护、把订单穿入数放进括号。
-      const reedSpecText = combNoText || combWidth
+      // 订单原值段只用订单自己的穿入数，不混入台账筘的穿入选项。
+      const orderDentValue = numberValue(endsPerDent) > 0 ? String(numberValue(endsPerDent)) : "";
+      const orderReedText = orderReedNo || orderReedWidth > 0
+        ? [metersLabel(orderReedWidth), orderReedNo ? `${orderReedNo}#` : "", orderDentValue ? `${orderDentValue}穿` : ""].filter(Boolean).join(" · ")
+        : "";
+      // 订单无钢筘要求时的台账兜底：筘号与幅宽都取不到（psp 没有该「产品 × 路线」行）
+      // 不能只显示「4穿」这种片段，改为标注待维护、把订单穿入数放进括号。
+      const reedSpecText = orderReedText || (combNoText || combWidth
         ? [metersLabel(combWidth), combNoText ? `${combNoText}#` : "", dentValue ? `${dentValue}穿` : ""].filter(Boolean).join(" · ")
-        : dentValue ? `待维护（穿入数 ${dentValue}）` : "";
+        : dentValue ? `待维护（穿入数 ${dentValue}）` : "");
 
       return {
         id: `DB-${order.id || context.production_order_id || index + 1}`,
@@ -818,7 +828,7 @@
           // 单批参考容量来自产品资源映射；无配置时才使用订单批次作为兼容回退。
           beamCapacity: batchCapacity,
           reedSpec: combSpec || "待维护",
-          // 卡片「钢筘规格」显示口径（2026-09-22 修正）：幅宽(米) + 筘号# + 穿入数；reedSpec 仍保留台账规格串给资源匹配用
+          // 卡片「钢筘规格」显示订单要求原值（2026-11-10）：筘幅(米) · 筘号# · 穿入数；reedSpec 仍保留台账规格串给资源匹配用
           reedSpecText: reedSpecText || combSpec || "待维护",
           loomType: String(scheduling.preferred_loom_type || (hasWeaveOperation ? "待维护" : "不涉及织造")),
           fixedLoomType: String(scheduling.preferred_loom_type || (hasWeaveOperation ? "待维护" : "不涉及织造")),
@@ -3924,7 +3934,7 @@
     ((e("planTableBody").innerHTML = planPager().slice(a)
       .map(
         (e) =>
-          `<tr><td><span class="code-link" data-detail="${e.id}">${e.id}</span></td><td>${e.order}<div style="color:#909399;font-size:11px">${e.sales}</div>${Array.isArray(e.mergeMembers) && e.mergeMembers.length >= 2 ? `<div style="color:#e6a23c;font-size:11px" title="合缸共享任务：同一条任务同时覆盖下列批次">合缸：${e.mergeMembers.map((m) => `${F(m.order)}/${F(m.batchNo)} ${Number(m.shareQuantity || 0).toLocaleString()}米`).join(" + ")}</div>` : ""}</td><td>${F(e.product)}<div style="color:#909399;font-size:11px">${F(e.displayColor ?? e.color)}</div></td><td>${e.machine ? `${F(e.workshop)}<div style="color:#909399;font-size:11px">${me(e.machine)?.name || e.machine}</div>` : '<span style="color:#909399">未分配</span>'}</td><td>${e.qty.toLocaleString()}</td><td>${e.start ? xinlanFormatGanttDateTime(xinlanGanttStartDate(e)) : "—"}</td><td>${e.start ? xinlanFormatGanttDateTime(xinlanGanttEndDate(e)) : "—"}</td><td style="color:${be(e) ? "#f56c6c" : "#303133"}">${e.due.replaceAll("-", "/")}</td><td>${e.materialKnown === false ? '<span style="color:#909399">待同步</span>' : `<div class="progress"><div class="progress-track"><div class="progress-bar ${e.material < 80 ? "bad" : e.material < 100 ? "warn" : ""}" style="width:${e.material}%"></div></div><span>${e.material}%</span></div>`}</td><td>${F(e.beam)}<div style="color:#909399;font-size:11px">${"织造" === e.process ? F(U(e).assigned ? e.reed : U(e).ready ? `推荐 ${U(e).recommendedCode}` : U(e).resultText) : F(e.reed)}</div></td><td>${xinlanStatusPill(e)}${e.manualAdjusted ? `<span class="table-manual-tag">${F(e.manualAdjustmentLabel || "人工调整")}</span>` : ""}</td><td><span class="action-link" data-detail="${e.id}">详情</span>${xinlanGanttPlanNeedsUnlock(e) ? `<span class="action-link danger" data-gantt-unlock="${e.id}">解锁调整</span>` : ""}</td></tr>`,
+          `<tr><td><span class="code-link" data-detail="${e.id}">${F(e.batchNo || e.id)}</span></td><td>${e.order}<div style="color:#909399;font-size:11px">${e.sales}</div>${Array.isArray(e.mergeMembers) && e.mergeMembers.length >= 2 ? `<div style="color:#e6a23c;font-size:11px" title="合缸共享任务：同一条任务同时覆盖下列批次">合缸：${e.mergeMembers.map((m) => `${F(m.order)}/${F(m.batchNo)} ${Number(m.shareQuantity || 0).toLocaleString()}米`).join(" + ")}</div>` : ""}</td><td>${F(e.product)}<div style="color:#909399;font-size:11px">${F(e.displayColor ?? e.color)}</div></td><td>${e.machine ? `${F(e.workshop)}<div style="color:#909399;font-size:11px">${me(e.machine)?.name || e.machine}</div>` : '<span style="color:#909399">未分配</span>'}</td><td>${e.qty.toLocaleString()}</td><td>${e.start ? xinlanFormatGanttDateTime(xinlanGanttStartDate(e)) : "—"}</td><td>${e.start ? xinlanFormatGanttDateTime(xinlanGanttEndDate(e)) : "—"}</td><td style="color:${be(e) ? "#f56c6c" : "#303133"}">${e.due.replaceAll("-", "/")}</td><td>${e.materialKnown === false ? '<span style="color:#909399">待同步</span>' : `<div class="progress"><div class="progress-track"><div class="progress-bar ${e.material < 80 ? "bad" : e.material < 100 ? "warn" : ""}" style="width:${e.material}%"></div></div><span>${e.material}%</span></div>`}</td><td>${F(e.beam)}<div style="color:#909399;font-size:11px">${"织造" === e.process ? F(U(e).assigned ? e.reed : U(e).ready ? `推荐 ${U(e).recommendedCode}` : U(e).resultText) : F(e.reed)}</div></td><td>${xinlanStatusPill(e)}${e.manualAdjusted ? `<span class="table-manual-tag">${F(e.manualAdjustmentLabel || "人工调整")}</span>` : ""}</td><td><span class="action-link" data-detail="${e.id}">详情</span>${xinlanGanttPlanNeedsUnlock(e) ? `<span class="action-link danger" data-gantt-unlock="${e.id}">解锁调整</span>` : ""}</td></tr>`,
       )
       .join("")),
       document
@@ -3950,7 +3960,7 @@
       (e("drawerCancel").textContent = "关闭"),
       (e("drawerTitle").textContent = `${s.order} · ${s.split}`),
       (e("drawerSub").textContent =
-        `批次号 ${s.id} ｜ 销售订单 ${s.sales} ｜ ${s.customer}`));
+        `批次号 ${s.batchNo || s.id} ｜ 销售订单 ${s.sales} ｜ ${s.customer}`));
       const i = me(s.machine),
        n = "织造" !== s.process,
       d = "ok" === te(s).resultClass,
@@ -7970,7 +7980,7 @@
         if (!code || !Number.isFinite(required) || required <= 0) return;
         const chainRequired = required * shareRatio;
         const current = merged.get(code) || {
-          code, name: "", spec: "", required: 0, stock: 0, leftover: 0, picked: 0, reserved: 0,
+          code, name: "", spec: "", supplier: "", required: 0, stock: 0, leftover: 0, picked: 0, reserved: 0,
         };
         const countedKey = `${batchKey}@@${code}`;
         if (!countedRequirements.has(countedKey)) {
@@ -7982,8 +7992,19 @@
         current.leftover = Math.max(current.leftover, Number(row.leftover_qty) || 0);
         current.picked = Math.max(current.picked, Number(row.picked_qty) || 0);
         current.reserved = Math.max(current.reserved, Number(row.reserved_qty) || 0);
-        if (!current.name && row.material_name) current.name = String(row.material_name);
-        if (!current.spec && row.specification) current.spec = String(row.specification);
+        // readiness 接口优先返回订单工艺卡整理后的展示字段；旧接口仍可回退到物料主数据。
+        if (!current.name && (row.display_name || row.material_name)) current.name = String(row.display_name || row.material_name);
+        if (!current.spec && (row.display_specification || row.specification || row.yarn_code)) {
+          // 订单工艺卡的 yarn_code 对应 Oracle X_CUSTOMORDERDETAIL.JGUIGE/WGUIGE。
+          // 物料主档规格可能只有“低捻 · 白色”等库存属性，不能覆盖订单指定的纱线规格。
+          const masterSpec = String(row.display_specification || row.specification || "").trim();
+          const orderSpec = String(row.yarn_code || "").trim();
+          current.spec = [masterSpec, orderSpec]
+            .filter(Boolean)
+            .filter((value, index, values) => values.indexOf(value) === index)
+            .join(" · ");
+        }
+        if (!current.supplier && (row.supplier || row.brand)) current.supplier = String(row.supplier || row.brand);
         merged.set(code, current);
       });
     });
@@ -8043,7 +8064,7 @@
         : material
           ? `${material.name} / ${material.spec}`
           : "未建立订单物料挂接",
-      supplier: material?.supplier || "—",
+      supplier: backendYarn?.supplier || material?.supplier || "—",
       supplyScope: material?.supplyScope || "general",
       dedicatedOrder: material?.dedicatedOrder || "",
       key: backendYarn?.code || material?.code || `UNKNOWN@@${e.order}`,
@@ -12225,6 +12246,7 @@
   let xinlanOverviewSyncActive = false;
   let xinlanOverviewSyncEpoch = 0;
   let xinlanOverviewSyncFailedPlans = [];
+  let xinlanOverviewSyncFailureDetails = [];
   let xinlanOverviewSyncWorkshops = new Set();
   let xinlanOverviewSyncReadinessDone = false;
   let xinlanOverviewSyncRepainted = false;
@@ -12232,6 +12254,7 @@
   function xinlanBeginOverviewSync(expectedWorkshops = ["织造", "染色"]) {
     xinlanOverviewSyncEpoch++;
     xinlanOverviewSyncFailedPlans = [];
+    xinlanOverviewSyncFailureDetails = [];
     window.clearTimeout(xinlanReadinessSyncTimer);
     xinlanReadinessSyncPending.clear();
     xinlanReadinessSyncAllowed.clear();
@@ -12253,6 +12276,21 @@
       list.innerHTML = '<div class="linkage-empty">正在同步排产数据，请稍候…</div>';
     }
   }
+  function xinlanRenderOverviewSyncFailure() {
+    const list = e("linkageList");
+    if (!list) return;
+    const escape = (value) => String(value ?? "").replace(/[&<>"']/g, (char) => ({
+      "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+    })[char]);
+    const details = [...new Map(
+      xinlanOverviewSyncFailureDetails.map((item) => [`${item.planId}:${item.reason}`, item]),
+    ).values()].slice(0, 8);
+    const detailHtml = details.length
+      ? `<ul class="linkage-sync-failure-details">${details.map((item) =>
+          `<li>方案 ${escape(item.planId)}：${escape(item.reason)}</li>`).join("")}</ul>`
+      : "未返回具体原因，请打开浏览器 Network 查看 readiness 接口响应。";
+    list.innerHTML = `<div class="linkage-empty linkage-sync-failure"><strong>部分方案就绪性读取失败，请点击同步重试。</strong><div class="linkage-sync-failure-sub">${detailHtml}</div></div>`;
+  }
   function xinlanFinishOverviewSyncIfReady() {
     if (!xinlanOverviewSyncActive || xinlanOverviewSyncRepainted) return;
     if (xinlanOverviewSyncWorkshops.size < xinlanOverviewSyncExpected.size || !xinlanOverviewSyncReadinessDone) return;
@@ -12260,8 +12298,7 @@
     xinlanOverviewSyncActive = false;
     e("linkageList")?.removeAttribute("aria-busy");
     if (xinlanOverviewSyncFailedPlans.length) {
-      const list = e("linkageList");
-      if (list) list.innerHTML = '<div class="linkage-empty">部分方案就绪性读取失败，请点击同步重试。</div>';
+      xinlanRenderOverviewSyncFailure();
       return;
     }
     try {
@@ -12281,6 +12318,7 @@
   // 就绪性接口即使返回空结果也代表本轮同步已经完成，不能让页面一直等待。
   window.addEventListener("xinlan:readiness-loaded", (event) => {
     xinlanOverviewSyncFailedPlans = event.detail?.failedPlanIds || [];
+    xinlanOverviewSyncFailureDetails = event.detail?.failureDetails || [];
     xinlanOverviewSyncReadinessDone = true;
     xinlanFinishOverviewSyncIfReady();
     // 单独刷新车间任务也可能触发 readiness 请求，失败时同样覆盖旧卡片。
@@ -12306,7 +12344,8 @@
     xinlanReadinessNotifiedEpoch = epoch;
     window.dispatchEvent(new CustomEvent("xinlan:readiness-loaded", {
       detail: { changed: xinlanReadinessChanged, planIds: [...xinlanReadinessSyncedPlans],
-        failedPlanIds: [...xinlanOverviewSyncFailedPlans] },
+        failedPlanIds: [...xinlanOverviewSyncFailedPlans],
+        failureDetails: [...xinlanOverviewSyncFailureDetails] },
     }));
   }
   function xinlanSyncBackendReadiness(planIds, allowedBatchIds = []) {
@@ -12340,10 +12379,15 @@
         const api = window.XinlanBackend?.schedule;
         if (!api?.readiness) {
           xinlanOverviewSyncFailedPlans.push(...mergedIds);
+          mergedIds.forEach((planId) => xinlanOverviewSyncFailureDetails.push({
+            planId,
+            reason: "前端未注册 readiness 接口，前后端页面版本可能不一致",
+          }));
           return;
         }
         let changed = false;
         const failedPlanIds = [];
+        const failedPlanReasons = [];
         await xinlanMapLimited(mergedIds, 8, async (planId) => {
           if (epoch !== xinlanOverviewSyncEpoch) return;
           const previousExceptions = new Map(E.map((chain) => [chain, chain.formalScheduleException]));
@@ -12362,11 +12406,21 @@
             if (!rows.length || rows.some((row) => !row.production_order_no || !row.batch_no ||
                 !Array.isArray(row.checks) || !row.checks.length)) {
               failedPlanIds.push(planId);
+              failedPlanReasons.push({
+                planId,
+                reason: !Array.isArray(data?.chains)
+                  ? "接口未返回 chains 数组"
+                  : "chains 为空，或缺少 production_order_no、batch_no、checks 字段",
+              });
               return;
             }
             if (window.XinlanReadinessBridge?.register(rows, previousExceptions)) changed = true;
           } catch (error) {
             failedPlanIds.push(planId);
+            failedPlanReasons.push({
+              planId,
+              reason: String(error?.message || error || "接口请求异常").replace(/\s+/g, " ").slice(0, 240),
+            });
             console.warn("排产就绪性同步失败", planId, error);
           }
         });
@@ -12374,6 +12428,7 @@
         xinlanReadinessChanged ||= changed;
         mergedIds.forEach((id) => xinlanReadinessSyncedPlans.add(id));
         xinlanOverviewSyncFailedPlans.push(...failedPlanIds);
+        xinlanOverviewSyncFailureDetails.push(...failedPlanReasons);
         if (failedPlanIds.length) he(`${failedPlanIds.length} 个方案的就绪性读取失败，请同步重试`, "error");
       });
       xinlanReadinessRun = run;
@@ -14704,8 +14759,7 @@
     if ("overview" === d) {
       if (xinlanOverviewSyncActive) return;
       if (xinlanOverviewSyncFailedPlans.length) {
-        const list = e("linkageList");
-        if (list) list.innerHTML = '<div class="linkage-empty">部分方案就绪性读取失败，请点击同步重试。</div>';
+        xinlanRenderOverviewSyncFailure();
         return;
       }
     }

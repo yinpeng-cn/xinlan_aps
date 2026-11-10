@@ -85,6 +85,8 @@ class Settings(BaseSettings):
 	# Node-RED /hooks/aps-mes-dispatch: writes the export packet into ERPUSER.X_CUSTOMORDERPLAN.
 	XINLAN_MES_HOOK_URL: str = ""
 	XINLAN_MES_HOOK_TOKEN: str = ""
+	# Node-RED /hooks/aps-mes-gonxuhaos: reads existing GONXUHAOS so batches keep numbering across runs.
+	XINLAN_MES_GONXUHAOS_URL: str = ""
 
 	# ================================================= #
 	# ******************* API文档配置 ****************** #

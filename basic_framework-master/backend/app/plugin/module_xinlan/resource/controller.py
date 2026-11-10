@@ -12,6 +12,7 @@ from .schema import (
     BeamCreate,
     BeamUpdate,
     CalendarCreate,
+    CalendarDefinitionSave,
     CalendarQuery,
     CalendarUpdate,
     OccupancyQuery,
@@ -89,6 +90,32 @@ async def list_calendars(query: Annotated[CalendarQuery, Depends()], db: Annotat
 @ResourceRouter.post("/workshop-calendars", summary="新增车间日历")
 async def create_calendar(data: CalendarCreate, db: Annotated[AsyncSession, Depends(db_getter)], auth: Annotated[AuthSchema, Depends(AuthPermission(["module_xinlan:calendar:create"]))]) -> ResponseSchema[dict]:
     return ResponseSchema(data=await ResourceService.create_calendar(db, auth.tenant_id, data), msg="车间日历新增成功")
+
+
+@ResourceRouter.post("/workshop-calendars/bulk", summary="按资源保存日历定义")
+async def save_calendar_definition(data: CalendarDefinitionSave, db: Annotated[AsyncSession, Depends(db_getter)], auth: Annotated[AuthSchema, Depends(AuthPermission(["module_xinlan:calendar:update"]))]) -> ResponseSchema[dict]:
+    return ResponseSchema(
+        data=await ResourceService.save_calendar_definition(
+            db, auth.tenant_id, data, user_id=auth.user.id if auth.user else None
+        ),
+        msg="资源日历保存成功",
+    )
+
+
+@ResourceRouter.delete("/workshop-calendars/definition", summary="删除资源日历定义")
+async def delete_calendar_definition(
+    db: Annotated[AsyncSession, Depends(db_getter)],
+    auth: Annotated[AuthSchema, Depends(AuthPermission(["module_xinlan:calendar:delete"]))],
+    resource_type: str = Query(default="WORKSHOP"),
+    resource_code: str = Query(..., min_length=1),
+    calendar_type: str = Query(default="WORK"),
+) -> ResponseSchema[dict]:
+    return ResponseSchema(
+        data=await ResourceService.delete_calendar_definition(
+            db, auth.tenant_id, resource_type, resource_code, calendar_type
+        ),
+        msg="资源日历删除成功",
+    )
 
 
 @ResourceRouter.put("/workshop-calendars/{row_id}", summary="修改车间日历")
