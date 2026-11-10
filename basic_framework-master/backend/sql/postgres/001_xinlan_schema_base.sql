@@ -1049,6 +1049,7 @@ ALTER TABLE "public"."xinlan_resource_reservation" ADD COLUMN IF NOT EXISTS "upd
 ALTER TABLE "public"."xinlan_resource_reservation" ADD COLUMN IF NOT EXISTS "version" int4 NOT NULL DEFAULT 1;
 
 -- xinlan_sales_order
+ALTER TABLE "public"."xinlan_sales_order" ADD COLUMN IF NOT EXISTS "color_number" varchar(50) COLLATE "pg_catalog"."default";
 ALTER TABLE "public"."xinlan_sales_order" ADD COLUMN IF NOT EXISTS "business_person_id" varchar(20) COLLATE "pg_catalog"."default";
 ALTER TABLE "public"."xinlan_sales_order" ADD COLUMN IF NOT EXISTS "business_person_name" varchar(64) COLLATE "pg_catalog"."default";
 ALTER TABLE "public"."xinlan_sales_order" ADD COLUMN IF NOT EXISTS "contract_no" varchar(100) COLLATE "pg_catalog"."default";

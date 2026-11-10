@@ -44,15 +44,20 @@ async def assert_dispatch_ready(session, tenant_id, groups):
     end = max(t.end_at for t in tasks)
     availability = await asyncio.to_thread(S._calendar_availability, list(machines.values()), calendars, templates,
         start, max(1, int((end-start).total_seconds()/60)+1))
+    scope = await S._load_mapping_scope(session, tenant_id, products.values())
     for task in tasks:
         machine, operation = machines.get(task.machine_id), operations.get(task.process_operation_id)
         if not machine or machine.status != 'AVAILABLE' or not operation or operation.status != 'ACTIVE':
             raise CustomException(msg=f'{task.task_no}设备或工艺已不可用，禁止下发')
         member_ids = {r['batch_id'] for rows in groups.values() for r in rows if r['task_id']==task.id}
         for batch_id in member_ids:
-            relevant = [m for m in mappings if m.product_id == products.get(batch_id)
-                        and m.operation_id == operation.operation_id]
-            if not S._machine_matches_operation(machine, operation, relevant):
+            product_id = products.get(batch_id)
+            relevant = S._scoped_mappings(
+                mappings, product_id, operation.operation_id, scope.get(product_id),
+            )
+            if not S._machine_matches_operation(
+                machine, operation, relevant, owner_product_id=product_id,
+            ):
                 raise CustomException(msg=f'{task.task_no}设备已不符合成员批次产品工序映射，禁止下发')
         if task.start_at < datetime.now(timezone.utc):
             raise CustomException(msg=f'{task.task_no}计划开始时间已过去，请重新确认计划或补齐实际执行事实')

@@ -1721,6 +1721,7 @@ class ProductionBatchService:
                 SELECT po.id, po.production_order_no, po.quantity, po.quantity_unit,
                        po.status, po.confirmed_by, po.confirmed_at,
                        so.sales_order_no, so.order_date, so.promised_date, so.priority_level,
+                       so.color_number,
                        so.salesperson_name, so.delivery_mode,
                        sol.id AS sales_order_line_id, sol.line_no, sol.product_id,
                        sol.color_code, sol.quantity AS sales_order_quantity,
@@ -1807,11 +1808,62 @@ class ProductionBatchService:
         )
         scheduling_parameters = parameter_result.mappings().first()
 
+        # 工艺卡由当前生产批次使用的路线和工序组成，页面不再依赖原型内置的模拟工艺。
+        operation_result = await session.execute(
+            text(
+                """
+                SELECT o.id AS operation_id, o.operation_id AS operation_ref_id, o.seq_no,
+                       op.operation_code,
+                       op.operation_name, o.duration_mode,
+                       o.standard_qty, o.quantity_unit, o.standard_minutes,
+                       o.setup_minutes, o.changeover_minutes, o.min_transfer_minutes,
+                       o.rate_m_per_min, o.rate_source,
+                       o.resource_type, o.can_outsource, o.status
+                FROM public.xinlan_process_operation o
+                -- 工序编码和名称存储在工艺字典表，步骤表只保存 operation_id。
+                LEFT JOIN public.xinlan_operation op
+                  ON op.tenant_id = o.tenant_id AND op.id = o.operation_id
+                WHERE o.tenant_id = :tenant_id AND o.route_id = :route_id
+                ORDER BY o.seq_no, o.id
+                """
+            ),
+            {"tenant_id": tenant_id, "route_id": route_id},
+        )
+        operations = [_as_dict(row) for row in operation_result.mappings().all()]
+
         # 候选资源来自产品-工序-设备映射，再由设备所属车间反查车间名称。
+        # 设备能力在系统设置里是按面料类别维护的，新开发色号自身往往没有历史
+        # 映射；页面必须和排产用同一口径（本产品 + 同面料类别产品）才能显示
+        # 正式排产真正会用的候选设备。工序只取当前路线上的，与排产按工序取候选
+        # 一致；同一工序同一设备只保留一行，本产品自己的映射优先。
+        product_id = order_row["product_id"] if order_row else None
+        scope_ids = {int(product_id)} if product_id is not None else set()
+        product_category = str(order_row["product_category"] or "").strip() if order_row else ""
+        if product_category:
+            scope_ids.update(
+                int(value)
+                for value in (
+                    await session.execute(
+                        text(
+                            """
+                            SELECT id FROM public.xinlan_product
+                            WHERE tenant_id = :tenant_id
+                              AND NULLIF(btrim(product_category), '') = :category
+                            """
+                        ),
+                        {"tenant_id": tenant_id, "category": product_category},
+                    )
+                ).scalars().all()
+            )
+        route_operation_ids = sorted({
+            int(row["operation_ref_id"]) for row in operations
+            if row.get("operation_ref_id") is not None
+        })
         resource_result = await session.execute(
             text(
                 """
-                SELECT m.operation_id, m.resource_type, m.resource_code, m.mapping_type,
+                SELECT DISTINCT ON (m.operation_id, m.resource_type, m.resource_code)
+                       m.operation_id, m.resource_type, m.resource_code, m.mapping_type,
                        m.min_batch_qty, m.max_batch_qty, op.operation_code, op.operation_name,
                        machine.id AS machine_id, machine.machine_name, machine.machine_type,
                        machine.machine_model, machine.status AS machine_status,
@@ -1823,11 +1875,19 @@ class ProductionBatchService:
                   ON machine.tenant_id = m.tenant_id AND machine.machine_code = m.resource_code
                 LEFT JOIN public.xinlan_workshop workshop
                   ON workshop.tenant_id = machine.tenant_id AND workshop.id = machine.workshop_id
-                WHERE m.tenant_id = :tenant_id AND m.product_id = :product_id AND m.status = 'ACTIVE'
-                ORDER BY m.operation_id, m.id
+                WHERE m.tenant_id = :tenant_id AND m.status = 'ACTIVE'
+                  AND m.product_id = ANY(CAST(:scope_ids AS BIGINT[]))
+                  AND m.operation_id = ANY(CAST(:operation_ids AS BIGINT[]))
+                ORDER BY m.operation_id, m.resource_type, m.resource_code,
+                         CASE WHEN m.product_id = :product_id THEN 0 ELSE 1 END, m.id
                 """
             ),
-            {"tenant_id": tenant_id, "product_id": order_row["product_id"] if order_row else None},
+            {
+                "tenant_id": tenant_id,
+                "product_id": product_id,
+                "scope_ids": sorted(scope_ids),
+                "operation_ids": route_operation_ids,
+            },
         )
         resource_candidates = [_as_dict(row) for row in resource_result.mappings().all()]
 
@@ -1855,28 +1915,6 @@ class ProductionBatchService:
         )
         task_plan_summary = [_as_dict(row) for row in task_result.mappings().all()]
 
-        # 工艺卡由当前生产批次使用的路线和工序组成，页面不再依赖原型内置的模拟工艺。
-        operation_result = await session.execute(
-            text(
-                """
-                SELECT o.id AS operation_id, o.operation_id AS operation_ref_id, o.seq_no,
-                       op.operation_code,
-                       op.operation_name, o.duration_mode,
-                       o.standard_qty, o.quantity_unit, o.standard_minutes,
-                       o.setup_minutes, o.changeover_minutes, o.min_transfer_minutes,
-                       o.rate_m_per_min, o.rate_source,
-                       o.resource_type, o.can_outsource, o.status
-                FROM public.xinlan_process_operation o
-                -- 工序编码和名称存储在工艺字典表，步骤表只保存 operation_id。
-                LEFT JOIN public.xinlan_operation op
-                  ON op.tenant_id = o.tenant_id AND op.id = o.operation_id
-                WHERE o.tenant_id = :tenant_id AND o.route_id = :route_id
-                ORDER BY o.seq_no, o.id
-                """
-            ),
-            {"tenant_id": tenant_id, "route_id": route_id},
-        )
-        operations = [_as_dict(row) for row in operation_result.mappings().all()]
         capacity_result = await session.execute(
             text(
                 """
@@ -1957,7 +1995,7 @@ class ProductionBatchService:
                 key: order_row[key]
                 for key in (
                     "sales_order_no", "order_date", "promised_date", "priority_level",
-                    "salesperson_name", "delivery_mode",
+                    "salesperson_name", "delivery_mode", "color_number",
                 )
             } if order_row else None,
             "customer": {
