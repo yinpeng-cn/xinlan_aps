@@ -68,7 +68,7 @@ interface XinlanWindow extends Window {
       generateScheduleChain: (productionOrderNo: string, planName?: string, reason?: string) => Promise<unknown>;
     };
     schedule: {
-      generate: (productionOrderNo: string | string[], planName?: string, batchIds?: number[]) => Promise<Record<string, unknown>>;
+      generate: (productionOrderNo: string | string[], planName?: string, batchIds?: number[], scheduleStartDate?: string | null) => Promise<Record<string, unknown>>;
       confirm: (planId: number, reason?: string, batchIds?: number[]) => Promise<Record<string, unknown>>;
       readiness: (planId: number) => Promise<Record<string, unknown>>;
     };
@@ -323,7 +323,7 @@ function installCustomerBridge() {
       },
     },
     schedule: {
-      async generate(productionOrderNo: string | string[], planName?: string, batchIds: number[] = []) {
+      async generate(productionOrderNo: string | string[], planName?: string, batchIds: number[] = [], scheduleStartDate?: string | null) {
         const token = readStoredToken();
         // 多订单联合排产：一次请求覆盖全部选中订单，避免按订单循环生成
         // 把合缸共享批次重复排进多个方案（确认第二个方案时必然资源冲突）。
@@ -335,6 +335,7 @@ function installCustomerBridge() {
             production_order_nos: orderNos,
             production_order_no: orderNos.length === 1 ? orderNos[0] : undefined,
             batch_ids: batchIds.filter((id) => Number.isInteger(id) && id > 0),
+            schedule_start_date: scheduleStartDate || undefined,
             plan_name: planName || "正式排产 CP-SAT 计算",
           }),
         });

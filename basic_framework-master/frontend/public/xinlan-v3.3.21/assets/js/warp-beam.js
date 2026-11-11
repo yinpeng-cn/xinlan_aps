@@ -150,8 +150,8 @@
     skip:{tag:'未配置',border:'#dcdfe6',badge:'#f4f4f5',text:'#909399'},
     info:{tag:'统计',border:'#409eff',badge:'#ecf5ff',text:'#337ecc'}
   };
-  // 需求预测按系统设置「资源与预警」的口径核对：织机×配比、台账总轴数对最低可用阈值、
-  // 预测窗口内的上机与了机释放。每次进入该页重新拉取，改完设置不必刷浏览器。
+  // 需求预测按系统设置「资源与预警」的口径核对：织机×配比、当前可用轴对阈值、
+  // 预测窗口内的上机与了机释放；台账总数作为并列说明。每次进入该页重新拉取，改完设置不必刷浏览器。
   let forecastData=null;
   function forecastRows(){
     const kind=document.getElementById('beamForecastType')?.value||'';
@@ -181,9 +181,10 @@
     const checks=Array.isArray(data.checks)?data.checks:[];
     const checksHtml=checks.length?`<div style="display:grid;gap:12px;margin-bottom:12px;">${checks.map(item=>{
       const meta=forecastStateMeta[item.state]||forecastStateMeta.info;
+      const resourceMetrics=Number.isFinite(Number(item.ledger_total))?`<div style="display:flex;gap:18px;flex-wrap:wrap;margin:8px 0 4px;color:#303133;font-size:13px;"><span>台账现有 <b>${escapeHtml(item.ledger_total)}</b> 根</span><span>当前可用 <b>${escapeHtml(item.current_available)}</b> 根</span><span>阈值 <b>${escapeHtml(item.threshold)}</b> 根</span></div>`:"";
       return `<div style="border:1px solid ${meta.border};border-radius:8px;background:#fff;padding:14px 16px;">
         <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px;"><span style="display:inline-block;padding:1px 8px;border-radius:10px;font-size:12px;background:${meta.badge};color:${meta.text};">${meta.tag}</span><b>${escapeHtml(item.label||'')}</b></div>
-        <div style="color:#606266;line-height:1.7;font-size:13px;">${escapeHtml(item.main||'')}</div>
+        ${resourceMetrics}<div style="color:#606266;line-height:1.7;font-size:13px;">${escapeHtml(item.main||'')}</div>
       </div>`;
     }).join('')}</div>`:'';
     body.innerHTML=checksHtml+`<div class="forecast-top"><section class="forecast-card"><div class="card-head">未来 ${Number(data.forecast_days)||0} 天织轴供需趋势<span class="sub">按登记任务和预计释放滚动估算</span></div><div style="overflow:auto">${chart}</div><div class="forecast-chart-legend"><span style="color:#6d78b9">■ 预计需求</span><span style="color:#7ec9ab">■ 预计可用</span></div></section><section class="forecast-card"><div class="card-head">预测摘要</div><div class="forecast-metrics">${metrics.map(([name,value])=>`<div class="metric-row"><span class="metric-name">${escapeHtml(name)}</span><b class="metric-value">${escapeHtml(value)}</b></div>`).join('')}</div></section></div>

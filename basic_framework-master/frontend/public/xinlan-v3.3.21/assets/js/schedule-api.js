@@ -253,13 +253,14 @@
     workshopTasks: () => latestWorkshopTasks,
     syncWorkshop,
     // 原型先展示本地试算，再把同一次操作保存为可刷新读取的后端试排方案。
-    generate: (productionOrderNos = [], planName = "试排方案", batchIds = []) =>
+    generate: (productionOrderNos = [], planName = "试排方案", batchIds = [], scheduleStartDate = null) =>
       request("/xinlan/schedules/generate", {
         method: "POST",
         body: JSON.stringify({
           plan_name: planName,
           production_order_nos: Array.isArray(productionOrderNos) ? productionOrderNos : [],
           batch_ids: Array.isArray(batchIds) ? batchIds : [],
+          schedule_start_date: scheduleStartDate || undefined,
         }),
       }),
     // 插单只做后端试算，不会创建方案、任务或资源锁定记录。

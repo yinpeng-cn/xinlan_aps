@@ -8282,6 +8282,10 @@ button.scheme-batch-more {
 }
 .aps-execution-actions{display:flex;align-items:center;justify-content:flex-end;gap:7px;flex-wrap:wrap;width:100%;max-width:none}
 .aps-execution-actions .btn:disabled{opacity:.48;cursor:not-allowed;background:#f5f7fa;color:#a8abb2;border-color:#e4e7ed}
+.aps-start-date{display:inline-flex;align-items:center;gap:6px;white-space:nowrap;font-size:12px;color:#606266}
+.aps-start-date input{height:28px;box-sizing:border-box;padding:0 7px;border:1px solid #dcdfe6;border-radius:4px;font:inherit;color:#303133;background:#fff}
+.aps-start-date input:focus{outline:2px solid #c6e2ff;border-color:#409eff}
+.aps-start-date-hint{color:#909399;font-size:11px}
 .aps-progress-shell{padding:2px 0 4px}
 .aps-progress-head{display:flex;align-items:flex-start;gap:12px;padding:12px 14px;border:1px solid #dfe5f5;border-radius:8px;background:#f7f9ff;margin-bottom:14px}
 .aps-progress-spinner{width:24px;height:24px;border:3px solid #e0e4f2;border-top-color:#5361a8;border-radius:50%;animation:apsExecutionSpin .8s linear infinite;flex:0 0 24px;margin-top:2px}
@@ -8313,7 +8317,7 @@ button.scheme-batch-more {
   width: auto;
   min-width: 0;
   justify-content: flex-start;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
 }
 #apsExecutionBar .linkage-execution-summary {
   min-width: 0;

@@ -2,6 +2,7 @@ import json
 from datetime import datetime, timezone
 from decimal import Decimal
 import re
+from uuid import uuid4
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -11,6 +12,7 @@ from app.utils.system_param_util import get_json_param
 
 from app.plugin.module_xinlan.schedule.schema import ScheduleGenerateSchema
 from app.plugin.module_xinlan.schedule.service import ScheduleService
+from app.plugin.module_xinlan.schedule.model import SchedulePlanModel, ScheduleSnapshotModel
 
 from .schema import ProductionBatchConfirmSchema, ProductionBatchPlanSchema
 from .quantity_budget import assert_order_budget
@@ -2833,6 +2835,8 @@ class ProductionBatchService:
             before_context=before_context,
             context=current_context,
         )
+        if result.get("deferred_only"):
+            return result
         # 生成阶段会按本轮尾量决策排除“进入合缸候选池/进入未排数”的批次，
         # 因此确认校验必须使用实际参与建链的 resolved_batch_ids。
         # 不能继续使用 current_batch_ids，否则候选池尾量会被错误判定为缺失批次。
@@ -2843,6 +2847,41 @@ class ProductionBatchService:
             result.get("generated_batch_ids") or current_batch_ids,
         )
         return result
+
+    @staticmethod
+    async def _create_deferred_scheme_plan(
+        session: AsyncSession, tenant_id: str, context: dict,
+        data: ProductionBatchPlanSchema, batch_ids: set[int], user_id: int | None,
+    ) -> dict:
+        """保存暂缓生产的真实方案，供确认审计关联；不求解、不创建任务或预占。"""
+        now = datetime.now(timezone.utc)
+        tenant_name = (context.get("batches") or [{}])[0].get("tenant_name")
+        summary = {
+            "deferred_only": True,
+            "production_order_no": context["production_order_no"],
+            "tail_option": str(data.tail_option).strip().lower(),
+            "deferred_batch_ids": sorted(batch_ids),
+            "task_count": 0,
+        }
+        snapshot = ScheduleSnapshotModel(
+            tenant_id=tenant_id, tenant_name=tenant_name,
+            snapshot_no=f"SNAP-{now:%Y%m%d%H%M%S}-{uuid4().hex[:6]}",
+            snapshot_at=now, status="READY", source_summary=summary,
+            created_time=now, created_id=user_id,
+        )
+        session.add(snapshot)
+        await session.flush()
+        plan = SchedulePlanModel(
+            tenant_id=tenant_id, tenant_name=tenant_name,
+            plan_no=f"DEFER-{now:%Y%m%d%H%M%S}-{uuid4().hex[:6]}",
+            plan_name=data.plan_name, snapshot_id=snapshot.id,
+            status="DRAFT", version=1, solver_status="NOT_RUN",
+            generated_at=now, summary=summary, created_time=now, updated_time=now,
+            created_id=user_id, updated_id=user_id,
+        )
+        session.add(plan)
+        await session.flush()
+        return (await ScheduleService.list_plans(session, tenant_id, plan_id=plan.id))[0]
 
     @classmethod
     async def generate_schedule_chain(
@@ -2886,10 +2925,40 @@ class ProductionBatchService:
         # 本轮实际建链批次必须排除进入合缸候选池/进入未排数的尾量。
         # 该集合同时用于确认覆盖校验和接口返回，避免尾量被误判为缺失批次。
         resolved_batch_ids = pending_ready_ids - tail_hold_ids
+        # 整单都是暂缓尾量时，确认的业务结果就是入池/转未排，没有本轮生产任务。
+        # 只在明确的这两种处置下保存方案；merge 仍必须交给生成器校验真实合缸关系。
+        deferred_only = (
+            not resolved_batch_ids
+            and str(data.tail_option or "").strip().lower() in ("pool", "unplanned")
+        )
+        if deferred_only:
+            for history in (context.get("scheme_history") or [])[-1:]:
+                if history.get("selection") != str(data.tail_option).strip().lower():
+                    continue
+                if not history.get("planId") or history.get("status") == "已撤销":
+                    continue
+                if Decimal(str(history.get("capacity") or 0)) != Decimal(str(
+                    data.batch_capacity if data.batch_capacity is not None else context.get("batch_capacity") or 0
+                )):
+                    continue
+                plans = await ScheduleService.list_plans(session, tenant_id, plan_id=int(history["planId"]))
+                if plans and plans[0].get("status") == "DRAFT" and plans[0].get("summary") == {
+                    "deferred_only": True,
+                    "production_order_no": production_order_no,
+                    "tail_option": str(data.tail_option).strip().lower(),
+                    "deferred_batch_ids": sorted(tail_hold_ids),
+                    "task_count": 0,
+                }:
+                    return {
+                        "production_order_no": production_order_no, "plan": plans[0],
+                        "reused": True, "deferred_only": True, "generated_batch_ids": [],
+                        "scheme_history": history, "context": context,
+                    }
+                break
         # 进入未排数/候选池的尾量不能继续沿用旧 TRIAL 方案中的任务；否则
         # 旧染色、织轴和织造任务会在确认页与总览中“复活”。清理后再做方案复用。
         await cls._remove_excluded_trial_tasks(session, tenant_id, tail_hold_ids)
-        plan = await cls._latest_plan_for_current_batches(
+        plan = None if deferred_only else await cls._latest_plan_for_current_batches(
             session,
             tenant_id,
             context,
@@ -2899,7 +2968,11 @@ class ProductionBatchService:
         # 精确匹配。命中后必须直接复用；此前只要存在尾量待处理就强制作废旧方案，
         # 导致同一批 1,000 米重复点击不断新增 TRIAL 方案和重复链路。
         reused = plan is not None
-        if plan is None:
+        if deferred_only:
+            plan = await cls._create_deferred_scheme_plan(
+                session, tenant_id, context, data, tail_hold_ids, user_id,
+            )
+        elif plan is None:
             plan = await ScheduleService.generate_plan(
                 session,
                 tenant_id,
@@ -2920,7 +2993,10 @@ class ProductionBatchService:
         )
         # “进入未排数”会撤销本轮尾量的拟批次号。快照已经保留审计记录，
         # 数据库活动批次则回到无批次号未排，下一轮会按最大历史批次号新增。
-        final_context = after_context
+        final_context = (
+            await cls.get_order_context(session, tenant_id, production_order_no)
+            if deferred_only else after_context
+        )
         if str(data.tail_option or "").strip().lower() == "unplanned" and tail_hold_ids:
             await session.execute(
                 text(
@@ -2950,6 +3026,7 @@ class ProductionBatchService:
             "production_order_no": production_order_no,
             "plan": plan,
             "reused": reused,
+            "deferred_only": deferred_only,
             "generated_batch_ids": sorted(resolved_batch_ids),
             "scheme_history": snapshot,
             "context": final_context,

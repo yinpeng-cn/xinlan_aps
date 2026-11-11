@@ -632,18 +632,11 @@
       const confirmedQty = batches
         .filter((row) => ["SCHEDULED", "COMPLETED"].includes(row.status))
         .reduce((sum, row) => sum + numberValue(row.quantity), 0);
-      // 拆合缸确认会先生成 TRIAL 链路，批次状态仍为 READY；此时不能
-      // 继续把整单算作未排。按有效方案快照的“本轮实际建链”与
-      // “确认后未排”恢复高保真页面的数量守恒口径。
-      const persistedRoundLockedQty = hasPersistedScheme
-        ? numberValue(latestScheme.lockedQty)
-        : 0;
-      const persistedBaselineLockedQty = hasPersistedScheme
-        ? Math.max(0, productionQty - numberValue(latestScheme.rawBefore))
-        : 0;
-      const logicalLockedQty = hasPersistedScheme
-        ? Math.max(confirmedQty, persistedBaselineLockedQty + persistedRoundLockedQty)
-        : confirmedQty;
+      // “已锁米数”只认数据库批次当前状态：已排产/已完成的批次数量。
+      // 方案快照中的 lockedQty 是确认时的历史视图，第二轮建链时可能已经包含
+      // 第一轮基数；回退到快照会把历史数量再次累加（例如 6,000 变成 11,000）。
+      // READY/MATERIAL_WAIT 等未正式排产批次不能计入已锁。
+      const logicalLockedQty = confirmedQty;
       const logicalUnplannedQty = hasPersistedScheme
         ? Math.max(0, numberValue(latestScheme.unplannedAfter))
         : Math.max(0, productionQty - confirmedQty);
@@ -6760,7 +6753,11 @@
               void Promise.resolve(window.XinlanScheduleApi?.sync?.(true)).catch((error) => {
                 console.warn("联动排产总览刷新失败", error);
               });
-              he("方案已确认并生成排产链路，请在联动排产总览中执行排产", "success");
+              he(confirmationResult?.deferred_only
+                ? (confirmationResult.scheme_history?.selection === "pool"
+                    ? "方案已确认，尾量已进入合缸候选池，等待相容订单合缸"
+                    : "方案已确认，尾量已转入未排数，可继续排单")
+                : "方案已确认并生成排产链路，请在联动排产总览中执行排产", "success");
               const refreshedOrder = O.find((order) => order.order === selectedOrderNo);
               const returnedBatches = confirmationResult?.context?.batches;
               const batchAfter = Array.isArray(refreshedOrder?.dbBatches)
@@ -16428,6 +16425,11 @@
       publishedMeta && (publishedMeta.textContent = "尚未形成MES下发包");
     }
     const confirmBtn = e("apsConfirmTrialBtn"), retryBtn = e("apsRetryFailedBtn"), generateBtn = e("apsGenerateTrialBtn"), approvalBtn=e("apsUnlockApprovalBtn"), approvalCount=e("apsUnlockApprovalCount");
+    const startDateInput = e("apsScheduleStartDate");
+    if (startDateInput) {
+      startDateInput.min = xinlanScheduleToday();
+      startDateInput.disabled = Boolean(apsRunToken?.running);
+    }
     const directFormalIds = [...wt].filter((chainId) => { const chain = E.find((row) => row.id === chainId); return xinlanChainFormalSelectable(chain); }), mesReadonly = xinlanMesReadonlyMode();
     const retryableFailedIds = xinlanRetryableFailedChainIds(version);
     confirmBtn && (confirmBtn.disabled = mesReadonly || !directFormalIds.length || version?.state === "PUBLISHED");
@@ -16994,8 +16996,24 @@
       void Promise.resolve(window.XinlanScheduleApi?.sync?.(true)).catch(() => finish());
     });
   }
-  async function xinlanStartTrialRun(mode, scope) {
+  function xinlanScheduleToday() {
+    const parts = new Intl.DateTimeFormat("en", { timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(new Date());
+    const part = (type) => parts.find((item) => item.type === type)?.value || "";
+    return `${part("year")}-${part("month")}-${part("day")}`;
+  }
+  function xinlanReadScheduleStartDate() {
+    const input = e("apsScheduleStartDate"), value = String(input?.value || "").trim();
+    if (!value) return null;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || input?.validity?.valid === false) throw new Error("请选择有效的正式排产开始日");
+    if (value < xinlanScheduleToday()) throw new Error("正式排产开始日不能早于今天，请重新选择");
+    return value;
+  }
+  async function xinlanStartTrialRun(mode, scope, scheduleStartDate) {
     if (apsRunToken?.running) return he("已有正式排产运算正在执行", "error");
+    if (scheduleStartDate === undefined) {
+      try { scheduleStartDate = xinlanReadScheduleStartDate(); }
+      catch (error) { return he(error.message, "error"); }
+    }
     // 先确定本轮真正参与的链路，再只清理这些链路的旧试排状态。
     // 旧实现无条件清理全局未锁定链路，会让“重排一条链路”改变其他链路。
     const runPreview = xinlanSchemesForRun(mode, scope);
@@ -17030,7 +17048,7 @@
       versionNo = `PLAN-${xinlanExecutionCompactDate()}-V${String(apsVersionSeq++).padStart(2, "0")}`;
     const selectedOrders = [...new Set(runPreview.flatMap((row) => row.targets.map((chain) => chain.order)).filter(Boolean))];
     const stages = [
-      ["冻结数据快照", `本次按${selectedOrders.length}张订单、${runChainIds.size}条链路、${runBatchIds.length}个批次排产（页面快照共${snapshot.counts.orders}张订单）`],
+      ["冻结数据快照", `本次按${selectedOrders.length}张订单、${runChainIds.size}条链路、${runBatchIds.length}个批次排产${scheduleStartDate ? `；生产从${scheduleStartDate}可用工作时段起排，备纱、整经提前倒算` : "；沿用当前排产规则"}`],
       ["执行前置条件检查", "校验工艺、现货、日历、设备、织轴和既有锁定占用，并校验钢筘规格库存、数采在机及目标占用时窗"],
       ["生成候选资源池", "按工艺能力、设备状态和目标时窗形成合法候选"],
       ["全局优化与时窗计算", "按规则版本进行方案排序、设备选择和跨车间衔接"],
@@ -17042,6 +17060,7 @@
     e("modalConfirm").disabled = true;
     e("modalCancel").style.display = "none";
     apsRunToken = { running: true, versionNo };
+    if (e("apsScheduleStartDate")) e("apsScheduleStartDate").disabled = true;
     let index = 0;
     const next = async () => {
       if (!apsRunToken?.running) return;
@@ -17063,6 +17082,7 @@
           e("apsProgressText") && (e("apsProgressText").textContent = `正在处理${runBatchIds.length}个生产批次，页面仍可响应，请稍候。`);
           await xinlanYieldToBrowser();
           xinlanBackendSchedulePlans = [];
+          if (scheduleStartDate && !window.XinlanBackend?.schedule?.generate) throw new Error("排产服务未就绪，请刷新后重新选择正式排产开始日排产");
           if (window.XinlanBackend?.schedule?.generate && selectedOrders.length) {
             try {
               // 一次联合排产覆盖全部勾选订单。逐单生成会得到多个互不占用的方案，
@@ -17072,6 +17092,7 @@
                   selectedOrders,
                   `正式排产 CP-SAT · ${versionNo}`,
                   runBatchIds,
+                  scheduleStartDate,
                 ),
                 new Promise((_, reject) => setTimeout(() => reject(new Error("正式排产计算超时，请检查工艺计量单位、设备产能和服务状态后重试")), 120000)),
               ]);
@@ -17084,7 +17105,7 @@
               // 不吞掉的话第②类会弹红色「正式排产失败」，把正常等待配缸当成异常。
               const blockMessage = String(error?.message || "");
               const tailWaiting = blockMessage.includes("没有已确认进入本轮生产的批次");
-              if (!tailWaiting && !blockMessage.includes("没有可生成链路的生产批次")) throw error;
+              if (scheduleStartDate || (!tailWaiting && !blockMessage.includes("没有可生成链路的生产批次"))) throw error;
               he(
                 tailWaiting
                   ? `${selectedOrders.join("、")} 的尾量正在等待合缸配缸，本轮仅完成页面时窗计算`
@@ -17099,7 +17120,7 @@
           // 后端已把"需重新生成"链路重建为新方案后，页面仍持有旧方案的任务时窗和
           // 就绪性结论（织造资源面板显示"织造任务待生成"、确认环节误判阻断）。
           // 这里先整体同步总览/车间任务/就绪性，再继续 Dt 的页面计算与确认。
-          if (regenerableChainIds.length && xinlanBackendSchedulePlans.length) {
+          if ((regenerableChainIds.length || scheduleStartDate) && xinlanBackendSchedulePlans.length) {
             e("apsProgressTitle") && (e("apsProgressTitle").textContent = "正在同步重新生成的方案任务");
             e("apsProgressText") && (e("apsProgressText").textContent = "已重建任务链，正在刷新页面任务与就绪性结论");
             await xinlanResyncOverviewAfterRegeneration();
@@ -17109,6 +17130,7 @@
           version.backendPlans = xinlanBackendSchedulePlans;
           // 后端确认必须沿用本轮勾选的批次范围；传空数组会被后端解释为整方案确认。
           version.backendBatchIds = runBatchIds;
+          version.scheduleStartDate = scheduleStartDate;
           version.solverStatus = xinlanBackendSchedulePlans.length && xinlanBackendSchedulePlans.every((plan) => plan.solver_status === "CP_SAT") ? "CP_SAT" : "UNKNOWN";
           result.backendPlans = xinlanBackendSchedulePlans;
           apsRunToken.running = false;
@@ -17397,6 +17419,9 @@
     return result;
   }
   function Et(mode = "all") {
+    let scheduleStartDate;
+    try { scheduleStartDate = xinlanReadScheduleStartDate(); }
+    catch (error) { return he(error.message, "error"); }
     const scope = "scheme",
       preview = xinlanSchemesForRun(mode, scope),
       batchCount = preview.reduce((sum, row) => sum + row.targets.length, 0);
@@ -17415,7 +17440,7 @@
       );
     }
     he(`开始正式排产，共${preview.length}个方案、${batchCount}个批次`, "success");
-    setTimeout(() => xinlanStartTrialRun(mode, scope), 30);
+    setTimeout(() => xinlanStartTrialRun(mode, scope, scheduleStartDate), 30);
   }
   (jt.addEventListener("change", Jt),
     It.addEventListener("input", (e) => {
@@ -17783,7 +17808,12 @@
         const attachMergedTask = (chain, plan, shareQuantity) => {
           const ids = plan.process === "织造" ? chain.weaveIds : chain.dyeIds;
           if (!ids.includes(plan.id)) ids.push(plan.id);
-          if (Number(shareQuantity) > 0) chain.qty = Math.max(Number(chain.qty) || 0, Number(shareQuantity));
+          // 共享染色任务可能带整缸数量；批次链路只能保留自己的成员份额，
+          // 否则与伙伴分组后会重复累加，6756 米的共享缸会显示成更大的数量。
+          if (Number(shareQuantity) > 0) {
+            chain.qty = Number(shareQuantity);
+            chain.orderContributionQty = Number(shareQuantity);
+          }
           if (plan.risk) chain.status = "risk";
         };
         mapped.forEach((plan) => {

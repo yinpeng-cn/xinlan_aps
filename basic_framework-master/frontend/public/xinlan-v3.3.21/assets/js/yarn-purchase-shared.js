@@ -35,6 +35,8 @@ sync();select.addEventListener('change',sync);
 const leftovers=[];
 let onlyRisk=false,currentMaterial=null,modalAction='',inventoryPage=1,inventoryPageSize=20;
 let purchasePlans=[],pcOnlyUrgent=false;
+// 后端按库存预警同一公式计算的汇总；页面卡片直接复用，避免和产线监控各算一套。
+let yarnSummary={};
 // 采购待到 / 筒脚料 / 采购计划三张表复用共用翻页控件，样式与库存预警页保持一致。
 const transitPager=window.XinlanPager?.create({bar:()=>$('transitPagination'),counter:()=>$('transitCount'),unit:'条',onChange:()=>renderTransits()})||{slice:rows=>rows,reset(){}};
 const leftoverPager=window.XinlanPager?.create({bar:()=>$('leftoverPagination'),counter:()=>$('leftoverCount'),unit:'条',onChange:()=>renderLeftovers()})||{slice:rows=>rows,reset(){}};
@@ -138,6 +140,7 @@ purchasePlans=data.purchasePlans.map(plan=>({
 }));
 purchasePlansLoadedFromBackend=true;
 }
+if(data?.summary&&typeof data.summary==='object')yarnSummary=data.summary;
 reindexYarnRefs();
 syncSupplierFilterOptions();
 }
@@ -146,6 +149,7 @@ materials.splice(0,materials.length);
 transits.splice(0,transits.length);
 leftovers.splice(0,leftovers.length);
 purchasePlans=[];
+yarnSummary={};
 purchasePlansLoadedFromBackend=true;
 window.XinlanMasterData?.registerMaterials?.(materials);
 window.XinlanMasterData?.registerTransits?.(transits);
@@ -315,7 +319,7 @@ function riskOf(m,h){const ds=dailySeries(m,h),as=arrivals(m,h),picked=pickedSer
 function purchaseDeadlineOffsetOf(m,h){h=Number(h)||currentHorizon();const r=riskOf(m,h);const buffer=Number(window.purchaseReceiptBufferDays||0);if(r.firstSafety!==null)return Math.max(0,r.firstSafety-buffer);if(r.firstShort!==null)return Math.max(0,r.firstShort-buffer);return Math.max(0,h-1)}function purchaseDeadlineDateOf(m,h){return isoDate(addDays(todayStart(),purchaseDeadlineOffsetOf(m,h)))}
 function purchaseSuggestionDeadlineDateOf(m,h){const confirmed=(m.formalOrders||[]).filter(t=>t.planConfirmed===true&&t.plannedUseDate).map(t=>t.plannedUseDate).sort();return confirmed.length?confirmed[0]:null}
 function inventoryStatusOf(m,h=currentHorizon()){return statusOf(m,h)}
-function renderSummary(){const h=currentHorizon(),totalDemandValue=materials.reduce((s,m)=>s+demandOf(m,h),0),totalInboundValue=materials.reduce((s,m)=>s+inboundOf(m,h),0),totalGapValue=materials.reduce((s,m)=>s+gapOf(m,h),0);$('totalStock').innerHTML=`${fmt(materials.reduce((s,m)=>s+m.stock,0))}<span class="summary-unit">kg</span>`;$('riskCount').innerHTML=`${materials.filter(m=>inventoryStatusOf(m,h)==='shortage').length}<span class="summary-unit">项</span>`;$('totalDemand').innerHTML=`${fmt(totalDemandValue)}<span class="summary-unit">kg</span>`;$('totalDemandLabel').textContent=`${h}天毛需求量`;$('totalTransit').innerHTML=`${fmt(totalInboundValue)}<span class="summary-unit">kg</span>`;$('totalGap').innerHTML=`${fmt(totalGapValue)}<span class="summary-unit">kg</span>`;const risks=materials.filter(m=>inventoryStatusOf(m,h)==='shortage');$('alertTitle').textContent=`当前存在 ${risks.length} 项紧缺纱线，预测周期为未来 ${h} 天。`;const suggestion=risks.length?`建议优先处理 ${risks.slice(0,2).map(m=>escapeHtml(m.spec)).join('、')} 的到货确认或采购补充。`:'当前库存暂无紧缺纱线。';$('alertDesc').textContent=suggestion}
+function renderSummary(){const h=currentHorizon(),totalDemandValue=materials.reduce((s,m)=>s+demandOf(m,h),0),totalInboundValue=materials.reduce((s,m)=>s+inboundOf(m,h),0),backend=yarnSummary[String(h)],totalGapValue=backend?Number(backend.total_net_gap||0):materials.reduce((s,m)=>s+gapOf(m,h),0),riskCount=backend?Number(backend.shortage_count||0):materials.filter(m=>inventoryStatusOf(m,h)==='shortage').length;$('totalStock').innerHTML=`${fmt(materials.reduce((s,m)=>s+m.stock,0))}<span class="summary-unit">kg</span>`;$('riskCount').innerHTML=`${riskCount}<span class="summary-unit">项</span>`;$('totalDemand').innerHTML=`${fmt(totalDemandValue)}<span class="summary-unit">kg</span>`;$('totalDemandLabel').textContent=`${h}天毛需求量`;$('totalTransit').innerHTML=`${fmt(totalInboundValue)}<span class="summary-unit">kg</span>`;$('totalGap').innerHTML=`${fmt(totalGapValue)}<span class="summary-unit">kg</span>`;$('alertTitle').textContent=`当前存在 ${riskCount} 项紧缺纱线，预测周期为未来 ${h} 天。`;const risks=materials.filter(m=>gapOf(m,h)>0);const suggestion=riskCount?`建议优先处理 ${risks.slice(0,2).map(m=>escapeHtml(m.spec)).join('、')} 的到货确认或采购补充。`:'当前库存暂无紧缺纱线。';$('alertDesc').textContent=suggestion}
 function filtered(){const h=currentHorizon(),kw=$('searchInput').value.trim().toLowerCase(),type=$('typeFilter').value,sup=$('supplierFilter').value,status=$('statusFilter').value;return materials.filter(m=>(!kw||[m.code,m.name,m.spec,m.supplier].join(' ').toLowerCase().includes(kw))&&(!type||m.type===type)&&(!sup||m.supplier===sup)&&(!status||inventoryStatusOf(m,h)===status)&&(!onlyRisk||inventoryStatusOf(m,h)==='shortage'))}
 
 function purchasePlansForStatusOf(m,h){return plansOfCode(m.code).filter(p=>p.status!=='cancelled'&&(!Number.isFinite(p.etaOffset)||(p.etaOffset>=0&&p.etaOffset<h)))}
@@ -335,7 +339,7 @@ return pages;
 }
 function renderInventoryPagination(total,data){
 const el=$('inventoryPagination');if(!el)return;
-const h=currentHorizon(),rows=Array.isArray(data)?data:filtered(),summaryDemand=rows.reduce((s,m)=>s+demandOf(m,h),0),summaryInbound=rows.reduce((s,m)=>s+inboundOf(m,h),0),summaryGap=rows.reduce((s,m)=>s+gapOf(m,h),0);
+const h=currentHorizon(),rows=Array.isArray(data)?data:filtered(),summaryDemand=rows.reduce((s,m)=>s+demandOf(m,h),0),summaryInbound=rows.reduce((s,m)=>s+inboundOf(m,h),0),backend=rows.length===materials.length?yarnSummary[String(h)]:null,summaryGap=backend?Number(backend.total_net_gap||0):rows.reduce((s,m)=>s+gapOf(m,h),0);
 const totalPages=Math.max(1,Math.ceil(total/inventoryPageSize));
 inventoryPage=Math.min(Math.max(1,inventoryPage),totalPages);
 const nums=pageNumbers(inventoryPage,totalPages).map(p=>p==='...'?`<span class="page-ellipsis">•••</span>`:`<button class="page-btn ${p===inventoryPage?'active':''}" data-page="${p}" type="button">${p}</button>`).join('');

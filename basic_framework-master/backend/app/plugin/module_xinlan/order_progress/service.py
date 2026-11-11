@@ -3,7 +3,6 @@ from decimal import Decimal
 
 from sqlalchemy import text
 
-
 # 把报工表里同一任务的 START、PROGRESS、COMPLETE 压缩为最后一次有效报工。
 # 这样进度是“当前快照”，不会把累计报工重复相加。
 _PROGRESS_SQL = text(
@@ -137,6 +136,9 @@ _PROGRESS_SQL = text(
         sol.id AS sales_order_line_id,
         sol.quantity AS line_qty,
         po.id AS production_order_id,
+        -- 进度与数量的分母只认生产订单量：销售明细行的 quantity 取自 ERP 的
+        -- TOTALJING（总经根数），不是米数，拿它当分母会把 2,000 米的单算成 5,360 米。
+        po.quantity AS production_order_qty,
         po.production_order_no AS production_order_no,
         p.product_name AS product_name,
         c.customer_name AS customer_name,
@@ -211,11 +213,20 @@ def _percent(completed: Decimal, planned: Decimal) -> Decimal:
 
 
 def _line_metrics(row: dict) -> dict:
-    """单条订单明细的绝对量；百分比由绝对量现算，不能跨行相加。"""
+    """单条生产订单的绝对量；百分比由绝对量现算，不能跨行相加。"""
 
-    planned = _decimal(row["line_qty"])
+    # 生产订单查询结果优先使用 production_order_qty；保留 batch_qty 回退供历史
+    # 单元夹具和无生产订单的旧迁移记录使用，真实接口 SQL 始终返回前者。
+    if "production_order_qty" in row:
+        planned = _decimal(row.get("production_order_qty"))
+    elif row.get("production_order_id") is None:
+        # 仅兼容没有该新字段的历史夹具；真实 SQL 已有字段时无生产订单按 0 计。
+        planned = _decimal(row.get("line_qty"))
+    else:
+        planned = _decimal(row.get("batch_qty"))
     return {
         "planned": planned,
+        "customer_qty": _decimal(row["line_qty"]),
         "completed": min(_decimal(row["completed_qty"]), planned),
         "dye_qty": _decimal(row["dye_qty"]),
         "weave_qty": _decimal(row["weave_qty"]),
@@ -225,23 +236,42 @@ def _line_metrics(row: dict) -> dict:
 
 
 def _sum_metrics(rows: list[dict]) -> dict:
-    """按销售订单明细行去重后汇总。
+    """按生产订单去重汇总分母，按销售订单明细行去重汇总客户要求量。
 
-    同一明细行拆成多个生产订单时，SQL 会为每个生产订单重复返回该行的
-    line_qty，直接逐行相加会把订单数量翻倍，所以计划量先在明细行内合并。
+    SQL 的一行就是一个「销售订单明细 × 生产订单」组合：生产订单量只随生产订单
+    出现，按生产订单相加即可；明细行量会随同一行拆出的多个生产订单重复返回，
+    必须先在明细行内合并。尚未建生产订单的订单分母为 0，进度显示 0，
+    由页面提示待建单，不能退回用明细行量凑一个数。
     """
 
     totals = {key: Decimal("0") for key in _line_metrics(rows[0])}
+    po_qty_by_order: dict[object, Decimal] = {}
+    unassigned_line_qty: dict[object, Decimal] = {}
+    has_production_order = any(row.get("production_order_id") is not None for row in rows)
     line_qty_by_line: dict[object, Decimal] = {}
     for row in rows:
+        po_key = row.get("production_order_id") or row["sales_order_id"]
         line_key = row.get("sales_order_line_id") or row["sales_order_id"]
         for key, value in _line_metrics(row).items():
-            if key != "planned":
+            if key not in {"planned", "customer_qty"}:
                 totals[key] += value
+        if row.get("production_order_id") is None:
+            unassigned_line_qty[line_key] = max(
+                unassigned_line_qty.get(line_key, Decimal("0")),
+                _decimal(row.get("line_qty")),
+            )
+        else:
+            po_qty_by_order[po_key] = max(
+                po_qty_by_order.get(po_key, Decimal("0")),
+                _decimal(row.get("production_order_qty", row.get("batch_qty"))),
+            )
         line_qty_by_line[line_key] = max(
             line_qty_by_line.get(line_key, Decimal("0")), _decimal(row["line_qty"])
         )
-    totals["planned"] = sum(line_qty_by_line.values(), Decimal("0"))
+    totals["planned"] = sum(po_qty_by_order.values(), Decimal("0"))
+    if not has_production_order:
+        totals["planned"] += sum(unassigned_line_qty.values(), Decimal("0"))
+    totals["customer_qty"] = sum(line_qty_by_line.values(), Decimal("0"))
     totals["completed"] = min(totals["completed"], totals["planned"])
     return totals
 
@@ -271,7 +301,7 @@ def _pick_current_operation(group: list[dict]) -> str | None:
 def _merge_by_order(rows: list[dict]) -> list[tuple[dict, list[dict]]]:
     """同一销售订单可能有多条明细行，按订单头合并为一条展示。
 
-    数量口径见 _sum_metrics：明细行计划量只计一次，再按订单相加。
+    数量口径见 _sum_metrics：计划量按生产订单量相加，明细行量不参与。
     """
 
     groups: dict[object, list[dict]] = {}
@@ -394,6 +424,7 @@ def _to_output(row: dict, metrics: dict | None = None) -> dict:
         stage_text = "待排产"
     elif row.get("has_monitor_progress"):
         stages = [batch.get("stage", "待排程") for batch in row.get("batches", [])]
+
         def stage_rank(stage):
             if stage == "织造完成":
                 return 4
@@ -439,6 +470,7 @@ def _to_output(row: dict, metrics: dict | None = None) -> dict:
         "customer": row["customer_name"],
         "product": row["product_name"] or "未关联产品",
         "qty": planned,
+        "customer_qty": totals["customer_qty"],
         "due": row["due_date"],
         "order_date": row.get("order_date"),
         "material": material,
@@ -458,7 +490,7 @@ def _to_output(row: dict, metrics: dict | None = None) -> dict:
         "risk": risk,
         "risk_text": risk_text,
         "stage": stage_text,
-        "source_note": "整体进度由染色和织造各占50%，分母为订单数量。有效报工优先；无报工且纱线齐套的正式任务按开工至完工时间线性估算米数。缺纱批次两项进度均为0。时间估算不写入实际报工，也不代表已经检验或出货。",
+        "source_note": "整体进度由染色和织造各占50%，分母为该销售订单下生产订单量合计（销售明细行量取自 ERP 总经根数，不参与计算）。有效报工优先；无报工且纱线齐套的正式任务按开工至完工时间线性估算米数。缺纱批次两项进度均为0。时间估算不写入实际报工，也不代表已经检验或出货。",
         "batches": row.get("batches", []),
         "stages": [
             _stage("采购", Decimal("0") if purchase_stage != "完成" else planned, planned, purchase_stage),
@@ -516,6 +548,7 @@ def _task_progress(task: dict, quantity: Decimal, now: datetime, allow_estimate:
         "SCHEDULED", "RUNNING", "IN_PROGRESS", "STARTED", "COMPLETED", "DONE"
     }:
         return Decimal(0), False
+
     def parse(value):
         if not value:
             return None
