@@ -150,7 +150,8 @@ async def send_mes(session, tenant_id, batch_nos, operator_id=None):
             body = await _push(packet)
         except CustomException as exc:
             if exc.status_code == 504:
-                # 超时＝写入结果未知：保持 EXPORTED，提示人工核对，绝不自动重发。
+                # 超时＝写入结果未知：记录落成「下发中」保留在抽屉里等人工核对，绝不自动重发。
+                await _mark(session, tenant_id, record['id'], 'SENDING', [r['IDKEY'] for r in batch_rows])
                 unreachable = exc.msg
             else:
                 # 连接失败或Node-RED明确报错时整个PL/SQL块已回滚，标记失败可重试。

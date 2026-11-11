@@ -114,6 +114,27 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[Any, Any]:
             f"（下次 {backup_policy['next_run']:%Y-%m-%d %H:%M}，保留 {backup_policy['keep_count']} 个版本）"
         )
 
+        # 织轴生命周期事件驱动（协议 §10.2/§10.5）：Oracle 出入库/上机/了机实际凭据 + APS 时间轴中间态。
+        # 入库后须等周转缓冲走完才置空轴（2026-11-11 拍板口径）。
+        from apscheduler.executors.asyncio import AsyncIOExecutor
+        from apscheduler.triggers.interval import IntervalTrigger
+
+        from app.plugin.module_xinlan.resource.beam_event_driver import beam_lifecycle_job
+
+        # 协程任务必须挂 AsyncIOExecutor；默认 threadpool 只会拿到未 await 的协程（不执行）。
+        beam_executor = "xinlan_beam_async"
+        if beam_executor not in SchedulerUtil.get_scheduler()._executors:
+            SchedulerUtil.get_scheduler().add_executor(AsyncIOExecutor(), alias=beam_executor)
+        SchedulerUtil.get_scheduler().add_job(
+            beam_lifecycle_job,
+            trigger=IntervalTrigger(minutes=5, timezone="Asia/Shanghai"),
+            id="beam_lifecycle_sync",
+            name="织轴生命周期事件驱动",
+            executor=beam_executor,
+            replace_existing=True,
+        )
+        log.info("🧵 织轴生命周期事件驱动已登记（每 5 分钟：Oracle 凭据 + APS 时间轴）")
+
         # 导入并显示最终的启动信息面板
         from app.common.enums import EnvironmentEnum
 

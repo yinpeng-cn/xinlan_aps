@@ -52,11 +52,11 @@ class SchedulerUtil:
             return cls._scheduler
 
         try:
-            # 配置 jobstores - 使用数据库存储
+            # 配置 jobstores - 使用数据库存储（SCHEDULER_JOBSTORE_URL 可指向独立库，避免同库多实例互删任务）
             jobstores = {
                 "default": {
                     "type": "sqlalchemy",
-                    "url": settings.DB_URI,
+                    "url": settings.SCHEDULER_JOBSTORE_URL or settings.DB_URI,
                     "tablename": "apscheduler_jobs",
                 }
             }

@@ -21,7 +21,7 @@ def csv_content(items):
 def public_record(row):
     items=row['payload']
     return dict(id=row['dispatch_no'],versionNo=f"计划{row['plan_id']}/R{row['revision']}",
-        batchNo=row['batch_no'],status=row['status'],taskCount=len(items),
+        batchNo=row['batch_no'],revision=row['revision'],status=row['status'],taskCount=len(items),
         successCount=sum(i['status'] in ('RECEIVED','RUNNING','COMPLETED') for i in items),
         failedCount=sum(i['status']=='FAILED' for i in items),sentAt=row['created_at'],
         attempt=row['attempt'],target='MES（CSV传输）',idempotencyKey=row['dispatch_no'],
@@ -31,8 +31,10 @@ def public_record(row):
 
 
 async def history(session,tenant_id):
+    # 导出派工已不再建立记录；历史里的 EXPORTED 行只是旧版导出的流水，不代表已下发MES，
+    # 发送超时（写入结果未知）的记录会落成 SENDING，仍在这里可见。
     rows=(await session.execute(text('''SELECT * FROM public.xinlan_mes_csv_dispatch
-        WHERE tenant_id=:t ORDER BY created_at DESC,dispatch_no LIMIT 200'''),{'t':tenant_id})).mappings().all()
+        WHERE tenant_id=:t AND status<>'EXPORTED' ORDER BY created_at DESC,dispatch_no LIMIT 200'''),{'t':tenant_id})).mappings().all()
     return [public_record(r) for r in rows]
 
 
@@ -44,9 +46,9 @@ async def register_exports(session,tenant_id,groups,revisions,exported,warnings,
         old=(await session.execute(text('''SELECT * FROM public.xinlan_mes_csv_dispatch
             WHERE tenant_id=:t AND dispatch_no=:d FOR UPDATE'''),{'t':tenant_id,'d':dispatch_no})).mappings().first()
         if old:
-            # SENT 只是「已推送ERP」，还不是真实回执：允许再次查看/导出同一份派工。
-            # 真实接收或执行回执才挡住覆盖。
-            allowed={'EXPORTED','WAITING_RECEIPT','SENT'}
+            # SENT 只是「已推送ERP」，SENDING 是发送超时后写入结果未知的挂起态：
+            # 都允许再次查看/导出同一份派工。真实接收或执行回执才挡住覆盖。
+            allowed={'EXPORTED','WAITING_RECEIPT','SENDING','SENT'}
             if allow_resend:
                 allowed.add('FAILED')
             if old['status'] not in allowed:
@@ -55,7 +57,7 @@ async def register_exports(session,tenant_id,groups,revisions,exported,warnings,
         # 导出只出派工表，不写 Oracle、不产生回执，所以不因「已有有效下发版本」阻断；
         # 指纹变化（含 CSV 口径升级）只生成新版本号，旧版留在记录里等人工核对。
         active=(await session.execute(text('''SELECT dispatch_no FROM public.xinlan_mes_csv_dispatch
-            WHERE tenant_id=:t AND batch_no=:b AND status<>'INVALIDATED' AND dispatch_no<>:d
+            WHERE tenant_id=:t AND batch_no=:b AND status NOT IN ('INVALIDATED','EXPORTED') AND dispatch_no<>:d
             ORDER BY revision DESC LIMIT 1'''),{'t':tenant_id,'b':no,'d':dispatch_no})).first()
         if active:
             warnings.append(f'{no}已存在有效下发版本 {active[0]}，本次已按新版本号导出派工表；旧版回执仍需人工核对')
@@ -285,15 +287,18 @@ async def assert_snapshot_current(session, tenant_id, row):
 
 
 async def invalidate_tasks(session,tenant_id,task_ids,reason):
-    active=await session.scalar(text("SELECT count(*) FROM public.xinlan_mes_csv_dispatch d WHERE tenant_id=:t AND status<>'INVALIDATED' AND EXISTS (SELECT 1 FROM jsonb_array_elements(d.payload) i,jsonb_array_elements_text(i->'task_ids') tid WHERE tid::bigint=ANY(:ids))"),dict(t=tenant_id,ids=task_ids))
+    # 只有真正下发过MES的包才需要在解锁时失效；EXPORTED 是旧版「导出即建记录」的流水，
+    # 不代表已下发，不该逼用户填解锁原因。
+    active=await session.scalar(text("SELECT count(*) FROM public.xinlan_mes_csv_dispatch d WHERE tenant_id=:t AND status NOT IN ('INVALIDATED','EXPORTED') AND EXISTS (SELECT 1 FROM jsonb_array_elements(d.payload) i,jsonb_array_elements_text(i->'task_ids') tid WHERE tid::bigint=ANY(:ids))"),dict(t=tenant_id,ids=task_ids))
     if not active:return
     if not reason.strip():raise CustomException(msg='MES已生成派工包，解锁必须填写原因')
     await session.execute(text('''UPDATE public.xinlan_mes_csv_dispatch d SET status='INVALIDATED',
-        updated_at=now() WHERE tenant_id=:t AND status<>'INVALIDATED' AND EXISTS
+        updated_at=now() WHERE tenant_id=:t AND status NOT IN ('INVALIDATED','EXPORTED') AND EXISTS
         (SELECT 1 FROM jsonb_array_elements(d.payload) i,jsonb_array_elements_text(i->'task_ids') tid
          WHERE tid::bigint=ANY(:ids))'''),dict(t=tenant_id,ids=task_ids))
 
 
 async def assert_not_dispatched(session,tenant_id,task_ids):
-    active=await session.scalar(text("SELECT count(*) FROM public.xinlan_mes_csv_dispatch d WHERE tenant_id=:t AND status<>'INVALIDATED' AND EXISTS (SELECT 1 FROM jsonb_array_elements(d.payload) i,jsonb_array_elements_text(i->'task_ids') tid WHERE tid::bigint=ANY(:ids))"),dict(t=tenant_id,ids=task_ids))
+    # 导出派工不建记录；历史 EXPORTED 行不构成「已下发」事实，不能挡重新排产/调整。
+    active=await session.scalar(text("SELECT count(*) FROM public.xinlan_mes_csv_dispatch d WHERE tenant_id=:t AND status NOT IN ('INVALIDATED','EXPORTED') AND EXISTS (SELECT 1 FROM jsonb_array_elements(d.payload) i,jsonb_array_elements_text(i->'task_ids') tid WHERE tid::bigint=ANY(:ids))"),dict(t=tenant_id,ids=task_ids))
     if active:raise CustomException(msg='任务已有MES派工CSV，必须先填写原因解锁，使旧派工版本失效后再调整')

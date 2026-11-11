@@ -42,7 +42,7 @@ async def dispatch_resource_receipts_controller(
     return ResponseSchema(data=await database_dispatch_receipts(db, auth.tenant_id, data.batch_nos))
 
 
-@ScheduleRouter.post("/mes-export", summary="导出Oracle排产任务CSV（不写Oracle、不产生MES回执）")
+@ScheduleRouter.post("/mes-export", summary="导出Oracle排产任务CSV（不写Oracle、不建下发记录）")
 async def export_mes_csv_controller(
     data: ScheduleDispatchReceiptSchema,
     db: Annotated[AsyncSession, Depends(db_getter)],
@@ -50,7 +50,9 @@ async def export_mes_csv_controller(
     preview: bool = False,
 ) -> ResponseSchema[dict]:
     from .mes_export import export_mes_csv
-    return ResponseSchema(data=await export_mes_csv(db, auth.tenant_id, data.batch_nos, preview, auth.user.id if auth.user else None))
+    return ResponseSchema(data=await export_mes_csv(db, auth.tenant_id, data.batch_nos, preview,
+                                                    auth.user.id if auth.user else None,
+                                                    persist_records=False))
 
 
 @ScheduleRouter.post("/mes-send", summary="下发MES：把派工内容写入Oracle排产表（经Node-RED）")

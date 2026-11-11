@@ -278,7 +278,7 @@ def build_csv(groups, revisions, existing=None):
 
 
 async def export_mes_csv(session, tenant_id, batch_nos, preview=False, operator_id=None,
-                         *, include_rows=False, allow_resend=False):
+                         *, include_rows=False, allow_resend=False, persist_records=True):
     from .mes_dispatch import register_exports
     from .mes_preflight import assert_dispatch_ready
     await session.execute(text("SELECT pg_advisory_xact_lock(hashtext(:key))"),
@@ -329,8 +329,9 @@ async def export_mes_csv(session, tenant_id, batch_nos, preview=False, operator_
     content, exported, warnings = build_csv(groups, revisions, existing)
     if numbering_warning:
         warnings.insert(0, numbering_warning)
+    # 导出派工只产出文件，不建立下发记录：记录代表「已下发MES」，由下发流程自己落库。
     records = await register_exports(session, tenant_id, groups, revisions, exported, warnings, operator_id,
-                                   allow_resend=allow_resend)
+                                   allow_resend=allow_resend) if persist_records else []
     result = {'dispatch_records': records, 'csv': content, 'filename': 'APS_MES_' + datetime.now(CHINA).strftime('%Y%m%d_%H%M%S') + '.csv',
               'row_count': len(exported), 'warnings': warnings, 'mes_connected': False, 'export_only': True}
     if include_rows:

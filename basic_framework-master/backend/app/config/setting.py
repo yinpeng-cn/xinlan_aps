@@ -177,6 +177,8 @@ class Settings(BaseSettings):
 	DATABASE_USER: str = "root"
 	DATABASE_PASSWORD: str = ""
 	DATABASE_NAME: str = "fastapiadmin"
+	# 定时任务持久化地址；留空＝与主库同库（public.apscheduler_jobs）。dev 指向本地文件，避免与同库其他实例互相删除任务。
+	SCHEDULER_JOBSTORE_URL: str = ""
 
 	@field_validator('DATABASE_PASSWORD', mode='before')
 	@classmethod
