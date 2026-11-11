@@ -627,16 +627,16 @@
         : configuredBatchCapacity > 0
           ? configuredBatchCapacity
         : xinlanBatchMaxQty();
-      // READY 只表示物料已备齐，尚未进入排产；不能计入已排/已锁数量。
-      // 只有已排产或已完成的批次才会从订单未排数量中扣除。
+      // “已锁”沿用高保真页面口径：有效方案已经形成的链路也计入已锁，
+      // 进入合缸候选池/未排数的尾量不计入。正式排产后用数据库状态校正，
+      // 取两者较大值，避免生成链路后显示为 0 或正式排产后重复累计。
       const confirmedQty = batches
         .filter((row) => ["SCHEDULED", "COMPLETED"].includes(row.status))
         .reduce((sum, row) => sum + numberValue(row.quantity), 0);
-      // “已锁米数”只认数据库批次当前状态：已排产/已完成的批次数量。
-      // 方案快照中的 lockedQty 是确认时的历史视图，第二轮建链时可能已经包含
-      // 第一轮基数；回退到快照会把历史数量再次累加（例如 6,000 变成 11,000）。
-      // READY/MATERIAL_WAIT 等未正式排产批次不能计入已锁。
-      const logicalLockedQty = confirmedQty;
+      const generatedChainQty = backendSchemeHistory
+        .filter((snapshot) => snapshot && snapshot.status !== "已撤销")
+        .reduce((sum, snapshot) => sum + numberValue(snapshot.lockedQty), 0);
+      const logicalLockedQty = Math.max(confirmedQty, generatedChainQty);
       const logicalUnplannedQty = hasPersistedScheme
         ? Math.max(0, numberValue(latestScheme.unplannedAfter))
         : Math.max(0, productionQty - confirmedQty);
@@ -865,7 +865,10 @@
     if (merge) {
       backendOrders.forEach((order) => {
         const index = O.findIndex((row) => row.order === order.order);
+        // 局部刷新时后端可能返回此前未在当前列表中的订单（例如分页、
+        // 筛选状态刚发生变化）。不能静默丢弃，否则生成成功后左侧会暂时消失。
         if (index >= 0) O[index] = order;
+        else O.push(order);
       });
     } else {
       O.splice(0, O.length, ...backendOrders);
@@ -1013,10 +1016,18 @@
     decision.selectionRestoreWarning = "原手工合缸方案已失效，请重新选择";
   }
 
-  async function xinlanReloadProductionOrdersKeepSelection(orderNo) {
+  async function xinlanReloadProductionOrdersKeepSelection(orderNo, options = {}) {
+    // 生产链路确认后总览同步可以后台执行；等待它完成会把 CP-SAT/写库之后的
+    // 页面响应再拖慢一轮。需要立即校验总览的重算流程仍可显式传 syncTasks=true。
+    const syncTasks = options.syncTasks !== false;
     const selectedOrderNo = orderNo || O.find((order) => order.id === l)?.order || "";
     const manualSelections = xinlanCaptureManualBatchSelections();
-    const loaded = await xinlanLoadBackendProductionOrders();
+    // 生成接口已经返回事务提交后的完整订单上下文。优先局部合并这份上下文，
+    // 避免生成后再次扫描整页订单摘要；没有返回上下文时才回退到全量刷新。
+    const returnedContext = options.context || null;
+    const loaded = returnedContext
+      ? await xinlanLoadBackendProductionOrders([returnedContext], true)
+      : await xinlanLoadBackendProductionOrders();
     await xinlanMapLimited(O.filter((order) => order.order === selectedOrderNo || manualSelections.has(order.order)), 4,
       (order) => xinlanEnsureOrderDetail(order));
     O.forEach((order) => xinlanRestoreManualBatchSelection(
@@ -1028,10 +1039,12 @@
     }
     // 批次域变了（撤销/重算/新建批次）就意味着后端方案集合变了：不强制重拉任务，
     // 总览会继续用上一轮已作废方案的任务建链，就绪性拿去判就成片报「找不到任务」。
-    try {
-      await window.XinlanScheduleApi?.sync?.(true);
-    } catch (error) {
-      console.warn("批次变更后重拉排产任务失败", error);
+    if (syncTasks) {
+      try {
+        await window.XinlanScheduleApi?.sync?.(true);
+      } catch (error) {
+        console.warn("批次变更后重拉排产任务失败", error);
+      }
     }
     if (loaded && selectedOrderNo) {
       const selectedOrder = O.find((order) => order.order === selectedOrderNo);
@@ -1051,7 +1064,10 @@
         l = O.find((order) => order.order === selectedOrderNo)?.id || l;
       }
     }
+    // 订单摘要刷新后，即使当前页面停留在其它阶段，也要重绘左侧订单池，
+    // 否则确认成功后左侧仍显示旧数据，或因筛选状态没有重绘而暂时消失。
     ce();
+    pt();
     return loaded;
   }
 
@@ -6748,7 +6764,10 @@
                     : Number(n.batchDecision?.scheduleQty || 0) || undefined,
                 );
               // 数据库批次不在浏览器内伪造确认结果，确认与建链成功后重新读取后端最新状态。
-              await xinlanReloadProductionOrdersKeepSelection(selectedOrderNo);
+              await xinlanReloadProductionOrdersKeepSelection(selectedOrderNo, {
+                syncTasks: false,
+                context: confirmationResult?.context || null,
+              });
               // reload 会更新订单数组和总览，但不会替换当前详情 DOM；
               // 立即按最新后端状态重绘，确保首轮确认后按钮和提示同步切换。
               bt();
@@ -16061,8 +16080,8 @@
           });
         return blocks.join("");
       };
-      const xinlanFormalYarnEvidenceHtml = (chain) => {
-        const diag = window.XinlanAPSClosedLoop?.yarnAvailability?.(chain) || {},
+      const xinlanFormalYarnEvidenceHtml = (chain, item) => {
+        const diag = window.XinlanAPSClosedLoop?.yarnAvailability?.(chain, item?.materialCode) || {},
           material = diag.material || {},
           nearest = diag.nearest || null,
           nearestText = nearest
@@ -16107,7 +16126,7 @@
         const text = `${item?.title || ""} ${item?.detail || ""}`;
         if (/织轴|轴型/.test(text)) return xinlanFormalBeamEvidenceHtml(chain);
         if (/钢筘|筘/.test(text)) return xinlanFormalReedEvidenceHtml(chain);
-        if (/纱线|原纱|现货|库存|采购待到|入库|采购/.test(text)) return xinlanFormalYarnEvidenceHtml(chain);
+        if (/纱线|原纱|现货|库存|采购待到|入库|采购/.test(text)) return xinlanFormalYarnEvidenceHtml(chain, item);
         if (/交期|延期|完工/.test(text)) return xinlanFormalDueEvidenceHtml(chain);
         if (/设备|机台|产线|时窗|冲突|停机|保养/.test(text)) return xinlanFormalMachineEvidenceHtml(chain);
         return `<p class="formal-evidence-detail">${F(item?.detail || "请处理该阻断项后重新正式排产")}</p>`;

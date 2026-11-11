@@ -351,8 +351,8 @@
     if(!(total>0)||!(own>0)||own>=total)return 1;
     return own/total;
   }
-  function backendChainPrimaryYarn(chain){
-    if(chain?.source!=='backend')return null;
+  function backendChainYarnRows(chain){
+    if(chain?.source!=='backend')return [];
     const merged=new Map(),countedRequirements=new Set();
     chainDyes(chain).forEach(plan=>{
       // 需求量是批次级定额，同一批次的多条任务（片染、浆纱……）上报同一个数字，
@@ -378,17 +378,22 @@
       });
     });
     const rows=[...merged.values()];
-    if(!rows.length)return null;
     rows.sort((a,b)=>b.required-a.required);
-    const primary=rows[0];
-    const demandKg=Math.max(1,Math.round(primary.required));
     // 净可用口径与后端 net_available_qty 保持一致：合格库存 + 回用纱 + 本单已领料 + 节点前在途 - 他单开放预占。
-    const stockQty=Math.max(0,Math.round(primary.stock+primary.leftover+primary.picked+primary.inbound-primary.reserved));
-    return {code:primary.code,name:primary.name,spec:primary.spec,demandKg,stockQty,shortage:Math.max(0,demandKg-stockQty)};
+    return rows.map(row=>{
+      const demandKg=Math.max(1,Math.round(row.required)),
+        stockQty=Math.max(0,Math.round(row.stock+row.leftover+row.picked+row.inbound-row.reserved));
+      return {code:row.code,name:row.name,spec:row.spec,demandKg,stockQty,shortage:Math.max(0,demandKg-stockQty)};
+    });
   }
-  function yarnAvailability(chain){
+  function backendChainPrimaryYarn(chain,materialCode){
+    const rows=backendChainYarnRows(chain);
+    if(!rows.length)return null;
+    return rows.find(row=>row.code===String(materialCode||''))||rows[0];
+  }
+  function yarnAvailability(chain,materialCode){
     const state=master()?.state||{},
-      backendYarn=backendChainPrimaryYarn(chain),
+      backendYarn=backendChainPrimaryYarn(chain,materialCode),
       backendMaterial=backendYarn?{code:backendYarn.code,name:backendYarn.name,spec:backendYarn.spec,stock:backendYarn.stockQty}:null,
       material=backendMaterial||master()?.getMaterialForOrder?.(chain?.order,chain?.product,chain?.spec,chain?.color)||null,
       yarn=window.XinlanPlanYarnBridge?.getState?.(chain?.id)||{},
@@ -411,6 +416,13 @@
       hardBlocked=backendYarn?shortage>0:(!material||knownLate),
       riskOnly=backendYarn?false:Boolean(material&&shortage&&!knownLate);
     return {material,yarn,demandKg,latestAt,latestMs,stockQty,rows,confirmedBefore,coveredQty,shortage,nearest,lateHours,hardBlocked,riskOnly,status:!material?'主纱挂接缺失':!shortage?'节点前供应满足':knownLate?'确认到货晚于最晚备齐':'供应待落实，可风险排产'};
+  }
+  // 阻断明细要列全部缺口物料，与卡片「净缺口」的多物料求和同口径；只取需求最大一档会漏报。
+  function yarnShortages(chain){
+    const rows=backendChainYarnRows(chain);
+    if(rows.length)return rows.filter(row=>row.shortage>0).map(row=>({...yarnAvailability(chain,row.code),materialCode:row.code}));
+    const diag=yarnAvailability(chain);
+    return diag.hardBlocked?[{...diag,materialCode:diag.material?.code||''}]:[];
   }
   function normalizeVirtualResourceData(){
     const api=master(),state=api?.state||{},now=Date.now(),todayMs=parseDateTime(today());
@@ -499,8 +511,8 @@
     const material=backendYarn?{code:backendYarn.code,name:backendYarn.name,spec:backendYarn.spec,stock:backendYarn.stockQty}:(master()?.getMaterialForOrder?.(chain.order,chain.product,chain.spec,chain.color)||null);
     const yarnQty=backendYarn?backendYarn.demandKg:Math.max(1,Math.round(Number((chain.executionQty??chain.qty) || 0)*0.118));
     const available=backendYarn?backendYarn.stockQty:(material?master().materialAvailable(material):0);
-    const yarnState=window.XinlanPlanYarnBridge?.getState?.(chain.id)||null, yarnDiagnostic=yarnAvailability(chain);
-    return {weave:primary,weaves,branchRows,type,beamCount,beams,reed:branchRows[0]?.reed||null,reeds:branchRows.map(row=>row.reed).filter(Boolean),material,yarnQty,available,yarnState,yarnDiagnostic};
+    const yarnState=window.XinlanPlanYarnBridge?.getState?.(chain.id)||null, yarnShortageDiags=yarnShortages(chain), yarnDiagnostic=yarnAvailability(chain, yarnShortageDiags[0]?.materialCode);
+    return {weave:primary,weaves,branchRows,type,beamCount,beams,reed:branchRows[0]?.reed||null,reeds:branchRows.map(row=>row.reed).filter(Boolean),material,yarnQty,available,yarnState,yarnDiagnostic,yarnShortages:yarnShortageDiags};
   }
   function buildResourceAllocation(version){
     const allocations=new Map(),usedBeams=new Set(),materialUsed=new Map();
@@ -611,8 +623,8 @@
       }
       const pre=dbg()?.precheckChain?.(id);
       if(pre&&!pre.runnable){
-        const candidates=[...(pre.blockers||[]),...(pre.blockingWarnings||[])],yarnDiag=yarnAvailability(chain),
-          r=candidates.find(row=>!/纱线|原纱|现货|库存|在途|采购/.test(`${row?.status||''} ${row?.detail||''}`)||yarnDiag.hardBlocked);
+        const candidates=[...(pre.blockers||[]),...(pre.blockingWarnings||[])],yarnBlocked=yarnShortages(chain).length>0,
+          r=candidates.find(row=>!/纱线|原纱|现货|库存|在途|采购/.test(`${row?.status||''} ${row?.detail||''}`)||yarnBlocked);
         if(r)issues.push({level:'bad',title:`${chain.order}/${id}前置条件未通过`,detail:r?.status||r?.detail||'工艺、物料或资源前置条件发生变化。'});
       }
       if(stage==='lock'||stage==='dispatch'){
@@ -639,16 +651,17 @@
             issues.push({level:'bad',title:`${chain.order}/${id}钢筘规格数据缺失`,detail:`${weave?.id||'织造分支'}未取得有效钢筘规格库存数据，无法执行正式排产终检。`});
           }
         });
-        const yarnDiag=rc.yarnDiagnostic||yarnAvailability(chain);
+        const yarnDiags=rc.yarnShortages?.length?rc.yarnShortages:yarnShortages(chain);
         if(!rc.material)issues.push({level:'bad',title:`${chain.order}/${id}主纱挂接缺失`,detail:'无法识别主纱规格、需求数量和最晚备齐约束。'});
-        else if(yarnDiag.hardBlocked){
+        else yarnDiags.forEach(diag=>{
           // latestAt 来自后端，是带 T/时区的 ISO 串，直接拼进文案会被误读成本地时间；
           // 无在途供应时 nearest 为空，也不能留“最近供应—预计—到货”这种半截话。
-          const nearest=yarnDiag.nearest,
+          const nearest=diag.nearest,
             supplyText=nearest?`最近供应${nearest.po||'（未记采购单号）'}预计${formatDateTime(nearest.etaMs)}到货`:'当前没有可覆盖缺口的在途供应',
-            readyText=Number.isFinite(yarnDiag.latestMs)?formatDateTime(yarnDiag.latestMs):(yarnDiag.latestAt||'—');
-          issues.push({level:'bad',title:`${chain.order}/${id}原纱无法在最晚备齐前满足`,detail:`需求${yarnDiag.demandKg}kg，现货${yarnDiag.stockQty}kg，节点前确认供应${yarnDiag.confirmedBefore}kg，缺口${yarnDiag.shortage}kg；${supplyText}；最晚备齐${readyText}${yarnDiag.lateHours?`，晚于${yarnDiag.lateHours}小时`:''}。`});
-        }
+            readyText=Number.isFinite(diag.latestMs)?formatDateTime(diag.latestMs):(diag.latestAt||'—'),
+            materialText=diag.materialCode?`${diag.materialCode}${diag.material?.name?` ${diag.material.name}`:''}${diag.material?.spec?` · ${diag.material.spec}`:''}，`:'';
+          issues.push({level:'bad',materialCode:diag.materialCode||'',title:`${chain.order}/${id}原纱无法在最晚备齐前满足`,detail:`${materialText}需求${diag.demandKg}kg，现货${diag.stockQty}kg，节点前确认供应${diag.confirmedBefore}kg，缺口${diag.shortage}kg；${supplyText}；最晚备齐${readyText}${diag.lateHours?`，晚于${diag.lateHours}小时`:''}。`});
+        });
         if(stage==='dispatch'&&!(chain.resourceReservations?.source==='database'&&Date.now()-Number(chain.databaseResourceCheckedAt||0)<60000)){
           const reasons=(chain.databaseResourceIssues||[]).filter(Boolean);
           issues.push(reasons.length
@@ -727,6 +740,6 @@
     window.addEventListener('xinlan:module-changed',()=>setTimeout(updateBottomBar,0));
     let pending=false;const observer=new MutationObserver(()=>{if(pending)return;pending=true;requestAnimationFrame(()=>{pending=false;updateBottomBar();});});observer.observe(document.body,{childList:true,subtree:true});
   }
-  window.XinlanAPSClosedLoop={today,normalizeOrderReferences,normalizeVirtualResourceData,normalizePastPlans,normalizeCurrentTrial,closeQuantities,recalcChain,validateLifecycle,hydrateDispatchReceipts,resourceCandidates,buildResourceAllocation,beamAvailability,reedAvailability,machineAvailability,yarnAvailability,resolveBeamType,formatDateTime,afterLock,showResourceReceipt,updateBottomBar};
+  window.XinlanAPSClosedLoop={today,normalizeOrderReferences,normalizeVirtualResourceData,normalizePastPlans,normalizeCurrentTrial,closeQuantities,recalcChain,validateLifecycle,hydrateDispatchReceipts,resourceCandidates,buildResourceAllocation,beamAvailability,reedAvailability,machineAvailability,yarnAvailability,yarnShortages,resolveBeamType,formatDateTime,afterLock,showResourceReceipt,updateBottomBar};
   document.addEventListener('DOMContentLoaded',init);
 })();
