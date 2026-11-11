@@ -71,6 +71,10 @@ export const constantRoutes: RouteRecordRaw[] = [
     redirect: "/xinlan/prototype",
 
     component: Layout,
+    meta: {
+      title: "首页",
+      icon: "homepage",
+    },
     children: [
       {
         path: "home",

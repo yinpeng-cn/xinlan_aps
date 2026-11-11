@@ -1635,7 +1635,7 @@
         ]
       },
       {
-        "name": "OAuth????",
+        "name": "OAuth应用",
         "type": 2,
         "icon": "key",
         "order": 10,
@@ -1647,14 +1647,14 @@
         "keep_alive": true,
         "hidden": false,
         "always_show": false,
-        "title": "OAuth????",
+        "title": "OAuth应用",
         "params": null,
         "affix": false,
         "redirect": null,
-        "description": "?????",
+        "description": "OAuth应用管理",
         "children": [
           {
-            "name": "??OAuth???",
+            "name": "查询OAuth应用",
             "type": 3,
             "icon": null,
             "order": 1,
@@ -1666,14 +1666,14 @@
             "keep_alive": true,
             "hidden": false,
             "always_show": false,
-            "title": "??OAuth???",
+            "title": "查询OAuth应用",
             "params": null,
             "affix": false,
             "redirect": null,
-            "description": "?????"
+            "description": "查询OAuth应用"
           },
           {
-            "name": "??OAuth???",
+            "name": "创建OAuth应用",
             "type": 3,
             "icon": null,
             "order": 2,
@@ -1685,14 +1685,14 @@
             "keep_alive": true,
             "hidden": false,
             "always_show": false,
-            "title": "??OAuth???",
+            "title": "创建OAuth应用",
             "params": null,
             "affix": false,
             "redirect": null,
-            "description": "?????"
+            "description": "创建OAuth应用"
           },
           {
-            "name": "??OAuth???",
+            "name": "修改OAuth应用",
             "type": 3,
             "icon": null,
             "order": 3,
@@ -1704,14 +1704,14 @@
             "keep_alive": true,
             "hidden": false,
             "always_show": false,
-            "title": "??OAuth???",
+            "title": "修改OAuth应用",
             "params": null,
             "affix": false,
             "redirect": null,
-            "description": "?????"
+            "description": "修改OAuth应用"
           },
           {
-            "name": "??OAuth???",
+            "name": "删除OAuth应用",
             "type": 3,
             "icon": null,
             "order": 4,
@@ -1723,14 +1723,14 @@
             "keep_alive": true,
             "hidden": false,
             "always_show": false,
-            "title": "??OAuth???",
+            "title": "删除OAuth应用",
             "params": null,
             "affix": false,
             "redirect": null,
-            "description": "?????"
+            "description": "删除OAuth应用"
           },
           {
-            "name": "OAuth?????",
+            "name": "OAuth应用详情",
             "type": 3,
             "icon": null,
             "order": 5,
@@ -1742,14 +1742,14 @@
             "keep_alive": true,
             "hidden": false,
             "always_show": false,
-            "title": "OAuth?????",
+            "title": "OAuth应用详情",
             "params": null,
             "affix": false,
             "redirect": null,
-            "description": "?????"
+            "description": "查看OAuth应用详情"
           },
           {
-            "name": "????OAuth???",
+            "name": "批量修改OAuth应用状态",
             "type": 3,
             "icon": null,
             "order": 6,
@@ -1761,16 +1761,16 @@
             "keep_alive": true,
             "hidden": false,
             "always_show": false,
-            "title": "????OAuth???",
+            "title": "批量修改OAuth应用状态",
             "params": null,
             "affix": false,
             "redirect": null,
-            "description": "?????"
+            "description": "批量修改OAuth应用状态"
           }
         ]
       },
       {
-        "name": "????",
+        "name": "定时任务",
         "type": 2,
         "icon": "timer",
         "order": 11,
@@ -1782,14 +1782,14 @@
         "keep_alive": true,
         "hidden": false,
         "always_show": false,
-        "title": "????",
+        "title": "定时任务",
         "params": null,
         "affix": false,
         "redirect": null,
-        "description": "?????",
+        "description": "定时任务管理",
         "children": [
           {
-            "name": "????",
+            "name": "查询定时任务",
             "type": 3,
             "icon": null,
             "order": 1,
@@ -1801,11 +1801,11 @@
             "keep_alive": true,
             "hidden": false,
             "always_show": false,
-            "title": "????",
+            "title": "查询定时任务",
             "params": null,
             "affix": false,
             "redirect": null,
-            "description": "?????"
+            "description": "查询定时任务"
           }
         ]
       }

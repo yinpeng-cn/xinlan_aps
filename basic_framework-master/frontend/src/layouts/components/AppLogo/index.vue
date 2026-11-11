@@ -2,8 +2,8 @@
   <div class="logo">
     <transition enter-active-class="animate__animated animate__fadeInLeft">
       <router-link :key="+collapse" class="wh-full flex-center" to="/">
-        <span class="brand-mark" aria-hidden="true">玖</span>
-        <span v-if="!collapse" class="title">玖蕴智能</span>
+        <span class="brand-mark" aria-hidden="true">鑫</span>
+        <span v-if="!collapse" class="title">鑫兰辅助排程</span>
       </router-link>
     </transition>
   </div>

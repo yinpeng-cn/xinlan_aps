@@ -190,6 +190,9 @@ _PROGRESS_SQL = text(
         LIMIT 1
     ) current_task ON TRUE
     WHERE so.tenant_id = :tenant_id
+      -- 生产监控只展示已拆分下发的生产订单；Oracle 迁移的销售订单
+      -- 在生成生产订单前不进入生产订单进度和风险统计。
+      AND po.id IS NOT NULL
       AND (
           CAST(:sales_order_no AS VARCHAR) IS NULL
           OR so.sales_order_no ILIKE CAST(:sales_order_no AS VARCHAR)
@@ -215,12 +218,11 @@ def _percent(completed: Decimal, planned: Decimal) -> Decimal:
 def _line_metrics(row: dict) -> dict:
     """单条生产订单的绝对量；百分比由绝对量现算，不能跨行相加。"""
 
-    # 生产订单查询结果优先使用 production_order_qty；保留 batch_qty 回退供历史
-    # 单元夹具和无生产订单的旧迁移记录使用，真实接口 SQL 始终返回前者。
+    # 真实接口查询已排除没有生产订单的销售订单；保留历史夹具的回退逻辑，
+    # 供旧数据和单元测试兼容，不能影响生产监控接口的新筛选口径。
     if "production_order_qty" in row:
         planned = _decimal(row.get("production_order_qty"))
     elif row.get("production_order_id") is None:
-        # 仅兼容没有该新字段的历史夹具；真实 SQL 已有字段时无生产订单按 0 计。
         planned = _decimal(row.get("line_qty"))
     else:
         planned = _decimal(row.get("batch_qty"))
@@ -315,6 +317,7 @@ def _merge_by_order(rows: list[dict]) -> list[tuple[dict, list[dict]]]:
             (row["production_order_id"] for row in group if row["production_order_id"]), None
         )
         head["production_order_no"] = _join_unique([row["production_order_no"] for row in group])
+        head["production_order_count"] = len({row["production_order_id"] for row in group if row["production_order_id"]})
         head["product_name"] = _join_unique([row["product_name"] for row in group])
         head["current_operation_name"] = _pick_current_operation(group)
         head["batches"] = [batch for row in group for batch in row.get("batches", [])]
@@ -467,6 +470,7 @@ def _to_output(row: dict, metrics: dict | None = None) -> dict:
         "dye_process": dye_name,
         "production_order_id": row["production_order_id"],
         "mo": row["production_order_no"],
+        "production_order_count": int(row.get("production_order_count") or (1 if row.get("production_order_id") else 0)),
         "customer": row["customer_name"],
         "product": row["product_name"] or "未关联产品",
         "qty": planned,

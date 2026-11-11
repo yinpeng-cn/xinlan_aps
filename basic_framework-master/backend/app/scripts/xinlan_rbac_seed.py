@@ -5,6 +5,9 @@ required role/menu vocabulary to an existing migrated database. Existing role
 links are preserved; only missing roles, menus and default links are added.
 """
 
+import json
+from pathlib import Path
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -246,6 +249,82 @@ def _permission_definitions_with_integrity_manifest() -> tuple[tuple[str, str, i
     return tuple(definitions.values())
 
 
+async def _ensure_page_menu_tree(db: AsyncSession) -> dict[str, MenuModel]:
+    """补齐页面菜单树，避免迁移库已有少量菜单时跳过整份 sys_menu 种子。"""
+    data_path = Path(__file__).parent / "data" / "sys_menu.json"
+    if not data_path.exists():
+        return {}
+    source = json.loads(data_path.read_text(encoding="utf-8"))
+    result = await db.execute(
+        select(MenuModel).where(MenuModel.tenant_id == TENANT_ID)
+    )
+    existing = {
+        str(menu.route_path): menu
+        for menu in result.scalars().all()
+        if menu.route_path
+    }
+
+    async def ensure(items: list[dict], parent: MenuModel | None = None) -> None:
+        for item in items:
+            if item.get("type") not in (1, 2, 4) or not item.get("route_path"):
+                continue
+            route_path = str(item["route_path"])
+            menu = existing.get(route_path)
+            if menu is None:
+                menu = MenuModel(
+                    tenant_id=TENANT_ID,
+                    uuid=f"system-page-{route_path.strip('/').replace('/', '-') or 'root'}",
+                    name=item.get("name") or item.get("title") or route_path,
+                    type=item.get("type", 2),
+                    order=item.get("order", 999),
+                    permission=item.get("permission"),
+                    icon=item.get("icon"),
+                    route_name=item.get("route_name"),
+                    route_path=route_path,
+                    component_path=item.get("component_path"),
+                    redirect=item.get("redirect"),
+                    hidden=bool(item.get("hidden", False)),
+                    keep_alive=bool(item.get("keep_alive", True)),
+                    always_show=bool(item.get("always_show", False)),
+                    title=item.get("title"),
+                    params=item.get("params"),
+                    affix=bool(item.get("affix", False)),
+                    status=item.get("status", "0"),
+                    description="初始化页面菜单（幂等补齐）",
+                    parent_id=parent.id if parent else None,
+                )
+                db.add(menu)
+                await db.flush()
+                existing[route_path] = menu
+            else:
+                # 迁移库中部分带路由的页面被错误初始化成按钮(type=3)，
+                # 前端会过滤按钮，导致页面菜单消失。按代码拥有的页面种子
+                # 恢复页面类型和展示字段；不删除、不覆盖业务权限授予。
+                menu.type = item.get("type", menu.type)
+                if item.get("name"):
+                    menu.name = item["name"]
+                if item.get("title"):
+                    menu.title = item["title"]
+                if item.get("icon") is not None:
+                    menu.icon = item["icon"]
+                if item.get("route_name"):
+                    menu.route_name = item["route_name"]
+                if item.get("component_path"):
+                    menu.component_path = item["component_path"]
+                if item.get("redirect") is not None:
+                    menu.redirect = item["redirect"]
+                menu.hidden = bool(item.get("hidden", menu.hidden))
+                menu.keep_alive = bool(item.get("keep_alive", menu.keep_alive))
+                menu.always_show = bool(item.get("always_show", menu.always_show))
+                menu.affix = bool(item.get("affix", menu.affix))
+                if parent and menu.parent_id != parent.id:
+                    menu.parent_id = parent.id
+            await ensure(item.get("children") or [], menu)
+
+    await ensure(source)
+    return existing
+
+
 async def ensure_xinlan_rbac(db: AsyncSession) -> None:
     """Create/update the code-owned RBAC vocabulary without clearing grants."""
     # 迁移库可能只有业务表，sys_tenant 却为空。所有登录、角色和菜单查询都
@@ -273,6 +352,10 @@ async def ensure_xinlan_rbac(db: AsyncSession) -> None:
         log.warning("⚠️ sys_tenant 缺失，已自动恢复默认租户 tenant_id=%s", TENANT_ID)
     elif tenant.status != "0":
         tenant.status = "0"
+
+    # 先恢复目录/页面节点，再补权限按钮。这样迁移库即使已有一部分 sys_menu，
+    # 也不会只剩“菜单管理”一个页面，动态路由树能够完整生成。
+    await _ensure_page_menu_tree(db)
 
     roles: dict[str, RoleModel] = {}
     for code, name, order, data_scope, description in ROLE_DEFINITIONS:
