@@ -2273,5 +2273,44 @@
     "x": 1180,
     "y": 360,
     "wires": []
+  },
+  {
+    "id": "aps_sync_http_post",
+    "type": "http in",
+    "z": "9e67d2e502187c85",
+    "name": "页面按钮触发同步（POST）",
+    "url": "/hooks/aps-migrate",
+    "method": "post",
+    "upload": false,
+    "swaggerDoc": "",
+    "x": 430,
+    "y": 1810,
+    "wires": [
+      [
+        "aps_sync_hook_fn"
+      ]
+    ]
+  },
+  {
+    "id": "aps_sync_hook_fn",
+    "type": "function",
+    "z": "9e67d2e502187c85",
+    "name": "校验令牌并受理同步任务",
+    "func": "// The hook and its status endpoint require the same server-side secret.\nconst token=String(env.get('APS_MIGRATE_PUSH_TOKEN')||'');\nconst got=String(msg.req?.headers?.['x-aps-migrate-key']||msg.req?.headers?.['x-aps-migrate-token']||'');\nfunction answer(code,body){msg.statusCode=code;msg.headers={'content-type':'application/json; charset=utf-8','cache-control':'no-store'};msg.payload=body;return msg;}\nif(!token)return [answer(503,{ok:false}),null];\nif(got!==token)return [answer(401,{ok:false}),null];\n// 失败锁同样按 5 分钟宽限期自动解除，规则与 start.js 保持一致。\nconst blocked=global.get('aps_sync_blocked');\nif(blocked){\nconst prevRuns=global.get('aps_sync_runs')||{},prev=prevRuns[blocked];\nconst at=Date.parse(global.get('aps_sync_blocked_at')||(prev&&(prev.finished_at||prev.started_at))||'');\nconst busy=Object.values(prevRuns).some(r=>['QUEUED','RUNNING'].includes(r.status));\nif(!(isFinite(at)&&(Date.now()-at>=5*60*1000)&&!busy))return [answer(503,{ok:false,msg:'上次任务失败，须检查并停止残留同步消息后解除锁定'}),null];\nglobal.set('aps_sync_blocked',null);global.set('aps_sync_blocked_at',null);\nif(global.get('aps_sync_active')===blocked)global.set('aps_sync_active',null);\n}\nconst runs=global.get('aps_sync_runs')||{};\nconst active=runs[global.get('aps_sync_active')];\nif(active&&['QUEUED','RUNNING'].includes(active.status))return [answer(409,{ok:true,run:active}),null];\nconst id=String(msg.payload?.run_id||'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g,c=>{const r=Math.floor(Math.random()*16);return(c==='x'?r:(r&3|8)).toString(16)}));\nif(!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id))return [answer(400,{ok:false}),null];\nif(runs[id])return [answer(200,{ok:true,run:runs[id]}),null];\nconst run={run_id:id,status:'QUEUED',stage:'EXTRACT',tables_done:0,tables_expected:0,rows_written:0,started_at:new Date().toISOString(),message:'已接受增量同步任务'};\nruns[id]=run;\n// Keep active jobs and the most recent 100 terminal records.\nconst terminal=Object.values(runs).filter(r=>['SUCCESS','FAILED'].includes(r.status)).sort((a,b)=>String(b.started_at).localeCompare(String(a.started_at)));\nfor(const r of terminal.slice(100))delete runs[r.run_id];\nglobal.set('aps_sync_runs',runs);global.set('aps_sync_active',id);\nreturn [answer(202,{ok:true,run}),{topic:'all',_apsSyncRunId:id,payload:{source:'application'}}];\n",
+    "outputs": 2,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 760,
+    "y": 1810,
+    "wires": [
+      [
+        "b7ece9a2eb696cdd"
+      ],
+      [
+        "c806dd660bd346f5"
+      ]
+    ]
   }
 ]
