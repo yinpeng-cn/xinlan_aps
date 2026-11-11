@@ -230,3 +230,5 @@ class YarnDashboardOutSchema(BaseModel):
     transits: list[YarnTransitOutSchema]
     leftovers: list[LeftoverYarnOutSchema]
     purchasePlans: list[PurchasePlanOutSchema]
+    # 与库存预警页同源的净缺口汇总，供产线监控直接复用，避免前端另算一套口径。
+    summary: dict[str, dict[str, Decimal | int]] = Field(default_factory=dict)

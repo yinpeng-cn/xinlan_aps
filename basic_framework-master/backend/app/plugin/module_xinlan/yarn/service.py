@@ -7,8 +7,8 @@ from app.utils.system_param_util import get_json_param
 
 from .arrivals import PurchaseArrivals
 from .crud import YarnCRUD
-from .policy import InventoryPolicy
 from .erp_purchase_links import load_erp_purchase_links
+from .policy import InventoryPolicy
 from .schema import (
     LeftoverYarnOutSchema,
     PurchasePlanOutSchema,
@@ -164,6 +164,37 @@ class YarnService:
         value = value.strip()
         return value if value and value.lower() not in {"null", "none", "undefined"} else None
 
+    @staticmethod
+    def _inventory_summary(materials: list[dict]) -> dict[str, dict[str, Decimal | int]]:
+        """按库存预警页同一公式汇总各预测窗口的紧缺项和净缺口。
+
+        这里不读取采购需求或订单行的第二套口径，只使用 inventory_list 已经整理好的
+        预占、合格库存、筒脚料、已领料、安全库存和有效采购待到字段。
+        """
+        result: dict[str, dict[str, Decimal | int]] = {}
+        for horizon in (7, 14, 30):
+            demand_key = f"demand{horizon}"
+            supply_key = f"purchaseSupply{horizon}"
+            shortage_count = 0
+            total_gap = Decimal("0")
+            for row in materials:
+                demand = Decimal(str(row.get(demand_key) or 0))
+                safety = Decimal(str(row.get("safety") or 0))
+                stock = Decimal(str(row.get("stock") or 0))
+                leftover = Decimal(str(row.get("leftover") or 0))
+                picked = Decimal(str(row.get("pickedTotal") or 0))
+                inbound = Decimal(str(row.get(supply_key) or 0))
+                gap = max(Decimal("0"), demand + safety - stock - leftover - picked - inbound)
+                if gap > 0:
+                    shortage_count += 1
+                    total_gap += gap
+            result[str(horizon)] = {
+                "horizon": horizon,
+                "shortage_count": shortage_count,
+                "total_net_gap": total_gap,
+            }
+        return result
+
     @classmethod
     async def inventory_list(cls, session: AsyncSession, tenant_id: str, keyword: str | None = None) -> list[dict]:
         materials = await YarnCRUD.get_yarn_materials(session, tenant_id, keyword)
@@ -304,7 +335,7 @@ class YarnService:
                     if usable and leftover.status == 'AVAILABLE' and (leftover.quality_level or '').upper() in {"A", "QUALIFIED", "合格"}
                     else Decimal("0")
                 ),
-                result={"A":"合格","QUALIFIED":"合格","PENDING":"待检","UNQUALIFIED":"不合格"}.get((leftover.quality_level or "").upper(),leftover.quality_level or "待检"),
+                result={"A": "合格", "QUALIFIED": "合格", "PENDING": "待检", "UNQUALIFIED": "不合格"}.get((leftover.quality_level or "").upper(), leftover.quality_level or "待检"),
                 snapshotAt=cls._date(leftover.snapshot_at) if leftover.snapshot_at else None,
                 order=leftover.source_order_no,
             ).model_dump(mode="json")
@@ -376,11 +407,13 @@ class YarnService:
 
     @classmethod
     async def dashboard(cls, session: AsyncSession, tenant_id: str) -> dict:
+        materials = await cls.inventory_list(session, tenant_id)
         data = YarnDashboardOutSchema(
-            materials=await cls.inventory_list(session, tenant_id),
+            materials=materials,
             transits=await cls.transit_list(session, tenant_id),
             leftovers=await cls.leftover_list(session, tenant_id),
             purchasePlans=await cls.purchase_plan_list(session, tenant_id),
+            summary=cls._inventory_summary(materials),
         )
         return data.model_dump(mode="json")
 

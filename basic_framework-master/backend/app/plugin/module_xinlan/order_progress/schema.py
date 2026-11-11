@@ -30,6 +30,8 @@ class OrderProgressOutSchema(BaseModel):
     customer: str | None = None
     product: str | None = None
     qty: Decimal = Field(ge=0)
+    # 客户要求量保留销售订单明细口径；进度主分母使用生产订单量 qty。
+    customer_qty: Decimal = Field(default=Decimal("0"), ge=0)
     due: date
     order_date: date | None = None
     material: str

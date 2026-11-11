@@ -354,7 +354,12 @@ class YarnCRUD:
                                b.id AS batch_id, lp.plan_id, lp.plan_status
                         FROM public.xinlan_production_batch b
                         JOIN public.xinlan_schedule_task t
-                          ON t.tenant_id = b.tenant_id AND t.batch_id = b.id
+                          ON t.tenant_id = b.tenant_id
+                         AND (t.batch_id = b.id OR EXISTS (
+                             SELECT 1 FROM public.xinlan_schedule_task_batch member
+                             WHERE member.tenant_id = b.tenant_id
+                               AND member.task_id = t.id AND member.batch_id = b.id
+                         ))
                          AND t.status <> 'CANCELLED'
                         JOIN live_plans lp ON lp.plan_id = t.plan_id
                         WHERE b.tenant_id = :tenant_id
@@ -373,7 +378,12 @@ class YarnCRUD:
                         FROM batch_plan bp
                         JOIN public.xinlan_production_batch b ON b.id = bp.batch_id
                         JOIN public.xinlan_schedule_task t
-                          ON t.tenant_id = b.tenant_id AND t.batch_id = b.id
+                          ON t.tenant_id = b.tenant_id
+                         AND (t.batch_id = b.id OR EXISTS (
+                             SELECT 1 FROM public.xinlan_schedule_task_batch member
+                             WHERE member.tenant_id = b.tenant_id
+                               AND member.task_id = t.id AND member.batch_id = b.id
+                         ))
                          AND t.plan_id = bp.plan_id AND t.status <> 'CANCELLED'
                         JOIN public.xinlan_production_order po
                           ON po.tenant_id = b.tenant_id AND po.id = b.production_order_id
@@ -419,7 +429,8 @@ class YarnCRUD:
                                yr.planned_use_at,
                                yarn,
                                yr.batch_quantity,
-                               yr.source_quantity,
+                               COALESCE(NULLIF(yarn->>'source_quantity', '')::numeric,
+                                        yr.source_quantity) AS source_quantity,
                                m.material_name
                         FROM yarn_rows yr
                         LEFT JOIN public.xinlan_material m

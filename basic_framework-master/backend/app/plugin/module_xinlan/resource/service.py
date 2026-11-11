@@ -553,7 +553,7 @@ class ResourceService:
                AND b.occupancy_cycle_id=e.cycle_id
             WHERE e.tenant_id=:tenant_id AND e.beam_id=ANY(:ids)
               AND e.event_type IN ('MOUNT_STARTED','WEAVE_STARTED') GROUP BY e.beam_id
-        """), {"tenant_id":tenant_id,"ids":list(set(beam_ids))})).all())
+        """), {"tenant_id": tenant_id, "ids": list(set(beam_ids))})).all())
         now = datetime.now(timezone.utc)
         usage: dict[int, dict] = {}
         for row in rows:
@@ -639,9 +639,9 @@ class ResourceService:
 
     @classmethod
     async def beam_forecast(cls, session: AsyncSession, tenant_id: str, days_override: int | None = None) -> dict:
-        """织轴需求预测：按系统设置「资源与预警」的配比、预测窗口与最低可用阈值核对织轴配置。
+        """织轴需求预测：按系统设置的配比、预测窗口与最低可用阈值核对织轴配置。
 
-        配比与最低可用阈值都按织轴台账总轴数判断（页面口径：「台账总轴数低于阈值才提醒」）；
+        台账总数与当前可用数并列返回，配比和最低可用阈值的判定统一使用当前可用数；
         窗口内的上机需求与了机释放分别用已锁定任务时窗和台账预计了机时间统计，不另建第二状态源。
         """
         rules = await get_json_param("xinlan_operational_rules", session, tenant_id=tenant_id)
@@ -740,15 +740,19 @@ class ResourceService:
                 "main": "系统设置里未填织机与织轴配比，本次不核对。",
             })
         else:
-            ratio_ok = total >= expected_beams
+            # 资源充足性按当前可用数判断；台账总数只作并列展示，不能掩盖已占用织轴。
+            ratio_ok = available >= expected_beams
             checks.append({
                 "key": "ratio",
                 "state": "ok" if ratio_ok else "bad",
                 "label": "织机与织轴配比",
+                "ledger_total": total,
+                "current_available": available,
+                "threshold": expected_beams,
                 "main": (
-                    f"织机 {machine_count} 台 × 配比 {machine_ratio:g} ≈ 应配 {expected_beams} 根，"
-                    f"台账现有 {total} 根"
-                    + ("，配置充足。" if ratio_ok else f"，缺 {expected_beams - total} 根，建议补充织轴或调整配比。")
+                    f"织机 {machine_count} 台 × 配比 {machine_ratio:g} ≈ 阈值 {expected_beams} 根，"
+                    f"台账现有 {total} 根、当前可用 {available} 根"
+                    + ("，当前可用量充足。" if ratio_ok else f"，当前可用量缺 {expected_beams - available} 根，建议补充织轴或调整配比。")
                 ),
             })
 
@@ -760,13 +764,16 @@ class ResourceService:
                 "main": "系统设置里未填最低可用阈值，本次不核对。",
             })
         else:
-            threshold_ok = total >= min_available
+            threshold_ok = available >= min_available
             checks.append({
                 "key": "threshold",
                 "state": "ok" if threshold_ok else "bad",
                 "label": "织轴最低可用阈值",
+                "ledger_total": total,
+                "current_available": available,
+                "threshold": min_available,
                 "main": (
-                    f"台账 {total} 根"
+                    f"台账现有 {total} 根、当前可用 {available} 根"
                     + (
                         f"，不低于最低可用阈值 {min_available:g} 根。"
                         if threshold_ok
@@ -807,20 +814,23 @@ class ResourceService:
               AND route.route_code !~* '^(MOCK|TEST|DEMO)[_-]'
               AND t.end_at>:now AND t.start_at<:end
               AND op.operation_code IN ('OP-001','OP-101','OP-102','OP-107','OP-108','OP-109','OP-110')
-        """), {'tenant':tenant_id,'now':observed_at,
-                 'end':observed_at.replace(hour=0,minute=0,second=0,microsecond=0)+timedelta(days=int(forecast_days))})).mappings().all() if forecast_days>0 else []
-        daily = await asyncio.to_thread(daily_forecast,beams,tasks,observed_at,int(forecast_days),
-            beam_turnover_buffer_minutes(resource_rules.get('beam_turnaround_hours'),0))
+        """), {'tenant': tenant_id, 'now': observed_at,
+                 'end': observed_at.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=int(forecast_days))})).mappings().all() if forecast_days > 0 else []
+        daily = await asyncio.to_thread(daily_forecast, beams, tasks, observed_at, int(forecast_days),
+            beam_turnover_buffer_minutes(resource_rules.get('beam_turnaround_hours'), 0))
         return {
             **daily,
             "total": total,
             "available": available,
+            "ledger_total": total,
+            "current_available": available,
             "occupied": occupied,
             "machine_count": machine_count,
             "machine_ratio": machine_ratio,
             "expected_beams": expected_beams,
             "forecast_days": forecast_days,
             "min_available": min_available,
+            "threshold": min_available,
             "window_need": window_need,
             "window_release": window_release,
             "checks": checks,
@@ -941,8 +951,8 @@ class ResourceService:
             WHERE e.actual_from<:end_at
               AND least(coalesce(e.next_at,:observed_at),:observed_at)>:start_at
             ORDER BY b.beam_code,e.actual_from,e.id
-        """), {"tenant_id":tenant_id,"start_at":start_at,"end_at":end_at,
-                 "observed_at":datetime.now(timezone.utc)})).mappings().all()
+        """), {"tenant_id": tenant_id, "start_at": start_at, "end_at": end_at,
+                 "observed_at": datetime.now(timezone.utc)})).mappings().all()
         return {
             "week_start": start_date.isoformat(),
             "week_end": (start_at + timedelta(days=6)).date().isoformat(),
@@ -1054,13 +1064,13 @@ class ResourceService:
             row.occupancy_cycle_id = cycle
             row.cycle_started_at = now
             row.last_lifecycle_event_at = now
-            payload = json.dumps({'status':row.status,'origin':'MANUAL_INITIAL_REGISTRATION'}, sort_keys=True)
-            result = json.dumps({'beam_id':row.id,'cycle_id':cycle,'status':row.status})
+            payload = json.dumps({'status': row.status, 'origin': 'MANUAL_INITIAL_REGISTRATION'}, sort_keys=True)
+            result = json.dumps({'beam_id': row.id, 'cycle_id': cycle, 'status': row.status})
             await session.execute(text("""INSERT INTO public.xinlan_beam_lifecycle_event
                 (tenant_id,beam_id,cycle_id,source_system,source_event_id,event_type,occurred_at,payload_hash,payload,result,operator_id)
                 VALUES (:tenant,:id,:cycle,'APS_BEAM_CREATE',:source,'INITIAL_REGISTERED',:at,:hash,CAST(:payload AS jsonb),CAST(:result AS jsonb),:operator)"""),
-                {'tenant':tenant_id,'id':row.id,'cycle':cycle,'source':f'create-initial:{row.id}',
-                 'at':now,'hash':hashlib.sha256(payload.encode()).hexdigest(),'payload':payload,'result':result,'operator':operator_id})
+                {'tenant': tenant_id, 'id': row.id, 'cycle': cycle, 'source': f'create-initial:{row.id}',
+                 'at': now, 'hash': hashlib.sha256(payload.encode()).hexdigest(), 'payload': payload, 'result': result, 'operator': operator_id})
             await session.flush()
         workshop = await session.scalar(select(WorkshopModel).where(WorkshopModel.id == row.workshop_id, WorkshopModel.tenant_id == tenant_id)) if row.workshop_id else None
         machines, batches, orders = await cls._beam_usage_labels(session, tenant_id, [row])
@@ -1227,12 +1237,12 @@ class ResourceService:
     async def beam_meters_baseline(session: AsyncSession, tenant_id: str) -> dict:
         """查询织轴单轴米数基准表，按同产品分类同原纱历史逐批均值计算轴数。"""
         from .beam_history import ledger_baseline_groups
-        result=await beam_meters_statistics(session, tenant_id)
-        rows=(await session.execute(text('''SELECT id,beam_type,specification,capacity
+        result = await beam_meters_statistics(session, tenant_id)
+        rows = (await session.execute(text('''SELECT id,beam_type,specification,capacity
             FROM public.xinlan_beam WHERE tenant_id=:tenant AND capacity>=1 AND capacity<6000 ORDER BY id'''),
-            {'tenant':tenant_id})).mappings().all()
+            {'tenant': tenant_id})).mappings().all()
         # API advertises the same server-calculated fallback used at confirmation.
-        result['ledger_compatibility']=await asyncio.to_thread(ledger_baseline_groups, rows)
+        result['ledger_compatibility'] = await asyncio.to_thread(ledger_baseline_groups, rows)
         return result
 
 

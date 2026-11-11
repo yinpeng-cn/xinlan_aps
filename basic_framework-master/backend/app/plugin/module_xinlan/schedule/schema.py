@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import date, datetime
 from typing import Literal
 
 from fastapi import Query
@@ -51,6 +51,7 @@ class ScheduleGenerateSchema(BaseModel):
     production_order_nos: list[str] = Field(default_factory=list, max_length=64)
     # 局部重排时优先按批次收窄范围；为空时保持按订单联合排产。
     batch_ids: list[int] = Field(default_factory=list, max_length=256)
+    schedule_start_date: date | None = Field(default=None, description="生产最早开工日期（北京时间），从当天可用工作时段起排，备纱、整经按实际生产时间倒算")
 
 
 class ScheduleConfirmSchema(BaseModel):
