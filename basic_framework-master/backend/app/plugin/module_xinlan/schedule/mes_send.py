@@ -55,6 +55,10 @@ async def _push(packet):
     return body
 
 
+def _key(row):
+    return str(row.get('IDKEY') or '').strip().upper()
+
+
 def _erp_rows(tenant_id, batch_no, rows):
     prepared = []
     for row in rows:
@@ -93,7 +97,7 @@ async def send_mes(session, tenant_id, batch_nos, operator_id=None):
     erp_rows = exported.get('erp_rows')
     verification = {'pre': None, 'post': None}
     verify_warnings = []
-    blocked = {}
+    blocked, existing = {}, set()
     if erp_rows is not None:
         # 方向一：APS 行 → ERP 行。IDKEY 落在别的订单产品上就不能写，否则会改掉别人的行。
         known = await mes_verify.known_batches(
@@ -104,18 +108,31 @@ async def send_mes(session, tenant_id, batch_nos, operator_id=None):
         warnings.extend(verify_warnings)
         for conflict in pre['conflicts']:
             blocked.setdefault(conflict['batch_no'], conflict)
-    sent, failures = [], []
+        existing = {item['IDKEY'] for item in pre['skipped']}
+        # ERP 已有的行顺手把现号落进台账：将来工厂把那行删了，重导还能取回同一个号。
+        await mes_numbering.reserve(
+            session, tenant_id, [r for r in rows if _key(r) in existing])
+    # 工厂只给查询/新增权限：ERP 已存在的 IDKEY 一律不再推，避免撞主键连累同包新批次。
+    push_ids = {_key(row) for row in rows
+                if row['GONGDANDTLID'] not in blocked and _key(row) not in existing}
+    to_push = [row for row in rows if _key(row) in push_ids]
+    sent, failures, already = [], [], []
     rows_written = 0
     unreachable = None
     for record in exported.get('dispatch_records') or []:
         batch_no = record['batchNo']
-        batch_rows = _erp_rows(tenant_id, batch_no, by_batch.get(batch_no) or [])
+        batch_rows = _erp_rows(tenant_id, batch_no,
+                               [row for row in by_batch.get(batch_no) or [] if _key(row) in push_ids])
         if batch_no in blocked:
             conflict = blocked[batch_no]
             reason = (f"ERP行{conflict['IDKEY']}已属于{conflict['erp_ORDERNO']}/{conflict['erp_ITEMNO']}，"
                       f"与{conflict['ORDERNO']}/{conflict['ITEMNO']}不是同一订单产品，已阻断，需人工核对")
             await _mark(session, tenant_id, record['id'], 'FAILED', [r['IDKEY'] for r in batch_rows])
             failures.append({'batch_no': batch_no, 'dispatch_no': record['id'], 'message': reason})
+            continue
+        if not batch_rows:
+            already.append({'batch_no': batch_no, 'dispatch_no': record['id'],
+                            'message': 'ERP已有该批次行，未重复下发；内容需更正请工厂在ERP修改'})
             continue
         if unreachable:
             failures.append({'batch_no': batch_no, 'dispatch_no': record['id'], 'message': unreachable})
@@ -141,11 +158,15 @@ async def send_mes(session, tenant_id, batch_nos, operator_id=None):
             failures.append({'batch_no': batch_no, 'dispatch_no': record['id'], 'message': exc.msg})
             continue
         await _mark(session, tenant_id, record['id'], 'SENT', [r['IDKEY'] for r in batch_rows])
+        # 写入成功才落台账：失败的包不该占掉一个序号。
+        await mes_numbering.reserve(session, tenant_id,
+                                    [row for row in by_batch.get(batch_no) or [] if _key(row) in push_ids],
+                                    record['id'])
         rows_written += len(batch_rows)
         sent.append({'batch_no': batch_no, 'dispatch_no': record['id'],
                      'rows': len(batch_rows), 'revision': packet['revision'],
                      'message': body.get('message')})
-    pushed = [row for row in rows if row['GONGDANDTLID'] not in blocked]
+    pushed = to_push
     post_warning = None
     if pushed and not unreachable and erp_rows is not None:
         # 方向二：ERP 回读 → 本次下发行。写没写进去以回读为准，不信 Node-RED 的成功报文。
@@ -175,6 +196,8 @@ async def send_mes(session, tenant_id, batch_nos, operator_id=None):
     message = (f'已下发{len(sent)}个批次、{rows_written}行到ERP排产表' if ok else
                f'{len(sent)}个批次已写入ERP，{len(failures)}个失败：'
                + '；'.join(f"{f['batch_no']} {f['message']}" for f in failures[:3]))
+    if already:
+        message += f'；{len(already)}个批次ERP已有行，未重复下发'
     if verification['pre'] is not None:
         message += '；' + mes_verify.summary(verification['pre'], verification['post'])
     else:
@@ -183,7 +206,7 @@ async def send_mes(session, tenant_id, batch_nos, operator_id=None):
     message += ''.join(f'；{note}' for note in notes)
     return {
         'ok': ok, 'sent': len(sent), 'failed': len(failures), 'rows_written': rows_written,
-        'batches': sent, 'failures': failures,
+        'batches': sent, 'failures': failures, 'already_in_erp': already,
         'warnings': warnings, 'verification': verification,
         'message': message,
     }

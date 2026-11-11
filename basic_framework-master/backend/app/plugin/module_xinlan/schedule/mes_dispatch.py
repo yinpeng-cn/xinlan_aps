@@ -263,9 +263,11 @@ async def retry(session,tenant_id,dispatch_no,operator_id):
     from . import mes_numbering
     retry_warnings=[]
     try:
-        # 重新导出按 ERP 现值续号：库里已有这行就沿用原号，没有就接现有最大值往后排；不改派工记录本身。
+        # 重新导出按 ERP 现值 + 已发序号台账续号；不改派工记录本身。
         keys=list(dict.fromkeys([(i['row'].get('ORDERNO'),i['row'].get('ITEMNO')) for i in selected]))
-        mes_numbering.renumber([i['row'] for i in selected],await mes_numbering.fetch(tenant_id,keys))
+        mes_numbering.renumber([i['row'] for i in selected],
+                               mes_numbering.plan(await mes_numbering.fetch(tenant_id, keys),
+                                                  await mes_numbering.ledger(session, tenant_id, keys)))
     except mes_numbering.NumberingUnavailable as exc:
         retry_warnings.append(f'{exc.msg}；本次沿用原派工里的GONXUHAOS')
     attempt=row['attempt']+1

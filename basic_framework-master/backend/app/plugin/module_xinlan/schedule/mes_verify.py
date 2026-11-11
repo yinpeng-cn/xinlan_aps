@@ -3,8 +3,9 @@
 方向一（APS→ERP）：本次要下发的每个批次，其 IDKEY 在 ERP 里要么不存在（新增），
 要么就是同一订单产品的那一行（更新）；IDKEY 落在别的订单产品上时必须拦住，
 否则 MERGE 会把别的订单的行改写成本批次。
-方向二（ERP→APS）：ERP 里 MEMO='APS' 的行必须还能对回 APS 现有批次；对不回的
-是孤儿行（批次已删除/改名），对回但不是该批次当前工序的是旧口径残留行。
+方向二（ERP→APS）：ERP 里 IDKEY 能由「租户+批次+工序」算回来的行就是 APS 写的（MEMO 只作辅助，
+早期下发的行没有 MEMO='APS'）。对不回任何现有批次的是孤儿行（批次已删除/改名），
+对得上批次但不是该批次当前工序的是旧口径残留行。
 
 判定只比身份与序号（IDKEY/ORDERNO/ITEMNO/GONXUHAOS），数量与时间本来就会随重排变化。
 """
@@ -19,7 +20,7 @@ def norm(value):
 
 def aps_rows(tenant_id, groups):
     """只做核对用的 APS 侧期望行，不生成 CSV、不落任何记录。"""
-    from .mes_export import first_stage
+    from .mes_export import first_stage, quantity_text
 
     rows = []
     for no, tasks in groups.items():
@@ -27,7 +28,7 @@ def aps_rows(tenant_id, groups):
         _stage, stage_name = first_stage(tasks)
         rows.append({'IDKEY': erp_idkey(tenant_id, no, stage_name), 'GONGDANDTLID': no,
                      'ORDERNO': base['sales_order_no'], 'ITEMNO': base['product_code'],
-                     'GONGXUNAME': stage_name})
+                     'GONGXUNAME': stage_name, 'JIHUALIANG': quantity_text(base.get('batch_qty'))})
     return rows
 
 
@@ -58,17 +59,22 @@ async def known_batches(session, tenant_id, pairs):
          WHERE b.tenant_id=:t
            AND EXISTS (SELECT 1 FROM unnest(CAST(:orders AS text[]), CAST(:items AS text[])) AS k(o,p)
                         WHERE upper(trim(so.sales_order_no))=k.o
-                          AND upper(trim(pd.product_code))=k.p))
+                          AND upper(trim(pd.product_code))=k.p)
         """), {'t': tenant_id, 'orders': orders, 'items': items})).scalars().all()
     return set(rows)
 
 
 def compare(rows, erp_rows, candidates):
-    """rows: 本次导出/下发行；erp_rows: ERP 现有行；candidates: {IDKEY: batch_no}（该订单产品所有 APS 批次×三工序）。"""
+    """rows: 本次导出/下发行；erp_rows: ERP 现有行；candidates: {IDKEY: batch_no}（该订单产品所有 APS 批次×三工序）。
+
+    工厂侧只开放查询/新增 ⇒ ERP 已有的那行不再重写，归 skipped（不是 update）；
+    只有 ERP 还没有的 IDKEY 才进 create。已存在那行的工序/计划数量与本次不一致时记进
+    changed，提示由工厂在 ERP 手改——APS 既不能改、也不偷偷堆第二行。
+    """
     expected = {norm(r.get('IDKEY')): r for r in rows}
     dispatched = {r['GONGDANDTLID'] for r in rows}
     seen = set()
-    create, update, conflicts = [], [], []
+    create, skipped, conflicts = [], [], []
     stale, orphans = [], []
     other_aps = 0
     factory_rows = 0
@@ -86,24 +92,28 @@ def compare(rows, erp_rows, candidates):
                                   'erp_ORDERNO': norm(erp.get('ORDERNO')),
                                   'erp_ITEMNO': norm(erp.get('ITEMNO')), 'fields': mismatch})
             else:
-                update.append({'IDKEY': idkey, 'batch_no': row['GONGDANDTLID'],
-                               'GONGXUNAME': row.get('GONGXUNAME'),
-                               'GONXUHAOS': row.get('GONXUHAOS'),
-                               'erp_GONXUHAOS': str(erp.get('GONXUHAOS') or '').strip()})
-        elif memo == 'APS':
-            if idkey in candidates and candidates[idkey] in dispatched:
+                skipped.append({'IDKEY': idkey, 'batch_no': row['GONGDANDTLID'],
+                                'GONGXUNAME': row.get('GONGXUNAME'),
+                                'GONXUHAOS': row.get('GONXUHAOS'),
+                                'erp_GONXUHAOS': str(erp.get('GONXUHAOS') or '').strip(),
+                                'changed': [col for col in ('GONGXUNAME', 'JIHUALIANG')
+                                            if norm(erp.get(col)) != norm(row.get(col))]})
+        elif idkey in candidates:
+            # IDKEY 是我们按「租户|批次|工序」算出来的 uuid5，命中就足以证明是 APS 写的行，
+            # 不看 MEMO（11-06 那批旧行没有 MEMO='APS'）。
+            if candidates[idkey] in dispatched:
                 stale.append({'IDKEY': idkey, 'batch_no': candidates[idkey],
                               'GONGXUNAME': str(erp.get('GONGXUNAME') or '').strip(),
                               'GONXUHAOS': str(erp.get('GONXUHAOS') or '').strip()})
-            elif idkey in candidates:
+            else:
                 # 同一订单产品其它批次的行：本轮没有下发它，不算异常。
                 other_aps += 1
-            else:
-                orphans.append({'IDKEY': idkey,
-                                'ORDERNO': str(erp.get('ORDERNO') or '').strip(),
-                                'ITEMNO': str(erp.get('ITEMNO') or '').strip(),
-                                'GONGXUNAME': str(erp.get('GONGXUNAME') or '').strip(),
-                                'GONXUHAOS': str(erp.get('GONXUHAOS') or '').strip()})
+        elif memo == 'APS':
+            orphans.append({'IDKEY': idkey,
+                            'ORDERNO': str(erp.get('ORDERNO') or '').strip(),
+                            'ITEMNO': str(erp.get('ITEMNO') or '').strip(),
+                            'GONGXUNAME': str(erp.get('GONGXUNAME') or '').strip(),
+                            'GONXUHAOS': str(erp.get('GONXUHAOS') or '').strip()})
         else:
             factory_rows += 1
     for idkey, row in expected.items():
@@ -111,7 +121,7 @@ def compare(rows, erp_rows, candidates):
             create.append({'IDKEY': idkey, 'batch_no': row['GONGDANDTLID'],
                            'GONGXUNAME': row.get('GONGXUNAME'), 'GONXUHAOS': row.get('GONXUHAOS')})
     return {'aps_rows': len(rows), 'erp_rows': len(erp_rows), 'factory_rows': factory_rows,
-            'other_aps': other_aps, 'create': create, 'update': update, 'conflicts': conflicts,
+            'other_aps': other_aps, 'create': create, 'skipped': skipped, 'conflicts': conflicts,
             'orphans': orphans, 'stale': stale}
 
 
@@ -138,8 +148,11 @@ def confirm(rows, erp_rows):
 
 def summary(report, confirmed=None):
     """给页面的中文摘要：只讲数量与需人工处理的项。"""
-    parts = [f"ERP双向校验：本次{report['aps_rows']}行，新增{len(report['create'])}、"
-             f"更新{len(report['update'])}、工厂原生行{report['factory_rows']}"]
+    changed = sum(1 for item in report['skipped'] if item['changed'])
+    parts = [f"ERP双向校验：本次{report['aps_rows']}行，待新增{len(report['create'])}、"
+             f"ERP已存在不重发{len(report['skipped'])}、工厂原生行{report['factory_rows']}"]
+    if changed:
+        parts.append(f'其中{changed}行ERP内容与本次不同，需工厂在ERP手改')
     if report['conflicts']:
         parts.append(f"IDKEY冲突{len(report['conflicts'])}")
     if report['orphans']:
@@ -153,12 +166,17 @@ def summary(report, confirmed=None):
 
 
 def warnings(report):
-    """孤儿/残留行不阻断下发，但要让人看见。"""
+    """冲突/孤儿/残留/内容不一致都只提示不阻断，但必须让人看见。"""
     out = []
     if report['conflicts']:
         first = report['conflicts'][0]
         out.append(f"ERP行{first['IDKEY']}属于{first['erp_ORDERNO']}/{first['erp_ITEMNO']}，"
                    f"与本次{first['batch_no']}不是同一订单产品，已阻断该批次")
+    changed = [item for item in report['skipped'] if item['changed']]
+    if changed:
+        first = changed[0]
+        out.append(f"ERP有{len(changed)}行已存在但内容与本次不同（如{first['batch_no']} "
+                   f"{'、'.join(first['changed'])}），APS无修改权限，请工厂在ERP手改")
     if report['orphans']:
         first = report['orphans'][0]
         out.append(f"ERP有{len(report['orphans'])}行APS写入行已对不上APS批次"

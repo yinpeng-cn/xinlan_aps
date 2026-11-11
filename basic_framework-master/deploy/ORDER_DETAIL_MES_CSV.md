@@ -22,17 +22,17 @@
 
 ## CSV 字段
 
-导出为 UTF-8 BOM、标准 CSV 引号与 CRLF 换行。共 50 列，按 Oracle X_CUSTOMORDERPLAN 的字段顺序；原第 51 列“批次号”已取消，批次号改写入 GONGDANDTLID。一行代表一个成员批次的一道 MES 工序；只输出片染工序、束染工序、织造工序，内部准备工序留在 APS。
+导出为 UTF-8 BOM、标准 CSV 引号与 CRLF 换行。共 50 列，按 Oracle X_CUSTOMORDERPLAN 的字段顺序；原第 51 列“批次号”已取消；GONGDANDTLID 与工厂一致置空，批次归属仅在本系统内部使用。一行代表一个成员批次的一道 MES 工序；只输出片染工序、束染工序、织造工序，内部准备工序留在 APS。
 
 | CSV 字段 | 当前来源/含义 |
 | --- | --- |
-| IDKEY | 稳定 UUID36：tenant + 正式plan_id + 成员批次号 + 原明细IDKEY + MES工序 + CSV修订号，UUIDv5；同一内容重复导出复用 |
-| GONXUHAOS | 留空并警告：未提供获准的 MES 数字工序号字典，不猜测 1/2/3 |
+| IDKEY | 32 位大写十六进制：tenant + 生产批次号 + MES工序，UUIDv5 去横线。与 ERP 排产表主键同构，重排或重导原地更新同一行；回执按批次+工序反查 |
+| GONXUHAOS | 成员批次内的工序行号 1..N，按工厂排产表的行序：织造行是基础行恒为 1，片染/束染行随后编号（工厂 MW261845 = 1 织造 / 2 束染 / 3 束染）。工厂删行后不重编，APS 每次导出重生成，故恒为连续 |
 | ORDERNO | 真实销售订单号 |
 | PONO | 对应原明细 PONO |
 | ORDERID | 原明细 BATCHNO 原值，不拼订单号 |
 | ITEMNO | 原明细所绑定的精确产品编码 |
-| ITEMBIANHAO | 对应订单产品的染色计划 PRODUCTCODE：片染行取 X_CRAFT_PIANRANPLAN、束染行取 X_CRAFT_SHURANPLAN、织造行取两者中存在的值（染色计划 ORDERID 带 -N 后缀，按去后缀+产品号匹配）；缺失留空并警告 |
+| ITEMBIANHAO | 原明细 LURUBIANMA（ERP 录入编码，带 -G/-TS 等后缀）。只取这一列，没有回退：未抽取或为空时留空并告警，不用染色计划 PRODUCTCODE 顶替 |
 | GONGYIBIANMA | 原明细 CRAFTCODE；缺失留空 |
 | GUIGE | 原明细 ITEM_C_SPEC |
 | ZUZHI | 原明细 SHANGJIZUZHI |
@@ -41,7 +41,7 @@
 | STARTTIME / ENDTIME | 整条成员批次正式计划起止窗口，三个 MES 工序行使用同一窗口；包含真实合缸成员关联 |
 | SHENGCHANJINDU | 留空，没有真实执行进度 |
 | STATUS | 固定“正常”，使用已观察到的初始派工值 |
-| MEMO | 留空，无已确认写入规则 |
+| MEMO | 固定“APS”，标记数据来源 |
 | PLANTIME | 首次导出该修订的北京时间；相同修订重复下载复用 |
 | PLANNAME | 留空：APS 正式方案名不回填 MES 计划名 |
 | GONGXUNAME | 片染工序 / 束染工序 / 织造工序 |
@@ -56,15 +56,15 @@
 | GONGXUCHANLIANG | 留空，没有实际产出 |
 | GONGXUCHANLIANGFEN1 / 2 / 3 / 4 / 5 | 留空，没有分段实际产出 |
 | JIHUAZHUANGTAI | 片染=计划整经；束染=计划球经；织造=织造工艺；计划分经/计划上浆保留为后续执行状态 |
-| ZHIZAOJIAGONGHU | 该成员批次实际选中织机所在的具体织造车间，所有工序行重复填写；缺失留空并提示 |
+| ZHIZAOJIAGONGHU | 该成员批次实际选中织机所属的织造单位名，去掉 PG 车间名的「织造」前缀后填写（织造三分厂→三分厂、织造二分厂(未来工厂)→二分厂(未来工厂)），与工厂排产表一致；所有工序行重复填写，缺失留空并提示 |
 | ZHENGLICHEJIAN | 留空：排产范围到织造，无后整理下发 |
 | GANGHAO | 留空，尚无已确认新派工缸号规则，不借用历史执行缸号 |
-| CHANGDU | 精确来源订单明细的 JINGCHANGAMOUNT 原值，不分摊；缺失留空并提示 |
+| CHANGDU | 留空：工厂该列是单段缸量（束染 A/B 再÷2），本系统不下发长度 |
 | RUKO / PEIBUMENFU / KOHAO / KOFU | 原明细同名字段 |
 | DAILIIDKEY / GANGCI | 留空，无已确认权威来源 |
-| BANBENHAO | CSV 导出修订号。数据库审计表按成员批次维护；业务内容或获准导出规则变化时递增，与工艺版本无关 |
+| BANBENHAO | 固定“1”。CSV 修订号仍由审计表 xinlan_mes_csv_export 维护，不回填进文件 |
 | JIANGRANLENGTH | 留空，无已确认独立来源 |
-| GONGDANDTLID | 真实 APS 成员批次 batch_no（原“批次号”列内容），最后一列 |
+| GONGDANDTLID | 留空，与工厂一致；仅在本系统内部按 batch_no 分组，不写进下发文件 |
 | GONGDANID | 留空，无已确认权威来源 |
 
 缺失非必需字段允许下载并返回警告。缺失真实订单身份、正式方案、锁定任务、织造窗口，或合缸成员数量不守恒时阻止导出。下载只写 CSV 修订审计，不改 MES 状态、不产生接收回执、不冻结或自动顺延计划。

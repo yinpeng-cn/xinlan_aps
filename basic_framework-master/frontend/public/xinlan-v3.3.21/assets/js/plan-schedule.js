@@ -671,6 +671,12 @@
       // 染色适配规则只描述染色工序的落点，不能沿用整条路线（含织造/后整理）的车间并集。
       const dyeWorkshopHint = [...new Set(dyeResources.map((resource) => String(resource.workshop_name || "").trim()).filter(Boolean))].join(" / ");
       const loomCodes = weaveResources.map((resource) => resource.machine_code || resource.resource_code).filter(Boolean).join(" / ");
+      // 织造工序初步选择（2026-11-10 改）：preferred_loom_type 为空时按候选织机池的
+      // 机型（machine_model）做初步选择；具体织机仍由联动排产按机型/钢筘/产能/日历/交期确定。
+      const weaveModels = [...new Set(weaveResources.map((resource) => String(resource.machine_model || "").trim()).filter(Boolean))];
+      const loomTypeText = String(scheduling.preferred_loom_type || "").trim()
+        || (weaveModels.length ? weaveModels.join(" / ") : "")
+        || (hasWeaveOperation ? "待维护" : "不涉及织造");
       // 卡片显示口径（2026-09-22 修正，均取 Oracle 原值，不加字段名前缀）：
       //   纱线 = ERP 订单明细 1~4 位纱线明细（JINGSHAZHI/JLEIXING/JSHACHENGF/CHANDIBATCHNO/
       //         JGUIGE/JYANSE/JINSHAMEMO 系列），每位按「纱支 · 类型 · 成分 · 厂家 · 代号 · 颜色 · 编码」
@@ -830,8 +836,8 @@
           reedSpec: combSpec || "待维护",
           // 卡片「钢筘规格」显示订单要求原值（2026-11-10）：筘幅(米) · 筘号# · 穿入数；reedSpec 仍保留台账规格串给资源匹配用
           reedSpecText: reedSpecText || combSpec || "待维护",
-          loomType: String(scheduling.preferred_loom_type || (hasWeaveOperation ? "待维护" : "不涉及织造")),
-          fixedLoomType: String(scheduling.preferred_loom_type || (hasWeaveOperation ? "待维护" : "不涉及织造")),
+          loomType: loomTypeText,
+          fixedLoomType: loomTypeText,
           loomSpeed: "",
           finishedWidth: product.standard_width ? `${product.standard_width}${product.width_unit || ""}` : "",
           gramWeight: "",
@@ -2667,7 +2673,7 @@
                     ? `<span class="resource-tag ${s}">纱线齐套 ${e.material}%</span><span class="resource-tag ${e.machine ? "ok" : "warn"}">${e.machine ? "染色线已排" : "染色线待排"}</span>${e.conflict ? '<span class="resource-tag bad">资源冲突</span>' : ""}`
                     : `<span class="resource-tag ${ve(e).resultClass}">织轴${ve(e).resultText}</span><span class="resource-tag ${U(e).resultClass}">${U(e).ready ? "钢筘时窗可用" : U(e).resultText}</span><span class="resource-tag ${e.machine ? "ok" : "warn"}">${e.machine ? "织机已排" : "织机待排"}</span>${e.conflict ? '<span class="resource-tag bad">资源冲突</span>' : ""}`;
               return `<article class="order-card ${M.has(e.id) ? "selected" : ""} ${ganttFocusedTaskId === e.id ? "gantt-focused" : ""} ${t ? "risk" : ""}" data-id="${e.id}" title="点击定位甘特任务">
-      <div class="order-top"><input class="order-check" type="checkbox" ${M.has(e.id) ? "checked" : ""}/><div class="order-title-wrap"><div class="order-primary-row"><span class="order-no" data-detail="${e.id}">${e.order}</span><span class="order-split">${e.split}</span><span class="priority-pill">P${e.priority}</span></div><div class="order-product">${F(e.product)} · ${F(e.displayColor ?? e.color)}</div></div><div class="order-top-actions">${xinlanStatusPill(e)}${"unscheduled" === e.status ? `<button class="card-top-action" data-quick="${e.id}">排产</button>` : `<button class="card-top-action" data-detail="${e.id}">查看</button>`}</div></div>
+      <div class="order-top"><input class="order-check" type="checkbox" ${M.has(e.id) ? "checked" : ""}/><div class="order-title-wrap"><div class="order-primary-row"><span class="order-no" data-detail="${e.id}">${e.order}</span><span class="order-split" title="${F(e.split)}">${e.split}</span><span class="priority-pill">P${e.priority}</span></div><div class="order-product">${F(e.product)} · ${F(e.displayColor ?? e.color)}</div></div><div class="order-top-actions">${xinlanStatusPill(e)}${"unscheduled" === e.status ? `<button class="card-top-action" data-quick="${e.id}">排产</button>` : `<button class="card-top-action" data-detail="${e.id}">查看</button>`}</div></div>
       <div class="order-compact-line"><span><b>${e.qty.toLocaleString()}</b> 米</span><span class="${i < 2 ? "due-risk" : ""}">${"dye" === d && n ? "织轴最晚 " + n.beamNeedAt.replace("2026-", "").replace("-", "/") : "交期 " + e.due.replaceAll("-", "/")}</span></div>
       <div class="order-task-meta">${F(e.operation || e.process)} · ${F(e.backendTaskNo || e.id)}</div>
       <div class="order-resource">${r}</div>
@@ -2775,8 +2781,8 @@
     return start ? xinlanAddGanttEffectiveHours(start, xinlanGanttDurationHours(plan), plan?.machine) : null;
   }
   // 甘特条仍按任务整段时窗绘制（拖拽与冲突校验的口径不变），但片段之外的时间
-  // （班次外、节假日、停产日）并不生产。生产片段与非生产空档各自独立成块，
-  // 便于分开识别、分开点击。
+  // （班次外、节假日、停产日）并不生产。渲染时首尾相接的生产片段合并成连续块
+  // （2026-11-11 改：同一批次不因班次边界留缝），真实非生产空档仍单独成块。
   function xinlanGanttNormalizedSegments(plan) {
     return (Array.isArray(plan?.ganttSegments) ? plan.ganttSegments : [])
       .map((item) => ({ start: xinlanParseGanttDateTime(item.start, 0), end: xinlanParseGanttDateTime(item.end, 0) }))
@@ -3813,10 +3819,11 @@
           }
         }
         const barWidth = Math.max(scale.minW, width);
-        // 日刻度下的一小时任务也很窄。宽度不足时只画占用色块；定位任务的
-        // 完整说明放在条外，不能用大内边距把短任务挤成残缺的字母。
-        const narrow = barWidth < 40,
-          tight = barWidth < 160;
+        // 条内文字保留阈值（2026-11-11 拍板）：只要条宽放得下完整订单号就不外挪；
+        // 11px 粗体订单号约 7px/字符，再加左右内边距。
+        const orderLabelWidth = String(plan.order || "").length * 7 + 20,
+          narrow = barWidth < 40,
+          tight = barWidth < orderLabelWidth;
         const classes = ["task-bar", plan.status === "locked" ? "locked" : "", plan.status === "running" ? "running" : "", plan.status === "completed" ? "completed" : "", plan.ganttDraft ? "draft" : "", ganttFocusedTaskId === plan.id ? "gantt-focused" : "", be(plan) ? "risk" : "", plan.conflict ? "conflict" : "", lockText ? "gantt-readonly" : "", editable ? "gantt-editable" : "", narrow ? "narrow" : "", tight ? "tight" : ""].filter(Boolean).join(" ");
         const sourceBadge = plan.ganttDraft ? '<span class="task-draft-badge">待确认</span>' : plan.manualAdjusted ? `<span class="task-manual-badge">${F(plan.manualAdjustmentLabel || "人工调整")}</span>` : "";
         const lockBadge = lockText ? `<span class="task-lock" title="${F(lockText)}">🔒</span>` : "";
@@ -3826,10 +3833,20 @@
         // 而被 xinlanGanttClipSpans 过滤，最终只剩空白任务框。
         const spanOriginLeft = left - scale.pad;
         const gapSpans = xinlanGanttGapSpans(plan, spanOriginLeft, barWidth);
-        // 生产片段与非生产空档各自成块，块之间留 2px 缝，鼠标点击也能区分。
+        // 同一批次在班次边界处片段首尾相接（15:59→16:00），原先每块 2px 缝会把
+        // 一缸活切成多截条；相接片段合并成一块铺满，真实非生产空档仍单独成块。
+        const segSpans = [];
+        xinlanGanttClipSpans(plan, xinlanGanttNormalizedSegments(plan), spanOriginLeft, barWidth)
+          .forEach((span) => {
+            const prev = segSpans[segSpans.length - 1];
+            if (prev && span.left - prev.right <= 2) {
+              if (span.right > prev.right) prev.right = span.right;
+              if (span.end > prev.end) prev.end = span.end;
+            } else segSpans.push({ ...span });
+          });
         const spanStyle = (span) => `left:${Math.round(span.left) + 1}px;width:${Math.max(2, Math.round(span.right - span.left) - 2)}px`;
-        const segmentHtml = xinlanGanttClipSpans(plan, xinlanGanttNormalizedSegments(plan), spanOriginLeft, barWidth)
-          .map((span) => `<span class="task-seg" style="${spanStyle(span)}" title="生产时段 ${F(xinlanFormatGanttDateTime(span.start))} → ${F(xinlanFormatGanttDateTime(span.end))}｜点击查看任务详情"></span>`)
+        const segmentHtml = segSpans
+          .map((span) => `<span class="task-seg" style="left:${Math.round(span.left)}px;width:${Math.max(2, Math.round(span.right - span.left))}px" title="生产时段 ${F(xinlanFormatGanttDateTime(span.start))} → ${F(xinlanFormatGanttDateTime(span.end))}｜点击查看任务详情"></span>`)
           .join("");
         const gapHtml = gapSpans
           .map((span) => {

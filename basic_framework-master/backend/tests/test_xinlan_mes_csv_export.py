@@ -201,22 +201,67 @@ def test_missing_weaving_workshop_is_not_guessed():
     assert any('ZHIZAOJIAGONGHU' in w for w in warnings)
 
 
-# GONXUHAOS 跨批次续号：序号只存在于 ERP 排产表，下发前读现值得 {(订单号,品号): {'max': n, 'by_idkey': {IDKEY: n}}}。
+# GONXUHAOS 续号依据＝ERP 现值 + APS 已发序号台账，两者合成 mes_numbering.plan 的形状。
 PRODUCT = ('ORDER-01', 'P-1')
 
 
-def numbering(**by_batch):
-    by_idkey = {batch: build_csv(validate_rows(tasks(batch), [batch]), {batch: (1, START)})[1][0]['IDKEY']
-                for batch in by_batch}
-    return {PRODUCT: {'max': max(by_batch.values()), 'by_idkey': {by_idkey[b]: n for b, n in by_batch.items()}}}
+def idkey_of(batch):
+    return build_csv(validate_rows(tasks(batch), [batch]), {batch: (1, START)})[1][0]['IDKEY']
+
+
+def state(**by_batch):
+    """把「批次→ERP 现存号」折算成 plan() 入参（等价 mes_numbering.numbering 的输出）。"""
+    erp = {PRODUCT: {'max': max(by_batch.values()),
+                     'by_idkey': {idkey_of(batch): number for batch, number in by_batch.items()}}}
+    return plan(erp)
+
+
+def plan(erp=None, issued=None):
+    from app.plugin.module_xinlan.schedule.mes_numbering import plan as merge_plan
+    return merge_plan(erp or {}, issued)
+
+
+def issued_state(pairs):
+    """台账形状：pairs = [(批次, 号), ...]。"""
+    return {PRODUCT: {'max': max(n for _b, n in pairs),
+                      'by_idkey': {idkey_of(batch): n for batch, n in pairs}}}
 
 
 def test_existing_erp_number_is_reused_for_same_idkey():
     a = tasks('PB-A1')
-    existing = numbering(**{'PB-A1': 3})
+    existing = state(**{'PB-A1': 3})
     _, rows, _ = build_csv(validate_rows(a, ['PB-A1']), {'PB-A1': (2, START)}, existing)
     # 重发/重排不清号：ERP 里这一行本来就是 3，继续写 3。
     assert [(r['GONGDANDTLID'], r['GONXUHAOS']) for r in rows] == [('PB-A1', '3')]
+
+
+def test_deleted_row_takes_back_its_original_number_from_the_ledger():
+    # 用户口径：导出时 b2=1、b3=2；工厂把 b2 删了；再导 b2 仍取 1（不是 3）。
+    batches = ['PB-B2', 'PB-B3']
+    rows = [row for batch in batches for row in tasks(batch)]
+    erp = {PRODUCT: {'max': 2, 'by_idkey': {idkey_of('PB-B3'): 2}}}
+    result = build_csv(validate_rows(rows, batches), dict.fromkeys(batches, (1, START)),
+                       plan(erp, issued_state([('PB-B2', 1), ('PB-B3', 2)])))[1]
+    assert [(r['GONGDANDTLID'], r['GONXUHAOS']) for r in result] == [
+        ('PB-B2', '1'), ('PB-B3', '2')]
+
+
+def test_original_number_taken_by_another_row_shifts_forward():
+    # 台账号 1 已被 ERP 里别的行占着 ⇒ 顺位到第一个空号（2 也占着 ⇒ 3）。
+    batches = ['PB-B2']
+    erp = {PRODUCT: {'max': 2, 'by_idkey': {'OCCUPIED1': 1, 'OCCUPIED2': 2}}}
+    result = build_csv(validate_rows(tasks('PB-B2'), batches), dict.fromkeys(batches, (1, START)),
+                       plan(erp, issued_state([('PB-B2', 1)])))[1]
+    assert [(r['GONGDANDTLID'], r['GONXUHAOS']) for r in result] == [('PB-B2', '3')]
+
+
+def test_brand_new_batch_still_continues_from_erp_max():
+    batches = ['PB-NEW']
+    erp = {PRODUCT: {'max': 2, 'by_idkey': {idkey_of('PB-B2'): 1, idkey_of('PB-B3'): 2}}}
+    result = build_csv(validate_rows(tasks('PB-NEW'), batches), dict.fromkeys(batches, (1, START)),
+                       plan(erp))[1]
+    # 没有台账记录的全新批次不补历史空洞，直接接最大值。
+    assert result[0]['GONXUHAOS'] == '3'
 
 
 def test_new_batches_continue_from_erp_max_in_dispatch_order():
@@ -224,7 +269,7 @@ def test_new_batches_continue_from_erp_max_in_dispatch_order():
     rows = [row for batch in batches for row in tasks(batch)]
     revisions = dict.fromkeys(batches, (1, START))
     # ERP 现有同一订单产品 b2=1、b3=2；之后再依次导入 a2、b1、a1 ⇒ 3、4、5。
-    existing = numbering(**{'PB-B2': 1, 'PB-B3': 2})
+    existing = state(**{'PB-B2': 1, 'PB-B3': 2})
     _, exported, _ = build_csv(validate_rows(rows, batches), revisions, existing)
     assert [(r['GONGDANDTLID'], r['GONXUHAOS']) for r in exported] == [
         ('PB-A2', '3'), ('PB-B1', '4'), ('PB-A1', '5')]
@@ -235,14 +280,14 @@ def test_known_batch_keeps_number_while_new_batch_takes_next():
     rows = [row for batch in batches for row in tasks(batch)]
     revisions = dict.fromkeys(batches, (1, START))
     # a2 上一轮已拿到 3（ERP 现值），本轮新批次 b1 只能排到 4，不能把 a2 挤成 4。
-    existing = numbering(**{'PB-B2': 1, 'PB-B3': 2, 'PB-A2': 3})
+    existing = state(**{'PB-B2': 1, 'PB-B3': 2, 'PB-A2': 3})
     _, exported, _ = build_csv(validate_rows(rows, batches), revisions, existing)
     assert [(r['GONGDANDTLID'], r['GONXUHAOS']) for r in exported] == [('PB-A2', '3'), ('PB-B1', '4')]
 
 
 def test_repeated_exports_do_not_consume_erp_numbers():
     # 导出多少次都不改 ERP 现值：同一批次每次导出拿到的号相同，后续下发入库只按 ERP 续号。
-    existing = numbering(**{'PB-B2': 1, 'PB-B3': 2})
+    existing = state(**{'PB-B2': 1, 'PB-B3': 2})
     revisions = {'PB-A1': (1, START)}
     for _ in range(3):
         _, exported, _ = build_csv(validate_rows(tasks('PB-A1'), ['PB-A1']), revisions, existing)
@@ -256,26 +301,24 @@ def test_repeated_exports_do_not_consume_erp_numbers():
 def test_different_order_products_are_numbered_from_their_own_erp_max():
     a = tasks('PB-A1')
     b = tasks('PB-C1', 'D-2', 'P-2')
-    product_b = ('ORDER-01', 'P-2')
-    existing = numbering(**{'PB-X1': 7})
-    existing[product_b] = {'max': 2, 'by_idkey': {}}
+    existing = plan({PRODUCT: {'max': 7, 'by_idkey': {idkey_of('PB-X1'): 7}},
+                     ('ORDER-01', 'P-2'): {'max': 2, 'by_idkey': {}}})
     _, exported, _ = build_csv(validate_rows(a + b, ['PB-A1', 'PB-C1']),
                                {'PB-A1': (1, START), 'PB-C1': (1, START)}, existing)
     assert [(r['ITEMNO'], r['GONXUHAOS']) for r in exported] == [('P-1', '8'), ('P-2', '3')]
 
 
-def test_renumber_reuses_erp_number_and_continues_for_new_rows():
+def test_renumber_is_the_single_rule_shared_by_export_and_retry():
     from app.plugin.module_xinlan.schedule.mes_numbering import renumber
 
-    existing = numbering(**{'PB-B2': 1, 'PB-B3': 2})
-    rows = build_csv(validate_rows(tasks('PB-A2') + tasks('PB-B1'), ['PB-A2', 'PB-B1']),
-                     {'PB-A2': (1, START), 'PB-B1': (1, START)}, existing)[1]
-    # 导出与重试下发共用这一条规则：IDKEY 已在 ERP 的沿用原号，新行接 max+1。
-    existing[PRODUCT]['by_idkey'] = {rows[1]['IDKEY']: 9}
-    renumber(rows, existing)
-    assert [r['GONXUHAOS'] for r in rows] == ['3', '9']
+    rows = [{'IDKEY': 'K1', 'ORDERNO': 'ORDER-01', 'ITEMNO': 'P-1'},
+            {'IDKEY': 'K2', 'ORDERNO': 'ORDER-01', 'ITEMNO': 'P-1'}]
+    # ERP 现存 2、5；K1 的台账原号 1 还空着 ⇒ 取回 1；K2 用 ERP 现号 2。
+    renumber(rows, plan({PRODUCT: {'max': 5, 'by_idkey': {'K2': 2, 'K3': 5}}},
+                        {PRODUCT: {'max': 1, 'by_idkey': {'K1': 1}}}))
+    assert [row['GONXUHAOS'] for row in rows] == ['1', '2']
     renumber(rows, None)
-    assert [r['GONXUHAOS'] for r in rows] == ['1', '2']
+    assert [row['GONXUHAOS'] for row in rows] == ['1', '2']
 
 
 def test_numbering_reads_erp_rows_through_node_red(monkeypatch):

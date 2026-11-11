@@ -205,8 +205,7 @@ def first_stage(tasks):
 
 
 def build_csv(groups, revisions, existing=None):
-    """existing：ERP 现有 GONXUHAOS（{(订单号,品号): {'max': n, 'by_idkey': {IDKEY: n}}}）。
-    读不到时传 None，本次按调用方给出的顺序从 1 起编号。"""
+    """existing：`mes_numbering.plan(ERP现值, 已发序号台账)`；传 None 时本次按顺序从 1 起编号。"""
     result, warnings = [], []
     for no, tasks in groups.items():
         base = tasks[0]; d = base['detail']; _rev, exported_at = revisions[no]
@@ -269,7 +268,8 @@ def build_csv(groups, revisions, existing=None):
             if row[col] == '':
                 warnings.append(f'{no}/{stage_name}: {col}缺失，已留空')
         result.append(row)
-    # 工厂 GONXUHAOS = 同一订单产品导入的第几个批次；ERP 已有的行沿用原号，新行接现有最大值往后排。
+    # 工厂 GONXUHAOS = 同一订单产品导入的第几个批次：ERP 已有的行沿用现号，
+    # 被工厂删掉的行按台账取回原号（原号被别人占了就往后顺位），全新的批次接最大值往后。
     mes_numbering.renumber(result, existing)
     buf = io.StringIO(newline=''); writer = csv.DictWriter(buf, fieldnames=COLUMNS, lineterminator='\r\n')
     # 工厂 GONGDANDTLID 全空；GONGDANDTLID 只在本系统内部当成员批次键，不写进下发文件。
@@ -310,18 +310,22 @@ async def export_mes_csv(session, tenant_id, batch_nos, preview=False, operator_
                 (tenant_id,batch_no,revision,fingerprint,exported_at) VALUES (:tenant,:batch,:rev,:digest,:at)'''),
                 {'tenant': tenant_id, 'batch': no, 'rev': rev, 'digest': digest, 'at': at})
             revisions[no] = (rev, at)
-    # GONXUHAOS 只在下发文件里出现，APS 不落库；跨批次续号必须读 ERP 现值。
+    # GONXUHAOS 以 ERP 现值为准；ERP 行被工厂删了则按 APS 的「已发序号台账」取回原号。
     keys = []
     for tasks in groups.values():
         base = tasks[0]
         keys.append((str(base.get('sales_order_no') or ''), str(base.get('product_code') or '')))
+    keys = list(dict.fromkeys(keys))
+    issued = await mes_numbering.ledger(session, tenant_id, keys)
     try:
-        erp_rows = await mes_numbering.fetch_rows(tenant_id, list(dict.fromkeys(keys)))
-        existing = mes_numbering.numbering(erp_rows)
+        erp_rows = await mes_numbering.fetch_rows(tenant_id, keys)
+        existing = mes_numbering.plan(mes_numbering.numbering(erp_rows), issued)
         numbering_warning = None
     except mes_numbering.NumberingUnavailable as exc:
-        erp_rows, existing = None, None
-        numbering_warning = f'{exc.msg}；本次GONXUHAOS按导出顺序从1起编号'
+        erp_rows = None
+        existing = mes_numbering.plan({}, issued) if issued else None
+        suffix = '；本次按已发序号台账续号' if issued else '；本次GONXUHAOS按导出顺序从1起编号'
+        numbering_warning = f'{exc.msg}{suffix}'
     content, exported, warnings = build_csv(groups, revisions, existing)
     if numbering_warning:
         warnings.insert(0, numbering_warning)

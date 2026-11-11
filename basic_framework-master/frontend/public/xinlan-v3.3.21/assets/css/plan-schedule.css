@@ -10679,6 +10679,24 @@ button.scheme-batch-more {
   background: #f4f6fc;
   border-color: #8f9ac7;
 }
+/* 池面板变窄时，长批次号（PB-订单号-Pnn）会把 P0 顺位徽标顶出标题区、
+   压在「已排产/查看」下面（2026-11-11 用户截图挤叠）。主行禁止溢出，
+   批次号可省略（悬停 title 看全值），订单号与顺位徽标保持完整。 */
+.order-primary-row {
+  overflow: hidden;
+}
+.order-primary-row .order-no {
+  flex: 0 0 auto;
+}
+.order-primary-row .order-split {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.order-primary-row .priority-pill {
+  flex: 0 0 auto;
+}
 
 .overview-load-more {
   display: block;
