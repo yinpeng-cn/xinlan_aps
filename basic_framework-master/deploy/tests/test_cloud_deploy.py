@@ -22,13 +22,16 @@ class CloudDeployTest(unittest.TestCase):
             frontend = source / 'basic_framework-master/frontend'
             for path in (old / 'backend/app/config', old / 'frontend_dist', base / 'bin',
                          base / 'shared', source / '.git', frontend, commands,
-                         source / 'basic_framework-master/backend/app/config'):
+                         source / 'basic_framework-master/backend/app/config',
+                         source / 'basic_framework-master/backend/sql/postgres'):
                 path.mkdir(parents=True, exist_ok=True)
             setting = 'quote_plus(self.REDIS_PASSWORD)\n' * 2
             for path in (old / 'backend/app/config/setting.py', source / 'basic_framework-master/backend/app/config/setting.py'):
                 path.write_text(setting)
             (frontend / '.env.production').write_text('KEEP_SERVER_ENV=yes\n')
             (old / 'frontend_dist/index.html').write_text('OLD')
+            (source / 'basic_framework-master/backend/sql/postgres/999_test_schema.sql').write_text('SELECT 1;\n')
+            (source / 'basic_framework-master/backend/main.py').write_text('NEW_MAIN\n')
             pointer = root / 'pointer'
             pointer.write_text(old.as_posix() + '\n')
             scripts = {
@@ -100,6 +103,8 @@ echo 'http: 200'
                 self.assertEqual(result.returncode, 0, output)
                 new = next(path for path in releases if path != old)
                 self.assertTrue((new / 'frontend_dist/js/new.js').is_file())
+                self.assertTrue((new / 'backend/sql/postgres/999_test_schema.sql').is_file())
+                self.assertEqual((new / 'backend/main.py').read_text(), 'NEW_MAIN\n')
                 self.assertIn('FRONTEND_BUILD=complete', (new / 'DEPLOY_INFO').read_text())
                 self.assertNotEqual(pointer.read_text().strip(), old.as_posix())
 

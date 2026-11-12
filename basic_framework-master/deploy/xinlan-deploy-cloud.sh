@@ -113,6 +113,19 @@ NEWREL=$(mktemp -d "$BASE/releases/$(date +%Y%m%d_%H%M%S)_${SHA}.XXXXXXXX")
 say "新建 release：$NEWREL"
 cp -a "$CUR/." "$NEWREL/"
 cp -a "$REPO/backend/app/." "$NEWREL/backend/app/"
+# backend/app 不是完整的后端运行时：启动时自动补表/补列的幂等 SQL 位于
+# backend/sql/postgres，main.py 与 alembic.ini 也可能随版本变化。此前只复制
+# backend/app，导致代码已更新但 current 继续带着旧的数据库初始化脚本。
+if [ -d "$REPO/backend/sql" ]; then
+  mkdir -p "$NEWREL/backend/sql"
+  cp -a "$REPO/backend/sql/." "$NEWREL/backend/sql/"
+  say "自动 SQL 已同步；重启后由后端执行幂等脚本"
+fi
+for backend_file in main.py alembic.ini; do
+  if [ -f "$REPO/backend/$backend_file" ]; then
+    cp -a "$REPO/backend/$backend_file" "$NEWREL/backend/$backend_file"
+  fi
+done
 # Reject linked output directories: never write through into the live release.
 [ ! -L "$NEWREL/frontend_dist" ] || fail "frontend_dist 是软链，停止以免修改当前网站"
 mkdir -p "$NEWREL/frontend_dist"
@@ -133,9 +146,7 @@ if [ -d "$MAN_NEW" ]; then
   if [ -d "$MAN_OLD" ]; then
     diff -rq "$MAN_OLD" "$MAN_NEW" || true
   fi
-  mkdir -p "$NEWREL/backend/sql/manual"
-  cp -a "$MAN_NEW/." "$NEWREL/backend/sql/manual/"
-  say "manual SQL 已复制，未自动执行"
+  say "manual SQL 已随 backend/sql 同步，未自动执行"
 fi
 {
   echo "DEPLOYED_AT=$(date '+%Y-%m-%d %H:%M:%S')"

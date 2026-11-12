@@ -52,7 +52,7 @@ bash ~/xinlan_src/basic_framework-master/deploy/install_cloud_deploy_entry.sh
 
 云端需要已有 Node.js、pnpm、Python 3 和 flock；不需要 sudo、Nginx reload 或 systemd 权限。pnpm 使用 `CI=true` 自动处理构建依赖目录的重装确认，不升级锁定版本。没有这些构建工具时会停止，不再只复制业务页面却报告完整部署成功。可用 `node --version`、`pnpm --version` 先检查。
 
-云端默认跟随登录用户的 HOME，可通过 `XINLAN_BASE`、`XINLAN_SRC` 覆盖。旧 release 保留用于回滚，不自动删除；manual SQL 仅复制并提示，不自动执行。
+云端默认跟随登录用户的 HOME，可通过 `XINLAN_BASE`、`XINLAN_SRC` 覆盖。旧 release 保留用于回滚，不自动删除。发布时会同步 `backend/sql/postgres` 和后端入口文件；服务重启时由后端执行其中的幂等建表/补列脚本。`backend/sql/manual` 只随 release 保存并提示，不自动执行，其中包含可能清理生产数据的操作，必须先备份并预演后单独执行。该云服务器部署不依赖 Node-RED。
 
 以下配置只适用于远程服务器的 root 部署入口：
 
