@@ -46,11 +46,11 @@ END $$;
 SELECT count(*) AS 水位行数 FROM stg.etl_watermark;
 
 SELECT min(in_time) AS 入库最早, max(in_time) AS 入库最晚,
-       count(*) FILTER (WHERE in_time < ADD_MONTHS(TRUNC(SYSDATE), -12)) AS 窗口外入库行
+       count(*) FILTER (WHERE in_time < (CURRENT_DATE - INTERVAL '12 months')) AS 窗口外入库行
   FROM stg.stg_raw_srm_wms_yarnin;
 
 SELECT min(out_time) AS 出库最早, max(out_time) AS 出库最晚,
-       count(*) FILTER (WHERE out_time < ADD_MONTHS(TRUNC(SYSDATE), -12)) AS 窗口外出库行
+       count(*) FILTER (WHERE out_time < (CURRENT_DATE - INTERVAL '12 months')) AS 窗口外出库行
   FROM stg.stg_raw_srm_wms_yarnout;
 
 SELECT count(*) AS 当前可排产明细,
