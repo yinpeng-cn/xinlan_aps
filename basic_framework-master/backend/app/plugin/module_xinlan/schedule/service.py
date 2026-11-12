@@ -3492,7 +3492,7 @@ class ScheduleService:
                            so.sales_order_no,
                            card.production_quantity AS order_card_quantity,
                            card.warp_yarns, card.weft_yarns,
-                           p.product_name, p.specification,
+                           p.product_code, p.product_name, p.specification,
                            route.route_code, route.route_version,
                            op.operation_code, op.operation_name,
                            param.dye_mode,
@@ -4139,6 +4139,10 @@ class ScheduleService:
                     for row in reserved_rows_by_material.get(material_id, [])
                     if str(row["production_order_no"] or "").strip().casefold()
                     in own_reservation_keys
+                    and str(row.get("batch_no") or "").strip().casefold()
+                    == str(context.get("batch_no") or "").strip().casefold()
+                    and str(row.get("product_code") or "").strip().casefold()
+                    == str(context.get("product_code") or "").strip().casefold()
                 ),
                 Decimal(0),
             )
@@ -5820,8 +5824,8 @@ class ScheduleService:
                 ):
                     return cp_assignment
                 # 有冲突则回退顺序启发式重新分配
-            # 顺序回退与 CP-SAT 用同一口径排序候选设备：先看最早可开工时间（最早可
-            # 完成时间），其次看能否避免换色，最后才回到设备台账顺序号。
+            # 顺序回退与 CP-SAT 用同一口径排序候选设备：先看计划开始时间和预计
+            # 完工时间，再比较产能，最后才比较负荷、换色和设备台账顺序。
             # 优先机台（PREFERRED）按「晚一天开工」当量参与排序：优先台排得下就用它，
             # 排不下（window=None 根本不进候选）或明显更晚时，自动落到其他相符设备。
             preferred_ids = cls._preferred_machine_ids(
@@ -5859,19 +5863,21 @@ class ScheduleService:
                         for block_start, block_end in blockers
                     ))
                     candidates.append((
+                        window[0],
+                        window[1],
                         durations[machine_candidate.id] if high_capacity else 0,
-                        effective_completion * max(1, completion_weight) + deviation,
                         occupied_minutes if tie_break == "当前负荷低的设备优先" else 0,
                         changeover,
+                        deviation,
                         machine_candidate.priority_no or 999999,
                         machine_candidate,
                         window,
                     ))
             if not candidates:
                 return None
-            _, _, _, _, _, machine, (start_at, end_at, segments) = min(
+            _, _, _, _, _, _, _, machine, (start_at, end_at, segments) = min(
                 candidates,
-                key=lambda item: (item[0], item[1], item[2], item[3], item[4], item[5].id),
+                key=lambda item: (item[0], item[1], item[2], item[3], item[4], item[5], item[6], item[7].id),
             )
             return machine, start_at, end_at, segments
 
@@ -8884,8 +8890,8 @@ class ScheduleService:
                         else 0
                     )
                     candidates.append((
-                        window[0] + timedelta(minutes=deviation), machine.priority_no or 999999, machine, window,
-                        durations[machine.id],
+                        window[0], window[1], durations[machine.id] if high_capacity else 0,
+                        deviation, machine.priority_no or 999999, machine, window,
                     ))
             if not candidates:
                 steps.append({
@@ -8896,25 +8902,26 @@ class ScheduleService:
                     "reason": "在已锁计划、设备预占和停机日历之外没有找到连续时间窗",
                 })
                 break
-            # 高产能设备优先与正式排产同一层级：产能相同时才比较可开工时刻与台账顺序。
+            # 先比较计划开始和预计完工时间，再比较产能；只有时间相同时才使用
+            # 优先机台偏好和设备台账顺序。
             ranked = sorted(
                 candidates,
-                key=lambda item: (item[4] if high_capacity else 0, item[0], item[1], item[2].id),
+                key=lambda item: (item[0], item[1], item[2], item[3], item[4], item[5].id),
             )
             option_pools.append((operation, [
                 {
-                    "machine_id": item[2].id,
-                    "machine_code": item[2].machine_code,
-                    "machine_name": item[2].machine_name,
-                    "start_at": item[3][0],
-                    "end_at": item[3][1],
-                    "duration_minutes": item[4],
+                    "machine_id": item[5].id,
+                    "machine_code": item[5].machine_code,
+                    "machine_name": item[5].machine_name,
+                    "start_at": item[6][0],
+                    "end_at": item[6][1],
+                    "duration_minutes": item[2],
                 }
                 for item in ranked
             ]))
             forced_id = (forced_machine or {}).get(operation.id)
             if forced_id is not None:
-                chosen = next((item for item in ranked if item[2].id == forced_id), None)
+                chosen = next((item for item in ranked if item[5].id == forced_id), None)
                 if chosen is None:
                     steps.append({
                         "process_operation_id": operation.id,
@@ -8926,7 +8933,7 @@ class ScheduleService:
                     break
             else:
                 chosen = ranked[0]
-            _, _, machine, (start_at, end_at), duration = chosen
+            _, _, duration, _, _, machine, (start_at, end_at) = chosen
             steps.append({
                 "process_operation_id": operation.id,
                 "seq_no": operation.seq_no,

@@ -38,8 +38,8 @@ def solve_policy_stages(
 ):
     """按页面的决策层级逐段求最优，前一段最优值冻结后再解下一段。
 
-    顺序固定为：订单侧目标 → 高产能设备优先（可选）→ 设备侧综合目标 → 同产能
-    之后的比较口径。前一段结果写回模型当约束，后一段只能在前一段最优解里挑，
+    顺序固定为：订单侧目标 → 设备侧计划时间/预计完工目标 → 高产能设备优先（可选）
+    → 同产能之后的比较口径。前一段结果写回模型当约束，后一段只能在前一段最优解里挑，
     不会为了设备偏好牺牲订单结果。
 
     first_share 是第一段的时间占比。贴交期倒排时第一段还要定时间（交期硬约束 +
@@ -51,9 +51,9 @@ def solve_policy_stages(
     stages = []
     if order_terms:
         stages.append(sum(order_terms))
+    stages.append(device_objective)
     if capacity_objective is not None:
         stages.append(capacity_objective)
-    stages.append(device_objective)
     if tie_break_objective is not None:
         stages.append(tie_break_objective)
     # 第一段（订单侧目标，贴交期时还含倒排定位）优先占大头，其余各段均分：

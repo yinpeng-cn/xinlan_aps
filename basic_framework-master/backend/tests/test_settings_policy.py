@@ -16,6 +16,27 @@ def test_device_preference_cannot_override_order_priority_or_hard_constraint():
     assert solver.Value(second) == 8
 
 
+def test_schedule_time_is_prioritized_before_capacity():
+    model = cp_model.CpModel()
+    choice = model.NewIntVar(0, 1, "choice")
+    planned_end = model.NewIntVar(0, 20, "planned_end")
+    capacity_minutes = model.NewIntVar(0, 100, "capacity_minutes")
+    # choice=0: earlier completion but lower capacity; choice=1: higher capacity
+    # but later completion. The schedule time must win.
+    model.Add(planned_end == 10 + 10 * choice)
+    model.Add(capacity_minutes == 100 - 99 * choice)
+    solver, status = solve_policy_stages(
+        model,
+        [],
+        planned_end,
+        2,
+        workers=1,
+        capacity_objective=capacity_minutes,
+    )
+    assert status in (cp_model.OPTIMAL, cp_model.FEASIBLE)
+    assert solver.Value(choice) == 0
+
+
 def test_infeasible_hard_constraints_are_not_offset_by_weights():
     model = cp_model.CpModel()
     x = model.NewIntVar(0, 1, "x")
