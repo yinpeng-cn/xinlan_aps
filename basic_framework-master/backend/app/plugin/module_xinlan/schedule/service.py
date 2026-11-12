@@ -114,6 +114,37 @@ class ScheduleService:
     EXECUTING_TASK_STATUS = frozenset({"RUNNING", "IN_PROGRESS", "STARTED", "COMPLETED", "DONE"})
 
     @staticmethod
+    async def _release_expired_machine_plan_reservations(
+        session: AsyncSession, tenant_id: str
+    ) -> int:
+        """按计划结束时间释放机台计划占用。
+
+        机台的 APS 计划占用只覆盖 start_at～end_at。到达 end_at 后，
+        后续批次可以从该时刻开始排产；现场实际超时属于执行异常，不能让
+        计划占用无限期阻塞排产。实际执行字段仍由执行反馈链路另行记录。
+        """
+        result = await session.execute(
+            text(
+                """
+                UPDATE public.xinlan_resource_reservation AS r
+                   SET status = 'RELEASED'
+                  FROM public.xinlan_schedule_task AS t
+                  JOIN public.xinlan_schedule_plan AS p
+                    ON p.tenant_id = t.tenant_id AND p.id = t.plan_id
+                 WHERE r.tenant_id = :tenant_id
+                   AND r.task_id = t.id
+                   AND r.resource_type = 'MACHINE'
+                   AND r.status = 'HELD'
+                   AND r.reserved_to <= CURRENT_TIMESTAMP
+                   AND t.status NOT IN ('CANCELLED', 'CANCELED')
+                   AND p.status NOT IN ('CANCELLED', 'CANCELED')
+                """
+            ),
+            {"tenant_id": tenant_id},
+        )
+        return int(result.rowcount or 0)
+
+    @staticmethod
     def _active_held_reservations(tenant_id: str):
         """只返回仍属于未取消任务/方案的 HELD 资源预占。
 
@@ -4333,6 +4364,7 @@ class ScheduleService:
 
     @classmethod
     async def overview(cls, session: AsyncSession, tenant_id: str) -> dict:
+        await cls._release_expired_machine_plan_reservations(session, tenant_id)
         # 联动总览需要同时展示：
         #   * 已确认（正式排产）的方案 —— 刷新后仍应显示“已排产”；
         #   * 其他订单刚生成、尚未确认的 TRIAL 方案。
@@ -5009,6 +5041,7 @@ class ScheduleService:
         本轮被确认订单的批次只认本轮尾量决策（协议 §4.1 未确认部分计入未锁数、不得生成链路），
         按住名单里的批次即使状态仍是 READY 也不建链，除非已被本轮合缸组认领。
         """
+        await cls._release_expired_machine_plan_reservations(session, tenant_id)
         requested_date = data.schedule_start_date
         # 在回收旧试排、固定原纱等写入之前校验日期，错误请求不能影响原方案。
         cls._requested_start_floor(requested_date, datetime.now(timezone.utc))
@@ -6781,6 +6814,7 @@ class ScheduleService:
     ) -> dict:
         # 保存点保证服务直接调用时也不会遗留半次确认或被删除的旧预占。
         async with session.begin_nested():
+            await cls._release_expired_machine_plan_reservations(session, tenant_id)
             await session.execute(text("SELECT pg_advisory_xact_lock(hashtext(:key))"),
                                   {"key": f"formal-schedule:{tenant_id}"})
             return await cls._confirm_plan_transaction(session, tenant_id, plan_id, data, operator_id)
@@ -7730,6 +7764,7 @@ class ScheduleService:
                            operator_id, operator_roles=None) -> dict:
         """人工调整在一个保存点内终检和保存，保留正式任务的锁定状态。"""
         async with session.begin_nested():
+            await cls._release_expired_machine_plan_reservations(session, tenant_id)
             await session.execute(text("SELECT pg_advisory_xact_lock(hashtext(:key))"),
                                   {"key": f"formal-schedule:{tenant_id}"})
             ids = sorted(item.task_id for item in data.items)
