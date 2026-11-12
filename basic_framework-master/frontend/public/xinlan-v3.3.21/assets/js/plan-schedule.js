@@ -1081,7 +1081,9 @@
     }[status] || String(status || "状态待维护");
   }
 
-  await xinlanLoadBackendProductionOrders().catch((error) => {
+  // 生产订单摘要和排产总览互不依赖，不能让订单摘要请求阻塞总览首屏。
+  // 先启动订单加载，后续继续初始化并立即进入总览；订单到达后再局部刷新订单池。
+  void xinlanLoadBackendProductionOrders().catch((error) => {
     console.warn("生产批次页面加载数据库数据失败，当前无可展示的数据库订单", error);
   }).finally(() => {
     // 首屏懒加载完数据库订单后，侧栏角标仍停留在静态 HTML 的 0，
@@ -1090,6 +1092,17 @@
     if (pendingTabCount && xinlanBackendBatchCount !== null) {
       pendingTabCount.textContent = xinlanBackendBatchCount;
     }
+    B = O.map((order) => ({
+      order: order.order,
+      product: order.product,
+      qty: order.qty,
+      due: order.due || "交期待同步",
+      route: order.route.join("→"),
+      status: order.status === "pending" ? "待建链" : "已存在",
+    }));
+    // 总览可能已经先完成；订单摘要到达后只重绘订单池和依赖订单的摘要，
+    // 不重新触发排产接口，避免再次产生整页等待。
+    try { ce(); pt(); } catch (refreshError) { console.warn("订单摘要到达后局部刷新失败", refreshError); }
     window.dispatchEvent(new CustomEvent("xinlan:initial-data-ready", { detail: { source: "production" } }));
   });
   // 首屏只读取数据库现状，不在后台自动生成合缸候选。
@@ -2233,8 +2246,8 @@
       (e("resourceHeadTitle").textContent = c ? "染色线 / 产线" : "织机"),
       e("scheduleNote") &&
         (e("scheduleNote").textContent = c
-          ? "正式排产且未下发MES的染色任务可进入调整模式；MES已下发需填写原因解锁，生产中/已完成只读"
-          : "正式排产且未下发MES的织造任务可进入调整模式；MES已下发需填写原因解锁，生产中/已完成只读"),
+          ? "正式排产且未下发MES的染色任务可进入调整模式；生产中可继续调整，MES已下发需填写原因解锁，已完成只读"
+          : "正式排产且未下发MES的织造任务可进入调整模式；生产中可继续调整，MES已下发需填写原因解锁，已完成只读"),
       (o = n
         ? { type: "chain", chainId: n, order: a }
         : a
@@ -2644,6 +2657,8 @@
             .join(" ")
             .toLowerCase()
             .includes(t)) &&
+        // 后端任务状态已经在 mapBackendTask 统一为 scheduled/locked/running/completed；
+        // 这里必须按统一后的状态筛选，不能再用原始的 SCHEDULED/RUNNING 枚举比较。
         (!a || e.status === a) &&
         (!s || e.workshop === s),
     );
@@ -3144,14 +3159,15 @@
     return Boolean(plan && (plan.publishStatus === "received" || plan.taskStage === "received" || chain?.mesDispatched || chain?.dispatchStatus === "RECEIVED"));
   }
   function xinlanGanttPlanReadOnly(plan) {
-    return Boolean(plan && (["running", "completed"].includes(plan.status) || ["running", "completed"].includes(plan.taskStage) || Number(plan.productionProgress || 0) > 0));
+    // 生产中任务仍允许像已排产任务一样通过甘特图调整；只有已完成任务保持只读。
+    return Boolean(plan && (["completed"].includes(plan.status) || ["completed"].includes(plan.taskStage)));
   }
   function xinlanGanttPlanNeedsUnlock(plan) {
     if (!plan || xinlanGanttPlanReadOnly(plan) || !xinlanGanttPlanMesDispatched(plan)) return false;
     return !ganttUnlockedMesChainIds.has(xinlanGanttChainKey(plan));
   }
   function xinlanGanttBaseAdjustable(plan) {
-    return Boolean(plan && plan.start && plan.machine && xinlanWorkshopVisiblePlan(plan) && ["scheduled", "locked"].includes(plan.status) && !xinlanGanttPlanReadOnly(plan));
+    return Boolean(plan && plan.start && plan.machine && xinlanWorkshopVisiblePlan(plan) && ["scheduled", "locked", "running"].includes(plan.status) && !xinlanGanttPlanReadOnly(plan));
   }
   function xinlanGanttEditable(plan) {
     return Boolean(ganttEditMode && xinlanGanttBaseAdjustable(plan) && !xinlanGanttPlanNeedsUnlock(plan));
@@ -3269,7 +3285,7 @@
     }, "放弃并退出");
   }
   function xinlanRequestMesUnlockForGantt(plan) {
-    if (!plan || xinlanGanttPlanReadOnly(plan)) return void he("生产中或已完成任务只读，禁止调整", "danger");
+    if (!plan || xinlanGanttPlanReadOnly(plan)) return void he("已完成任务只读，禁止调整", "danger");
     const chainKey = xinlanGanttChainKey(plan);
     Je("解锁MES已下发计划", `<div class="gantt-unlock-box"><div class="gantt-unlock-title">${F(plan.order)} · ${F(plan.id)}</div><div class="gantt-unlock-note">MES已下发任务默认锁定。有调整权限的计划员可直接解锁，但必须填写原因；解锁和后续变更都会写入操作日志。</div><label>解锁原因 <span class="required">*</span></label><textarea id="ganttUnlockReason" rows="4" placeholder="例如：设备故障，需调整至其他兼容机台"></textarea></div>`, () => {
       const reason = String(e("ganttUnlockReason")?.value || "").trim();
@@ -3446,7 +3462,7 @@
   function xinlanGanttDirectHardIssues() {
     const issues = [];
     xinlanGanttDraftPlans().forEach((plan) => {
-      if (xinlanGanttPlanReadOnly(plan)) issues.push(`${plan.order}/${plan.id} 已进入生产或完成状态，只读`);
+      if (xinlanGanttPlanReadOnly(plan)) issues.push(`${plan.order}/${plan.id} 已完成，只读`);
       if (xinlanGanttPlanNeedsUnlock(plan)) issues.push(`${plan.order}/${plan.id} MES已下发但尚未解锁`);
       if (!xinlanGanttMachineCompatible(plan)) issues.push(`${plan.order}/${plan.id} 与 ${me(plan.machine)?.name || plan.machine} 工艺/设备能力不兼容`);
       if (xinlanGanttMachineConflict(plan)) issues.push(`${plan.order}/${plan.id} 与目标设备其他任务或停机时段冲突`);
@@ -3485,7 +3501,7 @@
           const required = new Date(latestDyeEnd.getTime() + handoverMinutes * 6e4);
           if (ws < required) {
             impacted++;
-            if (xinlanGanttPlanReadOnly(weave)) notes.push(`${chain.order} 后续织造 ${weave.id} 已生产/完成，不能联动调整；当前染色草稿需继续修改`);
+            if (xinlanGanttPlanReadOnly(weave)) notes.push(`${chain.order} 后续织造 ${weave.id} 已完成，不能联动调整；当前染色草稿需继续修改`);
             else suggestions.push({ id: `SUG-${chain.id}-${weave.id}`, chainId: chain.id, taskId: weave.id, type: "shift-weave", checked: true, targetStart: required, label: `${weave.order}/${weave.id} 建议顺延至 ${xinlanFormatGanttDateTime(required)}，保持配置的染色后交接时间` });
           }
         });
@@ -3494,7 +3510,7 @@
       if (weaveChanged && latestDyeEnd) {
         const invalid = weaves.filter((weave) => changedIds.has(weave.id) && xinlanGanttStartDate(weave) < latestDyeEnd);
         if (!invalid.length) notes.push(`${chain.order}：本次织造调整不影响染色任务`);
-        else if (dyes.some((plan) => xinlanGanttPlanReadOnly(plan))) notes.push(`${chain.order}：上游染色已生产/完成，不能反向调整染色；请将织造任务调整到染色完成之后`);
+        else if (dyes.some((plan) => xinlanGanttPlanReadOnly(plan))) notes.push(`${chain.order}：上游染色已完成，不能反向调整染色；请将织造任务调整到染色完成之后`);
         else notes.push(`${chain.order}：织造草稿早于染色完成，系统不自动反推染色；可继续人工调整织造或单独调整未开工染色任务`);
       }
     });
@@ -3793,6 +3809,7 @@
     }).join("");
 
     const rows = [];
+    let totalTimelineHeight = 0;
     machines.forEach((machine) => {
       const bars = [],
         machineStops = I.filter((stop) => stop.machine === machine.id);
@@ -3814,7 +3831,20 @@
         .map((plan) => ({ plan, start: xinlanGanttStartDate(plan), end: xinlanGanttEndDate(plan) }))
         .filter((row) => row.start && row.end)
         .sort((a, b) => a.start - b.start);
-      rowPlans.forEach(({ plan, start, end }, rowIndex) => {
+      // 同一设备上的真实时窗可能重叠（例如旧排产数据、跨班次任务或接口
+      // 同时返回执行中的任务）。原来所有任务都画在同一条水平线上，后绘制的
+      // 任务会盖住前一个，用户看到的就是“挤在一起”。按时间区间分配最少
+      // 的纵向 lane，只改变展示，不改后端排产时间和冲突判定。
+      const laneEnds = [];
+      rowPlans.forEach((row) => {
+        let lane = laneEnds.findIndex((end) => row.start >= end);
+        if (lane < 0) { lane = laneEnds.length; laneEnds.push(row.end); }
+        else laneEnds[lane] = row.end;
+        row.lane = lane;
+      });
+      const rowHeight = Math.max(1, laneEnds.length) * 62;
+      totalTimelineHeight += rowHeight;
+      rowPlans.forEach(({ plan, start, end, lane }, rowIndex) => {
         const startOffset = xinlanGanttOffsetDays(start), endOffset = xinlanGanttOffsetDays(end);
         if (endOffset <= 0 || startOffset >= viewDays) return;
         const left = dayW * Math.max(0, startOffset) + scale.pad, width = dayW * (Math.min(viewDays, endOffset) - Math.max(0, startOffset)) - scale.pad * 2;
@@ -3825,7 +3855,7 @@
             const oldStartOffset = xinlanGanttOffsetDays(oldStart), oldEndOffset = xinlanGanttOffsetDays(oldEnd);
             if (oldEndOffset > 0 && oldStartOffset < viewDays) {
               const oldLeft = dayW * Math.max(0, oldStartOffset) + scale.pad, oldWidth = dayW * (Math.min(viewDays, oldEndOffset) - Math.max(0, oldStartOffset)) - scale.pad * 2;
-              bars.push(`<div class="task-original-ghost" style="left:${oldLeft}px;width:${Math.max(scale.minW, oldWidth)}px" title="原正式计划：${xinlanFormatGanttDateTime(oldStart)} → ${xinlanFormatGanttDateTime(oldEnd)}"><span>原计划</span></div>`);
+              bars.push(`<div class="task-original-ghost" style="left:${oldLeft}px;top:${12 + lane * 44}px;width:${Math.max(scale.minW, oldWidth)}px" title="原正式计划：${xinlanFormatGanttDateTime(oldStart)} → ${xinlanFormatGanttDateTime(oldEnd)}"><span>原计划</span></div>`);
             }
           }
         }
@@ -3866,25 +3896,25 @@
           })
           .join("");
         const gapTitle = gapSpans.length ? `｜非生产空档 ${gapSpans.length} 段（按车间日历与班次）` : "";
-        bars.push(`<div class="${classes}" data-task="${plan.id}" draggable="false" title="${F(plan.order)}｜${F(me(plan.machine)?.name || plan.machine)}｜${xinlanFormatGanttDateTime(start)} → ${xinlanFormatGanttDateTime(end)}${lockText ? `｜${lockText}` : ""}${gapTitle}" style="left:${left}px;width:${barWidth}px">${segmentHtml}${gapHtml}<div class="task-title">${F(plan.order)} · ${F(plan.color)}</div><div class="task-meta">${plan.qty.toLocaleString()}米 · ${F(plan.process)} · ${String(start.getHours()).padStart(2,"0")}:${String(start.getMinutes()).padStart(2,"0")}</div>${sourceBadge}${lockBadge}${handles}</div>`);
+        bars.push(`<div class="${classes}" data-task="${plan.id}" draggable="false" title="${F(plan.order)}｜${F(me(plan.machine)?.name || plan.machine)}｜${xinlanFormatGanttDateTime(start)} → ${xinlanFormatGanttDateTime(end)}${lockText ? `｜${lockText}` : ""}${gapTitle}" style="left:${left}px;top:${12 + lane * 44}px;width:${barWidth}px">${segmentHtml}${gapHtml}<div class="task-title">${F(plan.order)} · ${F(plan.color)}</div><div class="task-meta">${plan.qty.toLocaleString()}米 · ${F(plan.process)} · ${String(start.getHours()).padStart(2,"0")}:${String(start.getMinutes()).padStart(2,"0")}</div>${sourceBadge}${lockBadge}${handles}</div>`);
         if (tight) {
           // 聚焦的那条给足宽度完整显示，可以压过邻条；其余一律往右挤进本条之后的空档，
           // 同一空档只放一条标签（两条都挤进来会互相盖住），空档太窄就只留悬停提示。
           const focusedLabel = ganttFocusedTaskId === plan.id;
           if (focusedLabel) {
             const labelOnLeft = left + barWidth + 270 > viewDays * dayW;
-            bars.push(`<div class="task-short-label" style="${labelOnLeft ? `right:${viewDays * dayW - left + 8}` : `left:${left + barWidth + 8}`}px"><strong>${F(plan.order)} · ${plan.qty.toLocaleString()}米</strong><span>${F(xinlanFormatGanttDateTime(start))} → ${F(xinlanFormatGanttDateTime(end))}</span></div>`);
+            bars.push(`<div class="task-short-label" style="top:${12 + lane * 44}px;${labelOnLeft ? `right:${viewDays * dayW - left + 8}` : `left:${left + barWidth + 8}`}px"><strong>${F(plan.order)} · ${plan.qty.toLocaleString()}米</strong><span>${F(xinlanFormatGanttDateTime(start))} → ${F(xinlanFormatGanttDateTime(end))}</span></div>`);
           } else {
             const nextStart = rowPlans[rowIndex + 1]?.start,
               roomRight = (nextStart ? dayW * Math.min(viewDays, Math.max(0, xinlanGanttOffsetDays(nextStart))) : viewDays * dayW) - left - barWidth,
               labelWidth = Math.min(140, roomRight - 8);
             if (labelWidth >= 56) {
-              bars.push(`<div class="task-short-label muted" style="left:${left + barWidth + 8}px;max-width:${Math.round(labelWidth)}px"><strong>${F(plan.order)} · ${plan.qty.toLocaleString()}米</strong><span>${F(xinlanFormatGanttDateTime(start))} → ${F(xinlanFormatGanttDateTime(end))}</span></div>`);
+              bars.push(`<div class="task-short-label muted" style="top:${12 + lane * 44}px;left:${left + barWidth + 8}px;max-width:${Math.round(labelWidth)}px"><strong>${F(plan.order)} · ${plan.qty.toLocaleString()}米</strong><span>${F(xinlanFormatGanttDateTime(start))} → ${F(xinlanFormatGanttDateTime(end))}</span></div>`);
             }
           }
         }
       });
-      rows.push(`<div class="timeline-row" data-machine="${machine.id}">${bars.join("")}</div>`);
+      rows.push(`<div class="timeline-row" data-machine="${machine.id}" style="height:${rowHeight}px">${bars.join("")}</div>`);
     });
 
     const weekendColumns = [];
@@ -3896,7 +3926,7 @@
     const todayOffset = Z(H(a), H(s));
     if (todayOffset >= 0 && todayOffset < viewDays) todayLine = `<div class="today-line" style="left:${dayW * todayOffset + 1}px"></div>`;
     e("timelineBody").innerHTML = weekendColumns.join("") + todayLine + rows.join("");
-    e("timelineBody").style.height = 62 * machines.length + "px";
+    e("timelineBody").style.height = totalTimelineHeight + "px";
 
     document.querySelectorAll(".task-bar").forEach((bar) => {
       const plan = A.find((row) => row.id === bar.dataset.task);
@@ -4090,7 +4120,8 @@
       (e("drawerPrimary").className =
         "btn " + ("locked" === s.status ? "danger" : "primary")),
       (e("drawerPrimary").disabled =
-        "locked" !== s.status && "unscheduled" !== s.status && !r),
+        ["running", "completed"].includes(s.status) ||
+        ("locked" !== s.status && "unscheduled" !== s.status && !r)),
       (function (t = "material") {
         const a = e("drawerBody");
         if (!a) return;
@@ -17859,9 +17890,19 @@
           duration,
           // 接口状态是数据库事实；兼容旧接口/代理把枚举值转成小写的情况，
           // 避免服务器实际 LOCKED 时前端误判为 scheduled，导致解锁按钮无反馈。
-          status: String(task.lock_state || "").toUpperCase() === "LOCKED" ? "locked" :
-            status === "RUNNING" ? "running" :
-            ["COMPLETED", "DONE"].includes(status) ? "completed" : "scheduled",
+          // “生产中”按正式排产时窗判断：当前时间落在 start_at <= now < end_at
+          // 内即为生产中。RUNNING/IN_PROGRESS/STARTED 是 MES/报工回传状态，
+          // 只作没有有效排产时窗时的兼容依据，不能覆盖排产时间口径。
+          status: (() => {
+            const lockState = String(task.lock_state || "").toUpperCase();
+            const planState = String(task.plan_status || "").toUpperCase();
+            const formal = planState === "CONFIRMED" && lockState === "LOCKED";
+            const now = new Date();
+            const inScheduleWindow = formal && startDate && endDate && now >= startDate && now < endDate;
+            if (["COMPLETED", "DONE"].includes(status)) return "completed";
+            if (inScheduleWindow || ((!startDate || !endDate) && ["RUNNING", "IN_PROGRESS", "STARTED"].includes(status))) return "running";
+            return lockState === "LOCKED" ? "locked" : "scheduled";
+          })(),
           // 齐套率来自后端：min(现货+余料+待到-预占, 需求) / 需求，按批次计算。
           // 保留两位小数：后端 Decimal 会带出 99.99990595546427 这类表示误差，
           // 直接与 100 比较会把已齐套误判成缺料，风险统计与锁定校验都会误报。
@@ -18076,6 +18117,34 @@
           }
         });
         E.splice(0, E.length, ...groups.values());
+        // 染色是织造的前置工序。同一生产批次只有在染色任务已经进入执行
+        // （生产中/已完成）后，织造任务才允许按自己的排产时窗显示“生产中”。
+        // 同时，链路仍存在风险时不能把当前时窗直接当成可执行状态。
+        const scheduleWindowStatus = (plan, now) => {
+          if (["COMPLETED", "DONE"].includes(String(plan.backendTaskStatus || "").toUpperCase())) return "completed";
+          const start = xinlanGanttStartDate(plan), end = xinlanGanttEndDate(plan);
+          if (start && end && now >= start && now < end) return "running";
+          return String(plan.backendLockState || "").toUpperCase() === "LOCKED" ? "locked" : plan.status;
+        };
+        const now = new Date();
+        groups.forEach((chain) => {
+          const chainPlans = [...chain.dyeIds, ...chain.weaveIds]
+            .map((id) => mappedById.get(id)).filter(Boolean);
+          const dyes = chain.dyeIds.map((id) => mappedById.get(id)).filter(Boolean);
+          const weaves = chain.weaveIds.map((id) => mappedById.get(id)).filter(Boolean);
+          const chainRisk = chain.status === "risk" || chainPlans.some((plan) => plan.risk || plan.conflict);
+          dyes.forEach((plan) => {
+            const next = scheduleWindowStatus(plan, now);
+            plan.status = chainRisk && next === "running" ? "locked" : next;
+          });
+          const dyeExecuting = dyes.length === 0 || dyes.some((plan) => ["running", "completed"].includes(plan.status));
+          weaves.forEach((plan) => {
+            const next = scheduleWindowStatus(plan, now);
+            plan.status = chainRisk || !dyeExecuting
+              ? (next === "completed" ? next : "locked")
+              : next;
+          });
+        });
         // 重建后立即刷新冲突标记，让头部“冲突”是检查结果而不是未计算的默认值。
         xinlanRecomputePlanConflicts();
       }
