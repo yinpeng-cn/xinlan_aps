@@ -190,9 +190,9 @@ _PROGRESS_SQL = text(
         LIMIT 1
     ) current_task ON TRUE
     WHERE so.tenant_id = :tenant_id
-      -- 生产监控只展示已拆分下发的生产订单；Oracle 迁移的销售订单
-      -- 在生成生产订单前不进入生产订单进度和风险统计。
-      AND po.id IS NOT NULL
+      -- 生产监控通过 production_only 参数只展示已拆分下发的生产订单；
+      -- 普通订单进度仍可查看尚未拆单的销售订单。
+      AND (:production_only = FALSE OR po.id IS NOT NULL)
       AND (
           CAST(:sales_order_no AS VARCHAR) IS NULL
           OR so.sales_order_no ILIKE CAST(:sales_order_no AS VARCHAR)
@@ -348,6 +348,38 @@ def _merge_by_order(rows: list[dict]) -> list[tuple[dict, list[dict]]]:
             head[field] = sum((_decimal(row.get(field)) for row in group), Decimal("0"))
         updated = [row["updated_at"] for row in group if row["updated_at"]]
         head["updated_at"] = max(updated) if updated else None
+        merged_pairs.append((head, group))
+    return merged_pairs
+
+
+def _merge_by_production_order(rows: list[dict]) -> list[tuple[dict, list[dict]]]:
+    """按生产订单逐单返回，同时保留销售订单号作为关联字段。"""
+    groups: dict[object, list[dict]] = {}
+    for row in rows:
+        if row.get("production_order_id") is not None:
+            groups.setdefault(row["production_order_id"], []).append(row)
+
+    merged_pairs = []
+    for group in groups.values():
+        head = dict(group[0])
+        head["production_order_id"] = group[0]["production_order_id"]
+        head["production_order_no"] = group[0]["production_order_no"]
+        head["product_name"] = _join_unique([row["product_name"] for row in group])
+        head["current_operation_name"] = _pick_current_operation(group)
+        head["batches"] = [batch for row in group for batch in row.get("batches", [])]
+        head["all_batches"] = [batch for row in group for batch in row.get("all_batches", [])]
+        head["has_time_estimate"] = any(row.get("has_time_estimate") for row in group)
+        head["has_monitor_progress"] = any(row.get("has_monitor_progress") for row in group)
+        for field in (
+            "line_qty", "batch_qty", "batch_count", "task_count",
+            "completed_task_count", "running_task_count", "scheduled_task_count",
+            "planned_task_count", "actual_report_count", "material_requirement_count",
+            "material_wait_batch_count",
+        ):
+            head[field] = sum((_decimal(row.get(field)) for row in group), Decimal("0"))
+        updated = [row["updated_at"] for row in group if row["updated_at"]]
+        head["updated_at"] = max(updated) if updated else None
+        head["production_order_count"] = 1
         merged_pairs.append((head, group))
     return merged_pairs
 
@@ -513,13 +545,15 @@ class OrderProgressService:
 
     @classmethod
     async def get_list_service(
-        cls, session, tenant_id: str, sales_order_no: str | None = None
+        cls, session, tenant_id: str, sales_order_no: str | None = None,
+        production_only: bool = False,
     ) -> list[dict]:
         result = await session.execute(
             _PROGRESS_SQL,
             {
                 "tenant_id": tenant_id,
                 "sales_order_no": f"%{sales_order_no}%" if sales_order_no else None,
+                "production_only": production_only,
             },
         )
         rows = [dict(row) for row in result.mappings().all()]
@@ -534,9 +568,8 @@ class OrderProgressService:
         now = datetime.now(timezone.utc)
         for row in rows:
             _attach_yarn_state(row, resources, errors, now=now)
-        return [
-            _to_output(head, _sum_metrics(group)) for head, group in _merge_by_order(rows)
-        ]
+        merger = _merge_by_production_order if production_only else _merge_by_order
+        return [_to_output(head, _sum_metrics(group)) for head, group in merger(rows)]
 
 
 def _dye_name(operation_name: object) -> str:
