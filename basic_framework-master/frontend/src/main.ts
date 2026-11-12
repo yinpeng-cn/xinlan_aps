@@ -26,7 +26,12 @@ const setTitleAndFavicon = async () => {
     const configStore = useConfigStore();
     await configStore.getConfig();
 
-    const webTitle = configStore.configData.sys_web_title?.config_value;
+    const configuredTitle = configStore.configData.sys_web_title?.config_value;
+    // 旧初始化配置仍可能是“玖蕴智能”；迁移到鑫兰后使用新默认名称，
+    // 其他由管理员自定义的网站名称继续保持不变。
+    const webTitle = configuredTitle && configuredTitle !== "玖蕴智能"
+      ? configuredTitle
+      : "鑫兰辅助排程";
     const webFavicon = configStore.configData.sys_web_favicon?.config_value;
     const webLogo = configStore.configData.sys_web_logo?.config_value;
 

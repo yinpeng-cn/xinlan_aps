@@ -78,7 +78,10 @@
     if(progressLoading)return;
     progressLoading=true;
     try{
-      const rows=await progressApi("/xinlan/order-progress");
+      // 产线监控按销售订单一行展示，生产订单号显示在销售订单下方；
+      // 顶部生产订单 KPI 单独按 production_order_count 统计。
+      const view="sales";
+      const rows=await progressApi(`/xinlan/order-progress?view=${view}`);
       orders=(Array.isArray(rows)?rows:[]).map(mapProgressRow);
       // 产线监控的纱线 KPI 直接复用库存预警接口的后端汇总（与库存页默认未来 14 天一致）。
       try{const dashboard=await progressApi("/xinlan/yarn/dashboard");yarnSummary=dashboard?.summary?.["14"]||null;}catch(_){/* 订单进度仍可用；保留上次纱线汇总，避免失败时伪显示 0 */}
@@ -224,12 +227,20 @@
   function renderMonitor(){
     setActions(`<button class="btn" id="bizSync">同步运营数据</button><button class="btn" id="bizProgress">订单进度跟踪</button><button class="btn primary" id="bizOpenPlan">进入联动排产</button>`);
     const ontime=orders.filter(o=>o.risk==="good").length, risk=orders.filter(o=>o.risk!=="good").length;
+    // 当前生产订单只按生产订单表计数。接口新版本返回 production_order_count；
+    // 兼容后端热重载期间的旧响应，按合并行中的生产订单号回算，绝不回退到销售订单数量。
+    const productionOrderCount=orders.reduce((sum,o)=>{
+      const explicit=Number(o.production_order_count);
+      if(Number.isFinite(explicit)&&explicit>=0)return sum+explicit;
+      return sum+String(o.mo||"").split("、").map(v=>v.trim()).filter(Boolean).length;
+    },0);
+    const poolPlans=master().state?.plans||debug().plans||[];
     q("#bizContent").innerHTML=`
-      <div class="metric-grid">${metric("当前生产订单",orders.length?orders.length:progressError?"—":0,progressError?`订单状态获取失败：${progressError}`:"来自统一生产订单池")}${metric("计划按期率",orders.length?Math.round(orders.filter(o=>o.risk!=="danger").length/orders.length*100)+"%":"—","按当前计划完工与物料齐套测算",orders.some(o=>o.risk==="danger")?"warn":"good")}${metric("当前风险订单",risk,`${orders.filter(o=>o.risk==="danger").length}条阻断，${orders.filter(o=>o.risk==="warn").length}条关注`,risk?"danger":"good")}${metric("资源硬锁定批次",new Set((debug().plans||[]).filter(p=>p.status==="locked").map(p=>p.order)).size,debug().execution?.current?.()?.state==="PUBLISHED"?"当前版本已生成MES下发包":"按具体资源锁定回执统计","good")}</div>
+      <div class="metric-grid">${metric("当前生产订单",productionOrderCount||progressError?productionOrderCount||"—":0,progressError?`订单状态获取失败：${progressError}`:"来自统一生产订单池（生产订单表）")}${metric("计划按期率",orders.length?Math.round(orders.filter(o=>o.risk!=="danger").length/orders.length*100)+"%":"—","按当前计划完工与物料齐套测算",orders.some(o=>o.risk==="danger")?"warn":"good")}${metric("当前风险订单",risk,`${orders.filter(o=>o.risk==="danger").length}条阻断，${orders.filter(o=>o.risk==="warn").length}条关注`,risk?"danger":"good")}${metric("资源硬锁定批次",new Set(poolPlans.filter(p=>p.status==="locked").map(p=>p.order)).size,debug().execution?.current?.()?.state==="PUBLISHED"?"当前版本已生成MES下发包":"按具体资源锁定回执统计","good")}</div>
       <div class="alert"><span>!</span><div><b>今日排产关注：</b>${orders.find(o=>o.risk==="danger")?`${orders.find(o=>o.risk==="danger").mo||"待排产"}：${orders.find(o=>o.risk==="danger").riskText}`:"当前没有硬阻断订单"}；${workshops[0]?`${workshops[0].name}未来14天加权负荷${workshops[0].load}%`:"暂无车间负荷"}；${devices.find(d=>d.state==="停机")?`${devices.find(d=>d.state==="停机").code}处于停机状态`:"设备状态正常"}。</div></div>
       <div class="split"><section class="panel"><div class="panel-head"><div><div class="panel-title">车间未来14天负荷</div></div><span class="spacer"></span><span class="count">更新于 ${new Date().toLocaleTimeString("zh-CN",{hour:"2-digit",minute:"2-digit",hour12:false})}</span></div><div class="workshop-list">${workshops.map(w=>`<div class="workshop-row"><div class="workshop-name"><strong>${w.name}</strong><span>${w.sub} · ${w.cap}</span></div><div class="progress ${pctClass(w.load)}"><i style="width:${Math.min(w.load,100)}%"></i></div><div class="load-num">${w.load}%</div><div class="mini-bars">${renderDailyBars(w)}</div></div>`).join("")}</div></section>
       <section class="panel"><div class="panel-head"><div class="panel-title">关键状态</div></div><div class="stage-flow">${["待排产","领纱中","排程中","已排产","生产中","待出货"].map(label=>`<div class="stage-step ${label==="生产中"?"good":label==="领纱中"?"warn":""}"><b>${label}</b><span>${orders.filter(o=>o.status===label).length}单</span></div>`).join("")}<div class="stage-step ${orders.filter(o=>o.risk!=="good").length?"danger":"good"}"><b>风险待办</b><span>${orders.filter(o=>o.risk!=="good").length}项</span></div></div><div class="panel-head"><div class="panel-title">今日关键提醒</div></div><div style="padding:10px 16px 15px"><ul class="detail-list"><li>${orders.filter(o=>o.risk==="warn").length}条订单进入交期关注窗口</li><li>${devices.filter(d=>d.load>=90).length}台/线未来14天负荷达到90%以上</li><li>${yarnSummary?`${Number(yarnSummary.shortage_count||0)}项纱线需求存在净缺口（净缺口 ${Number(yarnSummary.total_net_gap||0).toLocaleString()}kg）`:'纱线净缺口待同步'}</li><li>${devices.filter(d=>d.state==="停机").length}台设备停机，不计入可用产能</li></ul></div></section></div>
-      <section class="panel"><div class="panel-head"><div><div class="panel-title">订单交付风险</div><div class="panel-sub">按接单日期倒序，最新接单的订单排在最前；进度分母为生产订单量</div></div><span class="spacer"></span><span class="count">${orders.length}条</span></div><div class="table-wrap"><table class="data-table"><thead><tr><th style="width:12%">订单</th><th style="width:17%">客户 / 产品</th><th style="width:9%">生产订单量</th><th style="width:9%">客户要求量</th><th style="width:10%">交期</th><th style="width:10%">当前环节</th><th style="width:14%">进度</th><th style="width:11%">齐套情况</th><th style="width:8%">操作</th></tr></thead><tbody id="monitorRows"></tbody></table></div><div class="pagination-bar" id="monitorPagination"></div></section>`;
+      <section class="panel"><div class="panel-head"><div><div class="panel-title">订单交付风险</div><div class="panel-sub">按销售订单一行展示，销售订单下方显示对应生产订单；进度分母为生产订单量</div></div><span class="spacer"></span><span class="count">${orders.length}个销售订单</span></div><div class="table-wrap"><table class="data-table"><thead><tr><th style="width:12%">销售订单</th><th style="width:17%">客户 / 产品</th><th style="width:9%">生产订单量</th><th style="width:9%">客户要求量</th><th style="width:10%">交期</th><th style="width:10%">当前环节</th><th style="width:14%">进度</th><th style="width:11%">齐套情况</th><th style="width:8%">操作</th></tr></thead><tbody id="monitorRows"></tbody></table></div><div class="pagination-bar" id="monitorPagination"></div></section>`;
     const orderIndex=new Map(orders.map((o,i)=>[o,i]));
     let monitorPager=null;
     const drawMonitorRows=()=>{

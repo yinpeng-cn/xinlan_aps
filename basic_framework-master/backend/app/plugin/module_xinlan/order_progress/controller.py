@@ -28,6 +28,9 @@ async def get_order_progress_list_controller(
         Depends(AuthPermission(["module_xinlan:order:query"])),
     ],
     sales_order_no: Annotated[str | None, Query(description="订单号模糊查询")] = None,
+    view: Annotated[str, Query(description="查询口径：sales 销售订单汇总，production 生产订单逐单")] = "sales",
 ) -> ResponseSchema[list[OrderProgressOutSchema]]:
-    rows = await OrderProgressService.get_list_service(db, auth.tenant_id, sales_order_no)
+    rows = await OrderProgressService.get_list_service(
+        db, auth.tenant_id, sales_order_no, production_only=view == "production"
+    )
     return ResponseSchema(data=rows, msg="订单进度查询成功")

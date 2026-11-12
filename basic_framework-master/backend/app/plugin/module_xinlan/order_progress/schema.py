@@ -27,6 +27,7 @@ class OrderProgressOutSchema(BaseModel):
     dye_process: str = "印染"
     production_order_id: int | None = None
     mo: str | None = None
+    production_order_count: int = Field(default=0, ge=0)
     customer: str | None = None
     product: str | None = None
     qty: Decimal = Field(ge=0)

@@ -2,7 +2,7 @@
   {
     "config_name": "网站名称",
     "config_key": "sys_web_title",
-    "config_value": "玖蕴智能",
+    "config_value": "鑫兰辅助排程",
     "config_type": true,
     "status": "0",
     "description": "初始化数据"

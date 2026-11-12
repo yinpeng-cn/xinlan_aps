@@ -1,7 +1,7 @@
 import type { NavigationGuardNext, RouteLocationNormalized, RouteRecordRaw } from "vue-router";
 import NProgress from "@/utils/nprogress";
 import { Auth } from "@/utils/auth";
-import router from "@/router";
+import router, { Layout } from "@/router";
 import { usePermissionStore, useUserStore } from "@/store";
 
 /** 判断是否在 iframe 中 */
@@ -61,6 +61,31 @@ export function setupPermission() {
 }
 
 /**
+ * 超级管理员菜单来自后端动态权限树。菜单缓存或跨租户去重异常时，
+ * 账号菜单仍可能提供“用户与角色管理”，但动态路由没有 /system/user，
+ * 点击后会被通配路由送到 404。管理页本身仍由后端接口鉴权，这里只补页面路由。
+ */
+function ensureSystemUserFallbackRoute() {
+  if (!useUserStore().basicInfo?.is_superuser) return;
+  if (router.hasRoute("SystemUserFallback")) return;
+  if (router.hasRoute("User")) return;
+  router.addRoute({
+    path: "/system/user",
+    name: "SystemUserFallback",
+    component: Layout,
+    meta: { title: "用户管理", hidden: true },
+    children: [
+      {
+        path: "",
+        name: "SystemUserFallbackPage",
+        component: () => import("@/views/module_system/user/index.vue"),
+        meta: { title: "用户管理", hidden: true },
+      },
+    ],
+  });
+}
+
+/**
  * 处理已登录用户的路由访问
  */
 async function handleAuthenticatedUser(
@@ -86,12 +111,18 @@ async function handleAuthenticatedUser(
         router.addRoute(route);
       });
 
+      ensureSystemUserFallbackRoute();
+
       // 路由生成完成后，重新导航到目标路由
       next({ ...to, replace: true });
       return;
     }
 
     console.log("🔍 [guard] isRouteGenerated=true, proceeding directly");
+
+    // 兜底覆盖“首次进入首页后再从账号菜单点击”的场景：此时动态路由已经
+    // 生成完毕，但后端菜单树缺少用户管理节点时不会再次触发生成流程。
+    ensureSystemUserFallbackRoute();
 
     // 路由已加载，检查路由是否存在
     if (to.matched.length === 0) {
