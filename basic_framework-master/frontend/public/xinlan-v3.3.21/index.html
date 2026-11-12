@@ -295,8 +295,8 @@
 <div class="pool-status-pills" aria-label="订单状态筛选" role="group">
 <button class="pool-status-pill active" data-pool-status="" type="button">全部</button>
 
-<button class="pool-status-pill" data-pool-status="locked" type="button">已排产</button>
-<button class="pool-status-pill" data-pool-status="running" type="button">生产中</button>
+<button class="pool-status-pill" data-pool-status="locked" type="button" title="已确认排产且资源已锁定的任务">已排产</button>
+<button class="pool-status-pill" data-pool-status="running" type="button" title="已确认排产且当前时间处于 start_at 至 end_at 排产时窗内的任务">生产中</button>
 </div>
 </div>
 <div class="pool-filter">
