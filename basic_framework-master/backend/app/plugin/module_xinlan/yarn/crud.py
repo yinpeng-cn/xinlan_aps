@@ -263,12 +263,12 @@ class YarnCRUD:
     @staticmethod
     async def picked_sums_by_material(
         session: AsyncSession, tenant_id: str
-    ) -> dict[int, dict[str | None, Decimal]]:
-        """车间已领料量（WMS-PICKED）按「物料 + 订单主单号」归集。
+    ) -> dict[int, dict[tuple[str, str] | None, Decimal]]:
+        """车间已领料量按「物料 + 订单主单号 + 产品号」归集。
 
-        ETL 3b 的批号是 ``PICK-<领料订单>-<纱种>``，纱种就是物料编码，所以从尾部
-        剥掉 ``-<material_code>`` 即可还原领料订单，不需要给 inventory_lot 加列。
-        解析不出订单号的量归到 ``None``，由调用方按计划用料时间兜底分配。
+        新版 ETL 将 Oracle 的 PO_ITEM 保存到 source_product_no；Oracle BATCHNO
+        只保存在 source_wms_batch_no，绝不作为本机生产批次号使用。旧版没有产品号
+        的 PICK 批次不参与产品级冲抵，避免跨产品误抵。
         """
         rows = (
             await session.execute(
@@ -277,6 +277,8 @@ class YarnCRUD:
                     WITH picked_lots AS (
                         SELECT i.material_id,
                                upper(trim(i.lot_no)) AS lot_no,
+                               upper(trim(COALESCE(i.source_order_no, ''))) AS source_order_no,
+                               upper(trim(COALESCE(i.source_product_no, ''))) AS source_product_no,
                                upper(trim(COALESCE(m.material_code, ''))) AS material_code,
                                SUM(i.on_hand_qty) AS qty
                         FROM public.xinlan_inventory_lot i
@@ -288,10 +290,14 @@ class YarnCRUD:
                               IN ('AVAILABLE', 'ACTIVE', '可用', '在库')
                           AND upper(trim(i.lot_no)) LIKE 'PICK-%'
                         GROUP BY i.material_id, upper(trim(i.lot_no)),
+                                 upper(trim(COALESCE(i.source_order_no, ''))),
+                                 upper(trim(COALESCE(i.source_product_no, ''))),
                                  upper(trim(COALESCE(m.material_code, '')))
                     ), parsed AS (
                         SELECT material_id, qty,
+                               NULLIF(source_product_no, '') AS product_no,
                                CASE
+                                 WHEN source_order_no <> '' THEN source_order_no
                                  WHEN material_code <> ''
                                   AND right(lot_no, length(material_code) + 1)
                                       = '-' || material_code
@@ -301,19 +307,21 @@ class YarnCRUD:
                                END AS production_order_no
                         FROM picked_lots
                     )
-                    SELECT material_id, production_order_no, SUM(qty) AS picked_qty
+                    SELECT material_id, production_order_no, product_no, SUM(qty) AS picked_qty
                     FROM parsed
-                    GROUP BY material_id, production_order_no
+                    WHERE product_no IS NOT NULL
+                    GROUP BY material_id, production_order_no, product_no
                     """
                 ),
                 {"tenant_id": tenant_id},
             )
         ).mappings().all()
-        result: dict[int, dict[str | None, Decimal]] = {}
+        result: dict[int, dict[tuple[str, str] | None, Decimal]] = {}
         for row in rows:
             material_id = int(row["material_id"])
             order_no = row["production_order_no"]
-            key = _order_root_key(order_no) if order_no else None
+            product_no = str(row["product_no"] or "").strip().casefold() or None
+            key = (_order_root_key(order_no), product_no) if order_no and product_no else None
             bucket = result.setdefault(material_id, {})
             bucket[key] = bucket.get(key, Decimal(0)) + Decimal(str(row["picked_qty"] or 0))
         return result
@@ -322,16 +330,14 @@ class YarnCRUD:
     async def scheme_reservations_by_material(
         session: AsyncSession, tenant_id: str
     ) -> dict[int, list[dict]]:
-        """按联动排产总览的链路口径计算原纱预占（含未正式排产的试排链路）。
+        """按已下发 MES 的本机生产批次计算原纱预占。
 
-        取数范围与 ``ScheduleService.overview`` 完全一致：只认带
-        ``BATCH_SCHEME_CONFIRMED`` 审计（即已完成拆/合缸建链）且未作废的方案，
-        同一生产批次只保留一个方案（CONFIRMED 优先，其次方案编号最大），
-        因此既不会漏掉待排链路的毛需求，也不会把历史作废方案重复计入。
+        先认带 ``BATCH_SCHEME_CONFIRMED`` 审计且未作废的方案，再要求该本机
+        ``production_batch.batch_no`` 存在有效 MES 派工状态；未下发批次不进入
+        纱线预占或领料冲抵。Oracle 的 WMS BATCHNO 不参与本机批次匹配。
 
         ``xinlan_yarn_reservation`` 里既有历史演示数据也有采购台账，不能当预占用；
-        本函数只动态计算，不修改 WMS 库存。协议 §7.4 要求待排产阶段就展示需求量，
-        所以试排/未排链路的毛需求同样要占住现货，否则其他链路会误判纱线仍可用。
+        本函数只动态计算，不修改 WMS 库存。
         """
         rows = (
             await session.execute(
@@ -363,12 +369,24 @@ class YarnCRUD:
                          AND t.status <> 'CANCELLED'
                         JOIN live_plans lp ON lp.plan_id = t.plan_id
                         WHERE b.tenant_id = :tenant_id
+                          AND EXISTS (
+                              SELECT 1
+                              FROM public.xinlan_mes_csv_dispatch md
+                              WHERE md.tenant_id = b.tenant_id
+                                AND md.batch_no = b.batch_no
+                                AND md.status IN (
+                                    'WAITING_RECEIPT', 'SENT', 'PARTIAL',
+                                    'RECEIVED', 'RUNNING', 'COMPLETED'
+                                )
+                          )
                         ORDER BY b.id, (lp.plan_status = 'CONFIRMED') DESC, lp.plan_id DESC
                     ), scheme_batches AS (
                         SELECT b.id AS batch_id,
+                               b.batch_no,
                                b.quantity AS batch_quantity,
                                bp.plan_status,
                                po.production_order_no,
+                               p.product_code,
                                COALESCE(card.production_quantity,
                                         sol.quantity, b.quantity) AS source_quantity,
                                COALESCE(card.warp_yarns::jsonb, '[]'::jsonb) AS warp_yarns,
@@ -409,7 +427,8 @@ class YarnCRUD:
                                      oo.seq_no NULLS LAST, oo.id
                             LIMIT 1
                         ) card ON TRUE
-                        GROUP BY b.id, b.quantity, bp.plan_status, po.production_order_no,
+                        GROUP BY b.id, b.batch_no, b.quantity, bp.plan_status, po.production_order_no,
+                                 p.product_code,
                                  card.production_quantity, sol.quantity,
                                  card.warp_yarns, card.weft_yarns, b.selected_yarns
                     ), yarn_rows AS (
@@ -424,7 +443,9 @@ class YarnCRUD:
                         WHERE fb.selected_yarns IS NULL
                     ), resolved AS (
                         SELECT COALESCE(NULLIF(yarn->>'material_id', '')::bigint, m.id) AS material_id,
+                               yr.batch_no,
                                yr.production_order_no,
+                               yr.product_code,
                                yr.plan_status,
                                yr.planned_use_at,
                                yarn,
@@ -439,7 +460,9 @@ class YarnCRUD:
                                yarn->>'material_code', yarn->>'yarn_material_code', yarn->>'yarn_code')))
                     )
                     SELECT material_id,
+                           batch_no,
                            production_order_no,
+                           product_code,
                            plan_status,
                            COALESCE(material_name, '原纱') AS product_name,
                            COALESCE(yarn->>'role', '经纬纱') AS yarn_usage,
@@ -453,7 +476,7 @@ class YarnCRUD:
                            planned_use_at
                     FROM resolved
                     WHERE material_id IS NOT NULL
-                    GROUP BY material_id, production_order_no, plan_status, material_name,
+                    GROUP BY material_id, batch_no, production_order_no, product_code, plan_status, material_name,
                              yarn->>'role', planned_use_at
                     HAVING SUM(
                                CASE
@@ -494,7 +517,10 @@ class YarnCRUD:
                 ),
             )
             for item in ordered:
-                key = _order_root_key(item["production_order_no"])
+                key = (
+                    _order_root_key(item["production_order_no"]),
+                    str(item.get("product_code") or "").strip().casefold(),
+                )
                 remaining = picked.get(key, Decimal(0))
                 if remaining <= 0:
                     continue

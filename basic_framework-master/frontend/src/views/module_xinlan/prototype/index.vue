@@ -361,17 +361,37 @@ function installCustomerBridge() {
       // 同订单的每个批次各自取自己的结论，不再共用一个汇总口径。
       async readiness(planId: number) {
         const token = readStoredToken();
-        const resp = await fetch(`/api/v1/xinlan/readiness/plans/${planId}`, {
-          cache: "no-store",
-          signal: AbortSignal.timeout(30_000),
-          headers: {
-            Authorization: `Bearer ${token}`,
-            "Cache-Control": "no-cache",
-          },
-        });
-        const json = await resp.json();
-        if (!json.success || !json.data) throw new Error(json.msg || "后端没有返回排产就绪性");
-        return json.data as unknown as Record<string, unknown>;
+        let lastError: unknown;
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          try {
+            const resp = await fetch(`/api/v1/xinlan/readiness/plans/${planId}`, {
+              cache: "no-store",
+              signal: AbortSignal.timeout(60_000),
+              headers: {
+                Authorization: `Bearer ${token}`,
+                "Cache-Control": "no-cache",
+              },
+            });
+            const body = await resp.text();
+            if (!body.trim()) {
+              throw new Error(`就绪性接口返回空响应（HTTP ${resp.status}）`);
+            }
+            let json: any;
+            try {
+              json = JSON.parse(body);
+            } catch {
+              throw new Error(`就绪性接口返回了无效 JSON（HTTP ${resp.status}）`);
+            }
+            if (!resp.ok || !json.success || !json.data) {
+              throw new Error(json.msg || json.detail || `就绪性接口请求失败（HTTP ${resp.status}）`);
+            }
+            return json.data as unknown as Record<string, unknown>;
+          } catch (error) {
+            lastError = error;
+            if (attempt === 0) await new Promise((resolve) => setTimeout(resolve, 600));
+          }
+        }
+        throw lastError instanceof Error ? lastError : new Error("排产就绪性读取失败");
       },
     },
   };

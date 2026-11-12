@@ -2278,7 +2278,7 @@
       (function () {
         const t =
           "dye" === d
-            ? ["片染一车间", "片染二车间", "束染车间"]
+            ? ["片染车间", "片染二车间", "束染车间"]
             : ["织造一车间", "织造二车间"];
         [e("poolWorkshop"), e("ganttWorkshop")].forEach((e) => {
           ((e.innerHTML =
@@ -6906,7 +6906,7 @@
                 ? "束染车间"
                 : e.workshopHint.includes("片染二")
                   ? "片染二车间"
-                  : "片染一车间",
+                  : "片染车间",
             b = p ? e.techCard.fixedLoomWorkshop : v,
             f = p ? e.techCard.fixedDyeWorkshop : m,
             // 非固定工艺不再兜底成演示机台号：真实设备台账是数字编码，写死的 W1-08/SD-02 既选不出机台又会被当成推荐资源。
@@ -8320,6 +8320,9 @@
     xinlanRenderMemoExpireSoon();
     return value;
   }
+  function xinlanYarnOrderProductKey(chain) {
+    return `${String(chain?.order || "").trim().toUpperCase()}@@${String(ut(chain) || "").trim().toUpperCase()}`;
+  }
   function xinlanYarnAllocationCompute() {
     window.__cnt = window.__cnt || { alloc: 0, needAt: 0, gt: 0, base: 0 }; window.__cnt.alloc++;
     const pools = new Map(),
@@ -8370,8 +8373,8 @@
         const orderPickedKg = Math.max(0, Number(materialBase.pickedKg) || 0);
         if (orderPickedKg > 0)
           pool.pickedByOrder.set(
-            chain.order,
-            Math.max(Number(pool.pickedByOrder.get(chain.order)) || 0, orderPickedKg),
+            xinlanYarnOrderProductKey(chain),
+            Math.max(Number(pool.pickedByOrder.get(xinlanYarnOrderProductKey(chain))) || 0, orderPickedKg),
           );
         if (!chainAllocationRows.has(chain.id)) chainAllocationRows.set(chain.id, []);
       });
@@ -8412,24 +8415,23 @@
         (sum, lot) => sum + lot.qtyKg,
         0,
       );
-      // 顺位＝页面链路顺序（含人工拖动后的顺序），其次排产优先级、预计用纱时刻、交期。
+      // 顺位＝已正式排产链路优先；同一状态组内按总览页面顺序（含人工拖动后的顺序），
+      // 再用排产优先级、预计用纱时刻和交期稳定排序。这样 d,a,b,c 在 c 正式排产后
+      // 会变成 d,c,a,b，而不会让 c 因为原来排在页面末尾继续占用末位。
       const sortRows = (left, right) =>
+        Number(xinlanYarnFormalChain(right.chain)) - Number(xinlanYarnFormalChain(left.chain)) ||
         left.orderIndex - right.orderIndex ||
         right.base.priority - left.base.priority ||
         String(xinlanEstimatedYarnNeedAt(left.chain)).localeCompare(String(xinlanEstimatedYarnNeedAt(right.chain))) ||
         left.chain.due.localeCompare(right.chain.due);
-      const formalRows = pool.items
-        .filter(
-          (item) => xinlanYarnFormalChain(item.chain),
-        )
-        .sort(sortRows);
-      const rollingRows = pool.items
-        .filter(
-          (item) =>
-            !(xinlanYarnFormalChain(item.chain)),
-        )
-        .sort(sortRows);
-      // formal 链：按顺位真实消耗共享池。此前每条 formal 链都拿整池判断「够不够」，
+      // 共享池必须只按总览页面顺序分配。此前先拆成 formal/rolling 两组并始终
+      // 先处理 formal，导致页面靠后的正式链路跳到页面靠前的滚动链路之前，
+      // 同规格原纱的占用明细就会出现 P02 先于页面上的 P01。
+      // 每行仍通过 xinlanYarnFormalChain() 计算自己的 formal 状态，但不再改变
+      // 共享池的先后顺序。
+      const formalRows = pool.items.sort(sortRows),
+        rollingRows = [];
+      // 按页面顺位真实消耗共享池。此前每条 formal 链都拿整池判断「够不够」，
       // 于是 495+515+394=1,404kg 全从 1,076kg 的池里领也各自显示 0 缺口、
       // 分配后现货恒等于池初始量——超领在页面上完全看不见。
       let formalStockReservedKg = 0,
@@ -8437,10 +8439,11 @@
       [...formalRows].forEach((item, index) => {
         // 本单已领料到车间的纱先冲抵本单需求：它已从仓库账扣走、别人用不到，
         // 但仍能供本单使用。只认本单、按顺位消耗，不摊给他单。
-        const pickedBeforeKg = Math.max(0, Number(pool.pickedByOrder.get(item.chain.order)) || 0),
+        const pickedKey = xinlanYarnOrderProductKey(item.chain),
+          pickedBeforeKg = Math.max(0, Number(pool.pickedByOrder.get(pickedKey)) || 0),
           pickedAllocatedKg = Math.min(item.base.demandKg, pickedBeforeKg);
         if (pickedAllocatedKg > 0)
-          pool.pickedByOrder.set(item.chain.order, pickedBeforeKg - pickedAllocatedKg);
+          pool.pickedByOrder.set(pickedKey, pickedBeforeKg - pickedAllocatedKg);
         const stockBeforeKg = formalStockRemaining;
         const stockAllocatedKg = Math.min(
           Math.max(0, item.base.demandKg - pickedAllocatedKg),
@@ -8604,10 +8607,11 @@
       let stockRemaining = Math.max(0, pool.initialStockKg - formalStockReservedKg);
       [...rollingRows].forEach((item, index) => {
         // 未排链路同样先吃本单已领料，再吃共享池现货。
-        const pickedBeforeKg = Math.max(0, Number(pool.pickedByOrder.get(item.chain.order)) || 0),
+        const pickedKey = xinlanYarnOrderProductKey(item.chain),
+          pickedBeforeKg = Math.max(0, Number(pool.pickedByOrder.get(pickedKey)) || 0),
           pickedAllocatedKg = Math.min(item.base.demandKg, pickedBeforeKg);
         if (pickedAllocatedKg > 0)
-          pool.pickedByOrder.set(item.chain.order, pickedBeforeKg - pickedAllocatedKg);
+          pool.pickedByOrder.set(pickedKey, pickedBeforeKg - pickedAllocatedKg);
         const stockBeforeKg = stockRemaining;
         const stockAllocatedKg = Math.min(
           Math.max(0, item.base.demandKg - pickedAllocatedKg),
@@ -12574,7 +12578,10 @@
         let changed = false;
         const failedPlanIds = [];
         const failedPlanReasons = [];
-        await xinlanMapLimited(mergedIds, 8, async (planId) => {
+        // 就绪性接口会读取库存、资源、设备日历和任务关系；总览同时请求过多方案
+        // 时容易让数据库连接池或反向代理返回空响应。降低并发，接口内部再做一次
+        // 短暂重试，避免单个方案失败导致整页进入失败态。
+        await xinlanMapLimited(mergedIds, 4, async (planId) => {
           if (epoch !== xinlanOverviewSyncEpoch) return;
           const previousExceptions = new Map(E.map((chain) => [chain, chain.formalScheduleException]));
           try {
