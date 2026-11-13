@@ -1307,23 +1307,28 @@ class ScheduleService:
                     **cls._beam_cycle_facts(item),
                 ):
                     return False
-                # 协议 §5.2 把「轴型、目标织机兼容」列为织轴硬约束，由系统设置
-                # 「轴型与机型强校验」开关控制；任一侧未维护时不判定。
-                return not beam_strict_type or (
-                    beam_type_compatible(item.beam_type, row["beam_type"])
-                    and beam_machine_compatible(
-                        item.compatible_machine_types,
-                        machine.machine_code,
-                        getattr(machine, "machine_model", None),
-                    )
+                # 显式配置的 beam_type 是业务硬约束，不能因为全局强校验开关关闭
+                # 就混选其它轴型；空值才进入自动推导。机型适配仍服从系统开关，
+                # 这样兼容机型尚未维护的旧台账不会被误判为不可用。
+                required_type = str(row["beam_type"] or "").strip()
+                type_ok = not required_type or (
+                    bool(str(item.beam_type or "").strip())
+                    and beam_type_compatible(item.beam_type, required_type)
                 )
+                machine_ok = beam_machine_compatible(
+                    item.compatible_machine_types,
+                    machine.machine_code,
+                    getattr(machine, "machine_model", None),
+                )
+                return type_ok and (not beam_strict_type or machine_ok)
 
-            picked: list[tuple[int, str]] = []
+            # 空 beam_type 时先收集所有真正可用的候选，再优先选择“同一轴型
+            # 能满足本次需求”的候选组。这样历史无法唯一推导轴型时，结果仍然
+            # 可追溯且稳定；只有单一轴型数量不足时才跨轴型补足。
+            available: list[BeamModel] = []
             candidates = await session.stream_scalars(query.execution_options(yield_per=256))
             try:
                 async for candidate in candidates:
-                    if len(picked) >= max(1, need):
-                        break
                     if resource_type == "BEAM" and not beam_usable(candidate):
                         continue
                     code = getattr(candidate, code_column.key)
@@ -1339,9 +1344,26 @@ class ScheduleService:
                         held,
                         task.id,
                     ):
-                        picked.append((candidate.id, code))
+                        available.append(candidate)
             finally:
                 await candidates.close()
+            if resource_type != "BEAM" or str(row["beam_type"] or "").strip():
+                selected = available[: max(1, need)]
+            else:
+                groups: dict[str, list[BeamModel]] = {}
+                for candidate in available:
+                    key = str(candidate.beam_type or "").strip() or "未维护轴型"
+                    groups.setdefault(key, []).append(candidate)
+                # 同一轴型优先；并列时沿用台账排序，避免每次生成结果漂移。
+                ranked_groups = sorted(
+                    groups.values(),
+                    key=lambda group: (-len(group), group[0].id),
+                )
+                selected = next(
+                    (group[: max(1, need)] for group in ranked_groups if len(group) >= max(1, need)),
+                    [candidate for group in ranked_groups for candidate in group][: max(1, need)],
+                )
+            picked = [(candidate.id, getattr(candidate, code_column.key)) for candidate in selected]
             return picked
 
         # 已锁定/已预占过的织轴必须复用：重复确认或试排生成即预占后，这些轴已被本任务
@@ -3773,6 +3795,7 @@ class ScheduleService:
                                process_operation.min_transfer_minutes,
                                st.beam_id, st.beam_demand_qty,
                                wbeam.beam_code AS locked_beam_code,
+                               wbeam.beam_type AS locked_beam_type,
                                (
                                    SELECT array_agg(b2.beam_code ORDER BY elem.ord)
                                    FROM jsonb_array_elements_text(COALESCE(st.beam_ids, '[]'::jsonb))
@@ -3780,6 +3803,22 @@ class ScheduleService:
                                    JOIN public.xinlan_beam b2
                                      ON b2.tenant_id = st.tenant_id AND b2.id = elem.value::bigint
                                ) AS locked_beam_codes,
+                               (
+                                   SELECT array_agg(b2.beam_type ORDER BY elem.ord)
+                                   FROM jsonb_array_elements_text(COALESCE(st.beam_ids, '[]'::jsonb))
+                                        WITH ORDINALITY AS elem(value, ord)
+                                   JOIN public.xinlan_beam b2
+                                     ON b2.tenant_id = st.tenant_id AND b2.id = elem.value::bigint
+                                   WHERE NULLIF(trim(b2.beam_type), '') IS NOT NULL
+                               ) AS locked_beam_types,
+                               (
+                                   SELECT array_agg(b2.specification ORDER BY elem.ord)
+                                   FROM jsonb_array_elements_text(COALESCE(st.beam_ids, '[]'::jsonb))
+                                        WITH ORDINALITY AS elem(value, ord)
+                                   JOIN public.xinlan_beam b2
+                                     ON b2.tenant_id = st.tenant_id AND b2.id = elem.value::bigint
+                                   WHERE NULLIF(trim(b2.specification), '') IS NOT NULL
+                               ) AS locked_beam_specifications,
                                EXISTS (
                                    SELECT 1 FROM public.xinlan_resource_reservation r
                                    WHERE r.tenant_id = st.tenant_id
@@ -4241,6 +4280,8 @@ class ScheduleService:
         # 已锁定任务与试排生成即预占（持 HELD 织轴预占）的任务都算实际占用；
         # 没有任何占用记录（旧排产）时退回单轴口径，避免染色侧凭空多出织轴。
         locked_beam_codes: list[str] = []
+        locked_beam_types: list[str] = []
+        locked_beam_specifications: list[str] = []
         for row in downstream_rows:
             if str(row.get("lock_state") or "") != "LOCKED" and not row.get("holds_beam_reservation"):
                 continue
@@ -4250,6 +4291,16 @@ class ScheduleService:
                 code = str(candidate).strip() if candidate is not None else ""
                 if code and code not in locked_beam_codes:
                     locked_beam_codes.append(code)
+            type_candidates = [row.get("locked_beam_type")]
+            type_candidates.extend(row.get("locked_beam_types") or [])
+            for beam_type in type_candidates:
+                value = str(beam_type or "").strip()
+                if value and value not in locked_beam_types:
+                    locked_beam_types.append(value)
+            for specification in row.get("locked_beam_specifications") or []:
+                value = str(specification or "").strip()
+                if value and value not in locked_beam_specifications:
+                    locked_beam_specifications.append(value)
         total_available = sum((Decimal(str(item["net_available_qty"] or 0)) for item in yarns), Decimal(0))
         requirements_known = bool(yarns) and all(item["requirement_known"] for item in yarns)
         total_required = sum(
@@ -4330,8 +4381,11 @@ class ScheduleService:
                 "required_qty": len(locked_beam_codes) or (1 if beam else 0),
                 "beam_codes": locked_beam_codes or ([beam["beam_code"]] if beam else []),
                 "beam_code": locked_beam_codes[0] if locked_beam_codes else (beam["beam_code"] if beam else None),
-                "beam_type": beam["beam_type"] if beam else None,
-                "specification": beam["specification"] if beam else None,
+                "beam_type": ("、".join(locked_beam_types) if locked_beam_types
+                              else (beam["beam_type"] if beam else None)),
+                "specification": ("、".join(locked_beam_specifications)
+                                  if locked_beam_specifications
+                                  else (beam["specification"] if beam else None)),
                 "status": beam["status"] if beam else "数据库未提供织轴",
                 "capacity": beam["capacity"] if beam else None,
                 "capacity_unit": beam["capacity_unit"] if beam else None,

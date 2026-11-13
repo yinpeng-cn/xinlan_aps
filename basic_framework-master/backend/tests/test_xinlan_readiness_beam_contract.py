@@ -132,3 +132,27 @@ def test_empty_beam_precedes_preferred_forecast_release_and_conflicts_still_filt
     context['held_reservations']=[dict(resource_type='BEAM',resource_code='EMPTY',task_id=99,
         reserved_from=task['start_at'],reserved_to=task['end_at'])]
     assert ReadinessService._choose_resources(context,task,'BEAM','PREFERRED-BUSY')==[(1,'PREFERRED-BUSY')]
+
+
+def test_empty_beam_type_prefers_one_available_type_that_covers_quantity():
+    _, task, context = fixture()
+    context['beams'] = [
+        dict(id=1, beam_code='A1', beam_type='必佳乐', status='AVAILABLE', is_universal=True),
+        dict(id=2, beam_code='A2', beam_type='必佳乐', status='AVAILABLE', is_universal=True),
+        dict(id=3, beam_code='B1', beam_type='丰田', status='AVAILABLE', is_universal=True),
+    ]
+    assert ReadinessService._choose_resources(
+        context, task, 'BEAM', None, 2, required_beam_type=None
+    ) == [(1, 'A1'), (2, 'A2')]
+
+
+def test_explicit_beam_type_is_a_hard_filter_even_when_machine_strict_check_is_off():
+    _, task, context = fixture()
+    context['beam_strict_type'] = False
+    context['beams'] = [
+        dict(id=1, beam_code='A1', beam_type='必佳乐', status='AVAILABLE', is_universal=True),
+        dict(id=2, beam_code='B1', beam_type='丰田', status='AVAILABLE', is_universal=True),
+    ]
+    assert ReadinessService._choose_resources(
+        context, task, 'BEAM', None, 1, required_beam_type='丰田'
+    ) == [(2, 'B1')]

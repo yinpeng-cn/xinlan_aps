@@ -2361,7 +2361,9 @@
       return {
         chain: ne(e),
         qty,
-        type: backend.beam_type || "织轴规格待维护",
+        // 空 beam_type 表示后端正在按订单历史、台账和时窗自动选轴，
+        // 不再把这种可自动处理的状态误显示为“待维护”。正式选轴后后端会回传实际轴型。
+        type: backend.beam_type || "自动推导（待联动排产）",
         finish: e.start
           ? xinlanFormatGanttDateTime(xinlanGanttEndDate(e))
           : "待排产",

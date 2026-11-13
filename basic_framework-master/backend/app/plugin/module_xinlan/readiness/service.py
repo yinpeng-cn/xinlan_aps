@@ -821,10 +821,8 @@ class ReadinessService:
                 selected_kind, selected_code = selected_item[:2]
                 if selected_kind == resource_type:
                     blocked.add(selected_code)
-        picked: list[tuple[int, str]] = []
+        eligible = []
         for candidate in candidates:
-            if len(picked) >= max(1, need):
-                break
             code = candidate[code_key]
             if not code or code in blocked:
                 continue
@@ -853,12 +851,18 @@ class ReadinessService:
                     current_cycle_id=candidate.get("occupancy_cycle_id"),
                     event_cycle_id=candidate.get("actual_event_cycle_id"),
                 )
-                # 协议 §5.2 轴型/机型兼容硬约束，受系统设置「轴型与机型强校验」开关控制。
+                # 显式轴型始终是硬约束；空轴型表示自动推导，才允许从台账候选中选择。
                 and (
-                    not context.get("beam_strict_type", True)
-                    or (
-                        beam_type_compatible(candidate.get("beam_type"), required_beam_type)
-                        and beam_machine_compatible(
+                    (
+                        not required_beam_type
+                        or (
+                            bool(str(candidate.get("beam_type") or "").strip())
+                            and beam_type_compatible(candidate.get("beam_type"), required_beam_type)
+                        )
+                    )
+                    and (
+                        not context.get("beam_strict_type", True)
+                        or beam_machine_compatible(
                             candidate.get("compatible_machine_types"),
                             task.get("machine_code"),
                             task.get("machine_model"),
@@ -876,8 +880,20 @@ class ReadinessService:
                 task.get("task_id"),
             ):
                 continue
-            picked.append((candidate["id"], code))
-            blocked.add(code)
+            eligible.append(candidate)
+        if resource_type == "BEAM" and not required_beam_type:
+            groups = {}
+            for candidate in eligible:
+                key = str(candidate.get("beam_type") or "").strip() or "未维护轴型"
+                groups.setdefault(key, []).append(candidate)
+            ranked = sorted(groups.values(), key=lambda group: (-len(group), group[0]["id"]))
+            selected = next(
+                (group[: max(1, need)] for group in ranked if len(group) >= max(1, need)),
+                [item for group in ranked for item in group][: max(1, need)],
+            )
+        else:
+            selected = eligible[: max(1, need)]
+        picked = [(candidate["id"], candidate[code_key]) for candidate in selected]
         return picked
 
     @staticmethod
