@@ -1405,8 +1405,6 @@ class ScheduleService:
                     code = getattr(candidate, code_column.key)
                     if not code or code in blocked:
                         continue
-                    if any(code == picked_code for _, picked_code in picked):
-                        continue
                     if not cls._has_reservation_conflict(
                         resource_type,
                         code,
