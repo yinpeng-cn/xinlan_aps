@@ -1147,6 +1147,8 @@ class ScheduleService:
                            beam.beam_code, beam.status AS beam_status,
                            tech_beam.beam_code AS tech_card_beam_code,
                            tech_beam.beam_specification AS tech_card_beam_specification,
+                           tech_beam.beam_type AS tech_card_beam_type,
+                           tech_beam.machine_model AS tech_card_machine_model,
                            COALESCE(NULLIF(trim(tech_beam.beam_code), ''), beam.beam_code)
                                AS preferred_beam_code,
                            COALESCE(NULLIF(trim(tech_beam.beam_specification), ''), beam.specification,
@@ -1215,7 +1217,9 @@ class ScheduleService:
                       ON beam.tenant_id = p.tenant_id AND beam.id = p.beam_id
                     LEFT JOIN LATERAL (
                         SELECT NULLIF(trim(k.zhizhoutiaomao), '') AS beam_code,
-                               NULLIF(trim(k.guige), '') AS beam_specification
+                               NULLIF(trim(k.guige), '') AS beam_specification,
+                               NULLIF(trim(k.zhizhoulei), '') AS beam_type,
+                               NULLIF(trim(k.jixing), '') AS machine_model
                         FROM stg.stg_raw_x_zhizaozhizhougongyika k
                         WHERE upper(trim(k.item)) = upper(trim(product.product_code))
                           AND (
@@ -1250,6 +1254,9 @@ class ScheduleService:
             if soft:
                 return []
             raise CustomException(msg=f"任务 {task.task_no} 缺少织轴或钢筘排产参数，不能锁定", status_code=400)
+        row = dict(row)
+        row["beam_type"] = str(row.get("beam_type") or row.get("tech_card_beam_type") or "").strip() or None
+        row["preferred_machine_model"] = row.get("tech_card_machine_model")
         # 订单工艺卡指定织轴优先于普通排产参数；指定轴不存在、不可用或被占用时，
         # 按业务口径回退到其他候选织轴，并在 readiness/预占结果中保留实际编号。
 
@@ -1360,6 +1367,8 @@ class ScheduleService:
                     machine.machine_code,
                     getattr(machine, "machine_model", None),
                 )
+                # 工艺卡 JIXING 是优先机型集合，不是硬约束；机台分配映射、
+                # 设备状态、时间窗和织轴自身兼容性仍然是硬约束。
                 return type_ok and (not beam_strict_type or machine_ok)
 
             # 空 beam_type 时先收集所有真正可用的候选，再优先选择“同一轴型
@@ -6608,8 +6617,12 @@ class ScheduleService:
                 mappings(batch, operation), candidates,
                 owner_product_id=batch.get('product_id'),
             )
+            card_preferred_machine = param.get('preferred_machine_model')
             options[id(task)] = [(m.id, minutes[m.id],
-                cls.PREFERRED_MACHINE_DEVIATION_MINUTES if preferred and m.id not in preferred else 0)
+                (cls.PREFERRED_MACHINE_DEVIATION_MINUTES if preferred and m.id not in preferred else 0)
+                + (0 if not card_preferred_machine or beam_machine_compatible(
+                    card_preferred_machine, m.machine_code, getattr(m, 'machine_model', None)
+                ) else cls.PREFERRED_MACHINE_DEVIATION_MINUTES))
                 for m in candidates]
 
         def evaluate():
@@ -6628,7 +6641,8 @@ class ScheduleService:
                     machine_workshop_id=machine.workshop_id)
                 picks = ReadinessService._choose_resources(local, value, 'BEAM',
                     param.get('preferred_beam_code') or param.get('beam_code'), need,
-                    required_beam_type=param.get('beam_type'))
+                    required_beam_type=param.get('beam_type'),
+                    preferred_machine_model=param.get('preferred_machine_model'))
                 shortage = max(0, need - len(picks))
                 missing += shortage
                 blocked += int(shortage > 0)

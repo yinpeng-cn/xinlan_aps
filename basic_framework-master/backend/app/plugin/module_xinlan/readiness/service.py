@@ -782,6 +782,7 @@ class ReadinessService:
         reserved_codes: set[str] | None = None,
         required_beam_type: str | None = None,
         preferred_beam_type: str | None = None,
+        preferred_machine_model: str | None = None,
         preferred_specification: str | None = None,
     ) -> list[tuple[int, str]]:
         """照抄 _task_support_resources.choose_resources 的编号选择逻辑（可多选）。
@@ -801,6 +802,9 @@ class ReadinessService:
                 0 if resource_type != "BEAM" or item.get("status") in ("AVAILABLE", "READY", "空闲", "可用") else 1,
                 0 if resource_type != "BEAM" or not preferred_specification or str(item.get("specification") or "").strip() == str(preferred_specification).strip() else 1,
                 0 if resource_type != "BEAM" or not preferred_beam_type or str(item.get("beam_type") or "").strip() == str(preferred_beam_type).strip() else 1,
+                0 if resource_type != "BEAM" or not preferred_machine_model or beam_machine_compatible(
+                    preferred_machine_model, task.get("machine_code"), task.get("machine_model")
+                ) else 1,
                 0 if item[code_key] == preferred_code else 1, item["id"]),
         )
         # 同一方案内的钢筘/织轴只有在时间窗重叠时才互斥。
@@ -972,6 +976,7 @@ class ReadinessService:
                            tech_beam.beam_code AS tech_card_beam_code,
                            tech_beam.beam_specification AS tech_card_beam_specification,
                            tech_beam.beam_type AS tech_card_beam_type,
+                           tech_beam.machine_model AS tech_card_machine_model,
                            COALESCE(NULLIF(trim(tech_beam.beam_code), ''), beam.beam_code)
                                AS preferred_beam_code,
                            COALESCE(NULLIF(trim(tech_beam.beam_specification), ''), beam.specification,
@@ -1038,7 +1043,8 @@ class ReadinessService:
                     LEFT JOIN LATERAL (
                         SELECT NULLIF(trim(k.zhizhoutiaomao), '') AS beam_code,
                                NULLIF(trim(k.guige), '') AS beam_specification,
-                               NULLIF(trim(k.zhizhoulei), '') AS beam_type
+                               NULLIF(trim(k.zhizhoulei), '') AS beam_type,
+                               NULLIF(trim(k.jixing), '') AS machine_model
                         FROM stg.stg_raw_x_zhizaozhizhougongyika k
                         WHERE upper(trim(k.item)) = upper(trim(product.product_code))
                           AND (
@@ -1074,7 +1080,11 @@ class ReadinessService:
         for item in rows:
             batch_id = int(item["batch_id"])
             if batch_id not in param_map:
-                param_map[batch_id] = dict(item)
+                value = dict(item)
+                value["beam_type"] = str(value.get("beam_type") or value.get("tech_card_beam_type") or "").strip() or None
+                value["preferred_beam_type"] = value.get("tech_card_beam_type")
+                value["preferred_machine_model"] = value.get("tech_card_machine_model")
+                param_map[batch_id] = value
         return param_map
 
     @classmethod
@@ -1294,6 +1304,7 @@ class ReadinessService:
                 required_beam_type=param.get("beam_type"),
                 preferred_specification=param.get("preferred_beam_specification"),
                 preferred_beam_type=param.get("preferred_beam_type"),
+                preferred_machine_model=param.get("preferred_machine_model"),
             )
             if need_more
             else []
