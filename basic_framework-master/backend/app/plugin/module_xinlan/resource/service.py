@@ -1668,7 +1668,7 @@ def beam_machine_compatible(compatible_machine_types: object, machine_code: obje
     elif isinstance(compatible_machine_types, str) and compatible_machine_types.strip():
         allowed = {
             item.strip()
-            for item in re.split(r"[,，、\[\]\"]+", compatible_machine_types)
+            for item in re.split(r"[,，、/／;；\[\]\"]+", compatible_machine_types)
             if item.strip() and item.strip() != "null"
         }
     else:

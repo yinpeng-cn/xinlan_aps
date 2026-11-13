@@ -223,8 +223,10 @@
       const backendDays=Math.ceil(Number(plan?.duration)||0);
       if(backendDays>0)return backendDays;
     }
-    const baseCap=Math.max(1,configuredCap||1),cap=Math.max(1,baseCap*(hours/16));
-    const runDays=qty/cap,setupDays=Number(step?.standardHours||0)/hours;return Math.max(1,Math.ceil(runDays+setupDays));
+    // 最小连续量按米/日维护，定义为连续运行 24 小时的产量；
+    // 这里不能再按班次 16 小时或设备工作小时二次折算。
+    const baseCap=Math.max(1,configuredCap||1),runDays=qty/baseCap;
+    const setupDays=Number(step?.standardHours||0)/24;return Math.max(1,Math.ceil(runDays+setupDays));
   }
   function getAffectedTasks(machineId){
     const id=normalizeMachineId(machineId),rows=state.plans.filter(plan=>plan&&(plan.machine===id||plan.suggestedMachine===id));

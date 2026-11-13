@@ -54,7 +54,7 @@ def comb_row_is_available(row: dict) -> bool:
 
 # 库存“合格在库”口径（与 _task_support_resources 的库存子查询一致）
 QUALIFIED_STOCK_SQL = (
-    "COALESCE(i.quality_status, 'QUALIFIED') IN ('QUALIFIED', '合格') "
+    "COALESCE(i.quality_status, 'QUALIFIED') NOT IN ('UNQUALIFIED', '不合格') "
     "AND COALESCE(i.status, 'AVAILABLE') IN ('AVAILABLE', 'ACTIVE', '可用', '在库')"
 )
 # 每个检查项的 detail 都注明口径来源，方便用户信任判定结果
@@ -781,6 +781,9 @@ class ReadinessService:
         need: int = 1,
         reserved_codes: set[str] | None = None,
         required_beam_type: str | None = None,
+        preferred_beam_type: str | None = None,
+        preferred_machine_model: str | None = None,
+        preferred_specification: str | None = None,
     ) -> list[tuple[int, str]]:
         """照抄 _task_support_resources.choose_resources 的编号选择逻辑（可多选）。
 
@@ -797,6 +800,11 @@ class ReadinessService:
             context[key],
             key=lambda item: (
                 0 if resource_type != "BEAM" or item.get("status") in ("AVAILABLE", "READY", "空闲", "可用") else 1,
+                0 if resource_type != "BEAM" or not preferred_specification or str(item.get("specification") or "").strip() == str(preferred_specification).strip() else 1,
+                0 if resource_type != "BEAM" or not preferred_beam_type or str(item.get("beam_type") or "").strip() == str(preferred_beam_type).strip() else 1,
+                0 if resource_type != "BEAM" or not preferred_machine_model or beam_machine_compatible(
+                    preferred_machine_model, task.get("machine_code"), task.get("machine_model")
+                ) else 1,
                 0 if item[code_key] == preferred_code else 1, item["id"]),
         )
         # 同一方案内的钢筘/织轴只有在时间窗重叠时才互斥。
@@ -966,9 +974,14 @@ class ReadinessService:
                            beam.workshop_id AS parameter_beam_workshop_id,
                            beam.is_universal AS parameter_beam_is_universal,
                            tech_beam.beam_code AS tech_card_beam_code,
+                           tech_beam.beam_specification AS tech_card_beam_specification,
+                           tech_beam.beam_type AS tech_card_beam_type,
+                           tech_beam.machine_model AS tech_card_machine_model,
                            COALESCE(NULLIF(trim(tech_beam.beam_code), ''), beam.beam_code)
                                AS preferred_beam_code,
-                           beam.specification AS preferred_beam_specification,
+                           COALESCE(NULLIF(trim(tech_beam.beam_specification), ''), beam.specification,
+                                    NULLIF(trim(order_card.item_c_spec), '')) AS preferred_beam_specification,
+                           tech_beam.beam_type AS preferred_beam_type,
                            comb.comb_code, comb.status AS comb_status,
                            warp.material_code AS warp_code, warp.material_name AS warp_name,
                            warp.specification AS warp_specification,
@@ -1011,6 +1024,15 @@ class ReadinessService:
                     JOIN public.xinlan_product product
                       ON product.tenant_id = line.tenant_id
                      AND product.id = line.product_id
+                    LEFT JOIN LATERAL (
+                        SELECT NULLIF(trim(oo.product_spec), '') AS item_c_spec
+                        FROM public.xinlan_original_order oo
+                        WHERE oo.tenant_id = line.tenant_id
+                          AND oo.source_detail_key = line.source_detail_key
+                          AND upper(trim(oo.order_product_no)) = upper(trim(product.product_code))
+                        ORDER BY oo.seq_no NULLS LAST, oo.id
+                        LIMIT 1
+                    ) order_card ON TRUE
                     LEFT JOIN public.xinlan_product_scheduling_parameter p
                       ON p.tenant_id = pb.tenant_id
                      AND p.product_id = line.product_id
@@ -1019,7 +1041,10 @@ class ReadinessService:
                     LEFT JOIN public.xinlan_beam beam
                       ON beam.tenant_id = p.tenant_id AND beam.id = p.beam_id
                     LEFT JOIN LATERAL (
-                        SELECT NULLIF(trim(k.zhizhoutiaomao), '') AS beam_code
+                        SELECT NULLIF(trim(k.zhizhoutiaomao), '') AS beam_code,
+                               NULLIF(trim(k.guige), '') AS beam_specification,
+                               NULLIF(trim(k.zhizhoulei), '') AS beam_type,
+                               NULLIF(trim(k.jixing), '') AS machine_model
                         FROM stg.stg_raw_x_zhizaozhizhougongyika k
                         WHERE upper(trim(k.item)) = upper(trim(product.product_code))
                           AND (
@@ -1029,6 +1054,8 @@ class ReadinessService:
                           )
                           AND NULLIF(trim(k.zhizhoutiaomao), '') IS NOT NULL
                         ORDER BY
+                            CASE WHEN NULLIF(trim(order_card.item_c_spec), '') IS NOT NULL
+                                      AND upper(trim(k.guige)) = upper(trim(order_card.item_c_spec)) THEN 0 ELSE 1 END,
                             CASE WHEN upper(coalesce(k.status, '')) IN ('已上机', 'ACTIVE', '有效') THEN 0 ELSE 1 END,
                             k.etl_ts DESC NULLS LAST,
                             k.id DESC NULLS LAST
@@ -1053,7 +1080,11 @@ class ReadinessService:
         for item in rows:
             batch_id = int(item["batch_id"])
             if batch_id not in param_map:
-                param_map[batch_id] = dict(item)
+                value = dict(item)
+                value["beam_type"] = str(value.get("beam_type") or value.get("tech_card_beam_type") or "").strip() or None
+                value["preferred_beam_type"] = value.get("tech_card_beam_type")
+                value["preferred_machine_model"] = value.get("tech_card_machine_model")
+                param_map[batch_id] = value
         return param_map
 
     @classmethod
@@ -1271,6 +1302,9 @@ class ReadinessService:
                 need_more,
                 reserved_codes=set(owned_codes[:owned_qty]),
                 required_beam_type=param.get("beam_type"),
+                preferred_specification=param.get("preferred_beam_specification"),
+                preferred_beam_type=param.get("preferred_beam_type"),
+                preferred_machine_model=param.get("preferred_machine_model"),
             )
             if need_more
             else []

@@ -156,3 +156,19 @@ def test_explicit_beam_type_is_a_hard_filter_even_when_machine_strict_check_is_o
     assert ReadinessService._choose_resources(
         context, task, 'BEAM', None, 1, required_beam_type='丰田'
     ) == [(2, 'B1')]
+
+
+def test_technology_card_machine_model_is_a_preference():
+    _, task, context = fixture()
+    task.update(machine_code='151', machine_model='必佳乐')
+    context['beams'] = [
+        dict(id=1, beam_code='GOOD', beam_type='必佳乐', status='AVAILABLE', is_universal=True),
+        dict(id=2, beam_code='OTHER', beam_type='必佳乐', status='AVAILABLE', is_universal=True),
+    ]
+    assert ReadinessService._choose_resources(
+        context, task, 'BEAM', None, 1, preferred_machine_model='必佳乐'
+    ) == [(1, 'GOOD')]
+    task['machine_model'] = '丰田'
+    assert ReadinessService._choose_resources(
+        context, task, 'BEAM', None, 1, preferred_machine_model='必佳乐'
+    ) == [(1, 'GOOD')]

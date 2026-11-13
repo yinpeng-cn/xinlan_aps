@@ -495,17 +495,22 @@ class ScheduleService:
         capacity_basis: str,
         owner_product_id: int | None = None,
     ) -> int:
-        """米制设备任务按产能矩阵的有效日产能计算，不以最小批量冒充速度。
+        """米制设备任务按产品-设备映射的最小连续量换算工时。
 
-        单位或产能缺失必须维护基础数据，不能退回默认60分钟掩盖缺口。
+        业务口径中最小连续量虽然在页面以米/批维护，但它代表设备连续运行
+        24 小时可完成的米数，因此按「数量 ÷ 最小连续量 × 1440」折算分钟。
+        产能矩阵的实际/标准产能只用于显示和候选排序，不能把没有实际产能
+        的已分配设备排除在外。
+
+        单位或最小连续量缺失必须维护基础数据，不能退回默认 60 分钟掩盖缺口。
         非米制的明确计量工序仍使用其工艺周期。
         """
         quantity_unit = (getattr(operation, "quantity_unit", "") or "").strip().upper()
         if not quantity_unit:
             raise CustomException(msg=f"工序 {getattr(operation, 'id', '')} 缺少加工计量单位，不能计算设备工时", status_code=400)
         if quantity_unit in ("M", "米"):
-            capacity = cls._effective_capacity(
-                machine, operation_mappings, capacity_basis, owner_product_id,
+            capacity = cls._minimum_continuous_capacity(
+                machine, operation_mappings, owner_product_id,
             )
             if capacity > 0:
                 overhead = (getattr(operation, "setup_minutes", 0) or 0) + (
@@ -514,6 +519,27 @@ class ScheduleService:
                 return max(1, overhead + ceil(quantity * 1440 / Decimal(str(capacity))))
             raise CustomException(msg=f"设备 {getattr(machine, 'machine_code', '')} 缺少有效日产能，不能使用默认工时排产，请维护产能矩阵", status_code=400)
         return cls._operation_minutes(operation, quantity)
+
+    @staticmethod
+    def _minimum_continuous_capacity(
+        machine: MachineModel,
+        operation_mappings: list[ProductResourceMappingModel],
+        owner_product_id: int | None = None,
+    ) -> float:
+        """返回该产品在设备上的最小连续量，单位为米/日（按 24 小时）。"""
+        values: list[float] = []
+        for mapping in operation_mappings:
+            if str(getattr(mapping, "resource_code", "")).strip() != str(getattr(machine, "machine_code", "")).strip():
+                continue
+            if owner_product_id is not None and getattr(mapping, "product_id", None) != owner_product_id:
+                continue
+            try:
+                value = float(getattr(mapping, "min_batch_qty", None) or 0)
+            except (TypeError, ValueError):
+                value = 0.0
+            if value > 0:
+                values.append(value)
+        return max(values, default=0.0)
 
     @staticmethod
     def _machine_matches_operation(
@@ -1120,9 +1146,13 @@ class ScheduleService:
                            p.warp_material_id, p.weft_material_id,
                            beam.beam_code, beam.status AS beam_status,
                            tech_beam.beam_code AS tech_card_beam_code,
+                           tech_beam.beam_specification AS tech_card_beam_specification,
+                           tech_beam.beam_type AS tech_card_beam_type,
+                           tech_beam.machine_model AS tech_card_machine_model,
                            COALESCE(NULLIF(trim(tech_beam.beam_code), ''), beam.beam_code)
                                AS preferred_beam_code,
-                           beam.specification AS preferred_beam_specification,
+                           COALESCE(NULLIF(trim(tech_beam.beam_specification), ''), beam.specification,
+                                    NULLIF(trim(order_card.item_c_spec), '')) AS preferred_beam_specification,
                            batch.quantity AS batch_quantity,
                            comb.comb_code, comb.status AS comb_status,
                            warp.material_code AS warp_code,
@@ -1132,7 +1162,7 @@ class ScheduleService:
                                FROM public.xinlan_inventory_lot i
                                WHERE i.tenant_id = p.tenant_id
                                  AND i.material_id = p.warp_material_id
-                                 AND COALESCE(i.quality_status, 'QUALIFIED') IN ('QUALIFIED', '合格')
+                                 AND COALESCE(i.quality_status, 'QUALIFIED') NOT IN ('UNQUALIFIED', '不合格')
                                  AND COALESCE(i.status, 'AVAILABLE') IN ('AVAILABLE', 'ACTIVE', '可用', '在库')
                                  AND COALESCE(i.source_system, 'WMS') <> 'WMS-PICKED'
                            ), 0) AS warp_available_qty,
@@ -1147,7 +1177,7 @@ class ScheduleService:
                                FROM public.xinlan_inventory_lot i
                                WHERE i.tenant_id = p.tenant_id
                                  AND i.material_id = p.weft_material_id
-                                 AND COALESCE(i.quality_status, 'QUALIFIED') IN ('QUALIFIED', '合格')
+                                 AND COALESCE(i.quality_status, 'QUALIFIED') NOT IN ('UNQUALIFIED', '不合格')
                                  AND COALESCE(i.status, 'AVAILABLE') IN ('AVAILABLE', 'ACTIVE', '可用', '在库')
                                  AND COALESCE(i.source_system, 'WMS') <> 'WMS-PICKED'
                            ), 0) AS weft_available_qty,
@@ -1169,6 +1199,15 @@ class ScheduleService:
                     JOIN public.xinlan_product product
                       ON product.tenant_id = line.tenant_id
                      AND product.id = line.product_id
+                    LEFT JOIN LATERAL (
+                        SELECT NULLIF(trim(oo.product_spec), '') AS item_c_spec
+                        FROM public.xinlan_original_order oo
+                        WHERE oo.tenant_id = line.tenant_id
+                          AND oo.source_detail_key = line.source_detail_key
+                          AND upper(trim(oo.order_product_no)) = upper(trim(product.product_code))
+                        ORDER BY oo.seq_no NULLS LAST, oo.id
+                        LIMIT 1
+                    ) order_card ON TRUE
                     LEFT JOIN public.xinlan_product_scheduling_parameter p
                       ON p.tenant_id = batch.tenant_id
                      AND p.product_id = line.product_id
@@ -1177,7 +1216,10 @@ class ScheduleService:
                     LEFT JOIN public.xinlan_beam beam
                       ON beam.tenant_id = p.tenant_id AND beam.id = p.beam_id
                     LEFT JOIN LATERAL (
-                        SELECT NULLIF(trim(k.zhizhoutiaomao), '') AS beam_code
+                        SELECT NULLIF(trim(k.zhizhoutiaomao), '') AS beam_code,
+                               NULLIF(trim(k.guige), '') AS beam_specification,
+                               NULLIF(trim(k.zhizhoulei), '') AS beam_type,
+                               NULLIF(trim(k.jixing), '') AS machine_model
                         FROM stg.stg_raw_x_zhizaozhizhougongyika k
                         WHERE upper(trim(k.item)) = upper(trim(product.product_code))
                           AND (
@@ -1187,6 +1229,8 @@ class ScheduleService:
                           )
                           AND NULLIF(trim(k.zhizhoutiaomao), '') IS NOT NULL
                         ORDER BY
+                            CASE WHEN NULLIF(trim(order_card.item_c_spec), '') IS NOT NULL
+                                      AND upper(trim(k.guige)) = upper(trim(order_card.item_c_spec)) THEN 0 ELSE 1 END,
                             CASE WHEN upper(coalesce(k.status, '')) IN ('已上机', 'ACTIVE', '有效') THEN 0 ELSE 1 END,
                             k.etl_ts DESC NULLS LAST,
                             k.id DESC NULLS LAST
@@ -1210,6 +1254,9 @@ class ScheduleService:
             if soft:
                 return []
             raise CustomException(msg=f"任务 {task.task_no} 缺少织轴或钢筘排产参数，不能锁定", status_code=400)
+        row = dict(row)
+        row["beam_type"] = str(row.get("beam_type") or row.get("tech_card_beam_type") or "").strip() or None
+        row["preferred_machine_model"] = row.get("tech_card_machine_model")
         # 订单工艺卡指定织轴优先于普通排产参数；指定轴不存在、不可用或被占用时，
         # 按业务口径回退到其他候选织轴，并在 readiness/预占结果中保留实际编号。
 
@@ -1320,6 +1367,8 @@ class ScheduleService:
                     machine.machine_code,
                     getattr(machine, "machine_model", None),
                 )
+                # 工艺卡 JIXING 是优先机型集合，不是硬约束；机台分配映射、
+                # 设备状态、时间窗和织轴自身兼容性仍然是硬约束。
                 return type_ok and (not beam_strict_type or machine_ok)
 
             # 空 beam_type 时先收集所有真正可用的候选，再优先选择“同一轴型
@@ -1347,6 +1396,14 @@ class ScheduleService:
                         available.append(candidate)
             finally:
                 await candidates.close()
+            preferred_specification = str(row["preferred_beam_specification"] or "").strip()
+            if resource_type == "BEAM" and preferred_specification:
+                available.sort(
+                    key=lambda item: (
+                        0 if str(item.specification or "").strip() == preferred_specification else 1,
+                        item.id,
+                    )
+                )
             if resource_type != "BEAM" or str(row["beam_type"] or "").strip():
                 selected = available[: max(1, need)]
             else:
@@ -1357,7 +1414,15 @@ class ScheduleService:
                 # 同一轴型优先；并列时沿用台账排序，避免每次生成结果漂移。
                 ranked_groups = sorted(
                     groups.values(),
-                    key=lambda group: (-len(group), group[0].id),
+                    key=lambda group: (
+                        -sum(
+                            1 for item in group
+                            if preferred_specification
+                            and str(item.specification or "").strip() == preferred_specification
+                        ),
+                        -len(group),
+                        group[0].id,
+                    ),
                 )
                 selected = next(
                     (group[: max(1, need)] for group in ranked_groups if len(group) >= max(1, need)),
@@ -3370,7 +3435,7 @@ class ScheduleService:
                             """
                             SELECT material_id,
                                    COALESCE(SUM(
-                                       CASE WHEN COALESCE(quality_status, 'PENDING') IN ('QUALIFIED', '合格')
+                                       CASE WHEN COALESCE(quality_status, 'QUALIFIED') NOT IN ('UNQUALIFIED', '不合格')
                                                AND COALESCE(status, 'AVAILABLE') IN ('AVAILABLE', 'ACTIVE', '可用', '在库')
                                                AND COALESCE(source_system, 'WMS') NOT IN ('WMS-PICKED', 'WMS-RETURN')
                                             THEN on_hand_qty ELSE 0 END
@@ -5585,16 +5650,22 @@ class ScheduleService:
         # 候选设备和 CP-SAT 使用同一排产视界；映射本身不等于真实可排资源。
         epoch, horizon = planning_calendar_range(batch_rows, start_floor, anchor=placement_anchor)
 
-        def _has_real_capacity_and_calendar(machine) -> bool:
-            """正式候选必须有真实产能，并有覆盖本次视界的工作日历。"""
-            try:
-                has_capacity = any(
-                    float(value or 0) > 0
-                    for value in (getattr(machine, "actual_capacity", None),
-                                  getattr(machine, "batch_capacity", None))
-                )
-            except (TypeError, ValueError):
+        def _has_real_capacity_and_calendar(machine, operation_mappings=None, owner_product_id=None) -> bool:
+            """正式候选须有最小连续量（米/日）或旧数据的产能回退，并有工作日历。"""
+            if operation_mappings is not None:
+                has_capacity = cls._minimum_continuous_capacity(
+                    machine, operation_mappings, owner_product_id,
+                ) > 0
+            else:
                 has_capacity = False
+            try:
+                if not has_capacity:
+                    has_capacity = any(float(value or 0) > 0 for value in (
+                        getattr(machine, "actual_capacity", None),
+                        getattr(machine, "batch_capacity", None),
+                    ))
+            except (TypeError, ValueError):
+                pass
             if not has_capacity:
                 return False
             return any(
@@ -5628,7 +5699,9 @@ class ScheduleService:
                         machine, operation, operation_mappings,
                         owner_product_id=batch["product_id"],
                     )
-                    and _has_real_capacity_and_calendar(machine)
+                    and _has_real_capacity_and_calendar(
+                        machine, operation_mappings, batch["product_id"]
+                    )
                 )
         if selected_machine_ids:
             machines = [machine for machine in machines if machine.id in selected_machine_ids]
@@ -5745,7 +5818,9 @@ class ScheduleService:
                     machine, operation, operation_mappings,
                     owner_product_id=batch["product_id"],
                 )
-                and _has_real_capacity_and_calendar(machine)
+                and _has_real_capacity_and_calendar(
+                    machine, operation_mappings, batch["product_id"]
+                )
             ]
 
         def _durations_for(batch: dict, operation: ProcessOperationModel, eligible: list,
@@ -6542,8 +6617,12 @@ class ScheduleService:
                 mappings(batch, operation), candidates,
                 owner_product_id=batch.get('product_id'),
             )
+            card_preferred_machine = param.get('preferred_machine_model')
             options[id(task)] = [(m.id, minutes[m.id],
-                cls.PREFERRED_MACHINE_DEVIATION_MINUTES if preferred and m.id not in preferred else 0)
+                (cls.PREFERRED_MACHINE_DEVIATION_MINUTES if preferred and m.id not in preferred else 0)
+                + (0 if not card_preferred_machine or beam_machine_compatible(
+                    card_preferred_machine, m.machine_code, getattr(m, 'machine_model', None)
+                ) else cls.PREFERRED_MACHINE_DEVIATION_MINUTES))
                 for m in candidates]
 
         def evaluate():
@@ -6562,7 +6641,8 @@ class ScheduleService:
                     machine_workshop_id=machine.workshop_id)
                 picks = ReadinessService._choose_resources(local, value, 'BEAM',
                     param.get('preferred_beam_code') or param.get('beam_code'), need,
-                    required_beam_type=param.get('beam_type'))
+                    required_beam_type=param.get('beam_type'),
+                    preferred_machine_model=param.get('preferred_machine_model'))
                 shortage = max(0, need - len(picks))
                 missing += shortage
                 blocked += int(shortage > 0)

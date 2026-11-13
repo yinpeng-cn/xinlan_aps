@@ -41,8 +41,7 @@ DO $$ BEGIN
         WITH inspected AS (
             SELECT upper(trim(barcode)) lot_no,upper(trim(yarnstyle)) code,
                    CASE WHEN bool_or(report_res LIKE '%不合格%') THEN 'UNQUALIFIED'
-                        WHEN bool_and(coalesce(trim(report_res),'') IN ('合格','QUALIFIED','A'))
-                        THEN 'QUALIFIED' ELSE 'PENDING' END quality
+                        ELSE 'QUALIFIED' END quality
               FROM stg.stg_raw_srm_wms_yarnindtl GROUP BY 1,2
         )
         UPDATE public.xinlan_inventory_lot p SET quality_status=i.quality
