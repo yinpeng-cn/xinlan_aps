@@ -35,7 +35,7 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_xinlan_reservation_held_task
 -- 纱线库存按物料汇总可用量；部分索引与查询中的有效库存条件保持一致。
 CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_xinlan_inventory_available_material
     ON public.xinlan_inventory_lot (tenant_id, material_id)
-    WHERE COALESCE(quality_status, 'QUALIFIED') IN ('QUALIFIED', '合格')
+    WHERE COALESCE(quality_status, 'QUALIFIED') NOT IN ('UNQUALIFIED', '不合格')
       AND COALESCE(status, 'AVAILABLE') IN ('AVAILABLE', 'ACTIVE', '可用', '在库')
       AND COALESCE(source_system, 'WMS') <> 'WMS-PICKED';
 
