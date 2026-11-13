@@ -48,6 +48,18 @@ class YarnCRUD:
             if await session.scalar(text('SELECT to_regclass(:name) IS NOT NULL'), {'name': 'stg.'+name}):
                 seed_filter = " AND coalesce(to_jsonb(d)->>'memo','') NOT LIKE '辅助排程测试：备货入库%'" if name == 'stg_raw_srm_wms_yarnindtl' else ''
                 queries.append(f"SELECT upper(trim(yarnstyle)) code FROM stg.{name} d WHERE nullif(trim(yarnstyle),'') IS NOT NULL{seed_filter}")
+        # WMS 库存是纱线管理的直接来源。即使增量 staging 尚未包含本批
+        # yarnstyle，只要库存批次已经落库，也必须把对应物料展示在库存预警页。
+        if await session.scalar(text('SELECT to_regclass(:name) IS NOT NULL'), {'name': 'public.xinlan_inventory_lot'}):
+            queries.append("""SELECT upper(trim(m.material_code)) code
+                FROM public.xinlan_inventory_lot i
+                JOIN public.xinlan_material m
+                  ON m.id=i.material_id AND m.tenant_id=i.tenant_id
+                WHERE m.material_type='YARN'
+                  AND (CAST(:tenant AS text) IS NULL OR i.tenant_id=CAST(:tenant AS text))
+                  AND upper(trim(coalesce(m.source_system,''))) NOT IN ('MOCK','DEMO','SIMULATION')
+                  AND nullif(trim(m.material_code),'') IS NOT NULL
+                  AND coalesce(i.on_hand_qty,0) > 0""")
         # Incremental staging is only the latest extraction window. A previously
         # imported, traceable warehouse return remains a yarn-domain source even
         # when its inbound detail is absent from that window. Never admit legacy
