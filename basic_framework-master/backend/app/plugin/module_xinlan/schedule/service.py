@@ -526,7 +526,12 @@ class ScheduleService:
         operation_mappings: list[ProductResourceMappingModel],
         owner_product_id: int | None = None,
     ) -> float:
-        """返回该产品在设备上的最小连续量，单位为米/日（按 24 小时）。"""
+        """返回该产品在设备上的最小连续量，单位为米/日（按 24 小时）。
+
+        产品×设备映射有最小连续量时优先使用它；没有维护时，使用机台
+        实际日产能，再没有实际日产能时回落到标准日产能。以上数值统一
+        按米/日解释，映射里的 min_batch_qty 在排产工时中就是最小连续量。
+        """
         values: list[float] = []
         for mapping in operation_mappings:
             if str(getattr(mapping, "resource_code", "")).strip() != str(getattr(machine, "machine_code", "")).strip():
@@ -539,7 +544,19 @@ class ScheduleService:
                 value = 0.0
             if value > 0:
                 values.append(value)
-        return max(values, default=0.0)
+        if values:
+            return max(values)
+        for value in (
+            getattr(machine, "actual_capacity", None),
+            getattr(machine, "batch_capacity", None),
+        ):
+            try:
+                capacity = float(value or 0)
+            except (TypeError, ValueError):
+                capacity = 0.0
+            if capacity > 0:
+                return capacity
+        return 0.0
 
     @staticmethod
     def _machine_matches_operation(
