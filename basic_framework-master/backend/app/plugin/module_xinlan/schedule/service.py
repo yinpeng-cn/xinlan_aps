@@ -1318,16 +1318,7 @@ class ScheduleService:
                 # 实际了机/返厂可覆盖预计时间；统一由周期感知的可用性规则判定。
                 query = query.where(~model.status.in_(["MAINTENANCE", "SCRAPPED"]))
                 query = query.with_for_update()
-                # 非通用织轴必须与目标织机绑定同一车间；只有明确标记为通用轴才允许跨车间调拨。
-                query = query.where(
-                    or_(
-                        BeamModel.is_universal.is_(True),
-                        and_(
-                            BeamModel.workshop_id.is_not(None),
-                            BeamModel.workshop_id == machine.workshop_id,
-                        ),
-                    )
-                )
+                # 织轴按订单规格映射出的轴型做全局资源选择，不按产品、路线、车间或目标织机筛选。
             else:
                 # 钢筘不再按具体编号选择；规格库存和时窗数量在下方统一核算。
                 pass
@@ -1384,14 +1375,8 @@ class ScheduleService:
                     bool(str(item.beam_type or "").strip())
                     and beam_type_compatible(item.beam_type, required_type)
                 )
-                machine_ok = beam_machine_compatible(
-                    item.compatible_machine_types,
-                    machine.machine_code,
-                    getattr(machine, "machine_model", None),
-                )
-                # 工艺卡 JIXING 是优先机型集合，不是硬约束；机台分配映射、
-                # 设备状态、时间窗和织轴自身兼容性仍然是硬约束。
-                return type_ok and (not beam_strict_type or machine_ok)
+                # 业务口径只按轴型和占用状态选织轴；工艺卡 JIXING、车间和机型适配不参与硬筛选。
+                return type_ok
 
             # 空 beam_type 时先收集所有真正可用的候选，再优先选择“同一轴型
             # 能满足本次需求”的候选组。这样历史无法唯一推导轴型时，结果仍然
