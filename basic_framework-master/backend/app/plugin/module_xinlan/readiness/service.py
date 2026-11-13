@@ -835,14 +835,6 @@ class ReadinessService:
             if not code or code in blocked:
                 continue
             if resource_type == "BEAM" and not (
-                (
-                    bool(candidate.get("is_universal"))
-                    or (
-                        candidate.get("workshop_id") is not None
-                        and candidate.get("workshop_id") == task.get("machine_workshop_id")
-                    )
-                )
-                and
                 beam_available_in_window(
                     candidate.get("status"),
                     candidate.get("expected_off_machine_at"),
@@ -866,14 +858,6 @@ class ReadinessService:
                         or (
                             bool(str(candidate.get("beam_type") or "").strip())
                             and beam_type_compatible(candidate.get("beam_type"), required_beam_type)
-                        )
-                    )
-                    and (
-                        not context.get("beam_strict_type", True)
-                        or beam_machine_compatible(
-                            candidate.get("compatible_machine_types"),
-                            task.get("machine_code"),
-                            task.get("machine_model"),
                         )
                     )
                 )
