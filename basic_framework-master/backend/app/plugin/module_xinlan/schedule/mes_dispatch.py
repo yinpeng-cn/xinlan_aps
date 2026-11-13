@@ -158,7 +158,8 @@ async def _yarn_pick_status(session,tenant_id,batch_nos):
         ), picks AS (
             SELECT i.id, i.material_id, i.snapshot_at,
                    upper(trim(COALESCE(m.material_code, ''))) AS material_code,
-                   upper(trim(i.lot_no)) AS lot_no
+                   upper(trim(i.lot_no)) AS lot_no,
+                   upper(trim(COALESCE(i.source_order_no, ''))) AS source_order_no
             FROM public.xinlan_inventory_lot i
             JOIN public.xinlan_material m ON m.tenant_id = i.tenant_id AND m.id = i.material_id
             WHERE i.tenant_id = :t
@@ -180,8 +181,11 @@ async def _yarn_pick_status(session,tenant_id,batch_nos):
          AND p.material_code <> ''
          AND right(p.lot_no, length(p.material_code) + 1) = '-' || p.material_code
          AND length(p.lot_no) > length(p.material_code) + 6
-         AND regexp_replace(substr(p.lot_no, 6, length(p.lot_no) - length(p.material_code) - 6),
-                            '-[0-9]+$', '')
+         AND regexp_replace(
+                 CASE WHEN p.source_order_no <> '' THEN p.source_order_no
+                      ELSE substr(p.lot_no, 6, length(p.lot_no) - length(p.material_code) - 6)
+                 END,
+                 '-[0-9]+$', '')
              = regexp_replace(upper(trim(r.production_order_no)), '-[0-9]+$', '')
         GROUP BY b.batch_no
         """),dict(t=tenant_id,b=batch_nos))).mappings().all()
