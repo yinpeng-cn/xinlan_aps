@@ -1021,6 +1021,9 @@ class ReadinessService:
                     JOIN public.xinlan_sales_order_line line
                       ON line.tenant_id = production_order.tenant_id
                      AND line.id = production_order.sales_order_line_id
+                    JOIN public.xinlan_sales_order sales_order
+                      ON sales_order.tenant_id = line.tenant_id
+                     AND sales_order.id = line.sales_order_id
                     JOIN public.xinlan_product product
                       ON product.tenant_id = line.tenant_id
                      AND product.id = line.product_id
@@ -1028,8 +1031,14 @@ class ReadinessService:
                         SELECT NULLIF(trim(oo.product_spec), '') AS item_c_spec
                         FROM public.xinlan_original_order oo
                         WHERE oo.tenant_id = line.tenant_id
-                          AND oo.source_detail_key = line.source_detail_key
-                          AND upper(trim(oo.order_product_no)) = upper(trim(product.product_code))
+                          AND oo.order_no = sales_order.sales_order_no
+                          AND (
+                              (NULLIF(trim(line.source_detail_key), '') IS NOT NULL
+                               AND oo.source_detail_key = line.source_detail_key)
+                              OR
+                              (NULLIF(trim(line.source_detail_key), '') IS NULL
+                               AND upper(trim(oo.order_product_no)) = upper(trim(product.product_code)))
+                          )
                         ORDER BY oo.seq_no NULLS LAST, oo.id
                         LIMIT 1
                     ) order_card ON TRUE
@@ -1046,16 +1055,12 @@ class ReadinessService:
                                NULLIF(trim(k.zhizhoulei), '') AS beam_type,
                                NULLIF(trim(k.jixing), '') AS machine_model
                         FROM stg.stg_raw_x_zhizaozhizhougongyika k
-                        WHERE upper(trim(k.item)) = upper(trim(product.product_code))
-                          AND (
-                              upper(trim(k.po)) = upper(trim(production_order.production_order_no))
-                              OR regexp_replace(upper(trim(k.po)), '-0*([0-9]+)$', '-\\1') =
-                                 regexp_replace(upper(trim(production_order.production_order_no)), '-0*([0-9]+)$', '-\\1')
-                          )
-                          AND NULLIF(trim(k.zhizhoutiaomao), '') IS NOT NULL
+                          -- 织轴选择只按订单产品规格找到轴型；不按产品编码、生产订单或路线绑定织轴。
+                          WHERE NULLIF(trim(order_card.item_c_spec), '') IS NOT NULL
+                            AND NULLIF(trim(k.guige), '') IS NOT NULL
+                            AND upper(trim(k.guige)) = upper(trim(order_card.item_c_spec))
+                            AND NULLIF(trim(k.zhizhoulei), '') IS NOT NULL
                         ORDER BY
-                            CASE WHEN NULLIF(trim(order_card.item_c_spec), '') IS NOT NULL
-                                      AND upper(trim(k.guige)) = upper(trim(order_card.item_c_spec)) THEN 0 ELSE 1 END,
                             CASE WHEN upper(coalesce(k.status, '')) IN ('已上机', 'ACTIVE', '有效') THEN 0 ELSE 1 END,
                             k.etl_ts DESC NULLS LAST,
                             k.id DESC NULLS LAST
