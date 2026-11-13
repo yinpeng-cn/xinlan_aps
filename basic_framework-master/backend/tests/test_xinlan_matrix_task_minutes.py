@@ -18,22 +18,27 @@ def machine(**changes):
                      batch_capacity=Decimal('30000')) | changes)
 
 
-def test_fixed_route_uses_actual_matrix_capacity_not_default_or_minimum_batch():
+def test_minimum_continuous_qty_is_used_as_meters_per_day():
     mapping = NS(resource_code='P6', efficiency_factor=1, min_batch_qty=1375)
     assert ScheduleService._machine_minutes(operation(), machine(), Decimal('2000'),
-        [mapping], '产品 × 设备实际产能') == 72
+        [mapping], '产品 × 设备实际产能') == 2095
 
 
-def test_matrix_efficiency_and_overhead_apply_once():
-    mapping = NS(resource_code='P6', efficiency_factor=Decimal('.5'), min_batch_qty=1)
+def test_minimum_continuous_qty_and_overhead_apply_once():
+    mapping = NS(resource_code='P6', efficiency_factor=Decimal('.5'), min_batch_qty=20000)
     assert ScheduleService._machine_minutes(operation(setup_minutes=10, changeover_minutes=5),
-        machine(), Decimal('2000'), [mapping], '产品 × 设备实际产能') == 158
+        machine(), Decimal('2000'), [mapping], '产品 × 设备实际产能') == 159
 
 
-def test_rated_basis_uses_explicit_rated_column():
-    mapping = NS(resource_code='P6', efficiency_factor=Decimal('.5'), min_batch_qty=1)
+def test_machine_minutes_uses_minimum_continuous_qty_independent_of_basis_label():
+    mapping = NS(resource_code='P6', efficiency_factor=Decimal('.5'), min_batch_qty=30000)
     assert ScheduleService._machine_minutes(operation(), machine(), Decimal('2000'),
         [mapping], '设备额定产能') == 96
+
+
+def test_missing_minimum_continuous_qty_falls_back_to_actual_daily_capacity():
+    assert ScheduleService._machine_minutes(operation(), machine(), Decimal('2000'),
+        [], '产品 × 设备实际产能') == 72
 
 
 def test_missing_matrix_capacity_never_uses_fixed_sixty_minutes():
