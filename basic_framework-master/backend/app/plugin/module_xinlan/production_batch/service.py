@@ -145,7 +145,8 @@ _MERGE_SOURCE_SELECT = text(
                      AND op.operation_name LIKE '%染%'
                ) AS dye_process,
                param.dye_mode,
-               so.promised_date
+               -- 合缸的「交期相近」窗口按承诺交期计算，缺失时回落 ERP 客户交期。
+               COALESCE(po.planning_due_date, so.promised_date) AS promised_date
         FROM public.xinlan_production_order po
         LEFT JOIN public.xinlan_sales_order_line sol
           ON sol.tenant_id = po.tenant_id AND sol.id = po.sales_order_line_id
