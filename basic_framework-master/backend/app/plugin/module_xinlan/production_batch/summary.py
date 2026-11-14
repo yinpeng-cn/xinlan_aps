@@ -97,11 +97,26 @@ FROM (
         WHERE o.tenant_id = po.tenant_id AND o.route_id = first_batch.route_id
     ) operations ON true
     LEFT JOIN LATERAL (
+        SELECT NULLIF(trim(k.zhizhoulei), '') AS beam_type,
+               NULLIF(trim(k.guige), '') AS beam_specification
+        FROM stg.stg_raw_x_zhizaozhizhougongyika k
+        WHERE NULLIF(trim(card.product_spec), '') IS NOT NULL
+          AND NULLIF(trim(k.guige), '') IS NOT NULL
+          AND upper(trim(k.guige)) = upper(trim(card.product_spec))
+          AND NULLIF(trim(k.zhizhoulei), '') IS NOT NULL
+        ORDER BY CASE WHEN upper(coalesce(k.status, '')) IN ('已上机', 'ACTIVE', '有效') THEN 0 ELSE 1 END,
+                 k.etl_ts DESC NULLS LAST, k.id DESC NULLS LAST
+        LIMIT 1
+    ) tech_beam ON true
+    LEFT JOIN LATERAL (
         SELECT to_jsonb(sp) || jsonb_build_object(
             'warp_material_code', warp.material_code, 'warp_material_name', warp.material_name,
             'weft_material_code', weft.material_code, 'weft_material_name', weft.material_name,
-            'beam_code', beam.beam_code, 'beam_specification', beam.specification,
-            'beam_type', coalesce(beam.beam_type, sp.beam_type), 'beam_width', beam.width,
+            'beam_code', beam.beam_code,
+            -- 织轴轴型来自订单规格匹配的织轴工艺卡；参数表只作为旧数据回退。
+            'beam_type', coalesce(tech_beam.beam_type, beam.beam_type, sp.beam_type),
+            'beam_specification', coalesce(tech_beam.beam_specification, beam.specification),
+            'beam_width', beam.width,
             'comb_code', comb.comb_code, 'comb_specification', comb.specification,
             'comb_no', comb.comb_no, 'comb_width', comb.width) AS value
         FROM public.xinlan_product_scheduling_parameter sp
