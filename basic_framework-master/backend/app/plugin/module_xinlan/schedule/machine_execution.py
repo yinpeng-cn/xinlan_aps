@@ -1,9 +1,11 @@
 """Read execution evidence from existing snapshots; never turn AVAILABLE into a running fact."""
+import asyncio
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select, text
 
+from app.plugin.module_xinlan.equipment.model import MachineModel
 from app.utils.system_param_util import get_param_value, as_int
 
 from .model import MachineExecutionSnapshotModel
@@ -165,3 +167,119 @@ async def load_execution(session, tenant_id, machines, now):
             'fact_at': snapshot.finished_at or snapshot.started_at or snapshot.observed_at,
         })
     return {m.id: resolve(groups[m.id], now, age) for m in machines}, warnings
+
+
+def jsonable(item):
+    return {key: value.isoformat() if isinstance(value, datetime) else value for key, value in item.items()}
+
+
+def build_snapshot_records(machines, rows, health, feedback, now, max_age_hours):
+    """把原始证据折算成每台设备一行的快照值；无可信凭据时不产出记录。"""
+    groups = defaultdict(list)
+    warnings = []
+    identities = defaultdict(list)
+    for machine_id, machine_code in machines:
+        identities[(machine_code or '').strip()].append(machine_id)
+    for item in oracle_events(rows, health):
+        ids = identities.get(item['machine_code'], [])
+        if len(ids) == 1:
+            groups[ids[0]].append(item)
+        else:
+            warnings.append(dict(source=item['source'], source_id=item['source_id'],
+                machine_code=item['machine_code'], reason='机台标识缺失、未映射或跨车间重号，未推断设备状态'))
+    for row in feedback:
+        finish = row.get('actual_off_machine_at') or row.get('execution_completed_at')
+        groups[row['machine_id']].append(event(str(row['machine_id']), 'MES任务回执', row['id'],
+            'COMPLETED' if finish else 'RUNNING', row.get('execution_started_at'), finish,
+            row.get('updated_time'), release=row.get('end_at')))
+    records = {}
+    for machine_id, machine_code in machines:
+        state = resolve(groups[machine_id], now, max_age_hours)
+        evidence = state.get('evidence') or []
+        picked = next((item for item in reversed(evidence)
+                       if item.get('source') == state.get('source')
+                       and item.get('observed_at') == state.get('observed_at')), None) or {}
+        records[machine_id] = dict(machine_code=machine_code, state=state['state'],
+            source=state.get('source'), source_id=picked.get('source_id') or None,
+            source_status=picked.get('source_status'), started_at=picked.get('started_at'),
+            finished_at=picked.get('finished_at'), observed_at=state.get('observed_at'),
+            expected_release_at=state.get('expected_release_at'), reason=state.get('reason'),
+            evidence=[jsonable(item) for item in evidence], synced_at=now)
+    return records, warnings
+
+
+async def raw_evidence(session):
+    """读取 stg 原始表和各表最近一次成功抽取时间；缺表时按无凭据处理。"""
+    rows, health = {}, {}
+    names = ['stg.' + name for name in TABLES] + ['stg.etl_log']
+    exists = (await session.execute(text(
+        'SELECT to_regclass(n) IS NOT NULL FROM unnest(CAST(:names AS text[])) n'
+    ), {'names': names})).scalars().all()
+    if exists[-1]:
+        logs = (await session.execute(text("""SELECT DISTINCT ON (table_name) table_name,status,finished_at
+            FROM stg.etl_log WHERE lower(stage)='extract' AND table_name=ANY(CAST(:tables AS text[]))
+            ORDER BY table_name,id DESC"""), {'tables': list(TABLES)})).mappings().all()
+        health = {row['table_name']: row['finished_at'] if row['status'] == 'SUCCESS' else None for row in logs}
+    for name, available in zip(TABLES, exists):
+        if available:
+            rows[name] = (await session.execute(text('SELECT to_jsonb(r) FROM stg.' + name + ' r'))).scalars().all()
+    return rows, health
+
+
+async def refresh_snapshots(session, tenant_id, now=None):
+    """后台重建设备执行快照，页面负荷查询只读结果，不再扫描原始表。"""
+    now = now or datetime.now(UTC)
+    age = max(1, min(168, as_int(await get_param_value(
+        'xinlan_machine_execution_max_age_hours', session, default='24'), 24)))
+    machines = (await session.scalars(
+        select(MachineModel).where(MachineModel.tenant_id == tenant_id))).all()
+    if not machines:
+        return {'tenant': tenant_id, 'machines': 0, 'running': 0, 'unknown': 0, 'warnings': 0}
+    pairs = [(machine.id, machine.machine_code) for machine in machines]
+    # Raw snapshots are the single-factory tenant-1 feed. Never leak them to other tenants.
+    rows, health = await raw_evidence(session) if str(tenant_id) == '1' else ({}, {})
+    feedback = (await session.execute(text("""SELECT to_jsonb(t) FROM public.xinlan_schedule_task t
+        WHERE t.tenant_id=:tenant AND t.machine_id IS NOT NULL
+          AND (to_jsonb(t)->>'execution_started_at' IS NOT NULL
+            OR to_jsonb(t)->>'execution_completed_at' IS NOT NULL
+            OR to_jsonb(t)->>'actual_off_machine_at' IS NOT NULL)"""), {'tenant': tenant_id})).scalars().all()
+    records, warnings = await asyncio.to_thread(
+        build_snapshot_records, pairs, rows, health, feedback, now, age)
+    existing = {snapshot.machine_id: snapshot for snapshot in (await session.scalars(
+        select(MachineExecutionSnapshotModel).where(
+            MachineExecutionSnapshotModel.tenant_id == tenant_id,
+            MachineExecutionSnapshotModel.machine_id.in_([machine_id for machine_id, _ in pairs]),
+        ))).all()}
+    for machine_id, _ in pairs:
+        record = records[machine_id]
+        snapshot = existing.get(machine_id)
+        # 没有非计划凭据就不落行：让读取侧走 UNKNOWN，而不是把“无凭据”误报成“快照过期”。
+        if not record['evidence']:
+            if snapshot is not None:
+                await session.delete(snapshot)
+            continue
+        if snapshot is None:
+            snapshot = MachineExecutionSnapshotModel(tenant_id=tenant_id, machine_id=machine_id, version=1)
+            session.add(snapshot)
+        else:
+            snapshot.version = int(snapshot.version or 0) + 1
+        for field, value in record.items():
+            setattr(snapshot, field, value)
+    await session.flush()
+    running = sum(1 for record in records.values() if record['state'] == 'RUNNING')
+    unknown = sum(1 for record in records.values() if record['state'] == 'UNKNOWN')
+    return {'tenant': tenant_id, 'machines': len(records), 'running': running,
+            'unknown': unknown, 'warnings': len(warnings)}
+
+
+async def machine_execution_refresh_job():
+    """定时任务入口：每 10 分钟把 stg 原始凭据折算成设备执行快照。"""
+    from app.core.database import async_db_session
+    from app.core.logger import log
+
+    async with async_db_session() as session:
+        tenants = (await session.scalars(select(MachineModel.tenant_id).distinct())).all()
+        results = [await refresh_snapshots(session, str(tenant_id)) for tenant_id in tenants]
+        await session.commit()
+    log.info(f"🏭 设备执行状态快照刷新：{results}")
+    return results

@@ -135,6 +135,27 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[Any, Any]:
         )
         log.info("🧵 织轴生命周期事件驱动已登记（每 5 分钟：Oracle 凭据 + APS 时间轴）")
 
+        # 设备执行状态快照：原始 stg 表扫描只在后台做，页面负荷查询直读快照。
+        from datetime import datetime, timedelta, timezone
+
+        from app.plugin.module_xinlan.schedule.machine_execution import machine_execution_refresh_job
+
+        snapshot_executor = "xinlan_machine_execution_async"
+        if snapshot_executor not in SchedulerUtil.get_scheduler()._executors:
+            SchedulerUtil.get_scheduler().add_executor(AsyncIOExecutor(), alias=snapshot_executor)
+        SchedulerUtil.get_scheduler().add_job(
+            machine_execution_refresh_job,
+            trigger=IntervalTrigger(minutes=10, timezone="Asia/Shanghai"),
+            id="machine_execution_snapshot_refresh",
+            name="设备执行状态快照刷新",
+            executor=snapshot_executor,
+            replace_existing=True,
+            coalesce=True,
+            max_instances=1,
+            next_run_time=datetime.now(timezone.utc) + timedelta(seconds=30),
+        )
+        log.info("🏭 设备执行状态快照刷新已登记（启动 30 秒后先跑一轮，之后每 10 分钟）")
+
         # 导入并显示最终的启动信息面板
         from app.common.enums import EnvironmentEnum
 
