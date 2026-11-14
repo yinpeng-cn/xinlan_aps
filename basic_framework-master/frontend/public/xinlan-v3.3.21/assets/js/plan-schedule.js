@@ -1206,7 +1206,7 @@
           return {
             id: row?.id,
             code: row?.beam_code,
-            type: widthMatch ? `${widthMatch[1]}米轴型` : row?.beam_type || spec || "未维护轴型",
+            type: row?.beam_type || (widthMatch ? `${widthMatch[1]}米轴型` : spec) || "未维护轴型",
             workshop: row?.workshop_name || "未指定车间",
             area: row?.location_code || "—",
             universal: row?.is_universal === true,
@@ -1514,6 +1514,7 @@
         locked: "已排产",
         running: "生产中",
         completed: "已完成",
+        cancelled: "已取消",
       }[status] || status
     );
   }
@@ -3320,7 +3321,8 @@
     }, "确认解锁");
   }
   function xinlanGanttMachineConflict(plan) {
-    if (!plan?.machine) return false;
+    // 已取消任务不占机台、也不该给它报冲突（重叠判定的另一侧已由 xinlanTaskOccupiesMachine 过滤）。
+    if (!plan?.machine || plan.status === "cancelled") return false;
     return A.some((other) => xinlanPlansOverlapInTime(plan, other));
   }
   function xinlanGanttMachineCompatible(plan) {
@@ -4901,6 +4903,7 @@
       plan.start &&
         "locked" !== plan.status &&
         "running" !== plan.status &&
+        "cancelled" !== plan.status &&
         (plan.conflict = Le(plan));
     });
   }
@@ -14315,7 +14318,18 @@
           : plan.backendBeamId != null ? [plan.backendBeamId] : [];
         lockedBeamIds.forEach((beamId) => {
           const ledgerRow = beamLedgerById.get(Number(beamId)) || null;
-          const usable = beamBranch && beamOptions.some(item => Number(item.beam?.id) === Number(beamId));
+          // 已锁定的轴是后端确认过的占用事实，不能拿“当前候选池里还在不在”来复核：
+          // 候选池只收「空轴 / 释放不晚于需用时刻」的轴，本单这根轴一旦上机（或释放时间
+          // 晚于需用时刻）就会被自己的占用挡掉，页面就会显示“目标时窗可用1轴”却同时报
+          // 资源阻断。只有台账显示这根轴已被别的订单占用、或已维护/报废时才判为待核实。
+          const lockedOrder = String(ledgerRow?.order || "").trim();
+          const ownedByOther = Boolean(ledgerRow && lockedOrder && lockedOrder !== "—"
+            && plan.order && !lockedOrder.includes(String(plan.order)));
+          const retired = ["维护中", "已报废"].includes(String(ledgerRow?.status || "").trim());
+          const usable = Boolean(beamBranch) && (
+            beamOptions.some(item => Number(item.beam?.id) === Number(beamId))
+            || Boolean(ledgerRow && !ownedByOther && !retired)
+          );
           if (usable) current.allocatedQty += 1;
           else if (beamBranch) {
             current.invalidAllocatedCodes.add(ledgerRow?.code || String(beamId));
@@ -17915,6 +17929,9 @@
           // 后端正式排产要求订单有 ACTIVE 工艺卡绑定，页面必须用同一口径判断。
           techCardBound: task.tech_card_bound !== false,
           source: "backend",
+          // 轴型必须来自订单规格匹配工艺卡的 ZHIZHOULEI；没有该字段时明确显示待维护，
+          // 禁止用机器类型或固定米数伪造轴型。
+          beamType: String(task.tech_card_beam_type || task.beam_type || "").trim(),
           workshopKind: task.workshop_kind || (isWeaving ? "weaving" : "dye"),
           warpRequiredQty: task.warp_required_qty,
           warpStatus: task.warp_status,
@@ -17957,6 +17974,9 @@
             const formal = planState === "CONFIRMED" && lockState === "LOCKED";
             const now = new Date();
             const inScheduleWindow = formal && startDate && endDate && now >= startDate && now < endDate;
+            // 取消的任务必须保留 cancelled，不能落到下面的 LOCKED 兜底里显示成“已排产”：
+            // 重排/撤销时旧任务只改状态不解锁时，lock_state 仍是 LOCKED，认错会虚增已排产链路。
+            if (["CANCELLED", "CANCELED"].includes(status)) return "cancelled";
             if (["COMPLETED", "DONE"].includes(status)) return "completed";
             if (inScheduleWindow || ((!startDate || !endDate) && ["RUNNING", "IN_PROGRESS", "STARTED"].includes(status))) return "running";
             return lockState === "LOCKED" ? "locked" : "scheduled";
@@ -18077,6 +18097,9 @@
           if (plan.risk) chain.status = "risk";
         };
         mapped.forEach((plan) => {
+          // 已取消任务不再参与链路聚合：否则旧任务会和重排后的新任务一起算进
+          // 链路时窗、数量与“已排产”判定，刷新后看起来仍是已排产。
+          if (plan.status === "cancelled") return;
           const chain = ensureChain(plan.order, plan.batchNo, plan);
           // 后端任务中的工艺路线就是该生产批次已绑定的技术工艺卡。
           // 总览链路必须保留这组字段，否则前置检查会把真实已绑定路线误报为“技术工艺卡未绑定”。
@@ -18102,7 +18125,7 @@
         // 合缸共享任务扇出：task 316 这类任务的 batch_no 只是主批次（如 2101-P03），
         // 但它同时服务 PB-MO-DEMO-2102-P02；按 merge_members 把它挂到每条覆盖链路上。
         mapped.forEach((plan) => {
-          if (plan.mergeMembers.length < 2) return;
+          if (plan.status === "cancelled" || plan.mergeMembers.length < 2) return;
           // 总览「关联生产订单」卡、织造资源合并、合缸共享执行关系都读链级
           // chain.mergeMembers（{order,batch,qty,role}）；此前这里只写 mergedTaskShares，
           // 卡片条件 length>1 永不成立，同缸伙伴订单就完全显示不出来。
@@ -18181,7 +18204,10 @@
         // （生产中/已完成）后，织造任务才允许按自己的排产时窗显示“生产中”。
         // 同时，链路仍存在风险时不能把当前时窗直接当成可执行状态。
         const scheduleWindowStatus = (plan, now) => {
-          if (["COMPLETED", "DONE"].includes(String(plan.backendTaskStatus || "").toUpperCase())) return "completed";
+          const taskState = String(plan.backendTaskStatus || "").toUpperCase();
+          // 时窗判定只能给存活任务改状态；已取消任务即便时间窗覆盖当前时刻也不能变回生产中/已排产。
+          if (["CANCELLED", "CANCELED"].includes(taskState)) return "cancelled";
+          if (["COMPLETED", "DONE"].includes(taskState)) return "completed";
           const start = xinlanGanttStartDate(plan), end = xinlanGanttEndDate(plan);
           if (start && end && now >= start && now < end) return "running";
           return String(plan.backendLockState || "").toUpperCase() === "LOCKED" ? "locked" : plan.status;
