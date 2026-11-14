@@ -2,6 +2,10 @@
   "use strict";
   const host=window.XinlanModuleRegistry?.getHost("process-data"),root=host?.shadowRoot,md=window.XinlanMasterData;
   if(!root||!md)return;
+  const formatBusinessRouteVersion=(value,fallback=1)=>{
+    const raw=String(value??"").trim();
+    return /^OD-[0-9a-f]{16,}$/i.test(raw)?`V${fallback||1}`:(raw||`V${fallback||1}`);
+  };
   const $=id=>root.getElementById(id),esc=value=>String(value??"").replace(/[&<>"']/g,ch=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[ch]);
   // Retain all versions in shared state for historical plan references.
   // Only supersede unlinked ERP legacy rows with a matching detail-backed route.
@@ -256,7 +260,7 @@ async function startSync() {
   const frontendRows = routeRows.map((route) => ({
     id: route.route_code,
     routeDbId: route.id,
-    version: route.route_version,
+    version: formatBusinessRouteVersion(route.route_version, route.version),
     product: route.product_code || `产品 ID：${route.product_id}`,
     productCode: route.product_code || "",
     spec: route.specification || "",

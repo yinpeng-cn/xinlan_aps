@@ -199,6 +199,7 @@ class SalesOrderService:
         tenant_id: str,
         request: MarketingImportRequestSchema,
         user_id: int | None,
+        user_name: str | None = None,
     ) -> MarketingImportResultSchema:
         """从营销智能推荐系统拉取拆单结果，upsert 落库到本地订单链路表。
 
@@ -218,7 +219,7 @@ class SalesOrderService:
         for order_no in order_nos:
             # 单订单处理：遇异常直接抛（简化语义，整体回滚）
             item = await cls._import_one_order(
-                session, tenant_id, order_no, request.force, user_id, is_mock
+                session, tenant_id, order_no, request.force, user_id, user_name, is_mock
             )
             items.append(item)
 
@@ -239,6 +240,7 @@ class SalesOrderService:
         sales_order_no: str,
         force: bool,
         user_id: int | None,
+        user_name: str | None,
         is_mock: bool,
     ) -> MarketingImportResultItemSchema:
         """处理单个订单的拉取 + 落库。"""
@@ -335,6 +337,7 @@ class SalesOrderService:
                 po_id_map,
                 result.lines,
                 user_id,
+                user_name,
                 now,
             )
 

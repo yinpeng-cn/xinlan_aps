@@ -1026,6 +1026,7 @@ ALTER TABLE "public"."xinlan_process_operation" ADD COLUMN IF NOT EXISTS "descri
 
 -- xinlan_production_order
 ALTER TABLE "public"."xinlan_production_order" ADD COLUMN IF NOT EXISTS "split_proposal_item_id" int8;
+ALTER TABLE "public"."xinlan_production_order" ADD COLUMN IF NOT EXISTS "planning_due_date" date;
 
 -- xinlan_purchase_requirement
 ALTER TABLE "public"."xinlan_purchase_requirement" ADD COLUMN IF NOT EXISTS "adjusted_purchase_qty" numeric(18,4);

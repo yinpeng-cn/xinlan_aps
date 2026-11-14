@@ -5201,7 +5201,9 @@ class ScheduleService:
                            ), 0) AS material_shortage_qty,
                            sol.product_id,
                            sol.color_code,
-                           COALESCE(so.promised_at, so.promised_date::timestamp AT TIME ZONE 'Asia/Shanghai') AS due_at,
+                           COALESCE(po.planning_due_date::timestamp AT TIME ZONE 'Asia/Shanghai',
+                                    so.promised_at,
+                                    so.promised_date::timestamp AT TIME ZONE 'Asia/Shanghai') AS due_at,
                            c.customer_level AS customer_level,
                            COALESCE(so.priority_level, 0) AS priority_level
                     FROM public.xinlan_production_batch AS b
@@ -6762,7 +6764,9 @@ class ScheduleService:
         bids = sorted({l.batch_id for l in links} | {t.batch_id for t in tasks if t.batch_id})
         rows = (await session.execute(text("""
             SELECT b.id,b.route_id,b.quantity,b.material_ready_at,sol.product_id,
-                   COALESCE(so.promised_at, so.promised_date::timestamp AT TIME ZONE 'Asia/Shanghai') AS due_at
+                   COALESCE(po.planning_due_date::timestamp AT TIME ZONE 'Asia/Shanghai',
+                            so.promised_at,
+                            so.promised_date::timestamp AT TIME ZONE 'Asia/Shanghai') AS due_at
             FROM public.xinlan_production_batch b
             JOIN public.xinlan_production_order po ON po.tenant_id=b.tenant_id AND po.id=b.production_order_id
             JOIN public.xinlan_sales_order_line sol ON sol.tenant_id=po.tenant_id AND sol.id=po.sales_order_line_id
@@ -9146,7 +9150,9 @@ class ScheduleService:
                            b.material_ready_at, sol.product_id,
                            pr.product_code, po.production_order_no, so.sales_order_no,
                            c.customer_level AS customer_level,
-                           COALESCE(so.promised_at, so.promised_date::timestamp AT TIME ZONE 'Asia/Shanghai') AS promised_due_at
+                           COALESCE(po.planning_due_date::timestamp AT TIME ZONE 'Asia/Shanghai',
+                                    so.promised_at,
+                                    so.promised_date::timestamp AT TIME ZONE 'Asia/Shanghai') AS promised_due_at
                     FROM public.xinlan_production_batch AS b
                     JOIN public.xinlan_production_order AS po
                       ON po.tenant_id = b.tenant_id AND po.id = b.production_order_id

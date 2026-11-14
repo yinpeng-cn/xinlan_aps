@@ -1,9 +1,11 @@
+import asyncio
+import copy
+import time
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.read_cache import READ_CACHE
 from app.utils.system_param_util import get_json_param
 
 from .arrivals import PurchaseArrivals
@@ -23,6 +25,9 @@ from .schema import (
 
 
 class YarnService:
+    _DASHBOARD_CACHE: dict[str, tuple[float, dict]] = {}
+    _DASHBOARD_CACHE_TTL = 10.0
+    _DASHBOARD_CACHE_LOCK = asyncio.Lock()
     """纱线管理业务层：把数据库字段整理成原前端页面能直接使用的数据。"""
 
     # 协议 §14.1：安全库存＝日均需求量×安全天数×风险修正系数。
@@ -408,25 +413,42 @@ class YarnService:
 
     @classmethod
     async def dashboard(cls, session: AsyncSession, tenant_id: str) -> dict:
-        async def load() -> dict:
-            materials = await cls.inventory_list(session, tenant_id)
-            data = YarnDashboardOutSchema(
-                materials=materials,
-                transits=await cls.transit_list(session, tenant_id),
-                leftovers=await cls.leftover_list(session, tenant_id),
-                purchasePlans=await cls.purchase_plan_list(session, tenant_id),
-                summary=cls._inventory_summary(materials),
-            )
-            return data.model_dump(mode="json")
+        now = time.monotonic()
+        cached = cls._DASHBOARD_CACHE.get(str(tenant_id))
+        if cached and now - cached[0] < cls._DASHBOARD_CACHE_TTL:
+            return copy.deepcopy(cached[1])
 
-        # Dashboard is a read-only aggregate used by several first-screen
-        # widgets.  A short TTL removes duplicate cold-start queries without
-        # making inventory changes appear stale for a meaningful period.
-        return await READ_CACHE.get_or_set(f"xinlan:yarn:dashboard:{tenant_id}", load, ttl=5)
+        # 多个页面同时初始化时只允许一个请求执行全量纱线汇总，
+        # 其他请求等待后直接复用结果，避免 dashboard 重复占满数据库连接。
+        async with cls._DASHBOARD_CACHE_LOCK:
+            now = time.monotonic()
+            cached = cls._DASHBOARD_CACHE.get(str(tenant_id))
+            if cached and now - cached[0] < cls._DASHBOARD_CACHE_TTL:
+                return copy.deepcopy(cached[1])
+            data = await cls._dashboard_uncached(session, tenant_id)
+            cls._DASHBOARD_CACHE[str(tenant_id)] = (time.monotonic(), data)
+            return copy.deepcopy(data)
+
+    @classmethod
+    async def _dashboard_uncached(cls, session: AsyncSession, tenant_id: str) -> dict:
+        materials = await cls.inventory_list(session, tenant_id)
+        data = YarnDashboardOutSchema(
+            materials=materials,
+            transits=await cls.transit_list(session, tenant_id),
+            leftovers=await cls.leftover_list(session, tenant_id),
+            purchasePlans=await cls.purchase_plan_list(session, tenant_id),
+            summary=cls._inventory_summary(materials),
+        )
+        return data.model_dump(mode="json")
+
+    @classmethod
+    def invalidate_dashboard_cache(cls, tenant_id: str) -> None:
+        cls._DASHBOARD_CACHE.pop(str(tenant_id), None)
 
     @classmethod
     async def sync_service(cls, session: AsyncSession, tenant_id: str, scope: str) -> dict:
         # 目前公司 ERP/WMS/SCM 未接入，这里先从 PostgreSQL 重新取数。
+        cls.invalidate_dashboard_cache(tenant_id)
         dashboard = await cls.dashboard(session, tenant_id)
         return {
             "scope": scope,

@@ -107,6 +107,7 @@
     window.dispatchEvent(new CustomEvent("xinlan:p1:dispatch-status",{detail:{versionNo:version.versionNo,status:row.status,receiptNo:row.receiptNo||"",at:version.dispatchAt,chainIds:[...(row.chainIds||[])]}}));
   }
   async function dispatchCurrent(options={}){
+    if(!permitted("module_xinlan:schedule:dispatch"))return {ok:false,message:"当前角色没有导出派工权限"};
     try {
       await prepareDispatch();
       const batchNos=[...new Set(selectedDispatchChainIds().map(id=>chains().find(c=>c.id===id)?.batchNo).filter(Boolean))];
@@ -124,6 +125,7 @@
 
   async function downloadCsv(result){await downloadDispatchXlsx(result.csv,result.filename)}
   async function retryDispatch(id){
+    if(!permitted("module_xinlan:schedule:dispatch"))return {ok:false,message:'当前角色没有重新导出权限'};
     if(!window.XinlanScheduleApi?.retryMesCsv)return {ok:false,message:'CSV重新导出接口未加载'};
     try{const result=await window.XinlanScheduleApi.retryMesCsv(id);await downloadCsv(result);await refreshDispatchData();return {ok:true,message:'已重新导出，派工标识保持不变'};}
     catch(error){return {ok:false,message:error.message||'重新导出失败'};}
@@ -140,11 +142,15 @@
   }
   function dispatchStatusFor(batchNo){return batchNo?dispatchStatusIndex[batchNo]||"":""}
   let historyLoading=false,historyError='';
+  let dispatchHistoryRequest=null;
   async function refreshDispatchData(){
     if(historyLoading||!window.XinlanScheduleApi?.mesDispatchHistory)return;
+    if(dispatchHistoryRequest)return dispatchHistoryRequest;
     historyLoading=true;
-    try{
-      const rows=await window.XinlanScheduleApi.mesDispatchHistory();dispatches=rows||[];rebuildDispatchIndex();historyError='';
+    dispatchHistoryRequest=(async()=>{try{
+      const result=await window.XinlanScheduleApi.mesDispatchHistory(1,20);
+      const rows=Array.isArray(result)?result:(result?.items||[]);
+      dispatches=rows;rebuildDispatchIndex();historyError='';
       const nos=[...new Set(chains().map(c=>c.batchNo).filter(Boolean))];
       if(nos.length&&window.XinlanScheduleApi.mesPreparationStatus){
         const feedback={};
@@ -153,7 +159,8 @@
       }
       renderDispatchOverview();dbg()?.refresh?.();
     }catch(error){historyError='下发记录读取失败：'+(error.message||'请重试');renderDispatchOverview();}
-    finally{historyLoading=false;}
+    finally{historyLoading=false;dispatchHistoryRequest=null;}})();
+    return dispatchHistoryRequest;
   }
 
   let drawer=null,modal=null;
@@ -209,20 +216,27 @@
     let version=currentVersion();
     if(requestedIds.length)version=execution()?.ensureDispatchVersion?.(requestedIds)||version;
     const selectedIds=version?dispatchScopeChainIds(version,requestedIds):[],latest=dispatches.find(row=>selectedIds.some(id=>chains().find(c=>c.id===id)?.batchNo===row.batchNo))||(version?latestForVersion(version.versionNo,selectedIds):null),tasks=version?taskRowsForVersion(version,selectedIds):[];
+    // MES任务数按派工范围中的稳定任务ID计算，不依赖 plans() 当前是否正在被
+    // dbg.refresh() 重建。导出后会先本地重绘、再刷新接口和排产数据；直接用
+    // tasks.length 会在这几个异步阶段之间短暂跳变。
+    const dispatchTaskCount=new Set(selectedIds.flatMap(id=>chainTaskIds(chains().find(c=>c.id===id)))).size;
     const ver=document.getElementById("mesDispatchVersion"),status=document.getElementById("mesDispatchStatus"),count=document.getElementById("mesDispatchTaskCount"),receipt=document.getElementById("mesDispatchReceipt"),hint=document.getElementById("mesDispatchHint"),btn=document.getElementById("apsDispatchMesBtn"),exportBtn=document.getElementById("apsExportDispatchBtn"),body=document.getElementById("mesDispatchBody"),drawerBtn=document.getElementById("mesDispatchDrawerBtn");
-    if(ver)ver.textContent=version?.versionNo||"—";if(count)count.textContent=String(tasks.length);if(receipt)receipt.textContent=latest?.receiptNo||"—";
+    if(ver)ver.textContent=version?.versionNo||"—";if(count)count.textContent=String(dispatchTaskCount);if(receipt)receipt.textContent=latest?.receiptNo||"—";
     const dispatchStatus=latest?.status||version?.dispatchStatus||"";if(status){status.textContent=version?stateText(dispatchStatus||version.state):"待排产计算";status.className=`mes-status ${statusClass(dispatchStatus)}`}
     let reason="请先生成联动排产并完成正式排产。",enabled=false;
     if(version?.foundationStale||version?.upstreamConflict)reason=version.businessStaleReason||version.upstreamConflictReason||"计划已失效，禁止下发MES";
     else if(version?.state==="TRIAL")reason="当前为排产计算版本，请先完成正式排产。";
     else if(version?.state==="CONFIRMED")reason="当前为历史中间状态，请执行正式排产完成资源锁定。";
-    else if(version?.state==="LOCKED"&&dispatchStatus==="SENT"&&selectedIds.length){reason=`已下发ERP排产表${latest?.taskCount||tasks.length}行，等待MES回执；ERP已有行不重写，再次下发只补新增任务。`;enabled=true}
-    else if(version?.state==="LOCKED"&&selectedIds.length){reason=`已勾选${selectedIds.length}条已排产链路、${tasks.length}项任务，可导出派工或下发MES。`;enabled=true}
+    else if(version?.state==="LOCKED"&&dispatchStatus==="SENT"&&selectedIds.length){reason=`已下发ERP排产表${latest?.taskCount||dispatchTaskCount}行，等待MES回执；ERP已有行不重写，再次下发只补新增任务。`;enabled=true}
+    else if(version?.state==="LOCKED"&&selectedIds.length){reason=`已勾选${selectedIds.length}条已排产链路、${dispatchTaskCount}项任务，可导出派工或下发MES。`;enabled=true}
     else if(version?.state==="LOCKED")reason="请在联动排产总览勾选已排产链路。";
-    else if(version?.state==="PUBLISHED"&&dispatchStatus==="RECEIVED"){reason=`MES已接收${latest?.successCount||tasks.length}/${latest?.taskCount||tasks.length}项任务，所选链路禁止重复下发。`}
-    else if(version?.state==="PUBLISHED"&&dispatchStatus==="PARTIAL"){reason=`MES已接收${latest?.successCount||0}/${latest?.taskCount||tasks.length}项任务，请在下方记录中重试失败任务。`}
-    else if(version?.state==="PUBLISHED"&&selectedIds.length){reason=`已勾选${selectedIds.length}条已排产链路，可导出派工或下发MES。`;enabled=true}
+    else if(version?.state==="PUBLISHED"&&dispatchStatus==="RECEIVED"){reason=`MES已接收${latest?.successCount||dispatchTaskCount}/${latest?.taskCount||dispatchTaskCount}项任务，所选链路禁止重复下发。`}
+    else if(version?.state==="PUBLISHED"&&dispatchStatus==="PARTIAL"){reason=`MES已接收${latest?.successCount||0}/${latest?.taskCount||dispatchTaskCount}项任务，请在下方记录中重试失败任务。`}
+    else if(version?.state==="PUBLISHED"&&selectedIds.length){reason=`已勾选${selectedIds.length}条已排产链路、${dispatchTaskCount}项任务，可导出派工或下发MES。`;enabled=true}
     else if(version?.state==="PUBLISHED")reason="请勾选尚未下发的已排产链路，或查看下方历史回执。";
+    const hasDispatchPermission=permitted("module_xinlan:schedule:dispatch");
+    if(!hasDispatchPermission)reason="当前角色没有下发MES/导出派工权限。";
+    enabled=enabled&&hasDispatchPermission;
     if(hint)hint.textContent=historyError||"领纱按纱线出库明细判定，整经无回执时按逻辑显示完成。"+reason;if(btn){btn.disabled=!enabled;btn.textContent="下发MES"}if(exportBtn){exportBtn.disabled=!enabled;exportBtn.textContent="导出派工"}
     if(drawerBtn){
       const mesReadonly=execution()?.mesReadonly?.()===true||dispatchStatus==="RECEIVED";
@@ -240,16 +254,17 @@
     window.dispatchEvent(new CustomEvent("xinlan:permission-changed",{detail:{role:window.XinlanPermissions?.role?.()}}));
   }
 
-  document.addEventListener("click",async e=>{let el;if((el=e.target.closest("#mesDispatchDrawerBtn"))){if(el.disabled)return;openDispatchDrawer();return}if((el=e.target.closest("[data-mes-detail]"))){await refreshDispatchData();showReceipt(dispatches.find(x=>x.id===el.dataset.mesDetail));return}if((el=e.target.closest("[data-mes-retry]"))){const result=await retryDispatch(el.dataset.mesRetry);if(!result.ok)alert(result.message);return}if(e.target.closest("#mesDispatchRefreshBtn")){void refreshDispatchData()} });
+  document.addEventListener("click",async e=>{let el;if((el=e.target.closest("#mesDispatchDrawerBtn"))){if(el.disabled)return;openDispatchDrawer();return}if((el=e.target.closest("[data-mes-detail]"))){try{const detail=await window.XinlanScheduleApi.mesDispatchDetail(el.dataset.mesDetail);showReceipt(detail);}catch(error){historyError='下发详情读取失败：'+(error.message||'请重试');renderDispatchOverview();}return}if((el=e.target.closest("[data-mes-retry]"))){const result=await retryDispatch(el.dataset.mesRetry);if(!result.ok)alert(result.message);return}if(e.target.closest("#mesDispatchRefreshBtn")){void refreshDispatchData()} });
   window.addEventListener("xinlan:aps-execution-state-changed",renderDispatchOverview);
   window.addEventListener("xinlan:p1:dispatch-status",renderDispatchOverview);
   window.addEventListener("xinlan:p1:local-version-created",e=>{const x=getException(e.detail?.eventId);if(x){x.status="RESCHEDULED";x.rescheduleVersion=e.detail.versionNo;save();notify("exceptions")}});
   window.addEventListener("xinlan:upstream-order-version-changed",e=>handleUpstreamOrderSignal(e.detail||{}));
-  window.addEventListener("xinlan:module-changed",e=>{if(e.detail?.name==="plan"){scanExceptions();renderDispatchOverview();void refreshDispatchData()}});
+  window.addEventListener("xinlan:module-changed",e=>{if(e.detail?.name==="plan"){scanExceptions();renderDispatchOverview();}});
 
-  window.addEventListener("xinlan:schedule-backend-applied",()=>void refreshDispatchData());
+  // 派工历史体量可能很大，只在用户打开 MES 抽屉时读取。
   scanExceptions();setTimeout(renderDispatchOverview,0);
   async function sendToMes(){
+    if(!permitted("module_xinlan:schedule:dispatch"))return {ok:false,message:"当前角色没有下发MES权限"};
     // 真实下发：后端复用导出派工的内容，经Node-RED MERGE进ERP排产表。
     if(!window.XinlanScheduleApi?.sendMes)return {ok:false,message:'MES下发接口未加载，请刷新页面'};
     await prepareDispatch();

@@ -27,6 +27,7 @@ class SalesOrderLineOutSchema(BaseModel):
     color_code: str | None = None
     quantity: Decimal
     quantity_unit: str
+    planning_due_date: date | None = None
     status: str
     created_time: datetime
     updated_time: datetime

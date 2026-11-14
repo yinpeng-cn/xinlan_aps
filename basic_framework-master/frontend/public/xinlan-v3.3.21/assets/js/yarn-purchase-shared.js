@@ -42,7 +42,7 @@ const transitPager=window.XinlanPager?.create({bar:()=>$('transitPagination'),co
 const leftoverPager=window.XinlanPager?.create({bar:()=>$('leftoverPagination'),counter:()=>$('leftoverCount'),unit:'条',onChange:()=>renderLeftovers()})||{slice:rows=>rows,reset(){}};
 const pcPager=window.XinlanPager?.create({bar:()=>$('pcPagination'),counter:()=>$('pcVisibleCount'),unit:'条',onChange:()=>renderPurchasePlans()})||{slice:rows=>rows,reset(){}};
 const purchasePlanUpdating=new Set();
-let purchasePlansLoadedFromBackend=false,yarnBackendLoading=false;
+let purchasePlansLoadedFromBackend=false,yarnBackendLoading=false,yarnBackendRequest=null;
 const DAY_MS=24*60*60*1000;
 const todayStart=()=>{const d=new Date();d.setHours(0,0,0,0);return d};
 const addDays=(base,n)=>{const d=new Date(base);d.setDate(d.getDate()+n);return d};
@@ -157,9 +157,10 @@ reindexYarnRefs();
 syncSupplierFilterOptions();
 }
 async function loadYarnFromBackend(showSuccess=false){
+if(yarnBackendRequest)return yarnBackendRequest;
 if(yarnBackendLoading)return;
 yarnBackendLoading=true;
-try{
+ yarnBackendRequest=(async()=>{try{
 const data=await yarnApi('/dashboard');
 applyBackendYarnData(data);
 renderPurchasePage();renderInventory();renderForecast();renderTransits();renderLeftovers();
@@ -171,6 +172,8 @@ clearYarnViewData();
 renderPurchasePage();renderInventory();renderForecast();renderTransits();renderLeftovers();
 toast(`纱线数据加载失败：${error.message||'请检查服务连接'}`,'error');return false;
 }finally{yarnBackendLoading=false}
+})().finally(()=>{yarnBackendRequest=null});
+return yarnBackendRequest;
 }
 let transitSyncBusy=false;
 async function syncYarnScope(scope,message){
@@ -1315,8 +1318,11 @@ renderNoticeCenter();
 clearYarnViewData();
 bindPurchaseEvents();renderPurchasePage();renderInventory();renderForecast();renderTransits();renderLeftovers();applyShellMode(host?.dataset?.initialMode||'inventory');
 // 页面只展示 PostgreSQL 后端返回的数据；后端不可用时保持空态，不使用原型演示数据。
-// 先读系统设置「资源与预警」里的纱线安全库存天数，再拉数据，保证首屏颜色按最新阈值判定。
-loadYarnSafetyDays().finally(()=>loadYarnFromBackend(false));
+// 纱线数据只在用户进入纱线模块时加载，避免登录后和基础资料接口并发请求。
+window.addEventListener('xinlan:module-changed',event=>{
+  if(event.detail?.name!=='yarn-purchase')return;
+  loadYarnSafetyDays().finally(()=>loadYarnFromBackend(false));
+});
 })();
 
 

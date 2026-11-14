@@ -63,6 +63,7 @@ _BATCH_SELECT = text(
         SELECT tenant_id, batch_id,
                SUM(GREATEST(shortage_qty - received_qty, 0)) AS material_shortage_qty
         FROM public.xinlan_purchase_requirement
+        WHERE tenant_id = :tenant_id
         GROUP BY tenant_id, batch_id
     ) material
       ON material.tenant_id = b.tenant_id AND material.batch_id = b.id
@@ -1721,8 +1722,9 @@ class ProductionBatchService:
             text(
                 """
                 SELECT po.id, po.production_order_no, po.quantity, po.quantity_unit,
+                       po.planning_due_date,
                        po.status, po.confirmed_by, po.confirmed_at,
-                       so.sales_order_no, so.order_date, so.promised_date, so.priority_level,
+                       so.sales_order_no, so.order_date, so.promised_date, so.promised_at, so.priority_level,
                        so.color_number,
                        so.salesperson_name, so.delivery_mode,
                        sol.id AS sales_order_line_id, sol.line_no, sol.product_id,
@@ -1730,7 +1732,7 @@ class ProductionBatchService:
                        c.customer_code, c.customer_name,
                        p.product_code, p.product_name, p.product_category, p.specification,
                        p.default_color, p.standard_width, p.width_unit,
-                       r.route_code, r.route_version, r.status AS route_status,
+                       r.route_code, r.route_version, r.version AS route_revision, r.status AS route_status,
                        card.product_spec, card.ends_per_dent, card.warp_color,
                        card.warp_yarns, card.weft_yarns, card.reed_spec, card.loom_width
                 FROM public.xinlan_production_order po
@@ -1763,10 +1765,19 @@ class ProductionBatchService:
         binding_result = await session.execute(
             text(
                 """
-                SELECT route_id, route_version, technical_owner_name, bound_at, status, remark
-                FROM public.xinlan_production_order_process_binding
-                WHERE tenant_id = :tenant_id AND production_order_id = :order_id AND status = 'ACTIVE'
-                ORDER BY bound_at DESC, id DESC
+                SELECT b.route_id, b.route_version,
+                       CASE
+                         WHEN b.technical_owner_name IN ('待技术部登记', '模拟数据（待技术部登记）')
+                           THEN COALESCE(NULLIF(TRIM(u.name), ''), b.technical_owner_name)
+                         ELSE b.technical_owner_name
+                       END AS technical_owner_name,
+                       b.bound_at, b.status, b.remark
+                FROM public.xinlan_production_order_process_binding b
+                LEFT JOIN public.sys_user u
+                  ON u.tenant_id = b.tenant_id
+                 AND u.id = COALESCE(b.created_id, b.updated_id)
+                WHERE b.tenant_id = :tenant_id AND b.production_order_id = :order_id AND b.status = 'ACTIVE'
+                ORDER BY b.bound_at DESC, b.id DESC
                 LIMIT 1
                 """
             ),
@@ -1783,8 +1794,10 @@ class ProductionBatchService:
                        p.preferred_loom_type, p.preparation_minutes, p.quality_requirement,
                        warp.material_code AS warp_material_code, warp.material_name AS warp_material_name,
                        weft.material_code AS weft_material_code, weft.material_name AS weft_material_name,
-                       beam.beam_code, beam.specification AS beam_specification,
-                       coalesce(beam.beam_type, p.beam_type) AS beam_type, beam.width AS beam_width,
+                       beam.beam_code,
+                       coalesce(tech_beam.beam_specification, beam.specification) AS beam_specification,
+                       coalesce(tech_beam.beam_type, beam.beam_type, p.beam_type) AS beam_type,
+                       beam.width AS beam_width,
                        comb.comb_code, comb.specification AS comb_specification,
                        comb.comb_no, comb.width AS comb_width
                 FROM public.xinlan_product_scheduling_parameter p
@@ -1794,6 +1807,18 @@ class ProductionBatchService:
                   ON weft.tenant_id = p.tenant_id AND weft.id = p.weft_material_id
                 LEFT JOIN public.xinlan_beam beam
                   ON beam.tenant_id = p.tenant_id AND beam.id = p.beam_id
+                LEFT JOIN LATERAL (
+                    SELECT NULLIF(trim(k.zhizhoulei), '') AS beam_type,
+                           NULLIF(trim(k.guige), '') AS beam_specification
+                    FROM stg.stg_raw_x_zhizaozhizhougongyika k
+                    WHERE NULLIF(trim(:item_c_spec), '') IS NOT NULL
+                      AND NULLIF(trim(k.guige), '') IS NOT NULL
+                      AND upper(trim(k.guige)) = upper(trim(:item_c_spec))
+                      AND NULLIF(trim(k.zhizhoulei), '') IS NOT NULL
+                    ORDER BY CASE WHEN upper(coalesce(k.status, '')) IN ('已上机', 'ACTIVE', '有效') THEN 0 ELSE 1 END,
+                             k.etl_ts DESC NULLS LAST, k.id DESC NULLS LAST
+                    LIMIT 1
+                ) tech_beam ON TRUE
                 LEFT JOIN public.xinlan_comb comb
                   ON comb.tenant_id = p.tenant_id AND comb.id = p.comb_id
                 WHERE p.tenant_id = :tenant_id AND p.product_id = :product_id
@@ -1806,6 +1831,7 @@ class ProductionBatchService:
                 "tenant_id": tenant_id,
                 "product_id": order_row["product_id"] if order_row else None,
                 "route_id": route_id,
+                "item_c_spec": order_row.get("product_spec") if order_row else None,
             },
         )
         scheduling_parameters = parameter_result.mappings().first()
@@ -1996,7 +2022,7 @@ class ProductionBatchService:
             "sales_order": {
                 key: order_row[key]
                 for key in (
-                    "sales_order_no", "order_date", "promised_date", "priority_level",
+                    "sales_order_no", "order_date", "promised_date", "promised_at", "priority_level",
                     "salesperson_name", "delivery_mode", "color_number",
                 )
             } if order_row else None,
@@ -2021,6 +2047,7 @@ class ProductionBatchService:
                 "route_id": route_id,
                 "route_code": order_row["route_code"] if order_row else None,
                 "route_version": order_row["route_version"] if order_row else None,
+                "route_revision": order_row["route_revision"] if order_row else None,
                 "route_status": order_row["route_status"] if order_row else None,
                 "operations": operations,
             },

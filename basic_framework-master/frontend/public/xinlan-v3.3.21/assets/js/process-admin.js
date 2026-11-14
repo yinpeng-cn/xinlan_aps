@@ -16,6 +16,10 @@
   };
   const $=id=>root.getElementById(id);
   const esc=value=>String(value??"").replace(/[&<>"']/g,ch=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[ch]));
+  const formatBusinessRouteVersion=(value,fallback=1)=>{
+    const raw=String(value??"").trim();
+    return /^OD-[0-9a-f]{16,}$/i.test(raw)?`V${fallback||1}`:(raw||`V${fallback||1}`);
+  };
   function isDemoData(row){
     return [row.source_system,row.source].some(value=>/^(MOCK|TEST|DEMO)$/i.test(String(value||"").trim()))||
       [row.route_code,row.operation_code,row.product_code,row.resource_code,row.predecessor_operation_code,row.successor_operation_code]
@@ -63,7 +67,7 @@
   }
 
   function routeOptions(){
-    return state.routes.map(route=>`<option value="${route.id}" ${String(route.id)===String(state.routeId)?"selected":""}>${esc(route.route_code)} · ${esc(route.route_version)}</option>`).join("");
+    return state.routes.map(route=>`<option value="${route.id}" ${String(route.id)===String(state.routeId)?"selected":""}>${esc(route.route_code)} · ${esc(formatBusinessRouteVersion(route.route_version,route.version))}</option>`).join("");
   }
 
   function operationOptions(selected){
@@ -136,7 +140,7 @@
     </tr>`).join("")||`<tr><td colspan="5" class="process-admin-empty">${state.routeId?"当前路线尚未维护前后置约束。点击“新增关系”，按实际工艺要求填写前置、后置工序及等待时间，保存后显示。":"暂无可选的非模拟路线，请先同步或导入真实工艺路线。"}</td></tr>`;
     $("processAdminContent").innerHTML=panelShell("工序前后置关系",`
       <div class="process-admin-toolbar"><select id="processAdminRouteSelect">${routeOptions()}</select><span class="spacer"></span><button class="btn" id="processAdminPrecedenceRefresh">刷新</button><button class="btn primary" id="processAdminPrecedenceAdd">新增关系</button></div>
-      <div class="process-admin-note">当前路线：${route?`${esc(route.route_code)} · ${esc(route.route_version)}`:"未选择"}。前置工序完成后，排程必须满足这里的等待时间约束。</div>`,
+      <div class="process-admin-note">当前路线：${route?`${esc(route.route_code)} · ${esc(formatBusinessRouteVersion(route.route_version,route.version))}`:"未选择"}。前置工序完成后，排程必须满足这里的等待时间约束。</div>`,
       `<div class="table-wrap"><table class="process-admin-table"><thead><tr><th>前置工序</th><th>后置工序</th><th>最小等待</th><th>最大等待</th><th>操作</th></tr></thead><tbody>${body}</tbody></table></div>`);
     $("processAdminRouteSelect")?.addEventListener("change",event=>run(async()=>{state.routeId=event.target.value;await loadPrecedence();renderPrecedence();}));
     $("processAdminPrecedenceRefresh")?.addEventListener("click",()=>run(async()=>{await loadPrecedence();renderPrecedence();}));

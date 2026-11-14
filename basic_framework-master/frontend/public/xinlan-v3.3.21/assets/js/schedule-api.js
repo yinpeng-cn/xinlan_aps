@@ -9,6 +9,7 @@
   let latestWorkshopTasks = [];
   let overviewRequest = null;
   let latestOverviewAt = 0;
+  const OVERVIEW_CACHE_TTL = 15_000;
   const workshopRequests = new Map();
   let actionBound = false;
   const inFlightActions = new Set();
@@ -132,7 +133,7 @@
   }
 
   async function syncOverview(force = false, options = {}) {
-    if (!force && !overviewRequest && latestOverview && Date.now() - latestOverviewAt < 1500) return latestOverview;
+    if (!force && !overviewRequest && latestOverview && Date.now() - latestOverviewAt < OVERVIEW_CACHE_TTL) return latestOverview;
     if (overviewRequest) return overviewRequest;
     overviewRequest = (async () => {
       try {
@@ -160,12 +161,21 @@
           detail: { ...latestOverview, __requestedWorkshops: requestedWorkshop ? [requestedWorkshop] : ["织造", "染色"] },
         }),
       );
+      // 当前没有已建链方案时不会产生 readiness 请求，必须在开始本轮同步后
+      // 显式通知页面本轮校验已完成，否则空总览会永久停留在“正在同步”。
+      if (!planIds.length) {
+        window.dispatchEvent(new CustomEvent("xinlan:readiness-loaded", {
+          detail: { failedPlanIds: [], failureDetails: [] },
+        }));
+      }
       // 总览需要两车间数据；进入单个车间页时只取当前车间，避免每次切换
       // 都额外执行另一车间的复杂关联和资源齐套查询。
       // 总览保留纱线需求和齐套摘要，但不请求完整染色资源明细；
       // 展开染色详情时再取完整资源和下游任务。
-      if (requestedWorkshop) await syncWorkshop(requestedWorkshop, planIds, { includeResources: true });
-      else await Promise.all([
+      // 先让总览主表显示，车间任务和资源齐套在后台补齐；避免一个慢车间
+      // 查询阻塞整个总览页面。syncWorkshop 自己负责错误提示和局部清空。
+      if (requestedWorkshop) void syncWorkshop(requestedWorkshop, planIds, { includeResources: true });
+      else void Promise.all([
         syncWorkshop("织造", planIds, { includeResources: "dye_summary" }),
         syncWorkshop("染色", planIds, { includeResources: "dye_summary" }),
       ]);
@@ -233,7 +243,12 @@
   }
 
   window.XinlanScheduleApi = {
-    mesDispatchHistory: () => request("/xinlan/schedules/mes-dispatches"),
+    // 联动总览按任务携带的方案号读取权威齐套结论。该接口原先只在
+    // window.XinlanBackend.schedule 上被消费，但当前页面实际使用的是
+    // XinlanScheduleApi，缺少这里的导出会让总览永远进入“未注册 readiness”。
+    readiness: (planId) => request(`/xinlan/readiness/plans/${Number(planId)}`),
+    mesDispatchHistory: (page = 1, pageSize = 20) => request(`/xinlan/schedules/mes-dispatches?page=${page}&page_size=${pageSize}`),
+    mesDispatchDetail: (dispatchNo) => request(`/xinlan/schedules/mes-dispatches/${encodeURIComponent(dispatchNo)}`),
     mesPreparationStatus: (batchNos) => request("/xinlan/schedules/mes-preparation-status", {method:"POST",body:JSON.stringify({batch_nos:batchNos})}),
     retryMesCsv: (dispatchNo) => request("/xinlan/schedules/mes-dispatches/"+encodeURIComponent(dispatchNo)+"/retry",{method:"POST"}),
 
@@ -337,7 +352,8 @@
       const result = await action();
       // 动作可以返回更具体的文案（例如逐单确认后的成功/失败明细）。
       showStatus(typeof result === "string" ? result : successText);
-      await syncOverview();
+      // 排产、锁定、解锁等动作已经改变数据库事实，动作完成后必须绕过页面缓存。
+      await syncOverview(true);
     } catch (error) {
       showStatus(`排产操作失败：${error.message}`, true);
     } finally {
@@ -399,7 +415,7 @@
     const mode = event.detail.mode || document.body.dataset.planMode || "overview";
     if (mode === "pending") return;
     const workshop = mode === "weaving" ? "织造" : mode === "dye" ? "染色" : "";
-    void syncOverview(true, workshop ? { workshop } : {});
+    void syncOverview(false, workshop ? { workshop } : {});
   });
   // The workshop submenu is handled inside the prototype, so it emits its
   // own event instead of relying on the outer module navigation mode.

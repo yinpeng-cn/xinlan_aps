@@ -222,6 +222,7 @@ async def import_from_marketing_controller(
         tenant_id=auth.tenant_id,
         request=data,
         user_id=auth.user.id if auth.user else None,
+        user_name=auth.user.name if auth.user else None,
     )
     return ResponseSchema(data=result, msg="营销拆单结果导入完成")
 
