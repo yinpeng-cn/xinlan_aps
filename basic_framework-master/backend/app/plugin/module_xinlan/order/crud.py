@@ -609,6 +609,7 @@ class SalesOrderCRUD:
         po_id_map: dict[tuple[int, str], int],
         lines: list[MarketingSplitLineSchema],
         user_id: int | None,
+        user_name: str | None,
         now: datetime,
     ) -> int:
         """对每条带 route_id 的 line，把该 line 下第一个 production_order 绑定到路线。
@@ -659,7 +660,13 @@ class SalesOrderCRUD:
                     "po_id": po_id,
                     "route_id": line_data.route_id,
                     "route_version": line_data.route_version,
-                    "technical_owner_name": line_data.technical_owner_name,
+                    # 工艺绑定负责人取实际执行本次导入/绑定操作的登录用户姓名。
+                    # 保留请求值仅作为旧客户端兼容回退，避免空姓名写入 NOT NULL 字段。
+                    "technical_owner_name": (
+                        (user_name or "").strip()
+                        or (line_data.technical_owner_name or "").strip()
+                        or "待技术部登记"
+                    ),
                     "now": now,
                     "user_id": user_id,
                 },

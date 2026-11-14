@@ -18,24 +18,51 @@ def csv_content(items):
     return '\ufeff'+stream.getvalue()
 
 
-def public_record(row):
-    items=row['payload']
+def public_record(row, include_details=True):
+    items=row.get('payload') or []
+    task_count=int(row.get('task_count') if row.get('task_count') is not None else len(items))
+    success_count=int(row.get('success_count') if row.get('success_count') is not None else sum(i['status'] in ('RECEIVED','RUNNING','COMPLETED') for i in items))
+    failed_count=int(row.get('failed_count') if row.get('failed_count') is not None else sum(i['status']=='FAILED' for i in items))
     return dict(id=row['dispatch_no'],versionNo=f"计划{row['plan_id']}/R{row['revision']}",
-        batchNo=row['batch_no'],revision=row['revision'],status=row['status'],taskCount=len(items),
-        successCount=sum(i['status'] in ('RECEIVED','RUNNING','COMPLETED') for i in items),
-        failedCount=sum(i['status']=='FAILED' for i in items),sentAt=row['created_at'],
+        batchNo=row['batch_no'],revision=row['revision'],status=row['status'],taskCount=task_count,
+        successCount=success_count, failedCount=failed_count,sentAt=row['created_at'],
         attempt=row['attempt'],target='MES（CSV传输）',idempotencyKey=row['dispatch_no'],
         taskResults=[dict(taskId=i['row']['IDKEY'],status=i['status'],message=i.get('message',''),
                           mesTaskId=i.get('mes_task_id',''),actualAt=i.get('actual_at'),
-                          receiptNo=i.get('receipt_no','')) for i in items])
+                          receiptNo=i.get('receipt_no','')) for i in items] if include_details else [])
 
 
-async def history(session,tenant_id):
+async def history(session, tenant_id, page=1, page_size=20):
     # 导出派工已不再建立记录；历史里的 EXPORTED 行只是旧版导出的流水，不代表已下发MES，
     # 发送超时（写入结果未知）的记录会落成 SENDING，仍在这里可见。
-    rows=(await session.execute(text('''SELECT * FROM public.xinlan_mes_csv_dispatch
-        WHERE tenant_id=:t AND status<>'EXPORTED' ORDER BY created_at DESC,dispatch_no LIMIT 200'''),{'t':tenant_id})).mappings().all()
-    return [public_record(r) for r in rows]
+    page=max(1, int(page or 1))
+    page_size=min(50, max(1, int(page_size or 20)))
+    total=await session.scalar(text('''SELECT count(*) FROM public.xinlan_mes_csv_dispatch
+        WHERE tenant_id=:t AND status<>'EXPORTED' '''), {'t':tenant_id})
+    rows=(await session.execute(text('''SELECT d.dispatch_no,d.plan_id,d.batch_no,d.revision,d.status,
+        d.created_at,d.attempt,
+        COALESCE(jsonb_array_length(d.payload),0) AS task_count,
+        COALESCE(stats.success_count,0) AS success_count,
+        COALESCE(stats.failed_count,0) AS failed_count
+        FROM public.xinlan_mes_csv_dispatch d
+        LEFT JOIN LATERAL (
+            SELECT count(*) FILTER (WHERE item->>'status' IN ('RECEIVED','RUNNING','COMPLETED')) AS success_count,
+                   count(*) FILTER (WHERE item->>'status' = 'FAILED') AS failed_count
+            FROM jsonb_array_elements(COALESCE(d.payload,'[]'::jsonb)) item
+        ) stats ON TRUE
+        WHERE d.tenant_id=:t AND d.status<>'EXPORTED'
+        ORDER BY d.created_at DESC,d.dispatch_no
+        LIMIT :limit OFFSET :offset'''),
+        {'t':tenant_id,'limit':page_size,'offset':(page-1)*page_size})).mappings().all()
+    return {'items':[public_record(r, include_details=False) for r in rows],
+            'total':int(total or 0),'page':page,'page_size':page_size,
+            'has_more':page*page_size < int(total or 0)}
+
+
+async def detail(session, tenant_id, dispatch_no):
+    row=(await session.execute(text('''SELECT * FROM public.xinlan_mes_csv_dispatch
+        WHERE tenant_id=:t AND dispatch_no=:d'''), {'t':tenant_id,'d':dispatch_no})).mappings().first()
+    return public_record(row, include_details=True) if row else None
 
 
 async def register_exports(session,tenant_id,groups,revisions,exported,warnings,operator_id,allow_resend=False):

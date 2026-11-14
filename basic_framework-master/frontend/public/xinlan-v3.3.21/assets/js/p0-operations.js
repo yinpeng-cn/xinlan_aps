@@ -41,6 +41,9 @@
       if(!permission)return true;
       if(!Rbac.loaded)return true;
       if(Rbac.preview){const set=Rbac.rolePerms.get(Rbac.preview)||new Set();return set.has(permission)}
+      // 后端 AuthPermission 对超级管理员直接放行。前端必须保持同一口径，
+      // 否则 ADMIN 角色明细暂未同步时，超管会被错误显示为“无权限”。
+      if(Rbac.isSuper)return true;
       // admin 账号按系统角色 ADMIN 的授权显示本账号权限，避免超级管理员 bypass
       // 导致“本账号”与系统管理员列永远不一致。
       if(Rbac.accountRoles.length){
@@ -48,7 +51,6 @@
         Rbac.accountRoles.forEach(role=>(Rbac.rolePerms.get(String(role.id))||new Set()).forEach(code=>accountPerms.add(code)));
         if(accountPerms.size)return accountPerms.has(permission)||accountPerms.has("*");
       }
-      if(Rbac.isSuper)return true;
       return Rbac.serverPerms.has(permission)||Rbac.serverPerms.has("*");
     },
     hasFor(roleId,permission){const set=Rbac.rolePerms.get(String(roleId))||new Set();return set.has(permission)},

@@ -1722,8 +1722,9 @@ class ProductionBatchService:
             text(
                 """
                 SELECT po.id, po.production_order_no, po.quantity, po.quantity_unit,
+                       po.planning_due_date,
                        po.status, po.confirmed_by, po.confirmed_at,
-                       so.sales_order_no, so.order_date, so.promised_date, so.priority_level,
+                       so.sales_order_no, so.order_date, so.promised_date, so.promised_at, so.priority_level,
                        so.color_number,
                        so.salesperson_name, so.delivery_mode,
                        sol.id AS sales_order_line_id, sol.line_no, sol.product_id,
@@ -1731,7 +1732,7 @@ class ProductionBatchService:
                        c.customer_code, c.customer_name,
                        p.product_code, p.product_name, p.product_category, p.specification,
                        p.default_color, p.standard_width, p.width_unit,
-                       r.route_code, r.route_version, r.status AS route_status,
+                       r.route_code, r.route_version, r.version AS route_revision, r.status AS route_status,
                        card.product_spec, card.ends_per_dent, card.warp_color,
                        card.warp_yarns, card.weft_yarns, card.reed_spec, card.loom_width
                 FROM public.xinlan_production_order po
@@ -1764,10 +1765,19 @@ class ProductionBatchService:
         binding_result = await session.execute(
             text(
                 """
-                SELECT route_id, route_version, technical_owner_name, bound_at, status, remark
-                FROM public.xinlan_production_order_process_binding
-                WHERE tenant_id = :tenant_id AND production_order_id = :order_id AND status = 'ACTIVE'
-                ORDER BY bound_at DESC, id DESC
+                SELECT b.route_id, b.route_version,
+                       CASE
+                         WHEN b.technical_owner_name IN ('待技术部登记', '模拟数据（待技术部登记）')
+                           THEN COALESCE(NULLIF(TRIM(u.name), ''), b.technical_owner_name)
+                         ELSE b.technical_owner_name
+                       END AS technical_owner_name,
+                       b.bound_at, b.status, b.remark
+                FROM public.xinlan_production_order_process_binding b
+                LEFT JOIN public.sys_user u
+                  ON u.tenant_id = b.tenant_id
+                 AND u.id = COALESCE(b.created_id, b.updated_id)
+                WHERE b.tenant_id = :tenant_id AND b.production_order_id = :order_id AND b.status = 'ACTIVE'
+                ORDER BY b.bound_at DESC, b.id DESC
                 LIMIT 1
                 """
             ),
@@ -2012,7 +2022,7 @@ class ProductionBatchService:
             "sales_order": {
                 key: order_row[key]
                 for key in (
-                    "sales_order_no", "order_date", "promised_date", "priority_level",
+                    "sales_order_no", "order_date", "promised_date", "promised_at", "priority_level",
                     "salesperson_name", "delivery_mode", "color_number",
                 )
             } if order_row else None,
@@ -2037,6 +2047,7 @@ class ProductionBatchService:
                 "route_id": route_id,
                 "route_code": order_row["route_code"] if order_row else None,
                 "route_version": order_row["route_version"] if order_row else None,
+                "route_revision": order_row["route_revision"] if order_row else None,
                 "route_status": order_row["route_status"] if order_row else None,
                 "operations": operations,
             },
