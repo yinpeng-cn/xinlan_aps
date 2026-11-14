@@ -3054,6 +3054,9 @@ class ScheduleService:
                         route.route_code, route.route_version,
                         param.beam_id AS parameter_beam_id,
                         beam.beam_code AS parameter_beam_code,
+                        COALESCE(NULLIF(trim(tech_beam.beam_type), ''),
+                                 NULLIF(trim(param.beam_type), '')) AS beam_type,
+                        tech_beam.beam_type AS tech_card_beam_type,
                         param.comb_id AS parameter_comb_id,
                         comb.comb_code AS parameter_comb_code,
                         comb.specification AS parameter_comb_specification,
@@ -3117,6 +3120,34 @@ class ScheduleService:
                       ON c.tenant_id = so.tenant_id AND c.id = so.customer_id
                     LEFT JOIN public.xinlan_product AS p
                       ON p.tenant_id = sol.tenant_id AND p.id = sol.product_id
+                    LEFT JOIN LATERAL (
+                        SELECT NULLIF(trim(oo.product_spec), '') AS item_c_spec
+                        FROM public.xinlan_original_order oo
+                        WHERE oo.tenant_id = sol.tenant_id
+                          AND oo.order_no = so.sales_order_no
+                          AND (
+                              (NULLIF(trim(sol.source_detail_key), '') IS NOT NULL
+                               AND oo.source_detail_key = sol.source_detail_key)
+                              OR
+                              (NULLIF(trim(sol.source_detail_key), '') IS NULL
+                               AND upper(trim(oo.order_product_no)) = upper(trim(p.product_code)))
+                          )
+                        ORDER BY oo.seq_no NULLS LAST, oo.id
+                        LIMIT 1
+                    ) order_card ON TRUE
+                    LEFT JOIN LATERAL (
+                        SELECT NULLIF(trim(k.zhizhoulei), '') AS beam_type
+                        FROM stg.stg_raw_x_zhizaozhizhougongyika k
+                        WHERE NULLIF(trim(order_card.item_c_spec), '') IS NOT NULL
+                          AND NULLIF(trim(k.guige), '') IS NOT NULL
+                          AND upper(trim(k.guige)) = upper(trim(order_card.item_c_spec))
+                          AND NULLIF(trim(k.zhizhoulei), '') IS NOT NULL
+                        ORDER BY
+                            CASE WHEN upper(coalesce(k.status, '')) IN ('已上机', 'ACTIVE', '有效') THEN 0 ELSE 1 END,
+                            k.etl_ts DESC NULLS LAST,
+                            k.id DESC NULLS LAST
+                        LIMIT 1
+                    ) tech_beam ON TRUE
                     LEFT JOIN public.xinlan_process_route AS route
                       ON route.tenant_id = pb.tenant_id AND route.id = pb.route_id
                     LEFT JOIN public.xinlan_product_scheduling_parameter AS param
@@ -5475,30 +5506,30 @@ class ScheduleService:
                     int(task_id) for task_id in (*full_cancel_task_ids, *partial_cancel_task_ids)
                 ]
                 if obsolete_task_ids:
-                    # 先依据现有 task_batch 关联恢复本轮被摘除的批次状态；
-                    # 后面会删除这些关联，顺序反过来会导致 UPDATE 找不到批次。
-                    await session.execute(
-                        text(
-                            """
-                            UPDATE public.xinlan_production_batch AS b
-                            SET status = 'READY',
-                                updated_time = :now,
-                                version = COALESCE(b.version, 0) + 1
-                            FROM public.xinlan_schedule_task_batch AS tb
-                            WHERE tb.tenant_id = :tenant_id
-                              AND tb.task_id = ANY(:task_ids)
-                              AND b.id = tb.batch_id
-                              AND b.id = ANY(:resolved)
-                              AND b.status NOT IN ('COMPLETED', 'CLOSED', 'RUNNING', 'IN_PROGRESS')
-                            """
-                        ),
-                        {
-                            "tenant_id": tenant_id,
-                            "task_ids": obsolete_task_ids,
-                            "resolved": list(resolved_batch_ids),
-                            "now": datetime.now(timezone.utc),
-                        },
-                    )
+                    # 取消任务会删除 task_batch 关联，批次号必须在删除前取好；
+                    # 否则后面按关联反查为空，批次永远退不回 READY。
+                    obsolete_batch_ids = [
+                        int(batch_id)
+                        for batch_id in (
+                            await session.execute(
+                                text(
+                                    """
+                                    SELECT DISTINCT batch_id
+                                    FROM public.xinlan_schedule_task_batch
+                                    WHERE tenant_id = :tenant_id AND task_id = ANY(:task_ids)
+                                    UNION
+                                    SELECT DISTINCT batch_id
+                                    FROM public.xinlan_schedule_task
+                                    WHERE tenant_id = :tenant_id
+                                      AND id = ANY(:task_ids)
+                                      AND batch_id IS NOT NULL
+                                    """
+                                ),
+                                {"tenant_id": tenant_id, "task_ids": obsolete_task_ids},
+                            )
+                        ).scalars().all()
+                        if batch_id is not None
+                    ]
                     await session.execute(
                         delete(ScheduleResourceReservationModel).where(
                             ScheduleResourceReservationModel.tenant_id == tenant_id,
@@ -5523,29 +5554,10 @@ class ScheduleService:
                         session, tenant_id, [int(task_id) for task_id in obsolete_task_ids],
                         datetime.now(timezone.utc),
                     )
-                    # 被摘除任务关联、且在本次重排范围内的批次回到 READY；
-                    # 成员订单的范围外批次保持其原方案状态不变。
-                    await session.execute(
-                        text(
-                            """
-                            UPDATE public.xinlan_production_batch AS b
-                            SET status = 'READY',
-                                updated_time = :now,
-                                version = COALESCE(b.version, 0) + 1
-                            FROM public.xinlan_schedule_task_batch AS tb
-                            WHERE tb.tenant_id = :tenant_id
-                              AND tb.task_id = ANY(:task_ids)
-                              AND b.id = tb.batch_id
-                              AND b.id = ANY(:resolved)
-                              AND b.status NOT IN ('COMPLETED', 'CLOSED', 'RUNNING', 'IN_PROGRESS')
-                            """
-                        ),
-                        {
-                            "tenant_id": tenant_id,
-                            "task_ids": obsolete_task_ids,
-                            "resolved": list(resolved_batch_ids),
-                            "now": datetime.now(timezone.utc),
-                        },
+                    # 任务已全部取消，按“是否还有存活任务”回退批次；
+                    # 仍在别的方案里有锁定/执行任务的批次不会被退回。
+                    await cls._revert_batches_without_live_tasks(
+                        session, tenant_id, obsolete_batch_ids,
                     )
                 if full_cancel_plan_ids:
                     await session.execute(
@@ -7803,6 +7815,60 @@ class ScheduleService:
         print(f"[schedule] 回收 {len(task_ids)} 个已解锁历史任务所属的正式方案状态")
 
     @classmethod
+    async def _revert_batches_without_live_tasks(
+        cls,
+        session: AsyncSession,
+        tenant_id: str,
+        batch_ids: list[int],
+    ) -> None:
+        """把已无任何存活任务的 SCHEDULED 批次退回 READY。
+
+        取消任务会删掉 task_batch 关联，删除之后再按关联反查批次必然为空；
+        旧实现把回退 UPDATE 放在删除关联之后，等于空操作，批次就一直停在
+        SCHEDULED：页面照样显示“已排产”，重新排产也选不到 READY 批次。
+        所以调用方必须在删除关联**之前**取好批次号再传进来。
+        """
+        ids = sorted({int(batch_id) for batch_id in batch_ids if batch_id})
+        if not ids:
+            return
+        await session.execute(
+            text(
+                """
+                UPDATE public.xinlan_production_batch AS batch
+                SET status = 'READY',
+                    updated_time = :now,
+                    version = COALESCE(batch.version, 0) + 1
+                WHERE batch.tenant_id = :tenant_id
+                  AND batch.id = ANY(:batch_ids)
+                  AND batch.status = 'SCHEDULED'
+                  AND NOT EXISTS (
+                    SELECT 1
+                    FROM public.xinlan_schedule_task AS task
+                    WHERE task.tenant_id = batch.tenant_id
+                      AND COALESCE(task.status, '') NOT IN ('CANCELLED', 'CANCELED')
+                      AND (
+                        task.lock_state = 'LOCKED'
+                        OR task.status IN (
+                          'SCHEDULED', 'RUNNING', 'IN_PROGRESS', 'COMPLETED', 'DONE', 'FINISHED'
+                        )
+                      )
+                      AND (
+                        task.batch_id = batch.id
+                        OR EXISTS (
+                          SELECT 1
+                          FROM public.xinlan_schedule_task_batch AS link
+                          WHERE link.tenant_id = task.tenant_id
+                            AND link.task_id = task.id
+                            AND link.batch_id = batch.id
+                        )
+                      )
+                  )
+                """
+            ),
+            {"tenant_id": tenant_id, "batch_ids": ids, "now": datetime.now(timezone.utc)},
+        )
+
+    @classmethod
     async def _restore_schedule_state_after_unlock(
         cls,
         session: AsyncSession,
@@ -7887,30 +7953,7 @@ class ScheduleService:
                     }
         if batch_ids:
             # 只有没有剩余锁定/执行任务的批次才回到 READY；其他批次保持正式执行状态。
-            await session.execute(
-                text(
-                    """
-                    UPDATE public.xinlan_production_batch AS batch
-                    SET status = 'READY', updated_time = CURRENT_TIMESTAMP
-                    WHERE batch.tenant_id = :tenant_id
-                      AND batch.id = ANY(:batch_ids)
-                      AND batch.status = 'SCHEDULED'
-                      AND NOT EXISTS (
-                        SELECT 1
-                        FROM public.xinlan_schedule_task_batch AS link
-                        JOIN public.xinlan_schedule_task AS task
-                          ON task.tenant_id = link.tenant_id AND task.id = link.task_id
-                        WHERE link.tenant_id = batch.tenant_id
-                          AND link.batch_id = batch.id
-                          AND (
-                            task.lock_state = 'LOCKED'
-                            OR task.status IN ('RUNNING', 'IN_PROGRESS', 'COMPLETED', 'DONE')
-                          )
-                      )
-                    """
-                ),
-                {"tenant_id": tenant_id, "batch_ids": [int(batch_id) for batch_id in batch_ids]},
-            )
+            await cls._revert_batches_without_live_tasks(session, tenant_id, batch_ids)
 
     @classmethod
     async def adjust_tasks(cls, session, tenant_id, data: ScheduleManualAdjustBatchSchema,
