@@ -7068,6 +7068,8 @@
               mergeId,
               mergeMembers,
               due: e.due,
+              customerDue: e.customerDue || "",
+              commitmentDue: e.commitmentDue || "",
               batchNo: s.no,
               batchType:
                 "tail" === s.kind && "merge" === t.selectedOption
@@ -11623,6 +11625,10 @@
             product: t.product,
             color: t.color,
             due: t.due,
+            // 客户交期与承诺交期必须随方案一起进总览，否则卡片头与结论区
+            // 只能读到 due，两项都渲染成「未设置」。
+            customerDue: t.customerDue || "",
+            commitmentDue: t.commitmentDue || "",
             round: t.round,
             schemeGroupNo:
               t.schemeGroupNo ||
@@ -11632,6 +11638,8 @@
           });
         const s = e.get(a);
         (s.chains.push(t), t.due < s.due && (s.due = t.due));
+        s.customerDue || (s.customerDue = t.customerDue || "");
+        s.commitmentDue || (s.commitmentDue = t.commitmentDue || "");
       }),
       [...e.values()]
         .map(

@@ -134,6 +134,8 @@ _PROGRESS_SQL = text(
         so.sales_order_no AS order_no,
         so.remark AS order_remark,
         so.order_date,
+        -- 产线监控展示与风险判定都按 ERP 客户交期（订单原始交期），
+        -- 不取生产订单的排产承诺交期。
         so.promised_date AS due_date,
         sol.id AS sales_order_line_id,
         sol.quantity AS line_qty,
