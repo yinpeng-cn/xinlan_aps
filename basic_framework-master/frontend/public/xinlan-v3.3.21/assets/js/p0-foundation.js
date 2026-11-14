@@ -38,10 +38,11 @@
     if(!capacityPager)capacityPager=window.XinlanPager?.create({after:()=>$("#p0CapacityBody")?.closest(".table-wrap"),unit:"条",onChange:()=>renderCapacity()})||{slice:rows=>rows,reset(){}};
     return capacityPager;
   }
-  let backendCapacityReady=false,capacityRefreshAt=0;
+  let backendCapacityReady=false,capacityRefreshAt=0,backendCapacityRequested=false;
   // Node-RED 迁移在另一个标签页执行；页面常驻时不会自己重取，切回本页或重新打开
   // 产能矩阵面板时按需刷新，否则显示的仍是页面加载那一刻的实绩产能。
   function refreshBackendCapacity(force=false){
+    if(!backendCapacityRequested&&!force)return;
     const now=Date.now();
     if(!force&&now-capacityRefreshAt<5000)return;
     capacityRefreshAt=now;
@@ -124,6 +125,7 @@
     };
   }
   async function loadBackendCapacity(showNotice=false){
+    backendCapacityRequested=true;
     try{
       const rows=await api("/api/v1/xinlan/process-routes/capacity-matrix");
       const machines=[...new Map((rows||[]).filter(row=>row.machine_code).map(row=>[String(row.machine_code),{
@@ -503,6 +505,13 @@
     document.addEventListener("visibilitychange",()=>{if(document.visibilityState==="visible")refreshBackendCapacity();});
     $("#saveBtn")?.addEventListener("click",()=>persist(),true);
   }
-  load();renderAll();bind();loadShiftTemplates();loadWorkshops();loadResourceCalendars();loadBackendCapacity();
+  load();renderAll();bind();
+  // 基础资料和产能矩阵只在真正进入设置或排产页面时读取。
+  window.addEventListener("xinlan:module-changed",event=>{
+    const name=event.detail?.name;
+    if(name==="system-settings"||name==="plan"){
+      loadShiftTemplates();loadWorkshops();loadResourceCalendars();loadBackendCapacity();
+    }
+  });
   window.XinlanP0Foundation={render:renderAll,validate:()=>({process:processIssues(),capacity:capacityIssues(),calendar:calendarIssues()}),persist};
 })();

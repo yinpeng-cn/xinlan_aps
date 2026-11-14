@@ -38,8 +38,9 @@ PERMISSION_DEFINITIONS = (
     ("module_xinlan:schedule:adjust", "异常事件处理/局部重排", 3395),
     ("module_xinlan:schedule:lock", "锁定计划", 3396),
     ("module_xinlan:schedule:unlock", "提交/审批解锁", 3397),
-    ("module_xinlan:customer:query", "查看客户主数据", 3398),
-    ("module_xinlan:customer:update", "维护客户排产参数", 3399),
+    ("module_xinlan:schedule:dispatch", "下发MES/导出派工", 3398),
+    ("module_xinlan:customer:query", "查看客户主数据", 3399),
+    ("module_xinlan:customer:update", "维护客户排产参数", 3400),
     # 钢筘页面首先调用 query；新增、修改、删除分别由对应接口校验。
     # 四项必须全部登记，否则页面能显示但打开或保存时会返回 403。
     ("module_xinlan:reed:query", "查询钢筘", 3400),
@@ -69,6 +70,7 @@ ROLE_GRANTS = {
         "module_xinlan:schedule:confirm",
         "module_xinlan:schedule:lock",
         "module_xinlan:schedule:unlock",
+        "module_xinlan:schedule:dispatch",
         "module_xinlan:process_route:update",
         "module_system:log:query",
     },
@@ -230,6 +232,7 @@ CODE_REQUIRED_PERMISSION_CODES = frozenset(
         "module_xinlan:yarn:create",
         "module_xinlan:yarn:query",
         "module_xinlan:yarn:update",
+        "module_xinlan:schedule:dispatch",
     }
 )
 

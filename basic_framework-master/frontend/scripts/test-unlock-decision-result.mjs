@@ -4,7 +4,7 @@ import vm from 'node:vm';
 const source=readFileSync(new URL('../public/xinlan-v3.3.21/assets/js/plan-schedule.js',import.meta.url),'utf8');
 const extract=(a,b)=>source.slice(source.indexOf(a),source.indexOf(b,source.indexOf(a)));
 let calls=0,finish,refreshFails=false;
-const ctx={xinlanUnlockDecisions:new Map(),window:{XinlanScheduleApi:{
+const ctx={xinlanUnlockDecisions:new Map(),xinlanShortUnlockRequestNo:value=>{const text=String(value||'');return text.length>20?`${text.slice(0,12)}…${text.slice(-6)}`:text;},window:{XinlanScheduleApi:{
  decideUnlock:async(no)=>{calls++;await new Promise(r=>finish=r);return {released:true,request:{requestNo:no,status:'APPROVED'}};},
  sync:async()=>{if(refreshFails)throw Error('network');return {};}
 }},xinlanRefreshUnlockRequests:async()=>{if(refreshFails)throw Error('network');}};

@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 
 from sqlalchemy import BigInteger, DateTime, Integer, JSON, Numeric, String
@@ -20,6 +20,8 @@ class ProductionOrderModel(MappedBase):
     sales_order_line_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
     quantity: Mapped[Decimal] = mapped_column(Numeric(18, 3), nullable=False)
     quantity_unit: Mapped[str] = mapped_column(String(16), nullable=False)
+    # 云端拆单为该生产订单指定的排产交期；不覆盖销售订单/ERP原始交期。
+    planning_due_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     status: Mapped[str] = mapped_column(String(20), nullable=False)
     confirmed_by: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

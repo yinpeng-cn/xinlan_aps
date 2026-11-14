@@ -1,6 +1,6 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.module_system.auth.schema import AuthSchema
@@ -84,9 +84,25 @@ async def verify_mes_controller(
 async def mes_dispatch_history_controller(
     db: Annotated[AsyncSession, Depends(db_getter)],
     auth: Annotated[AuthSchema, Depends(AuthPermission(_QUERY))],
-) -> ResponseSchema[list[dict]]:
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=50),
+) -> ResponseSchema[dict]:
     from .mes_dispatch import history
-    return ResponseSchema(data=await history(db,auth.tenant_id))
+    return ResponseSchema(data=await history(db, auth.tenant_id, page, page_size))
+
+
+@ScheduleRouter.get("/mes-dispatches/{dispatch_no}", summary="查询单个MES下发包详情")
+async def mes_dispatch_detail_controller(
+    dispatch_no: str,
+    db: Annotated[AsyncSession, Depends(db_getter)],
+    auth: Annotated[AuthSchema, Depends(AuthPermission(_QUERY))],
+) -> ResponseSchema[dict]:
+    from .mes_dispatch import detail
+    row = await detail(db, auth.tenant_id, dispatch_no)
+    if row is None:
+        from fastapi import HTTPException
+        raise HTTPException(status_code=404, detail="MES下发记录不存在")
+    return ResponseSchema(data=row)
 
 
 @ScheduleRouter.post("/mes-preparation-status", summary="查询领纱整经状态：领纱按WMS出库明细判定，整经缺省按完成展示")

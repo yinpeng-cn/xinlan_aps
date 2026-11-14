@@ -62,12 +62,10 @@ class SchedulerUtil:
             }
 
             # 配置 executors
-            executors = {
-                "default": {
-                    "type": "threadpool",
-                    "max_workers": 10,
-                }
-            }
+            # AsyncIOScheduler 必须使用 asyncio executor 执行协程任务。
+            # 原来配置 threadpool 后，async def 任务会在工作线程中只创建
+            # coroutine 对象而不 await，日志持续出现 coroutine was never awaited。
+            executors = {"default": {"type": "asyncio"}}
 
             # 配置 job defaults
             job_defaults = {
