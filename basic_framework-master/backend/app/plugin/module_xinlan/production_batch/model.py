@@ -1,7 +1,7 @@
 from datetime import date, datetime
 from decimal import Decimal
 
-from sqlalchemy import BigInteger, DateTime, Integer, JSON, Numeric, String
+from sqlalchemy import BigInteger, Date, DateTime, Integer, JSON, Numeric, String
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.base_model import MappedBase

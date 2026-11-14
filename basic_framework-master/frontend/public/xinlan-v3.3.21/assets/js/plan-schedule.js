@@ -14527,6 +14527,13 @@
     );
   }
   function xinlanChainPlanned(chain) {
+    // 正式排产失败/阻断是本轮的权威结果，不能被旧 linkedScheduled
+    // 快照或刷新后的任务状态重新判成“已排产”。
+    if (chain?.formalScheduleException) return false;
+    // 全量刷新后本地异常记录不存在时，仍以服务器 readiness 的硬阻断为准；
+    // 这样阻断链路保持在“未排产”，不会因旧任务锁状态回到“已排”。
+    const readiness = window.XinlanReadinessBridge?.get(chain?.order, chain?.batchNo);
+    if (Array.isArray(readiness?.blocked_by) && readiness.blocked_by.length) return false;
     return Boolean(chain && ((chain.linkedScheduled && xinlanChainLockedOnServer(chain)) || "locked" === gt(chain)));
   }
   function xinlanChainLifecycleText(chain) {
@@ -17915,7 +17922,10 @@
           spec: task.specification || "规格待维护",
           color: task.color_code || task.product_default_color || "颜色信息待同步",
           qty: quantity,
-          due: task.promised_at || (task.promised_date ? String(task.promised_date).slice(0, 10) : "交期待同步"),
+          // 排产交期优先使用生产订单排产交期；销售订单日期仅作为客户交期展示和兜底。
+          due: task.planning_due_date || task.promised_at || (task.promised_date ? String(task.promised_date).slice(0, 10) : "交期待同步"),
+          customerDue: task.promised_date ? String(task.promised_date).slice(0, 10) : "",
+          commitmentDue: task.planning_due_date ? String(task.planning_due_date).slice(0, 10) : "",
           workshop: task.workshop_name || (isWeaving ? "织造车间" : "染色车间"),
           machine: task.machine_code || "设备未分配",
           ganttStartAt: task.start_at || "",
@@ -18028,6 +18038,8 @@
               spec: sourcePlan?.spec || "",
               qty: Number(sourcePlan?.qty || 0),
               due: sourcePlan?.due || "",
+              customerDue: sourcePlan?.customerDue || "",
+              commitmentDue: sourcePlan?.commitmentDue || "",
               batchNo: sourcePlan?.batchNo || batchNo || "",
               dyeIds: [],
               weaveIds: [],
@@ -18071,7 +18083,7 @@
           if (plan.beam && !String(plan.beam).startsWith("数据库")) chain.beam = plan.beam;
           if (plan.reed && !String(plan.reed).startsWith("数据库")) chain.reed = plan.reed;
           // 订单级字段取该批次自己任务的值；已有值时不再覆盖（合缸任务带的是主批次口径）。
-          ["sales", "customer", "product", "color", "spec", "due"].forEach((field) => {
+          ["sales", "customer", "product", "color", "spec", "due", "customerDue", "commitmentDue"].forEach((field) => {
             if (isPendingDisplayValue(chain[field]) && !isPendingDisplayValue(plan[field])) chain[field] = plan[field];
           });
           chain.qty = Math.max(Number(chain.qty) || 0, Number(plan.qty) || 0);

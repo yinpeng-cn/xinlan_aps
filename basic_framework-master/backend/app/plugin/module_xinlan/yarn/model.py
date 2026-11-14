@@ -7,6 +7,20 @@ from sqlalchemy.orm import Mapped, mapped_column
 from app.core.base_model import MappedBase
 
 
+class YarnDashboardCacheModel(MappedBase):
+    """纱线看板汇总缓存；页面读取缓存，刷新任务负责重算。"""
+
+    __tablename__ = "xinlan_yarn_dashboard_cache"
+    __table_args__ = {"schema": "public"}
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    payload: Mapped[dict] = mapped_column(JSON, nullable=False)
+    source_watermark: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    refreshed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+
+
 class MaterialModel(MappedBase):
     """纱线物料主数据，对应 public.xinlan_material。"""
 
