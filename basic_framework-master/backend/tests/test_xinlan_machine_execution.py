@@ -51,3 +51,18 @@ def test_stage_mapping_uses_parent_planid_without_warping_machine_guess():
 def test_loom_card_conflict_is_preserved():
     e=event('3030','loom','card','已上机',NOW-timedelta(hours=1),None,NOW,extra_state='制卡')
     assert resolve([e],NOW)['state']=='CONFLICT'
+
+def test_snapshot_records_only_map_unique_codes_and_skip_empty_evidence():
+    import json
+    from app.plugin.module_xinlan.schedule.machine_execution import build_snapshot_records
+    header='stg_raw_x_craft_shuranplan'
+    detail='stg_raw_x_craft_shuranplandetail'
+    rows={header:[dict(planid='PLAN1',jitai='S1',jrjitai='J1',planstatus='束染上机')],
+          detail:[dict(idkey='D1',waijid='PLAN1',status='束染上机',shuranshijian=NOW-timedelta(hours=1))],
+          'stg_raw_x_zhizaozhizhougongyika':[dict(id='B1',zhijihao='P1',status='已上机',
+              shangzhoushijian=NOW-timedelta(hours=1),shengchanzhuangtai='生产')]}
+    records,warnings=build_snapshot_records([(1,'P1'),(2,'P1'),(3,'S1')],rows,{header:NOW,detail:NOW},[],NOW,24)
+    assert records[3]['state']=='RUNNING'
+    assert records[1]['state']=='UNKNOWN' and records[1]['evidence']==[]
+    assert warnings
+    json.dumps(records[3]['evidence'])
