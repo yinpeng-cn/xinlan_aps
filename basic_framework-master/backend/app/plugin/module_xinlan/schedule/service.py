@@ -282,6 +282,7 @@ class ScheduleService:
                                pord.id AS production_order_id,
                                pord.production_order_no,
                                so.sales_order_no, so.promised_date, so.promised_at,
+                               pord.planning_due_date,
                                c.customer_name,
                                sol.color_code,
                                p.product_code, p.product_name, p.specification,
@@ -318,6 +319,7 @@ class ScheduleService:
                     "production_order_no": link["production_order_no"],
                     "sales_order_no": link["sales_order_no"],
                     "promised_date": link["promised_date"].isoformat() if link["promised_date"] else None,
+                    "planning_due_date": link["planning_due_date"].isoformat() if link["planning_due_date"] else None,
                     "customer_name": link["customer_name"],
                     "color_code": link["color_code"],
                     "product_code": link["product_code"],
@@ -412,7 +414,7 @@ class ScheduleService:
                 for key in (
                     "production_order_no", "sales_order_no", "customer_name",
                     "color_code", "product_code", "product_name", "specification",
-                    "promised_date", "batch_no", "route_code", "route_version",
+                    "promised_date", "planning_due_date", "batch_no", "route_code", "route_version",
                 ):
                     row[key] = primary.get(key)
                 row["batch_ids"] = [member["batch_id"] for member in members]
@@ -3043,6 +3045,7 @@ class ScheduleService:
                         pb.batch_no, pb.quantity AS batch_quantity,
                         pord.production_order_no, pord.quantity AS production_quantity,
                         so.sales_order_no, so.promised_date, so.promised_at,
+                        pord.planning_due_date,
                         so.salesperson_name,
                         c.customer_name,
                         sol.line_no, sol.color_code,

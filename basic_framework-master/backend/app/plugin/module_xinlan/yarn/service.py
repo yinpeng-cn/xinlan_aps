@@ -4,6 +4,7 @@ import time
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.utils.system_param_util import get_json_param
@@ -12,6 +13,7 @@ from .arrivals import PurchaseArrivals
 from .crud import YarnCRUD
 from .erp_purchase_links import load_erp_purchase_links
 from .policy import InventoryPolicy
+from .model import YarnDashboardCacheModel
 from .schema import (
     LeftoverYarnOutSchema,
     PurchasePlanOutSchema,
@@ -27,6 +29,7 @@ from .schema import (
 class YarnService:
     _DASHBOARD_CACHE: dict[str, tuple[float, dict]] = {}
     _DASHBOARD_CACHE_TTL = 10.0
+    _DASHBOARD_DB_CACHE_TTL = 300
     _DASHBOARD_CACHE_LOCK = asyncio.Lock()
     """纱线管理业务层：把数据库字段整理成原前端页面能直接使用的数据。"""
 
@@ -412,10 +415,10 @@ class YarnService:
         return result
 
     @classmethod
-    async def dashboard(cls, session: AsyncSession, tenant_id: str) -> dict:
+    async def dashboard(cls, session: AsyncSession, tenant_id: str, *, force: bool = False) -> dict:
         now = time.monotonic()
         cached = cls._DASHBOARD_CACHE.get(str(tenant_id))
-        if cached and now - cached[0] < cls._DASHBOARD_CACHE_TTL:
+        if not force and cached and now - cached[0] < cls._DASHBOARD_CACHE_TTL:
             return copy.deepcopy(cached[1])
 
         # 多个页面同时初始化时只允许一个请求执行全量纱线汇总，
@@ -423,9 +426,32 @@ class YarnService:
         async with cls._DASHBOARD_CACHE_LOCK:
             now = time.monotonic()
             cached = cls._DASHBOARD_CACHE.get(str(tenant_id))
-            if cached and now - cached[0] < cls._DASHBOARD_CACHE_TTL:
+            if not force and cached and now - cached[0] < cls._DASHBOARD_CACHE_TTL:
                 return copy.deepcopy(cached[1])
+
+            db_cached = await session.scalar(select(YarnDashboardCacheModel).where(
+                YarnDashboardCacheModel.tenant_id == tenant_id,
+                YarnDashboardCacheModel.refreshed_at >= datetime.now(timezone.utc)
+                - timedelta(seconds=cls._DASHBOARD_DB_CACHE_TTL),
+            ))
+            if db_cached and not force:
+                data = copy.deepcopy(db_cached.payload)
+                cls._DASHBOARD_CACHE[str(tenant_id)] = (time.monotonic(), data)
+                return data
             data = await cls._dashboard_uncached(session, tenant_id)
+            db_cached = await session.scalar(select(YarnDashboardCacheModel).where(
+                YarnDashboardCacheModel.tenant_id == tenant_id,
+            ))
+            if db_cached:
+                db_cached.payload = data
+                db_cached.refreshed_at = datetime.now(timezone.utc)
+                db_cached.version = int(db_cached.version or 0) + 1
+            else:
+                session.add(YarnDashboardCacheModel(
+                    tenant_id=tenant_id,
+                    payload=data,
+                    refreshed_at=datetime.now(timezone.utc),
+                ))
             cls._DASHBOARD_CACHE[str(tenant_id)] = (time.monotonic(), data)
             return copy.deepcopy(data)
 
@@ -449,7 +475,7 @@ class YarnService:
     async def sync_service(cls, session: AsyncSession, tenant_id: str, scope: str) -> dict:
         # 目前公司 ERP/WMS/SCM 未接入，这里先从 PostgreSQL 重新取数。
         cls.invalidate_dashboard_cache(tenant_id)
-        dashboard = await cls.dashboard(session, tenant_id)
+        dashboard = await cls.dashboard(session, tenant_id, force=True)
         return {
             "scope": scope,
             "source": "PostgreSQL",

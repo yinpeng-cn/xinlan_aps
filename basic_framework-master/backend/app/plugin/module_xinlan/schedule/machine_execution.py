@@ -2,9 +2,11 @@
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import text
+from sqlalchemy import select, text
 
 from app.utils.system_param_util import get_param_value, as_int
+
+from .model import MachineExecutionSnapshotModel
 
 UTC = timezone.utc
 LOCAL = timezone(timedelta(hours=8))
@@ -93,6 +95,9 @@ def resolve(events, now, max_age_hours=24):
 def oracle_events(rows, health):
     output = []
     headers = {}
+    dye_details_by_plan = defaultdict(list)
+    for detail in rows.get('stg_raw_x_craft_shuranplandetail', []):
+        dye_details_by_plan[str(detail.get('waijid') or '').strip()].append(detail)
     for table in ('stg_raw_x_craft_pianranplan', 'stg_raw_x_craft_shuranplan'):
         for row in rows.get(table, []):
             headers[(table, str(row.get('planid') or '').strip())] = row
@@ -100,8 +105,10 @@ def oracle_events(rows, health):
             if table.endswith('pianranplan') and row.get('finishstatus') == '已完成':
                 state = '已完成'
             detail_table = table.replace('plan', 'plandetail')
-            linked = [d for d in rows.get(detail_table, [])
-                      if str(d.get('waijid') or '').strip() == str(row.get('planid') or '').strip()]
+            if table.endswith('shuranplan'):
+                linked = dye_details_by_plan.get(str(row.get('planid') or '').strip(), [])
+            else:
+                linked = []
             # Header and detail are the same task, not two independent running jobs.
             # Only replace header with detail when the main dyeing stage actually has times.
             if table.endswith('shuranplan') and any(d.get('shuranshijian') or d.get('shuranjieshu') for d in linked):
@@ -130,41 +137,31 @@ def oracle_events(rows, health):
 
 
 async def load_execution(session, tenant_id, machines, now):
+    """读取已生成的设备执行快照。
+
+    原始 Oracle/stg 事件解析由同步任务完成，页面请求不再扫描原始表，
+    也不再在 FastAPI 事件循环中执行全量 Python 关联。
+    """
     groups = defaultdict(list)
     warnings = []
     age = max(1, min(168, as_int(await get_param_value('xinlan_machine_execution_max_age_hours', session, default='24'), 24)))
-    # Raw snapshots are the single-factory tenant-1 feed. Never leak them to other tenants.
-    if str(tenant_id) == '1':
-        names = ['stg.'+t for t in TABLES] + ['stg.etl_log']
-        exists = (await session.execute(text('SELECT to_regclass(n) IS NOT NULL FROM unnest(CAST(:names AS text[])) n'), {'names':names})).scalars().all()
-        rows, health = {}, {}
-        if exists[-1]:
-            logs = (await session.execute(text("""SELECT DISTINCT ON (table_name) table_name,status,finished_at
-                FROM stg.etl_log WHERE lower(stage)='extract' AND table_name=ANY(CAST(:tables AS text[]))
-                ORDER BY table_name,id DESC"""), {'tables':list(TABLES)})).mappings().all()
-            health = {r['table_name']: r['finished_at'] if r['status'] == 'SUCCESS' else None for r in logs}
-        for name, available in zip(TABLES, exists):
-            if available:
-                rows[name] = (await session.execute(text('SELECT to_jsonb(r) FROM stg.'+name+' r'))).scalars().all()
-        identities = defaultdict(list)
-        for m in machines:
-            identities[m.machine_code.strip()].append(m.id)
-        for item in oracle_events(rows, health):
-            ids = identities.get(item['machine_code'], [])
-            if len(ids) == 1:
-                groups[ids[0]].append(item)
-            else:
-                warnings.append(dict(source=item['source'],source_id=item['source_id'],
-                    machine_code=item['machine_code'],reason='机台标识缺失、未映射或跨车间重号，未推断设备状态'))
-    # Canonical MES feedback fields are optional on older installations; JSON projection is schema compatible.
-    feedback = (await session.execute(text("""SELECT to_jsonb(t) FROM public.xinlan_schedule_task t
-        WHERE t.tenant_id=:tenant AND t.machine_id IS NOT NULL
-          AND (to_jsonb(t)->>'execution_started_at' IS NOT NULL
-            OR to_jsonb(t)->>'execution_completed_at' IS NOT NULL
-            OR to_jsonb(t)->>'actual_off_machine_at' IS NOT NULL)"""), {'tenant':tenant_id})).scalars().all()
-    for row in feedback:
-        finish = row.get('actual_off_machine_at') or row.get('execution_completed_at')
-        groups[row['machine_id']].append(event(str(row['machine_id']), 'MES任务回执', row['id'],
-            'COMPLETED' if finish else 'RUNNING', row.get('execution_started_at'), finish,
-            row.get('updated_time'), release=row.get('end_at')))
+    machine_ids = [m.id for m in machines]
+    snapshots = (await session.scalars(select(MachineExecutionSnapshotModel).where(
+        MachineExecutionSnapshotModel.tenant_id == tenant_id,
+        MachineExecutionSnapshotModel.machine_id.in_(machine_ids),
+    ))).all() if machine_ids else []
+    for snapshot in snapshots:
+        groups[snapshot.machine_id].append({
+            'machine_code': snapshot.machine_code,
+            'source': snapshot.source,
+            'source_id': snapshot.source_id or '',
+            'source_status': snapshot.source_status,
+            'state': snapshot.state,
+            'reason': snapshot.reason,
+            'started_at': snapshot.started_at,
+            'finished_at': snapshot.finished_at,
+            'observed_at': snapshot.observed_at,
+            'expected_release_at': snapshot.expected_release_at,
+            'fact_at': snapshot.finished_at or snapshot.started_at or snapshot.observed_at,
+        })
     return {m.id: resolve(groups[m.id], now, age) for m in machines}, warnings

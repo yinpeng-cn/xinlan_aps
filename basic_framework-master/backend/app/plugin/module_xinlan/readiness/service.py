@@ -1705,7 +1705,9 @@ class ReadinessService:
             check.update(evaluation_stage='formal', pending_formal_validation=False)
             return check
 
-        promised_date = row.get("promised_date")
+        # 排产系统的承诺交期来自生产订单的排产交期；销售订单日期只是原始客户交期。
+        planning_due_date = row.get("planning_due_date")
+        promised_date = planning_due_date or row.get("promised_date")
         if latest is None:
             return formal_check(
                 "due",
@@ -1723,7 +1725,7 @@ class ReadinessService:
                 "soft",
                 "warn",
                 "订单无承诺交期",
-                f"批次最晚完工 {latest:%Y-%m-%d %H:%M}，但销售订单未登记 promised_date，无法比对交期。",
+                f"批次最晚完工 {latest:%Y-%m-%d %H:%M}，但订单未登记排产/承诺交期，无法比对交期。",
                 with_note=False,
             )
 
@@ -1731,7 +1733,7 @@ class ReadinessService:
         if latest.tzinfo is not None:
             latest = latest.astimezone(ZoneInfo('Asia/Shanghai'))
         from ..schedule.backward import due_end
-        deadline = due_end(row.get('promised_at') or promised_date).astimezone(ZoneInfo('Asia/Shanghai'))
+        deadline = due_end((planning_due_date or row.get('promised_at') or promised_date)).astimezone(ZoneInfo('Asia/Shanghai'))
         overdue_seconds = (latest - deadline).total_seconds()
         overdue_days = math.ceil(max(0, overdue_seconds) / 86400)
         buffer_days = math.floor(max(0, -overdue_seconds) / 86400)
@@ -1774,6 +1776,7 @@ class ReadinessService:
                            sol.product_id, sol.color_code,
                            p.product_name, p.specification,
                            so.sales_order_no, so.promised_date, so.promised_at,
+                           po.planning_due_date,
                            route.route_code, route.route_version, route.status AS route_status
                     FROM public.xinlan_production_batch pb
                     JOIN public.xinlan_production_order po

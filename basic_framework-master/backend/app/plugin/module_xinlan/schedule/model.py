@@ -26,6 +26,30 @@ class ScheduleSnapshotModel(MappedBase):
     created_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
 
 
+class MachineExecutionSnapshotModel(MappedBase):
+    """设备当前执行状态快照；由同步任务刷新，在线负荷查询只读此表。"""
+
+    __tablename__ = "xinlan_machine_execution_snapshot"
+    __table_args__ = {"schema": "public"}
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    machine_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    machine_code: Mapped[str] = mapped_column(String(64), nullable=False)
+    state: Mapped[str] = mapped_column(String(20), nullable=False)
+    source: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    source_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    source_status: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    observed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    expected_release_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    reason: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    evidence: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    synced_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+
+
 class SchedulePlanModel(MappedBase):
     """排产方案主表，保存方案状态和汇总指标。"""
 
