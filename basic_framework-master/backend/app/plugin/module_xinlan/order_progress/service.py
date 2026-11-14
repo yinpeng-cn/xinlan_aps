@@ -3,6 +3,8 @@ from decimal import Decimal
 
 from sqlalchemy import text
 
+from app.core.read_cache import READ_CACHE
+
 # 把报工表里同一任务的 START、PROGRESS、COMPLETE 压缩为最后一次有效报工。
 # 这样进度是“当前快照”，不会把累计报工重复相加。
 _PROGRESS_SQL = text(
@@ -548,28 +550,35 @@ class OrderProgressService:
         cls, session, tenant_id: str, sales_order_no: str | None = None,
         production_only: bool = False,
     ) -> list[dict]:
-        result = await session.execute(
-            _PROGRESS_SQL,
-            {
-                "tenant_id": tenant_id,
-                "sales_order_no": f"%{sales_order_no}%" if sales_order_no else None,
-                "production_only": production_only,
-            },
-        )
-        rows = [dict(row) for row in result.mappings().all()]
-        # 与联动排产总览共用批量纱线资源读取，不逐订单重复查询，不修改预占。
-        from app.plugin.module_xinlan.schedule.service import ScheduleService
+        async def load() -> list[dict]:
+            result = await session.execute(
+                _PROGRESS_SQL,
+                {
+                    "tenant_id": tenant_id,
+                    "sales_order_no": f"%{sales_order_no}%" if sales_order_no else None,
+                    "production_only": production_only,
+                },
+            )
+            rows = [dict(row) for row in result.mappings().all()]
+            # 与联动排产总览共用批量纱线资源读取，不逐订单重复查询，不修改预占。
+            from app.plugin.module_xinlan.schedule.service import ScheduleService
 
-        task_ids = {int(task_id) for row in rows for batch in row.get("batches", [])
-                    for task_id in batch.get("dye_task_ids", [])}
-        resources, errors = await ScheduleService.get_dye_resources_batch(
-            session, tenant_id, sorted(task_ids)
+            task_ids = {int(task_id) for row in rows for batch in row.get("batches", [])
+                        for task_id in batch.get("dye_task_ids", [])}
+            resources, errors = await ScheduleService.get_dye_resources_batch(
+                session, tenant_id, sorted(task_ids)
+            )
+            now = datetime.now(timezone.utc)
+            for row in rows:
+                _attach_yarn_state(row, resources, errors, now=now)
+            merger = _merge_by_production_order if production_only else _merge_by_order
+            return [_to_output(head, _sum_metrics(group)) for head, group in merger(rows)]
+
+        order_key = sales_order_no or "*"
+        mode = "production" if production_only else "sales"
+        return await READ_CACHE.get_or_set(
+            f"xinlan:order-progress:{tenant_id}:{mode}:{order_key}", load, ttl=3
         )
-        now = datetime.now(timezone.utc)
-        for row in rows:
-            _attach_yarn_state(row, resources, errors, now=now)
-        merger = _merge_by_production_order if production_only else _merge_by_order
-        return [_to_output(head, _sum_metrics(group)) for head, group in merger(rows)]
 
 
 def _dye_name(operation_name: object) -> str:

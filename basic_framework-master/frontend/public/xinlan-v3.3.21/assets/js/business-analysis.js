@@ -24,7 +24,7 @@
   const processGroup=p=>String(p?.process||"").includes("织")?"weave":"dye";
   let orders=[],workshops=[],shortages=[],devices=[],yarnSummary=null,loadStats={avg:0,high:0,stopped:0,available:0,occupied:0},loadWindowLabel="未来14天",loadWindowDescription="正在读取未来14天排程数据";
   let allWorkshopNames=[];
-  let progressLoaded=false,progressLoading=false,progressError="";
+  let progressLoaded=false,progressLoading=false,progressRequest=null,progressError="";
   let syncLoading=false;
   const syncRunKey="xinlan_operating_sync_run";
   const accessToken=()=>{
@@ -62,7 +62,15 @@
       }
       window.sessionStorage.removeItem(syncRunKey);
       if(run.status!=="SUCCESS")throw new Error(run.message||"增量同步失败，请查看数据同步记录");
-      const ok=await loadProgress();await backendMachineLoad();
+      // 订单先返回并绘制；纱线摘要和设备负荷在后台补齐，避免一个慢接口
+      // 把同步完成后的首屏整体卡住。
+      const [ok]=await Promise.all([
+        loadProgress({render:true}),
+        backendMachineLoad({render:false,notify:false}),
+      ]);
+      if(state.mode==="progress")renderProgress();
+      else if(state.mode==="monitor")renderMonitor();
+      else if(state.mode==="load")renderLoad(true);
       toast(ok?"同步完成，已刷新页面":"同步完成，请刷新页面重试");
     }catch(error){
       if(error.status===404)window.sessionStorage.removeItem(syncRunKey);
@@ -74,23 +82,49 @@
     const progress=Number.isFinite(Number(row.progress))?Number(row.progress):0;
     return {...row,qty:Number(row.qty||0),customerQty:Number(row.customer_qty||0),dye:Number(row.dye||0),weave:Number(row.weave||0),ship:Number(row.ship||0),progress,progressText:row.progress_text||"待报工",progressState:row.progress_state||"UNREPORTED",material:row.material||"待核验",materialState:row.material_state||row.material||"待核验",materialText:row.material_text||"",riskText:row.risk_text||"",expectedFinish:row.due};
   }
-  async function loadProgress(){
-    if(progressLoading)return;
-    progressLoading=true;
-    try{
-      // 产线监控按销售订单一行展示，生产订单号显示在销售订单下方；
-      // 顶部生产订单 KPI 单独按 production_order_count 统计。
-      const view="sales";
-      const rows=await progressApi(`/xinlan/order-progress?view=${view}`);
-      orders=(Array.isArray(rows)?rows:[]).map(mapProgressRow);
-      // 产线监控的纱线 KPI 直接复用库存预警接口的后端汇总（与库存页默认未来 14 天一致）。
-      try{const dashboard=await progressApi("/xinlan/yarn/dashboard");yarnSummary=dashboard?.summary?.["14"]||null;}catch(_){/* 订单进度仍可用；保留上次纱线汇总，避免失败时伪显示 0 */}
-      progressLoaded=true;progressError="";if(state.mode==="progress")renderProgress();else if(state.mode==="monitor")renderMonitor();return true;
+  let yarnSummaryRequest=null;
+  async function loadYarnSummary({render=true}={}){
+    if(yarnSummaryRequest)return yarnSummaryRequest;
+    yarnSummaryRequest=(async()=>{
+      const dashboard=await progressApi("/xinlan/yarn/dashboard");
+      yarnSummary=dashboard?.summary?.["14"]||null;
+      if(render&&state.mode==="monitor")renderMonitor();
+      return true;
+    })().catch(()=>false);
+    try{return await yarnSummaryRequest}
+    finally{yarnSummaryRequest=null}
+  }
+  async function loadProgress({render=true}={}){
+    let request=progressRequest;
+    if(!request){
+      progressLoading=true;
+      request=(async()=>{
+        // 产线监控按销售订单一行展示，生产订单号显示在销售订单下方；
+        // 顶部生产订单 KPI 单独按 production_order_count 统计。
+        const view="sales";
+        const rows=await progressApi(`/xinlan/order-progress?view=${view}`);
+        orders=(Array.isArray(rows)?rows:[]).map(mapProgressRow);
+        progressLoaded=true;progressError="";return true;
+      })().catch(error=>{
+        // 失败时保留上一次成功取到的订单集合：清零会让 KPI 从真实数字变成 0，
+        // 页面看起来像"没有订单"，而不是"这一次没取到"。
+        progressLoaded=false;progressError=error.message;return false;
+      });
+      progressRequest=request;
     }
-    // 失败时保留上一次成功取到的订单集合：清零会让 KPI 从真实数字变成 0，
-    // 页面看起来像"没有订单"，而不是"这一次没取到"。
-    catch(error){progressLoaded=false;progressError=error.message;if(state.mode==="progress")renderProgress(error.message);else if(state.mode==="monitor"){renderMonitor();toast(`订单状态同步失败：${error.message}`)}return false;}
-    finally{progressLoading=false}
+    try{
+      const ok=await request;
+      if(render){
+        if(ok){if(state.mode==="progress")renderProgress();else if(state.mode==="monitor")renderMonitor();}
+        else if(state.mode==="progress")renderProgress(progressError);
+        else if(state.mode==="monitor"){renderMonitor();toast(`订单状态同步失败：${progressError}`)}
+      }
+      // 纱线 KPI 不阻塞订单表；订单成功后再补充摘要。
+      if(ok)void loadYarnSummary({render});
+      return ok;
+    }finally{
+      if(progressRequest===request){progressRequest=null;progressLoading=false;}
+    }
   }
   function taskProgress(p){return p?.status==="completed"?100:p?.status==="running"?68:p?.status==="locked"?48:["scheduled","trial"].includes(p?.status)?32:p?.start?20:8}
   function buildOrders(){
@@ -256,7 +290,7 @@
   function renderProgress(errorMessage=""){
     setActions(`<button class="btn" id="progressSync">同步订单进度</button><button class="btn primary" id="progressExport">导出进度报表</button>`);
     q("#bizContent").innerHTML=`<div class="metric-grid">${metric("跟踪订单",orders.length,"按销售订单头统计，含未进入排产池的上游订单")}${metric("生产中",orders.filter(o=>o.status==="生产中").length,`印染/织造任务实时汇总`,"good")}${metric("风险订单",orders.filter(o=>o.risk!=="good").length,"按交期、计划完工和齐套状态测算",orders.some(o=>o.risk==="danger")?"danger":"good")}${metric("待出货",orders.filter(o=>o.status==="待出货").length,`合计 ${orders.filter(o=>o.status==="待出货").reduce((s,o)=>s+o.qty,0).toLocaleString()}米`)}</div><section class="panel"><div class="toolbar"><input id="progressSearch" placeholder="搜索订单、客户、产品或业务员"/><select id="progressState"><option value="">全部状态</option><option>领纱中</option><option>排程中</option><option>已排产</option><option>已建批次</option><option>生产中</option><option>待出货</option><option>待排产</option></select><select id="progressRisk"><option value="">全部风险</option><option value="risk">仅看风险</option></select><button class="btn small" id="progressReset">重置</button><span class="spacer"></span><span class="count" id="progressCount"></span></div><div class="table-wrap"><table class="data-table"><thead><tr><th style="width:9%">订单</th><th style="width:15%">客户 / 产品</th><th style="width:8%">生产订单量</th><th style="width:8%">客户要求量</th><th style="width:9%">交期</th><th style="width:7%">采购</th><th style="width:7%">委外</th><th style="width:7%">印染</th><th style="width:7%">织造</th><th style="width:7%">出货</th><th style="width:8%">整体进度</th><th style="width:7%">状态</th><th style="width:6%">操作</th></tr></thead><tbody id="progressBody"></tbody></table></div></section>`;
-    const draw=()=>{const s=q("#progressSearch").value.trim().toLowerCase(),st=q("#progressState").value,r=q("#progressRisk").value;const list=orders.filter(o=>(!s||[o.order,o.mo,o.customer,o.product].join(" ").toLowerCase().includes(s))&&(!st||o.status===st)&&(!r||o.risk!=="good"));q("#progressCount").textContent=`当前 ${list.length} 条`;q("#progressBody").innerHTML=list.map((o)=>`<tr><td><strong>${o.order}</strong><span class="sub">${o.mo||"待排产"}</span></td><td><strong>${o.customer||"—"}</strong><span class="sub">${o.product||"—"}</span></td><td>${o.qty.toLocaleString()}米</td><td>${o.customerQty?`${o.customerQty.toLocaleString()}米`:'—'}</td><td>${o.due}<span class="sub">${o.riskText}</span></td><td><span class="status ${o.material.includes('缺')?'danger':o.material==='已齐套'?'good':'gray'}">${o.material}</span></td><td><span class="status gray">无委外</span></td><td>${o.dye}%</td><td>${o.weave}%</td><td>${o.ship.toLocaleString()}米</td><td><div class="progress ${o.risk}"><i style="width:${o.progress}%"></i></div><span class="sub">${o.progressText}</span></td><td><span class="status ${o.risk}">${o.status}</span></td><td><button class="btn small" data-progress-order="${o.mo||""}">穿透</button></td></tr>`).join("")||`<tr><td colspan="13"><div class="empty">${errorMessage||"没有符合条件的订单"}</div></td></tr>`;qa("[data-progress-order]").forEach(b=>b.onclick=()=>showOrder(orders.find(o=>o.mo===b.dataset.progressOrder))) };["#progressSearch","#progressState","#progressRisk"].forEach(s=>q(s).addEventListener(s==="#progressSearch"?"input":"change",draw));q("#progressReset").onclick=()=>{q("#progressSearch").value="";q("#progressState").value="";q("#progressRisk").value="";draw()};q("#progressSync").onclick=()=>{progressLoaded=false;orders=[];renderProgress();loadProgress()};q("#progressExport").onclick=()=>downloadCsv("订单进度跟踪.csv",[["订单","生产订单","客户","产品","生产订单量","客户要求量","交期","状态","进度"],...orders.map(o=>[o.order,o.mo,o.customer,o.product,o.qty,o.customerQty,o.due,o.status,o.progressText])]);draw();
+    const draw=()=>{const s=q("#progressSearch").value.trim().toLowerCase(),st=q("#progressState").value,r=q("#progressRisk").value;const list=orders.filter(o=>(!s||[o.order,o.mo,o.customer,o.product].join(" ").toLowerCase().includes(s))&&(!st||o.status===st)&&(!r||o.risk!=="good"));q("#progressCount").textContent=`当前 ${list.length} 条`;q("#progressBody").innerHTML=list.map((o)=>`<tr><td><strong>${o.order}</strong><span class="sub">${o.mo||"待排产"}</span></td><td><strong>${o.customer||"—"}</strong><span class="sub">${o.product||"—"}</span></td><td>${o.qty.toLocaleString()}米</td><td>${o.customerQty?`${o.customerQty.toLocaleString()}米`:'—'}</td><td>${o.due}<span class="sub">${o.riskText}</span></td><td><span class="status ${o.material.includes('缺')?'danger':o.material==='已齐套'?'good':'gray'}">${o.material}</span></td><td><span class="status gray">无委外</span></td><td>${o.dye}%</td><td>${o.weave}%</td><td>${o.ship.toLocaleString()}米</td><td><div class="progress ${o.risk}"><i style="width:${o.progress}%"></i></div><span class="sub">${o.progressText}</span></td><td><span class="status ${o.risk}">${o.status}</span></td><td><button class="btn small" data-progress-order="${o.mo||""}">穿透</button></td></tr>`).join("")||`<tr><td colspan="13"><div class="empty">${errorMessage||"没有符合条件的订单"}</div></td></tr>`;qa("[data-progress-order]").forEach(b=>b.onclick=()=>showOrder(orders.find(o=>o.mo===b.dataset.progressOrder))) };["#progressSearch","#progressState","#progressRisk"].forEach(s=>q(s).addEventListener(s==="#progressSearch"?"input":"change",draw));q("#progressReset").onclick=()=>{q("#progressSearch").value="";q("#progressState").value="";q("#progressRisk").value="";draw()};q("#progressSync").onclick=()=>{loadProgress()};q("#progressExport").onclick=()=>downloadCsv("订单进度跟踪.csv",[["订单","生产订单","客户","产品","生产订单量","客户要求量","交期","状态","进度"],...orders.map(o=>[o.order,o.mo,o.customer,o.product,o.qty,o.customerQty,o.due,o.status,o.progressText])]);draw();
   }
   function renderRush(){
     setActions(`<button class="btn" id="rushHistory">插单分析记录</button><button class="btn primary" id="rushAnalyzeTop">开始插单分析</button>`);
@@ -546,17 +580,30 @@
       };
     }catch(error){toast(`插单分析失败：${error.message}`)}
   }
-  async function backendMachineLoad(){
+  let machineLoadRequest=null;
+  async function backendMachineLoad(options={}){
+    if(machineLoadRequest)return machineLoadRequest;
+    const request=backendMachineLoadImpl(options);
+    machineLoadRequest=request;
+    try{return await request}
+    finally{if(machineLoadRequest===request)machineLoadRequest=null}
+  }
+  async function backendMachineLoadImpl({render=true,notify=true}={}){
     try{
       const mode=state.mode;
       // Both pages show the same future fourteen Beijing calendar days, not historical scheme bounds.
       const params={};
       // 车间负荷要覆盖全部车间，先取一次车间主数据；取不到就退回只列有设备的车间。
-      if(!allWorkshopNames.length&&window.XinlanScheduleApi?.workshops){
-        const workshopRows=await window.XinlanScheduleApi.workshops().catch(()=>[]);
+      const workshopRequest=!allWorkshopNames.length&&window.XinlanScheduleApi?.workshops
+        ? window.XinlanScheduleApi.workshops().catch(()=>[])
+        : Promise.resolve([]);
+      const [workshopRows,rows]=await Promise.all([
+        workshopRequest,
+        window.XinlanScheduleApi.machineLoad(params),
+      ]);
+      if(!allWorkshopNames.length){
         allWorkshopNames=(Array.isArray(workshopRows)?workshopRows:[]).map(item=>String(item?.workshop_name||"").trim()).filter(Boolean);
       }
-      const rows=await window.XinlanScheduleApi.machineLoad(params);
       if(state.mode!==mode)return;
       // 后端负荷数据是权威来源；主数据只补充后端未返回的原型展示字段。
       // 这里的数据全部来自后端 machine-load 接口，不能用原型主数据补回不存在的车间。
@@ -576,8 +623,10 @@
       loadWindowDescription=windowInfo?.from_at&&windowInfo?.to_at?`统计范围：${formatDateTime(windowInfo.from_at)} 至 ${formatDateTime(windowInfo.to_at)}（结束时刻不含）；正式确认方案；${rows.filter(r=>['UNKNOWN','STALE','CONFLICT'].includes(r.execution_state)).length} 台执行状态待核实；${rows[0]?.data_warnings?.length||0} 条执行记录机台未匹配`:'未来14天，北京时间';
       const available=devices.reduce((sum,row)=>sum+row.available,0),occupied=devices.reduce((sum,row)=>sum+row.occupied,0);loadStats={...loadStats,available,occupied,avg:available?Math.round(occupied/available*100):0,high:devices.filter(row=>row.load>=85).length,stopped:devices.filter(row=>row.stopped).length};
       workshops=buildWorkshops();
-      if(state.mode==="load")renderLoad(true);else if(state.mode==="monitor")renderMonitor();toast(`已按${loadWindowLabel}重新计算车间负荷`);
-    }catch(error){toast(`设备负荷查询失败：${error.message}`)}
+      if(render){if(state.mode==="load")renderLoad(true);else if(state.mode==="monitor")renderMonitor();}
+      if(notify)toast(`已按${loadWindowLabel}重新计算车间负荷`);
+      return true;
+    }catch(error){if(notify)toast(`设备负荷查询失败：${error.message}`);return false}
   }
   root.addEventListener("click",event=>{const target=event.target.closest?.("#rushAnalyze,#rushAnalyzeTop,#loadSync");if(!target)return;event.preventDefault();event.stopImmediatePropagation();if(target.id.startsWith("rush"))backendInsertAnalysis();else backendMachineLoad()},true);
   q("#bizDrawerClose").onclick=q("#bizDrawerCancel").onclick=closeDrawer;q("#bizDrawerMask").addEventListener("click",e=>{if(e.target===q("#bizDrawerMask"))closeDrawer()});

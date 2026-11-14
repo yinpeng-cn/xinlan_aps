@@ -15,6 +15,7 @@ except ImportError:  # pragma: no cover - optional runtime fallback
     cp_model = None
 
 from app.core.exceptions import CustomException
+from app.core.read_cache import READ_CACHE
 from app.plugin.module_xinlan.equipment.model import (
     EquipmentFaultModel,
     MachineModel,
@@ -9576,6 +9577,35 @@ class ScheduleService:
     ) -> list[dict]:
         """按查询窗口实时计算设备负荷，设备无任务时也返回 0%。"""
         selected_plan_ids = [int(value) for value in (plan_ids or []) if int(value) > 0] or None
+        now = datetime.now(timezone.utc)
+        # 默认今日起14个北京时间自然日，保证监控恰好显示14根逐日柱。
+        today = now.astimezone(timezone(timedelta(hours=8))).replace(hour=0, minute=0, second=0, microsecond=0)
+        window_from = cls._as_utc(from_at, today.astimezone(timezone.utc))
+        window_to = cls._as_utc(to_at, window_from + timedelta(days=14))
+        if window_to <= window_from:
+            raise CustomException(msg="设备负荷结束时间必须晚于开始时间", status_code=400)
+
+        async def load() -> list[dict]:
+            return await cls._get_machine_load_uncached(
+                session, tenant_id, from_at, to_at, plan_id, selected_plan_ids
+            )
+
+        key = ":".join(
+            str(value or "") for value in (
+                tenant_id,
+                from_at.isoformat() if from_at else "",
+                to_at.isoformat() if to_at else "",
+                plan_id,
+                ",".join(str(value) for value in (selected_plan_ids or [])),
+            )
+        )
+        return await READ_CACHE.get_or_set(f"xinlan:machine-load:{key}", load, ttl=5)
+
+    @classmethod
+    async def _get_machine_load_uncached(
+        cls, session: AsyncSession, tenant_id: str, from_at: datetime | None,
+        to_at: datetime | None, plan_id: int | None, selected_plan_ids: list[int] | None,
+    ) -> list[dict]:
         now = datetime.now(timezone.utc)
         # 默认今日起14个北京时间自然日，保证监控恰好显示14根逐日柱。
         today = now.astimezone(timezone(timedelta(hours=8))).replace(hour=0, minute=0, second=0, microsecond=0)

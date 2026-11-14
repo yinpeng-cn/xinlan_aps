@@ -3,6 +3,7 @@ from decimal import Decimal
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.read_cache import READ_CACHE
 from app.utils.system_param_util import get_json_param
 
 from .arrivals import PurchaseArrivals
@@ -407,15 +408,21 @@ class YarnService:
 
     @classmethod
     async def dashboard(cls, session: AsyncSession, tenant_id: str) -> dict:
-        materials = await cls.inventory_list(session, tenant_id)
-        data = YarnDashboardOutSchema(
-            materials=materials,
-            transits=await cls.transit_list(session, tenant_id),
-            leftovers=await cls.leftover_list(session, tenant_id),
-            purchasePlans=await cls.purchase_plan_list(session, tenant_id),
-            summary=cls._inventory_summary(materials),
-        )
-        return data.model_dump(mode="json")
+        async def load() -> dict:
+            materials = await cls.inventory_list(session, tenant_id)
+            data = YarnDashboardOutSchema(
+                materials=materials,
+                transits=await cls.transit_list(session, tenant_id),
+                leftovers=await cls.leftover_list(session, tenant_id),
+                purchasePlans=await cls.purchase_plan_list(session, tenant_id),
+                summary=cls._inventory_summary(materials),
+            )
+            return data.model_dump(mode="json")
+
+        # Dashboard is a read-only aggregate used by several first-screen
+        # widgets.  A short TTL removes duplicate cold-start queries without
+        # making inventory changes appear stale for a meaningful period.
+        return await READ_CACHE.get_or_set(f"xinlan:yarn:dashboard:{tenant_id}", load, ttl=5)
 
     @classmethod
     async def sync_service(cls, session: AsyncSession, tenant_id: str, scope: str) -> dict:

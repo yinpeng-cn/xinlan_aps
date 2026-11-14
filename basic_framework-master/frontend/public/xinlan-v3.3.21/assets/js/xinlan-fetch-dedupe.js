@@ -33,26 +33,53 @@
     });
   }
 
-  async function shared(key, input, init){
-    const hit = cache.get(key);
-    if (hit && hit.expires > Date.now()) return replay(hit);
-    const pending = inflight.get(key);
-    if (pending) return replay(await pending);
-    const task = (async () => {
-      const response = await original(input, init);
-      const buffer = response.body === null ? null : await response.arrayBuffer();
-      // 非 2xx 只共享这一次并发，不落缓存，避免 401/500 被后续请求复用。
-      return { status: response.status, statusText: response.statusText, headers: response.headers, buffer,
-        expires: response.ok && buffer !== null ? Date.now() + TTL : 0 };
-    })();
-    inflight.set(key, task);
-    try{
-      const entry = await task;
-      if (entry.expires > Date.now()) cache.set(key, entry);
-      return replay(entry);
-    }finally{
-      inflight.delete(key);
+  function abortReason(signal){
+    return signal?.reason || new DOMException("请求已取消", "AbortError");
+  }
+
+  function withAbort(promise, signal){
+    if(!signal) return promise;
+    if(signal.aborted) return Promise.reject(abortReason(signal));
+    return new Promise((resolve, reject)=>{
+      const onAbort=()=>{cleanup();reject(abortReason(signal))};
+      const cleanup=()=>signal.removeEventListener("abort",onAbort);
+      signal.addEventListener("abort",onAbort,{once:true});
+      promise.then(value=>{cleanup();resolve(value)},error=>{cleanup();reject(error)});
+    });
+  }
+
+  function withoutSignal(input, init){
+    const nextInit={...(init||{})};
+    delete nextInit.signal;
+    // Request 对象自身可能带 signal；复制成不带调用方取消信号的请求，
+    // 让首个调用被取消时，仍不会把共享请求连带取消。
+    if(typeof Request !== "undefined" && input instanceof Request){
+      return [new Request(input,{...nextInit,signal:null}),undefined];
     }
+    return [input,nextInit];
+  }
+
+  async function shared(key, input, init){
+    const signal=init?.signal || input?.signal;
+    const hit = cache.get(key);
+    if (hit && hit.expires > Date.now()) return withAbort(Promise.resolve(replay(hit)),signal);
+    let pending = inflight.get(key);
+    if(!pending){
+      const [sharedInput,sharedInit]=withoutSignal(input,init);
+      pending = (async () => {
+        const response = await original(sharedInput, sharedInit);
+        const buffer = response.body === null ? null : await response.arrayBuffer();
+        // 非 2xx 只共享这一次并发，不落缓存，避免 401/500 被后续请求复用。
+        return { status: response.status, statusText: response.statusText, headers: response.headers, buffer,
+          expires: response.ok && buffer !== null ? Date.now() + TTL : 0 };
+      })();
+      inflight.set(key,pending);
+      pending.then(entry=>{
+        if (entry.expires > Date.now()) cache.set(key, entry);
+      },()=>{}).finally(()=>inflight.delete(key));
+    }
+    const entry=await withAbort(pending,signal);
+    return replay(entry);
   }
 
   window.fetch = function(input, init){
@@ -60,8 +87,6 @@
     if (!key) return original(input, init);
     const method = String(init?.method || input?.method || "GET").toUpperCase();
     if (method !== "GET") { cache.clear(); return original(input, init); }
-    // 带 signal 的请求可能是调用方自己取消的，不参与共享。
-    if (init?.signal || input?.signal) return original(input, init);
     return shared(key, input, init);
   };
   window.XinlanFetchCache = { clear(){ cache.clear(); }, size(){ return cache.size; } };
