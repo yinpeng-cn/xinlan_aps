@@ -14274,6 +14274,10 @@
             beamImmediateEmpty: 0,
             beamFutureRelease: 0,
             beamAvailabilityKnown: false,
+            // 染色/织造时窗还没算出时，候选池只剩当前空轴，“0 可用”不能当成缺轴。
+            beamWindowPending: false,
+            // 时窗未定时按台账数量预选：够需求即可用，只有台账本身不够才算缺口。
+            beamQuantityPool: null,
             allocatedQty: 0,
             invalidAllocatedCodes: new Set(),
             allocatedCodes: new Set(),
@@ -14285,6 +14289,20 @@
         const beamAllocation = window.XinlanAPSClosedLoop?.resourceCandidates?.(chain),
           beamBranch = beamAllocation?.branchRows?.find((row) => row.weave?.id === plan.id) || null,
           beamOptions = beamBranch?.beamOptions || [];
+        // 未排产链路的 reserveAt 还是“到位时间待计算/待联动排产后倒算”这类占位串，
+        // 解析不出需用时刻时只能把“当前空轴/本单已占”算作可用；此时候选 0 是时窗未定，
+        // 不是资源缺口，需求量差额要记作待计算，也不能进入硬阻断。
+        const beamWindowKnown = Boolean(beamBranch) && Boolean(xinlanParseGanttDateTime(beamBranch.reserveAt));
+        current.beamWindowPending = current.beamWindowPending || (Boolean(beamBranch) && !beamWindowKnown);
+        // 时窗未定不等于没轴：只要台账里同轴型、未维护/未报废的织轴根数够需求，
+        // 就按数量口径显示可预选并允许进入正式排产；真实的编号级校验仍由后端确认时完成。
+        if (beamBranch && !beamWindowKnown && !/待维护|待工艺卡|未识别|自动推导/.test(String(beamType || ""))) {
+          const quantityPool = (window.XinlanMasterData?.getBeams?.() || window.XinlanMasterData?.state?.beams || [])
+            .filter((beam) => !["维护中", "已报废"].includes(String(beam?.status || "").trim())
+              && xinlanBeamTypeCompatible(beam?.type, beamType))
+            .length;
+          current.beamQuantityPool = Math.max(Number(current.beamQuantityPool || 0), quantityPool);
+        }
         if (beamBranch) {
           current.beamAvailabilityKnown = true;
           // beamOptions 已按状态、轴型、织机兼容和时窗筛选；先显示首个
@@ -14365,11 +14383,20 @@
           minBuffer = group.buffers.length ? Math.min(...group.buffers) : null,
           late = minBuffer != null && minBuffer < 0,
           beamKnown = Boolean(group.beamAvailabilityKnown),
+          beamWindowPending = Boolean(group.beamWindowPending),
           allocatedQty = Number(group.allocatedQty || 0),
           allocatedCodes = [...group.allocatedCodes],
           // 已确认排产的织轴是库里的锁定事实：可用量至少要算上实际占用，
           // 否则确认完的链路反而会显示「可用0轴 · 缺1轴」。
-          beamShortage = beamKnown ? Math.max(0, Number(group.beamQty || 0) - Math.max(Number(group.beamWindowAvailable || 0), allocatedQty)) : 0,
+          // 时窗未知时按台账数量预选：根数够需求即视为可用、不阻断；只有台账候选本身
+          // 不够需求才算缺口。轴型待维护时无法按数量判断，仍只显示待计算。
+          beamQuantityBasis = beamWindowPending && group.beamQuantityPool != null,
+          beamWindowAvailable = beamQuantityBasis
+            ? Math.min(Number(group.beamQty || 0), Number(group.beamQuantityPool || 0))
+            : Number(group.beamWindowAvailable || 0),
+          beamShortage = beamKnown && (!beamWindowPending || beamQuantityBasis)
+            ? Math.max(0, Number(group.beamQty || 0) - Math.max(beamWindowAvailable, allocatedQty))
+            : 0,
           className = group.hasMissingResource || late || beamShortage ? "bad" : group.allPlanned && group.reedReady && !group.handoverPending ? "ok" : "warn",
           statusText = group.invalidAllocatedCodes?.size
             ? "已预占织轴释放待核实"
@@ -14398,7 +14425,9 @@
             ...(group.previewBeamCodes || []),
             ...group.beamCodes,
           ])],
-          beamCandidates = group.beamAvailabilityKnown
+          // 时窗未定时 previewBeamCandidates 只剩当前空轴，编号可能为空；改用台账候选
+          // 让链路在初始阶段就能选出推荐编号，时窗算出后再切回按时窗筛过的候选。
+          beamCandidates = group.beamAvailabilityKnown && !beamWindowPending
             ? [...new Map((group.previewBeamCandidates || []).map((row) => [row.code, row])).values()]
             : xinlanBeamCandidateRows(group.beamType, rawBeamCodes, 50, group.machineId, me(group.machineId)?.workshop || ""),
           reedSeed = group.reedChecks.find((row) => row?.assignedCode || row?.recommendedCode || row?.candidates?.length) || group.reedChecks[0] || null,
@@ -14417,7 +14446,7 @@
           reedWindowAvailable = reedAvailableValues.length ? Math.min(...reedAvailableValues) : 0,
           reedShortage = group.reedChecks.reduce((max, row) => Math.max(max, Number(row?.shortage || 0)), 0),
           reedWindow = group.reedChecks.find((row) => row?.usageWindow?.known)?.usageWindow || null;
-        return { ...group, batches, batchText, handoverText, statusText, className, late, lateHours: late ? Math.abs(minBuffer) : 0, minBuffer, beamCodeText, rawBeamCodes, allocatedCodes, allocatedQty, allocatedSpec: [...group.allocatedSpecs][0] || "", beamShortage, reedCodeText, reedWindowAvailable, reedShortage, reedWindow, beamCandidates, reedCandidates, beamPrimary: beamSummary.primary, beamBackups: beamSummary.backups, beamCandidateCount: beamSummary.count, reedPrimary: reedSummary.primary, reedBackups: reedSummary.backups, reedCandidateCount: reedSummary.count };
+        return { ...group, batches, batchText, handoverText, statusText, className, late, lateHours: late ? Math.abs(minBuffer) : 0, minBuffer, beamCodeText, rawBeamCodes, allocatedCodes, allocatedQty, beamWindowAvailable, beamQuantityBasis, allocatedSpec: [...group.allocatedSpecs][0] || "", beamShortage, reedCodeText, reedWindowAvailable, reedShortage, reedWindow, beamCandidates, reedCandidates, beamPrimary: beamSummary.primary, beamBackups: beamSummary.backups, beamCandidateCount: beamSummary.count, reedPrimary: reedSummary.primary, reedBackups: reedSummary.backups, reedCandidateCount: reedSummary.count };
       })
       .sort((left, right) => String(left.machineName).localeCompare(String(right.machineName), "zh-CN") || String(left.beamType).localeCompare(String(right.beamType), "zh-CN"));
   }
@@ -14449,9 +14478,13 @@
       crossWorkshopText = Number(group.beamCrossWorkshop || 0) ? `（含跨分厂${Number(group.beamCrossWorkshop)}轴）` : "",
       windowText = allocatedQty
         ? `已预占${allocatedQty}轴 · 空轴${Number(group.beamImmediateEmpty || 0)} · 预计释放${Number(group.beamFutureRelease || 0)}`
-        : group.beamDemandReady
-          ? `可用${Number(group.beamWindowAvailable || 0)}轴${crossWorkshopText} · 空轴${Number(group.beamImmediateEmpty || 0)} · 预计释放${Number(group.beamFutureRelease || 0)}${Number(group.beamShortage || 0) ? ` · 缺${Number(group.beamShortage)}轴` : ""}`
-          : "需求待有效历史或台账均值依据",
+        : group.beamQuantityBasis
+          ? `可预选${Number(group.beamWindowAvailable || 0)}轴（按台账数量） · 空轴${Number(group.beamImmediateEmpty || 0)} · 预计释放${Number(group.beamFutureRelease || 0)}`
+          : group.beamWindowPending
+            ? `时窗待计算 · 空轴${Number(group.beamImmediateEmpty || 0)} · 预计释放${Number(group.beamFutureRelease || 0)}`
+            : group.beamDemandReady
+            ? `可用${Number(group.beamWindowAvailable || 0)}轴${crossWorkshopText} · 空轴${Number(group.beamImmediateEmpty || 0)} · 预计释放${Number(group.beamFutureRelease || 0)}${Number(group.beamShortage || 0) ? ` · 缺${Number(group.beamShortage)}轴` : ""}`
+            : "需求待有效历史或台账均值依据",
       // The first ledger reference is not an allocation. Include it here as well:
       // otherwise a one-row pool disappears when the assigned number is pending.
       referenceRows = (Array.isArray(group.beamCandidates) ? group.beamCandidates : []).slice(0, 3),
@@ -14523,7 +14556,11 @@
         // 正式排产的织轴在库里已是锁定事实，这里显示实际预占，不再报「时窗可用0轴」。
         beamWindowMetric = beamAllocatedQty
           ? `<div class="scheme-resource-metric"><i>织轴预占</i><b class="ok">已预占${beamAllocatedQty}轴</b></div>`
-          : `<div class="scheme-resource-metric"><i>目标时窗可用</i><b class="${Number(group.beamShortage || 0) ? "bad" : "ok"}">${Number(group.beamWindowAvailable || 0)}轴${Number(group.beamShortage || 0) ? ` · 缺${Number(group.beamShortage)}轴` : ""}</b></div>`,
+          : group.beamQuantityBasis
+            ? `<div class="scheme-resource-metric"><i>织轴预选</i><b class="${Number(group.beamShortage || 0) ? "bad" : "ok"}">${Number(group.beamWindowAvailable || 0)}轴 · 按台账数量${Number(group.beamShortage || 0) ? ` · 缺${Number(group.beamShortage)}轴` : ""}</b></div>`
+            : group.beamWindowPending
+              ? `<div class="scheme-resource-metric"><i>目标时窗可用</i><b>待计算</b></div>`
+              : `<div class="scheme-resource-metric"><i>目标时窗可用</i><b class="${Number(group.beamShortage || 0) ? "bad" : "ok"}">${Number(group.beamWindowAvailable || 0)}轴${Number(group.beamShortage || 0) ? ` · 缺${Number(group.beamShortage)}轴` : ""}</b></div>`,
         // 只有一组、且这组只覆盖一个批次时才算「单组」；同缸两批同机同规格会并成一组，
         // 此时必须露出「覆盖生产订单 / 批次」行，否则「需求 2 轴」会被读成「本行要 2 轴」。
         singleGroup = rows.length === 1 && (group.batches?.length || 0) < 2,
@@ -15935,6 +15972,8 @@
               dueResultClass = planned ? dueMeasurement.dueClass : "pending",
               // 资源组变红有两种原因：硬缺资源（轴/钢筘不可用）与时间不足（交接晚到）。
               // 两者都不能再显示「可按时交接」，但结论措辞要能区分，否则计划员会去查错方向。
+              // 时窗未知时 beamShortage 已改按台账数量判定：根数够需求即为 0、不阻断；
+              // 只有台账候选本身不够需求（或时窗已知的真实缺口）才会进入硬阻断。
               resourceHardBlocked = resourceGroups.some((group) => group.hasMissingResource || Number(group.beamShortage || 0) > 0),
               resourceLate = resourceGroups.some((group) => group.late),
               resourceHeaderClass = resourceHardBlocked || resourceLate
