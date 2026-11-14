@@ -63,6 +63,7 @@ _BATCH_SELECT = text(
         SELECT tenant_id, batch_id,
                SUM(GREATEST(shortage_qty - received_qty, 0)) AS material_shortage_qty
         FROM public.xinlan_purchase_requirement
+        WHERE tenant_id = :tenant_id
         GROUP BY tenant_id, batch_id
     ) material
       ON material.tenant_id = b.tenant_id AND material.batch_id = b.id
@@ -1783,8 +1784,10 @@ class ProductionBatchService:
                        p.preferred_loom_type, p.preparation_minutes, p.quality_requirement,
                        warp.material_code AS warp_material_code, warp.material_name AS warp_material_name,
                        weft.material_code AS weft_material_code, weft.material_name AS weft_material_name,
-                       beam.beam_code, beam.specification AS beam_specification,
-                       coalesce(beam.beam_type, p.beam_type) AS beam_type, beam.width AS beam_width,
+                       beam.beam_code,
+                       coalesce(tech_beam.beam_specification, beam.specification) AS beam_specification,
+                       coalesce(tech_beam.beam_type, beam.beam_type, p.beam_type) AS beam_type,
+                       beam.width AS beam_width,
                        comb.comb_code, comb.specification AS comb_specification,
                        comb.comb_no, comb.width AS comb_width
                 FROM public.xinlan_product_scheduling_parameter p
@@ -1794,6 +1797,18 @@ class ProductionBatchService:
                   ON weft.tenant_id = p.tenant_id AND weft.id = p.weft_material_id
                 LEFT JOIN public.xinlan_beam beam
                   ON beam.tenant_id = p.tenant_id AND beam.id = p.beam_id
+                LEFT JOIN LATERAL (
+                    SELECT NULLIF(trim(k.zhizhoulei), '') AS beam_type,
+                           NULLIF(trim(k.guige), '') AS beam_specification
+                    FROM stg.stg_raw_x_zhizaozhizhougongyika k
+                    WHERE NULLIF(trim(:item_c_spec), '') IS NOT NULL
+                      AND NULLIF(trim(k.guige), '') IS NOT NULL
+                      AND upper(trim(k.guige)) = upper(trim(:item_c_spec))
+                      AND NULLIF(trim(k.zhizhoulei), '') IS NOT NULL
+                    ORDER BY CASE WHEN upper(coalesce(k.status, '')) IN ('已上机', 'ACTIVE', '有效') THEN 0 ELSE 1 END,
+                             k.etl_ts DESC NULLS LAST, k.id DESC NULLS LAST
+                    LIMIT 1
+                ) tech_beam ON TRUE
                 LEFT JOIN public.xinlan_comb comb
                   ON comb.tenant_id = p.tenant_id AND comb.id = p.comb_id
                 WHERE p.tenant_id = :tenant_id AND p.product_id = :product_id
@@ -1806,6 +1821,7 @@ class ProductionBatchService:
                 "tenant_id": tenant_id,
                 "product_id": order_row["product_id"] if order_row else None,
                 "route_id": route_id,
+                "item_c_spec": order_row.get("product_spec") if order_row else None,
             },
         )
         scheduling_parameters = parameter_result.mappings().first()
