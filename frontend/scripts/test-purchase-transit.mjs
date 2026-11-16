@@ -1,0 +1,73 @@
+import assert from 'node:assert/strict';
+import {readFileSync,writeFileSync,mkdirSync} from 'node:fs';
+import {fileURLToPath} from 'node:url';
+import {spawnSync} from 'node:child_process';
+const base=new URL('../public/xinlan-v3.3.21/',import.meta.url);
+const index=readFileSync(new URL('index.html',base),'utf8');
+const template=index.split('<template id="yarn-purchaseTemplate">')[1].split('</template>')[0];
+assert.ok(!template.includes('ERP同步 · 只读'));
+const css=['yarn-inventory.css','purchase-plan.css'].map(n=>readFileSync(new URL('assets/css/'+n,base),'utf8')).join('\n');
+const script=readFileSync(new URL('assets/js/yarn-purchase-shared.js',base),'utf8');
+const dir=new URL('../../tmp/purchase_transit_20261102/',import.meta.url);mkdirSync(dir,{recursive:true});
+const setup=`
+const host=document.getElementById('host'),root=host.attachShadow({mode:'open'});host.dataset.initialMode='transit';
+root.appendChild(document.getElementById('template').content.cloneNode(true));
+window.XinlanModuleRegistry={getHost:()=>host};window.XinlanMasterData={registerMaterials(){},registerTransits(){}};
+window.calls=[];window.pageResets=0;window.pageErrors=[];window.failArrival=false;window.failRefresh=false;window.addEventListener('error',e=>window.pageErrors.push(e.message));
+window.XinlanPager={create:()=>({slice:r=>r,reset(){window.pageResets++}})};
+const tomorrow=new Date(Date.now()+86400000).toISOString().slice(0,10);
+const record={id:1,po:'PO-REAL',code:'010TEST',supplier:'真实供应商',qty:100,received:20,remaining:80,eta:tomorrow,latestDate:tomorrow,status:'partial',batches:[{qty:100,received:20,remaining:80,eta:tomorrow}]};
+window.fetch=async(url,options={})=>{
+window.calls.push({url,options});let data;
+if(url.endsWith('/arrival-plans')&&window.failArrival)return {ok:false,status:409,json:async()=>({msg:'采购数据已变化，请重新读取后保存'})};
+if(url.endsWith('/sync/transits')&&window.failRefresh)return {ok:false,status:500,json:async()=>({msg:'数据库刷新失败'})};
+if(url.includes('/param/list'))data={items:[]};
+else if(url.endsWith('/dashboard'))data={materials:[{code:'010TEST',name:'原纱',spec:'32S',type:'warp',stock:0,leftover:0,safety:0,daily:1,history:[],orders:[]}],transits:[record],leftovers:[],purchasePlans:[]};
+else if(url.endsWith('/arrival-plans')){const body=JSON.parse(options.body);record.batches=body.batches.map((b,i)=>({qty:Number(b.quantity),received:i?0:20,remaining:Number(b.quantity)-(i?0:20),eta:b.expected_date}));data={};}
+else if(url.endsWith('/transits/1'))data={...record,revision:'a'.repeat(64),receipts:[{receipt_no:'WMS-1',received_at:tomorrow,quantity:20}]};
+else if(url.endsWith('/sync/transits'))data={status:'SUCCESS'};
+else throw Error('Unexpected API '+url);
+return {ok:true,json:async()=>({data})};
+};
+`;
+const verify=`
+(async()=>{const wait=()=>new Promise(r=>setTimeout(r,30)),el=id=>root.getElementById(id),check=(v,m)=>{if(!v)throw Error(m)};
+try{
+await wait();await wait();
+check(el('inventoryModuleTitle').textContent==='采购待到','mode/title failed');
+check(!el('inventorySourceBadge'),'readonly badge remains');
+check(el('transitSyncBtn').textContent==='刷新数据','unexpected ERP sync');
+const cells=el('transitBody').rows[0].cells;
+check(cells.length===11&&cells[5].textContent==='80 kg'&&cells[6].textContent==='20 kg','pending/received columns differ from prototype');
+check([...el('transitBody').closest('table').querySelectorAll('thead th')].map(th=>th.textContent).join('|')==='序号|采购单号|纱线编码|规格|供应商|采购待到|已到货|计划到货|距今天|状态|操作','prototype headers differ');
+check(cells[10].querySelector('.transit-detail')?.textContent==='到货明细','operation column removed');
+check(cells[1].textContent==='PO-REAL','database id appended to purchase number');
+el('transitSearch').value='32S';el('transitSearch').dispatchEvent(new Event('input'));check(el('transitBody').rows[0].cells.length===11,'specification search failed');
+el('transitStatus').value='delayed';el('transitStatus').dispatchEvent(new Event('change'));check(el('transitBody').textContent.includes('没有符合'),'status filter failed');
+el('transitStatus').value='partial';el('transitStatus').dispatchEvent(new Event('change'));check(window.pageResets>=3,'filter did not reset pagination');
+el('transitBody').querySelector('.transit-detail').click();await wait();
+check(el('drawerMask').classList.contains('open')&&el('drawerBody').textContent.includes('WMS-1')&&el('drawerBody').textContent.includes('采购数量 100 kg'),'receipt detail or purchase total missing');
+root.querySelector('.arrival-qty').value=40;el('arrivalAdd').click();
+root.querySelectorAll('.arrival-qty')[1].value=60;el('arrivalSave').click();el('arrivalSave').click();await wait();await wait();
+const saves=window.calls.filter(c=>c.options.method==='PUT');check(saves.length===1,'double-click duplicate save');
+const payload=JSON.parse(saves[0].options.body);check(payload.batches.length===2&&payload.revision.length===64,'split plans missing');
+check(el('arrivalPlanRows').rows.length===2,'saved split did not round-trip');
+window.failArrival=true;el('arrivalSave').click();await wait();
+check(el('toast').textContent.includes('采购数据已变化'),'save conflict not shown');
+window.failArrival=false;
+el('drawerClose').click();el('transitSyncBtn').click();await wait();await wait();
+check(window.calls.some(c=>c.url.endsWith('/sync/transits'))&&!window.calls.some(c=>c.url.includes('incremental-sync')),'refresh triggered ERP');
+window.failRefresh=true;el('transitSyncBtn').click();await wait();
+check(el('toast').textContent.includes('数据刷新失败'),'refresh failure presented as success');
+check(window.pageErrors.length===0,window.pageErrors.join(';'));
+document.getElementById('result').textContent='PASS';
+await showTransitTableForScreenshot();
+}catch(error){document.getElementById('result').textContent='FAIL: '+error.message;}
+})();
+async function showTransitTableForScreenshot(){root.getElementById('drawerClose').click();await new Promise(r=>setTimeout(r,30));}`;
+const html='<meta charset="utf-8"><pre id="result">RUNNING</pre><div id="host"></div><template id="template"><style>'+css+'</style>'+template+'</template><script>'+setup+'</script><script>'+script+'</script><script>'+verify+'</script>';
+const fixture=new URL('page.html',dir);writeFileSync(fixture,html);
+const run=spawnSync('C:/Program Files/Google/Chrome/Application/chrome.exe',['--headless','--disable-gpu','--no-first-run','--no-default-browser-check','--window-size=1600,1000','--screenshot='+fileURLToPath(new URL('page.png',dir)),'--user-data-dir='+fileURLToPath(new URL('chrome-'+Date.now(),dir)),'--virtual-time-budget=5000','--dump-dom',fixture.href],{encoding:'utf8',timeout:20000,maxBuffer:6*1024*1024});
+assert.equal(run.status,0,run.stderr);writeFileSync(new URL('result.html',dir),run.stdout);
+assert.equal(run.stdout.match(/<pre id="result">([^<]*)<\/pre>/)?.[1],'PASS');
+console.log('PASS: browser purchase totals, remaining quantity, filters, page reset, receipt detail, split-plan save/readback, duplicate protection, refresh-only and removed badge');

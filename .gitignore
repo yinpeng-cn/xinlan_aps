@@ -9,6 +9,10 @@
 **/.runlogs/
 .idea/
 .vs/
+.ruff_cache/
+__pycache__/
+*.py[cod]
+node_modules/
 
 # Local scratch/build artifacts and deployment notes: never commit.
 # tmp/ contains build copies (node_modules) and probe output with credentials.
