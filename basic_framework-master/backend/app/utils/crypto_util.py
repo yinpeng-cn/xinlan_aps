@@ -18,9 +18,7 @@
 5. 程序会自动检测 ENC() 前缀并解密
 """
 
-import base64
 import os
-import re
 from typing import Optional
 
 from cryptography.fernet import Fernet, InvalidToken

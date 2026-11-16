@@ -36,7 +36,6 @@ class FileService:
         # 检查文件是否已存在（根据文件名和大小判断）
         async with async_db_session() as session:
             from sqlalchemy import select
-            from sqlalchemy.ext.asyncio import AsyncSession
 
             result = await session.execute(
                 select(FileRecordModel).where(

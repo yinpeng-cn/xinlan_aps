@@ -5,8 +5,6 @@ MinIO 工具类
 
 from datetime import datetime
 from io import BytesIO
-from pathlib import Path
-from urllib.parse import urljoin
 
 from fastapi import UploadFile
 from minio import Minio

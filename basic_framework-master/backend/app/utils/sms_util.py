@@ -8,7 +8,6 @@ import json
 from typing import Any
 
 from app.core.logger import log
-from app.utils.email_util import render_template
 
 
 def send_sms_by_config(

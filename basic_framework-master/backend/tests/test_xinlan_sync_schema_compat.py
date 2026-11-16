@@ -1,39 +1,25 @@
 """Exercise the real sync loader on connection-local PG temporary tables."""
 import asyncio
-import importlib.util
 import json
-from pathlib import Path
 import re
 
 import asyncpg
-from dotenv import dotenv_values
-
-ROOT = Path(__file__).resolve().parents[3]
-DIRECTORY = ROOT / 'node_red_aps_safe_migration'
-spec = importlib.util.spec_from_file_location('sync_compat', DIRECTORY / 'fix_sync_schema_compat.py')
-compat = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(compat)
 
 
-def test_schema_patch_is_idempotent_and_keeps_strict_checks():
-    sql = (DIRECTORY / '99_all_in_one_corrected.sql').read_text(encoding='utf8')
-    assert compat.patch_sql(sql) == sql
-    assert sql.count(compat.MARKER) == 1
-    assert "'COLUMN_MISMATCH'" in sql
-    for name in ['flows_latest_fixed.json', 'flows_latest_fixed_迁移单页版.json']:
-        nodes = json.loads((DIRECTORY / name).read_text(encoding='utf8'))
-        template = next(n['template'] for n in nodes if '-- >>> 21_load_public.sql' in n.get('template', ''))
-        assert template.count(compat.MARKER) == 1
+def test_flow_excludes_aps_owned_fields_and_keeps_strict_schema_checks(node_red_migration_sql):
+    sql = node_red_migration_sql
+    assert sql.count('APS_PROJECT_OWNED_PROCESS_FIELDS_V1') == 1
+    assert sql.count("s='process_route' AND x='specification'") == 2
+    assert sql.count("s='process_operation' AND x IN ('loss_rate','max_batch_qty','min_transfer_qty')") == 2
+    assert "jsonb_build_object('error_type','COLUMN_MISMATCH'," in sql
 
 
-def test_real_loader_preserves_aps_fields_and_rejects_unknown_drift():
-    asyncio.run(_verify_loader())
+def test_real_loader_preserves_aps_fields_and_rejects_unknown_drift(node_red_migration_sql, node_red_test_dsn):
+    asyncio.run(_verify_loader(node_red_migration_sql, node_red_test_dsn))
 
 
-async def _verify_loader():
-    env = dotenv_values(ROOT / 'basic_framework-master/backend/env/.env.dev')
-    conn = await asyncpg.connect(host=env['DATABASE_HOST'], port=int(env['DATABASE_PORT']),
-        database=env['DATABASE_NAME'], user=env['DATABASE_USER'], password=env['DATABASE_PASSWORD'])
+async def _verify_loader(sql, dsn):
+    conn = await asyncpg.connect(dsn)
     tx = conn.transaction()
     await tx.start()
     try:
@@ -71,7 +57,6 @@ async def _verify_loader():
         INSERT INTO stg_clean_purchase_requirement VALUES(110,'1','P1','PROPOSED');
         ''')
         schema = await conn.fetchval('SELECT nspname FROM pg_namespace WHERE oid=pg_my_temp_schema()')
-        sql = (DIRECTORY / '99_all_in_one_corrected.sql').read_text(encoding='utf8')
         # 按配置锚点定位回写 DO 块，不依赖后续章节标题（标题会随清洗段调整改名）。
         cfg_anchor = sql.index('cfg constant jsonb := jsonb_build_array(')
         start = sql.rindex('DO $$', 0, cfg_anchor)

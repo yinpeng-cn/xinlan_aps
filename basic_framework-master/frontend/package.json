@@ -21,13 +21,10 @@
     "npm:check": "npm-check-updates -u",
     "clean:cache": "rimraf node_modules/.cache",
     "prepare": "husky install",
-    "p": "plop",
-    "icon": "esno ./scripts/icon.ts",
     "preview": "vite preview",
     "type-check": "vue-tsc --noEmit",
     "lint:format": "prettier --write --loglevel warn \"src/**/*.{js,ts,json,tsx,css,less,vue,html,md}\"",
     "lint:style": "stylelint --fix \"**/*.{vue,less,postcss,css,scss}\" --cache --cache-location node_modules/.cache/stylelint/",
-    "lint:lint-staged": "lint-staged -c ./.husky/lintstagedrc.cjs",
     "lint:eslint": "eslint --cache \"src/**/*.{vue,ts,js}\" --fix",
     "check:env": "node check-config.js"
   },

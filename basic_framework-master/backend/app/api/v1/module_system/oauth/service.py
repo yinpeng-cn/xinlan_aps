@@ -1,7 +1,6 @@
 import hashlib
 import json
 import secrets
-import uuid
 from collections.abc import Sequence
 from datetime import datetime, timedelta
 from typing import Any

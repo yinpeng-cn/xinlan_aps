@@ -248,7 +248,6 @@ class UploadUtil:
                     async with aiofiles.open(local_path, "rb") as f:
                         content = await f.read()
                     # 创建一个新的 UploadFile 对象用于 MinIO 上传
-                    from io import BytesIO
 
                     class FakeUploadFile:
                         def __init__(self, filename, content, content_type):

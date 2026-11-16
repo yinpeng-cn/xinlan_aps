@@ -632,26 +632,6 @@ class ProductionBatchService:
             )
 
     @staticmethod
-    def _tail_rows_for_context(
-        context: dict,
-        batch_capacity_override: Decimal | None = None,
-    ) -> list[dict]:
-        batch_capacity = Decimal(str(
-            batch_capacity_override
-            if batch_capacity_override is not None
-            else context.get("batch_capacity")
-            or 0
-        ))
-        if batch_capacity <= 0:
-            return []
-        return [
-            row
-            for row in ProductionBatchService._active_batch_rows(context)
-            if row.get("quantity") is not None
-            and Decimal(str(row["quantity"])) < batch_capacity
-        ]
-
-    @staticmethod
     async def _latest_plan_for_current_batches(
         session: AsyncSession, tenant_id: str, context: dict,
         excluded_batch_ids: set[int] | None = None,

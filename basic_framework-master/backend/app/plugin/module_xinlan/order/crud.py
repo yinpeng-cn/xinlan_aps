@@ -1,6 +1,5 @@
 from collections.abc import Sequence
 from datetime import datetime, timezone
-from decimal import Decimal
 
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession

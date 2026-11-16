@@ -3,7 +3,7 @@ from datetime import datetime
 from sqlalchemy import Boolean, DateTime, Integer, String
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from app.core.base_model import MappedBase, ModelMixin, TenantMixin, UserMixin
+from app.core.base_model import ModelMixin, TenantMixin, UserMixin
 
 
 class UserRolesModel(TenantMixin):

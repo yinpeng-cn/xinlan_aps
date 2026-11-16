@@ -106,7 +106,6 @@ def oracle_events(rows, health):
             state = row.get('planstatus')
             if table.endswith('pianranplan') and row.get('finishstatus') == '已完成':
                 state = '已完成'
-            detail_table = table.replace('plan', 'plandetail')
             if table.endswith('shuranplan'):
                 linked = dye_details_by_plan.get(str(row.get('planid') or '').strip(), [])
             else:

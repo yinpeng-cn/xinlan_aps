@@ -1,10 +1,9 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Body, Depends, Path, Query
+from fastapi import APIRouter, Body, Depends, Path
 from fastapi.responses import JSONResponse
 
 from app.api.v1.module_system.auth.schema import AuthSchema
-from app.common.request import PaginationService
 from app.common.response import SuccessResponse
 from app.core.base_params import PaginationQueryParam
 from app.core.base_schema import BatchSetAvailable
@@ -68,7 +67,6 @@ async def get_tenant_available_controller(
     返回:
     - JSONResponse: 包含可用租户列表的响应
     """
-    from .schema import TenantQueryParam
 
     search = {"status": "0"}
     result_dict_list = await TenantService.get_tenant_list_service(auth=auth, search=search)

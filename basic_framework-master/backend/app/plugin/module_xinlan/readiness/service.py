@@ -766,12 +766,6 @@ class ReadinessService:
     # 检查 5 / 6：织轴、钢筘编号级可用性
     # ------------------------------------------------------------------
     @classmethod
-    async def _choose_resource(cls, context: dict, task: dict, resource_type: str, preferred_code: str | None) -> tuple[int | None, str | None]:
-        """单选入口：钢筘等按单编号占用的资源走这个。"""
-        picked = cls._choose_resources(context, task, resource_type, preferred_code, 1)
-        return picked[0] if picked else (None, None)
-
-    @classmethod
     def _choose_resources(
         cls,
         context: dict,

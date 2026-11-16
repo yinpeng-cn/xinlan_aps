@@ -27,8 +27,6 @@ from app.utils.excel_util import ExcelUtil
 from app.utils.hash_bcrpy_util import PwdUtil
 from app.utils.upload_util import UploadUtil
 
-from app.api.v1.module_system.user.model import UserRolesModel
-
 from .crud import UserCRUD
 from .schema import (
     CurrentUserUpdateSchema,

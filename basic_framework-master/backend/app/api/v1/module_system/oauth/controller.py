@@ -1,7 +1,7 @@
 from typing import Annotated
 
 from fastapi import APIRouter, Body, Depends, Path, Query, Request
-from fastapi.responses import RedirectResponse, JSONResponse
+from fastapi.responses import JSONResponse
 from redis.asyncio.client import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -53,7 +53,6 @@ async def authorize_controller(
     code_challenge_method: str | None = Query(default=None, description="PKCE挑战方法"),
 ) -> JSONResponse:
     """用户确认授权，返回授权码"""
-    from .schema import OauthAuthorizeReq
     req = OauthAuthorizeReq(
         client_id=client_id,
         redirect_uri=redirect_uri,

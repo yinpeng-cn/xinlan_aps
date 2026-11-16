@@ -1,42 +1,10 @@
-import type { DialogProps, DrawerProps, FormItemRule, PaginationProps } from "element-plus";
-import type { FormProps, TableProps, ColProps, ButtonProps, CardProps } from "element-plus";
-import type PageContent from "./PageContent.vue";
-import type PageModal from "./PageModal.vue";
-import type PageSearch from "./PageSearch.vue";
+import type { ButtonProps, PaginationProps, TableProps } from "element-plus";
 import type { CSSProperties } from "vue";
-
-export type PageSearchInstance = InstanceType<typeof PageSearch>;
-export type PageContentInstance = InstanceType<typeof PageContent>;
-export type PageModalInstance = InstanceType<typeof PageModal>;
 
 /**
  * 通用对象类型
  */
 export type IObject = Record<string, any>;
-
-/**
- * 组件类型定义
- */
-type DateComponent = "date-picker" | "time-picker" | "time-select" | "custom-tag" | "input-tag";
-type InputComponent = "input" | "select" | "input-number" | "cascader" | "tree-select";
-type OtherComponent =
-  | "text"
-  | "radio"
-  | "checkbox"
-  | "switch"
-  | "rate"
-  | "slider"
-  | "icon-select"
-  | "custom";
-export type ISearchComponent =
-  | DateComponent
-  | InputComponent
-  | "radio"
-  | "checkbox"
-  | "switch"
-  | "rate"
-  | "slider";
-export type IComponentType = DateComponent | InputComponent | OtherComponent;
 
 /**
  * 工具按钮类型定义
@@ -62,74 +30,6 @@ export type IToolsButton = {
   /** 按钮提示（支持字符串或Tooltip属性对象） */
   tooltip?: string | IObject;
 };
-
-/**
- * 工具按钮默认类型
- */
-export type IToolsDefault = ToolbarLeft | ToolbarRight | ToolbarTable | IToolsButton;
-
-/**
- * 操作数据接口
- */
-export interface IOperateData {
-  /** 操作名称 */
-  name: string;
-  /** 行数据 */
-  row: IObject;
-  /** 列数据 */
-  column: IObject;
-  /** 行索引 */
-  $index: number;
-}
-
-/**
- * 搜索配置接口
- */
-export interface ISearchConfig {
-  /** 权限前缀(如sys:user，用于组成权限标识)，不提供则不进行权限校验 */
-  permPrefix?: string;
-  /** 标签冒号(默认：false) */
-  colon?: boolean;
-  /** 表单项(默认：[]) */
-  formItems?: IFormItems<ISearchComponent>;
-  /** 是否开启展开和收缩(默认：true) */
-  isExpandable?: boolean;
-  /** 默认展示的表单项数量(默认：3) */
-  showNumber?: number;
-  /** 卡片属性 */
-  cardAttrs?: Partial<CardProps> & { style?: CSSProperties };
-  /** form组件属性 */
-  form?: IForm;
-  /** 自适应网格布局(使用时表单不要添加 style: { width: "200px" }) */
-  grid?: boolean | "left" | "right";
-  /** 自定义组件映射 */
-  customComponents?: Record<string, any>;
-  /** 是否显示搜索按钮(默认：true) */
-  showSearchButton?: boolean;
-  /** 是否显示重置按钮(默认：true) */
-  showResetButton?: boolean;
-  /** 搜索按钮权限 */
-  searchButtonPerm?: string | string[];
-  /** 重置按钮权限 */
-  resetButtonPerm?: string | string[];
-  /** 是否显示搜索区域切换按钮(默认：false) */
-  showToggle?: boolean;
-  /** 搜索区域切换按钮权限 */
-  togglePerm?: string | string[];
-  /** 自定义按钮组 */
-  customButtons?: Array<{
-    /** 按钮唯一标识 */
-    key: string;
-    /** 按钮文本 */
-    text: string;
-    /** 按钮属性 */
-    attrs?: IObject;
-    /** 按钮权限 */
-    perm?: string | string[];
-    /** 点击事件处理函数 */
-    handler?: (params: IObject, instance: any) => void;
-  }>;
-}
 
 /**
  * 内容配置接口
@@ -260,83 +160,4 @@ export interface IContentConfig<T = any> {
     perm?: string;
     [key: string]: any;
   }>;
-}
-
-/**
- * 模态框配置接口
- */
-export interface IModalConfig<T = any> {
-  /** 权限前缀(如sys:user，用于组成权限标识)，不提供则不进行权限校验 */
-  permPrefix?: string;
-  /** 标签冒号(默认：false) */
-  colon?: boolean;
-  /** 主键名(主要用于编辑数据,默认为id) */
-  pk?: string;
-  /** 组件类型(默认：dialog) */
-  component?: "dialog" | "drawer";
-  /** dialog组件属性 */
-  dialog?: Partial<Omit<DialogProps, "modelValue">>;
-  /** drawer组件属性 */
-  drawer?: Partial<Omit<DrawerProps, "modelValue">>;
-  /** 查看模式渲染方式(默认：form；可选：descriptions) */
-  viewMode?: "form" | "descriptions";
-  /** descriptions组件属性（当 viewMode 为 descriptions 时生效） */
-  descriptions?: IObject;
-  /** form组件属性 */
-  form?: IForm;
-  /** 表单项 */
-  formItems: IFormItems<IComponentType>;
-  /** 提交之前处理 */
-  beforeSubmit?: (data: T) => void;
-  /** 提交的网络请求函数(需返回promise) */
-  formAction?: (data: T) => Promise<any>;
-}
-
-/**
- * 表单属性类型
- */
-export type IForm = Partial<Omit<FormProps, "model" | "rules">>;
-
-/**
- * 表单项类型
- */
-export type IFormItems<T = IComponentType> = Array<{
-  /** 组件类型(如input,select,radio,custom等) */
-  type: T;
-  /** 标签提示 */
-  tips?: string | IObject;
-  /** 标签 */
-  label: string;
-  /** 属性名 */
-  prop: string;
-  /** 属性 */
-  attrs?: IObject;
-  /** 选项 */
-  options?: Array<{ label: string; value: any; [key: string]: any }> | Ref<any[]>;
-  /** 规则 */
-  rules?: FormItemRule[];
-  /** 初始值 */
-  initialValue?: any;
-  /** 插槽名称 */
-  slotName?: string;
-  /** 是否隐藏 */
-  hidden?: boolean;
-  /** 列属性 */
-  col?: Partial<ColProps>;
-  /** 事件 */
-  events?: Record<string, (...args: any) => void>;
-  /** 初始化函数 */
-  initFn?: (item: IObject) => void;
-}>;
-
-/**
- * 页面表单接口
- */
-export interface IPageForm {
-  /** 主键 */
-  pk?: string;
-  /** 表单属性 */
-  form?: IForm;
-  /** 表单项 */
-  formItems: IFormItems<IComponentType>;
 }

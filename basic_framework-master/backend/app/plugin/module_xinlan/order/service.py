@@ -212,7 +212,6 @@ class SalesOrderService:
                 msg="请求体未提供任何订单号", status_code=400
             )
 
-        mode = "MOCK" if MarketingClient._is_mock_mode() else "LIVE"
         items: list[MarketingImportResultItemSchema] = []
         is_mock = MarketingClient._is_mock_mode()
 

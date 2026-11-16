@@ -1067,28 +1067,6 @@ class ScheduleService:
         ]
 
     @classmethod
-    async def _reusable_own_combs(
-        cls, session: AsyncSession, tenant_id: str, task: ScheduleTaskModel
-    ) -> list[str]:
-        """本任务仍持有的钢筘编号（HELD 预占口径），确认/调整时原号复用。
-
-        试排生成即预占后本任务的筘已翻「上织机中」、不再出现在空闲候选池里，
-        只认本任务自己的 HELD 预占，不重挑空闲筘，避免编号无痕跳变。
-        """
-        return list(
-            (
-                await session.scalars(
-                    select(ScheduleResourceReservationModel.resource_code).where(
-                        ScheduleResourceReservationModel.tenant_id == tenant_id,
-                        ScheduleResourceReservationModel.task_id == task.id,
-                        ScheduleResourceReservationModel.resource_type == "COMB",
-                        ScheduleResourceReservationModel.status == "HELD",
-                    )
-                )
-            ).all()
-        )
-
-    @classmethod
     async def _task_support_resources(
         cls,
         session: AsyncSession,
@@ -1296,7 +1274,6 @@ class ScheduleService:
             await get_json_param("xinlan_operational_rules", session, tenant_id=tenant_id)
         ).get("resource", {})
         beam_buffer_hours = resource_rules.get("beam_turnaround_hours")
-        beam_strict_type = rule_flag(resource_rules.get("beam_type_strict_check"), True)
 
         # 优先同分类同原纱历史逐批均值；无历史用经授权的台账均值兼容，不能默认一根。
         demand = await cls._beam_demand_from_history(
@@ -1551,19 +1528,6 @@ class ScheduleService:
             raise CustomException(msg=f"任务 {task.task_no}：{verdict['detail']}", status_code=400)
         resources.extend(("MATERIAL", y["material_code"]) for y in yarn_context["yarns"])
         return resources
-
-    @classmethod
-    async def _hold_trial_resources(
-        cls,
-        session: AsyncSession,
-        tenant_id: str,
-        tasks: list[ScheduleTaskModel],
-        machines: list[MachineModel],
-        now: datetime,
-    ) -> dict:
-        """兼容旧调用：候选方案禁止写入正式预占或物理状态。"""
-        return {"reserved_task_count": 0, "reserved_beam_count": 0,
-                "reserved_comb_count": 0, "warnings": []}
 
     @staticmethod
     def _dependency_earliest(
@@ -2403,7 +2367,6 @@ class ScheduleService:
             duration = max(1, end_minute - start)
             fixed = model.NewIntervalVar(start, duration, start + duration, f"locked_{task.id}")
             machine_intervals[task.machine_id].append(fixed)
-        machine_ids_by_code = {machine.machine_code: machine.id for machine in machines}
         # MACHINE 类型预占已通过 task_windows 注入（已锁定任务的固定区间），
         # 再注入一次会产生重叠固定区间 → NoOverlap INFEASIBLE。
         # 这里只注入 NON-MACHINE 类型（BEAM/COMB/MATERIAL）——但它们是离散资源，
@@ -5760,8 +5723,6 @@ class ScheduleService:
             policy_config = {**policy_config, "general": {**(policy_config.get("general") or {}),
                                                        "placementAnchor": "asap"}}
         capacity_basis = planning_params["capacity_basis"]
-        completion_weight = planning_params["completion_weight"]
-        early_days = planning_params["early_days"]
         tie_break = planning_params["tie_break"]
         due_weight = planning_params["due_weight"]
         due_segments = planning_params["due_segments"]
@@ -5858,26 +5819,6 @@ class ScheduleService:
                 )
                 for machine in eligible
             }
-
-        def _effective_completion_minute(batch: dict, end_at: datetime) -> int:
-            """尽早开工=越早越好；贴交期才在允许提前范围内截平。"""
-            completion = max(0, int((end_at - epoch).total_seconds() // 60))
-            if placement_anchor == "asap":
-                return completion
-            due_at = batch.get("due_at")
-            if not due_at:
-                return completion
-            effective_due = due_end(due_at)
-            delay_days = customer_delay_days.get(
-                str(batch.get("customer_level") or "").strip().upper(), 0,
-            )
-            if delay_days:
-                effective_due += timedelta(days=delay_days)
-            earliest_allowed = max(
-                0,
-                int((effective_due - timedelta(days=early_days) - epoch).total_seconds() // 60),
-            )
-            return max(completion, earliest_allowed)
 
         def _heuristic_batch_key(batch: dict):
             """与 CP-SAT 同源的交期分段和客户等级优先级，用于回退顺序。"""
@@ -6003,7 +5944,6 @@ class ScheduleService:
                         if preferred_ids and machine_candidate.id not in preferred_ids
                         else 0
                     )
-                    effective_completion = _effective_completion_minute(batch, window[1])
                     blockers = cls._resource_blockers(
                         machine_candidate,
                         task_windows + generated_tasks,

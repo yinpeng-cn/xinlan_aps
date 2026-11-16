@@ -1,36 +1,31 @@
 """Inventory-only seed filtering; test data stays in connection-local temp tables."""
 import asyncio
-import importlib.util
-from pathlib import Path
 
 import asyncpg
-from dotenv import dotenv_values
-
-ROOT = Path(__file__).resolve().parents[3]
-MIGRATION = ROOT / 'node_red_aps_safe_migration'
-spec = importlib.util.spec_from_file_location('inventory_filter', MIGRATION / 'fix_yarn_inventory_demo_filter.py')
-patch = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(patch)
 
 
-def test_patch_changes_inventory_receipts_only():
-    sql = (MIGRATION / '99_all_in_one_corrected.sql').read_text(encoding='utf8')
-    original = sql.replace('\n' + patch.PREDICATE, '')
-    assert patch.patch_sql(original) == sql
-    assert patch.patch_sql(sql) == sql
-    assert sql.count(patch.MARKER) == 1
+def _inventory_receipt_query(sql):
+    start = sql.index('WITH inb AS (', sql.index('TRUNCATE TABLE stg.stg_clean_inventory_lot;'))
+    end = sql.index(',\noutb AS (', start)
+    return sql[start:end]
+
+
+def test_demo_receipt_filter_is_scoped_to_inventory(node_red_migration_sql):
+    sql = node_red_migration_sql
+    predicate = "coalesce(memo, '') NOT LIKE '辅助排程测试：备货入库%'"
+    assert sql.count('APS_INVENTORY_DEMO_FILTER_V1') == 1
+    assert sql.count(predicate) == 1
+    assert predicate in _inventory_receipt_query(sql)
     assert 'APS_YARN_SOURCE_INTEGRITY_V1_BEGIN' not in sql
     assert 'APS_YARN_RETURN_MAPPING_V1_BEGIN' not in sql
 
 
-def test_real_receipts_preserved_and_explicit_seed_receipts_excluded():
-    asyncio.run(_verify())
+def test_real_receipts_preserved_and_explicit_seed_receipts_excluded(node_red_migration_sql, node_red_test_dsn):
+    asyncio.run(_verify(_inventory_receipt_query(node_red_migration_sql), node_red_test_dsn))
 
 
-async def _verify():
-    env = dotenv_values(ROOT / 'basic_framework-master/backend/env/.env.dev')
-    connection = await asyncpg.connect(host=env['DATABASE_HOST'], port=int(env['DATABASE_PORT']),
-        database=env['DATABASE_NAME'], user=env['DATABASE_USER'], password=env['DATABASE_PASSWORD'])
+async def _verify(receipt_query, dsn):
+    connection = await asyncpg.connect(dsn)
     try:
         async with connection.transaction():
             await connection.execute('''CREATE TEMP TABLE inventory_filter_receipts (
@@ -42,10 +37,7 @@ async def _verify():
                 ('REAL-STK','Y3',7,'待检','正常入库'),
             ])
             await connection.execute('CREATE TEMP TABLE inventory_filter_headers(id text,in_type text) ON COMMIT DROP')
-            sql = (MIGRATION / '99_all_in_one_corrected.sql').read_text(encoding='utf8')
-            start = sql.index('WITH inb AS (',sql.index('TRUNCATE TABLE stg.stg_clean_inventory_lot;'))
-            end = sql.index(',\noutb AS (',start)
-            query = sql[start:end].replace('stg.stg_raw_srm_wms_yarnindtl','pg_temp.inventory_filter_receipts').replace('stg.stg_raw_srm_wms_yarnin','pg_temp.inventory_filter_headers') + ' SELECT * FROM inb'
+            query = receipt_query.replace('stg.stg_raw_srm_wms_yarnindtl','pg_temp.inventory_filter_receipts').replace('stg.stg_raw_srm_wms_yarnin','pg_temp.inventory_filter_headers') + ' SELECT * FROM inb'
             rows = {r['barcode']:r for r in await connection.fetch(query)}
             assert set(rows) == {'REAL','REAL-STK'}
             assert rows['REAL']['in_qty'] == 15
