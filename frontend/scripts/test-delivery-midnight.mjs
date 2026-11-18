@@ -1,0 +1,30 @@
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import vm from 'node:vm';
+const src=readFileSync(new URL('../public/xinlan-v3.3.21/assets/js/plan-schedule.js',import.meta.url),'utf8');
+const ctx={xinlanGanttEndDate:()=>{throw Error('must use backend timestamp');}};vm.createContext(ctx);
+vm.runInContext(src.slice(src.indexOf('  function xinlanDeliveryDeadline'),src.indexOf('  function K(e)')),ctx);
+const evaluate=end=>ctx.xinlanSchemeDeliveryTiming([{ganttEndAt:end}],'2026-11-27');
+assert.equal(evaluate('2026-11-26T16:00:00Z').buffer,0);
+assert.equal(evaluate('2026-11-26T16:00:01Z').buffer,-1);
+assert.equal(evaluate('2026-11-27T16:00:00Z').buffer,-1);
+assert.equal(evaluate('2026-11-25T16:00:00Z').buffer,1);
+assert(evaluate('2026-11-26T16:00:00Z').finishText.includes('2026/11/27'));
+assert(evaluate('2026-11-26T16:00:00Z').finishText.includes('00:00'));
+assert.equal(ctx.xinlanSchemeDeliveryTiming([],'2026-11-27').buffer,null);
+console.log('PASS: Shanghai midnight deadline, exact finish timestamps, second-level lateness, full-day buffer');
+
+assert.equal(ctx.xinlanDeliveryDeadline('2026-11-27 17:30').toISOString(),'2026-11-27T09:30:00.000Z');
+assert.equal(ctx.xinlanDeliveryDeadline('2026-11-27T09:30:00Z').toISOString(),'2026-11-27T09:30:00.000Z');
+assert.equal(ctx.xinlanSchemeDeliveryTiming([{ganttEndAt:'2026-11-27T09:30:00Z'}],'2026-11-27 17:30').buffer,0);
+console.log('PASS: explicit deadline time and timezone preserved');
+
+const margin=ctx.xinlanDeliveryMarginText;
+assert.equal(margin(null),'待计算');
+assert.equal(margin(24),'24 小时');
+assert.equal(margin(-24),'逾期 24 小时');
+assert.equal(margin(36),'1.5 天');
+assert.equal(margin(-36),'逾期 1.5 天');
+assert.equal(margin(-0.1),'逾期 0.1 小时');
+assert.equal(margin(-0.001),'逾期 不足 0.01 小时');
+console.log('PASS: margins switch to days only past 24 hours and preserve fractional lateness');
