@@ -1,8 +1,14 @@
 import asyncio
+from contextlib import nullcontext
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 import pytest
 from app.core.exceptions import CustomException
+from app.plugin.module_xinlan.production_batch.schema import ProductionBatchConfirmSchema, ProductionBatchPlanSchema
+from app.plugin.module_xinlan.production_batch.service import ProductionBatchService
 from app.plugin.module_xinlan.schedule.fallback_rules import configured_minutes
+from app.plugin.module_xinlan.schedule.schema import ScheduleConfirmSchema, ScheduleGenerateSchema
+from app.plugin.module_xinlan.schedule.service import ScheduleService
 from app.plugin.module_xinlan.schedule.yarn_contract import assess_yarn_supply
 from app.plugin.module_xinlan.readiness.service import ReadinessService
 
@@ -65,3 +71,50 @@ def test_unlocked_scheduled_task_does_not_retain_formal_route():
     tasks = [dict(kind='dye',status='SCHEDULED',task_route_id=7,lock_state='UNLOCKED'),
              dict(kind='weave',status='RUNNING',task_route_id=7,lock_state='LOCKED')]
     assert ReadinessService._formal_route_id(dict(status='CONFIRMED'),tasks) is None
+
+
+def test_generate_does_not_touch_existing_plan_while_formal_schedule_owns_lock(monkeypatch):
+    release = AsyncMock()
+    monkeypatch.setattr(ScheduleService, "_release_expired_machine_plan_reservations", release)
+    session = SimpleNamespace(scalar=AsyncMock(return_value=False))
+
+    with pytest.raises(CustomException, match="排产操作正在处理") as exc:
+        asyncio.run(ScheduleService.generate_plan(session, "tenant-a", ScheduleGenerateSchema(), None))
+
+    assert exc.value.status_code == 409
+    session.scalar.assert_awaited_once()
+    lock_sql, params = session.scalar.await_args.args
+    assert "pg_try_advisory_xact_lock" in str(lock_sql)
+    assert params == {"key": "formal-schedule:tenant-a"}
+    release.assert_not_awaited()
+
+
+def test_formal_schedule_takes_lock_before_writing_resource_reservations(monkeypatch):
+    session = SimpleNamespace(begin_nested=nullcontext, execute=AsyncMock())
+
+    async def release_expired(session, tenant_id):
+        session.execute.assert_awaited_once()
+        lock_sql, params = session.execute.await_args.args
+        assert "pg_advisory_xact_lock" in str(lock_sql)
+        assert params == {"key": f"formal-schedule:{tenant_id}"}
+
+    result = {"id": 1, "status": "CONFIRMED"}
+    monkeypatch.setattr(ScheduleService, "_release_expired_machine_plan_reservations", release_expired)
+    monkeypatch.setattr(ScheduleService, "_confirm_plan_transaction", AsyncMock(return_value=result))
+
+    assert asyncio.run(ScheduleService.confirm_plan(session, "tenant-a", 1, ScheduleConfirmSchema(), None)) == result
+
+
+@pytest.mark.parametrize("method,schema", [
+    ("confirm_split_merge", ProductionBatchConfirmSchema),
+    ("generate_schedule_chain", ProductionBatchPlanSchema),
+])
+def test_production_batch_operations_respect_formal_schedule_lock(method, schema, monkeypatch):
+    load_order = AsyncMock()
+    monkeypatch.setattr(ProductionBatchService, "get_order_context", load_order)
+    session = SimpleNamespace(execute=AsyncMock(), scalar=AsyncMock(return_value=False))
+    with pytest.raises(CustomException) as conflict:
+        asyncio.run(getattr(ProductionBatchService, method)(session, "t", "PO-1", schema.model_construct(), None))
+    assert conflict.value.status_code == 409
+    assert session.scalar.await_args.args[1] == {"key": "formal-schedule:t"}
+    load_order.assert_not_awaited()

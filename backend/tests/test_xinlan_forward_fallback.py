@@ -10,6 +10,18 @@ from app.plugin.module_xinlan.schedule.service import ScheduleService
 NOW = datetime(2026, 11, 4, tzinfo=timezone.utc)
 
 
+@pytest.fixture(autouse=True)
+def freeze_service_clock(monkeypatch):
+    import app.plugin.module_xinlan.schedule.service as module
+
+    class FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return NOW.astimezone(tz) if tz else NOW.replace(tzinfo=None)
+
+    monkeypatch.setattr(module, "datetime", FixedDateTime)
+
+
 def fixture():
     tasks = [NS(id=i, task_no=str(i), machine_id=i, sequence_no=i,
         process_operation_id=i, start_at=NOW+timedelta(days=1), end_at=NOW+timedelta(days=1,hours=1),
@@ -159,11 +171,12 @@ def test_real_formal_refresh_rebuilds_or_restores_without_accepting_stale_envelo
         assert plan.summary=={'keep':42}
     else:
         asyncio.run(ScheduleService._refresh_formal_candidate(session,'1',plan,tasks))
-        assert plan.summary['formal_placement'][0]['strategy']=='BACKWARD'
+        assert plan.summary['formal_placement'][0]['strategy']=='FORWARD'
+        assert plan.summary['formal_placement'][0]['due_risk']
         assert session.deleted==1 and session.flushed==1
         assert sum(s.processing_minutes for s in session.added)==420
-        assert all(t.end_at < NOW for t in tasks)
-        assert all('按交期倒排' in t.warning_text for t in tasks)
+        assert all(t.start_at >= NOW for t in tasks)
+        assert all('交期风险' in t.warning_text for t in tasks)
 
 
 def test_formal_refresh_falls_back_to_forward_with_due_risk(monkeypatch):

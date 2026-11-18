@@ -10,6 +10,7 @@ const sandbox={Number,Boolean,Math,Date,JSON,purchaseInboundUsable:true,dayOffse
  effectiveTransitsOf:(m,h)=>transits.filter(t=>t.code===m.code&&t.status==='shipping'&&t.dayOffset>=0&&t.dayOffset<h),
  effectiveTransitOf:(m,h)=>sandbox.effectiveTransitsOf(m,h).reduce((sum,t)=>sum+t.qty-t.received,0),
  initialStockOf:m=>m.stock+m.leftover,
+ pickedOf:()=>0,
  demandOf:(m,h)=>sandbox.forecastOrderItems(m,h).reduce((sum,r)=>sum+r.task.qty,0)};
 vm.createContext(sandbox);
 for(const [a,b] of [['function activePurchasePlansOf(', 'function currentHorizon('],['function dailySeries(', 'function riskOf(']]){
@@ -31,3 +32,32 @@ assert.equal(sandbox.inboundOf(m,7),110,'same PO/material is counted once');
 transits[0].status='received';assert.equal(sandbox.pendingPurchaseOf(m,7),0,'fully received ERP order must not revive stale local coverage');
 sandbox.purchaseInboundUsable=false;assert.equal(sandbox.pendingPurchaseOf(m,7),0);assert.deepEqual(Array.from(sandbox.arrivals(m,3)),[0,0,0]);
 console.log('PASS: dated demand, draft exclusion, per-batch outstanding supply, horizon boundaries, own-plan exclusion, ERP duplicate protection, configured supply switch');
+
+const planSource = fs.readFileSync(new URL('../public/xinlan-v3.3.21/assets/js/plan-schedule.js', import.meta.url), 'utf8');
+const drawerNodes = Object.fromEntries(['#planYarnSupplyBody', '#planYarnSupplySub', '#planYarnSupplyEnter'].map(id => [id, {}]));
+const availableMaterials = [
+  {code:'Y-SHORT', demandKg:109.06, stockKg:108},
+  {code:'Y-COVERED', demandKg:3, stockKg:1},
+  {code:'Y-LATE', demandKg:3, stockKg:1},
+];
+const drawerScope = {
+  F: String,
+  xinlanYarnSupplyPayload: () => ({materials:availableMaterials, latestAt:'2026-11-03', status:'缺料'}),
+  xinlanEnsureYarnSupplyDrawer: () => ({querySelector:id => drawerNodes[id], classList:{add(){}}}),
+  xinlanMergeYarnSupplyRows: detail => detail.rows || [],
+  window: {XinlanYarnInventoryBridge:{getSupplyDetail: material => (
+    material.code === 'Y-SHORT' ? {} : {rows:[{remaining:2, latest:material.code === 'Y-LATE' ? '2026-11-04' : '2026-11-03'}]}
+  )}},
+};
+vm.createContext(drawerScope);
+vm.runInContext(planSource.slice(
+  planSource.indexOf('  function xinlanRenderYarnSupplyDrawer('),
+  planSource.indexOf('  function xinlanOpenYarnInventory('),
+), drawerScope);
+drawerScope.xinlanRenderYarnSupplyDrawer({});
+const [short, covered, late] = [...drawerNodes['#planYarnSupplyBody'].innerHTML.matchAll(/<section class="plan-yarn-track[^"]*">[\s\S]*?<\/section>/g)].map(match => match[0]);
+assert.match(short, /plan-yarn-track has-shortage[\s\S]*Y-SHORT[\s\S]*class="plan-yarn-shortage">缺料 · 待落实 1\.06 kg<\/strong>/);
+assert.match(covered, /Y-COVERED[\s\S]*待落实 0 kg/);
+assert.doesNotMatch(covered, /has-shortage|plan-yarn-shortage/);
+assert.match(late, /plan-yarn-track has-shortage[\s\S]*Y-LATE[\s\S]*待落实 2 kg[\s\S]*晚于最迟到仓/);
+console.log('PASS: material-level shortage, on-time and late purchase protection');

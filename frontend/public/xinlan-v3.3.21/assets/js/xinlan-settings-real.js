@@ -30,9 +30,7 @@
 
   // 渠道码 → 页面文案；目前后端只有站内消息（框架公告表）这一条投递链路
   const NOTICE_CHANNELS = [
-    { code: "inapp", label: "站内消息", deliverable: true },
-    { code: "wecom", label: "企业微信", deliverable: false },
-    { code: "mail", label: "邮件", deliverable: false }
+    { code: "inapp", label: "站内消息", deliverable: true }
   ];
 
   const rows = new Map(); // config_key -> {id, config_name, config_type, status, description, config_value}
@@ -313,12 +311,13 @@
       if (input.__channelBound) return;
       input.__channelBound = true;
       input.addEventListener("change", async () => {
-        const next = [...group.querySelectorAll("[data-notice-channel]")]
-          .filter((el) => el.checked)
-          .map((el) => el.dataset.noticeChannel);
+      const channels = new Set(String(valueOf(PARAM_KEYS.noticeChannels) ?? "").split(",").map(item => item.trim()).filter(Boolean));
+      if (input.checked) channels.add(input.dataset.noticeChannel);
+      else channels.delete(input.dataset.noticeChannel);
+      const next = [...channels];
         try {
           await saveParam(PARAM_KEYS.noticeChannels, next.join(","));
-          toast(root, `通知渠道已保存：${next.map(codeText).join("、") || "无"}`);
+          toast(root, input.checked ? "站内消息已启用" : "站内消息已停用");
           window.dispatchEvent(new CustomEvent("xinlan:params-changed", { detail: { key: PARAM_KEYS.noticeChannels } }));
         } catch (error) {
           toast(root, `保存失败：${error.message}`, true);
@@ -328,7 +327,7 @@
     });
     if (note) {
       note.textContent = loaded
-        ? "站内消息：消息中心按登录账号读取已启用公告，已读状态存库、换设备一致。企业微信 / 邮件：后端暂无投递实现，勾选只保存偏好，不会外发。"
+        ? "站内消息：消息中心按登录账号读取已启用公告，已读状态存库、换设备一致。"
         : `参数读取失败：${loadError || "未加载"}，渠道显示的是默认值。`;
     }
   }

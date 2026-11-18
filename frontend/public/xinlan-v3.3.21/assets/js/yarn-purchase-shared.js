@@ -18,6 +18,8 @@ const $=id=>document.getElementById(id), fmt=n=>Number(n||0).toLocaleString('zh-
 function escapeHtml(value){return String(value??'').replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));}
 function currentOperatorLabel(){const el=nativeDocument.getElementById('currentUserName');return String(el?.textContent||'').trim()}
 const typeText={warp:'经纱',weft:'纬纱',both:'经纬通用'},statusText={shortage:'紧缺',tight:'紧张',sufficient:'充足',unknown:'库存待核对'},transitText={shipping:'采购待到',delayed:'采购延期',received:'已到货',partial:'部分到货'};
+const transitDelayed=t=>t.delayed===true||t.status==='delayed';
+const purchasePushUnavailable=()=>toast('未配置鑫兰采购计划接口，建议未推送，草稿仍保留。','error');
 // 纱线/在途演示数据已移除：列表数据全部来自后端 /xinlan/yarn/dashboard。
 const materials=[];
 const transits=[];
@@ -327,7 +329,7 @@ function filtered(){const h=currentHorizon(),kw=$('searchInput').value.trim().to
 
 function purchasePlansForStatusOf(m,h){return plansOfCode(m.code).filter(p=>p.status!=='cancelled'&&(!Number.isFinite(p.etaOffset)||(p.etaOffset>=0&&p.etaOffset<h)))}
 const purchaseInventoryStatusText={draft:'已下计划',submitted:'已下计划',ordered:'采购待到',partial:'部分到货',received:'已入库',overdue:'采购延期'};
-function procurementStatusOf(m,h){const plans=purchasePlansForStatusOf(m,h),priority=['overdue','draft','submitted','ordered','partial','received'];if(plans.length){const status=priority.find(s=>plans.some(p=>p.status===s))||plans[0].status;const label=purchaseInventoryStatusText[status]||purchaseStatusText[status]||status;return plans.length>1?`${label}等${plans.length}笔`:label}const trs=effectiveTransitsOf(m,h);if(trs.length)return trs.some(t=>t.status==='delayed')?'采购延期':'采购待到';return '无采购'}
+function procurementStatusOf(m,h){const plans=purchasePlansForStatusOf(m,h),priority=['overdue','draft','submitted','ordered','partial','received'];if(plans.length){const status=priority.find(s=>plans.some(p=>p.status===s))||plans[0].status;const label=purchaseInventoryStatusText[status]||purchaseStatusText[status]||status;return plans.length>1?`${label}等${plans.length}笔`:label}const trs=effectiveTransitsOf(m,h);if(trs.length)return trs.some(transitDelayed)?'采购延期':'采购待到';return '无采购'}
 
 function pageNumbers(current,total){
 const pages=[];
@@ -526,7 +528,7 @@ $('pcPlanBody').innerHTML=data.map((p)=>{
     <td>${escapeHtml(p.supplier||'—')}<div class="material-sub">单价 ${pcCurrency(p.unitPrice).replace('CN¥','¥')}/kg</div></td>
     <td>${pcDateText(p.latestDate)}<div class="material-sub ${days<0?'negative':''}">${!Number.isFinite(days)?(p.isErpLinked?'未提供承诺到货日':'待正式排产确认'):days<0?`已逾期 ${Math.abs(days)} 天`:`剩余 ${days} 天`}</div></td>
     <td><span class="pc-status ${pcStatusClass(p.status)}">${purchaseStatusText[p.status]||'未知状态'}</span></td>
-    <td>${!p.isErpLinked&&p.status==='draft'?`<span class="action-link primary" data-pc-action="submit" data-plan="${escapeHtml(p.planNo)}">提交</span>`:''}${!p.isErpLinked&&p.status==='submitted'?`<span class="action-link primary" data-pc-action="order" data-plan="${escapeHtml(p.planNo)}">下单</span>`:''}${!p.isErpLinked&&['ordered','partial','overdue'].includes(p.status)?`<span class="action-link" data-pc-action="receive" data-plan="${escapeHtml(p.planNo)}">到货</span>`:''}${canCancel?`<span class="action-link danger-link" data-pc-action="cancel" data-plan="${escapeHtml(p.planNo)}">取消</span>`:''}${canEdit?`<span class="action-link" data-pc-action="edit" data-plan="${escapeHtml(p.planNo)}">编辑</span>`:''}<span class="action-link" data-pc-action="detail" data-plan="${escapeHtml(p.planNo)}">详情</span></td>
+    <td>${!p.isErpLinked&&p.status==='draft'?`<span class="action-link primary" data-pc-action="submit" data-plan="${escapeHtml(p.planNo)}">提交</span>`:''}${canCancel?`<span class="action-link danger-link" data-pc-action="cancel" data-plan="${escapeHtml(p.planNo)}">取消</span>`:''}${canEdit?`<span class="action-link" data-pc-action="edit" data-plan="${escapeHtml(p.planNo)}">编辑</span>`:''}<span class="action-link" data-pc-action="detail" data-plan="${escapeHtml(p.planNo)}">详情</span></td>
   </tr>`;
 }).join('');
 }
@@ -883,15 +885,14 @@ const plan=purchasePlans.find(p=>p.planNo===planNo);if(!plan)return;
 if(action==='detail')return openPcDetail(plan);
 if(plan.isErpLinked)return toast('ERP来源记录为只读关联，请在源系统维护','error');
 if(action==='edit')return openPcEdit(plan);
-if(action==='order'||action==='receive')return pcOpenExecution(plan,action);
-if(purchasePlanUpdating.has(planNo))return;
-if(action==='cancel'&&!confirm(`确认取消采购计划 ${planNo} 吗？`))return;
-const status={submit:'submitted',cancel:'cancelled'}[action];if(!status)return;
+if(action==='submit')return purchasePushUnavailable();
+if(action!=='cancel'||purchasePlanUpdating.has(planNo))return;
+if(!confirm(`确认取消采购计划 ${planNo} 吗？`))return;
 purchasePlanUpdating.add(planNo);
 try{
-const saved=await updatePurchasePlanToBackend({...plan,status});
+const saved=await updatePurchasePlanToBackend({...plan,status:'cancelled'});
 renderPurchasePage();renderInventory();renderForecast();refreshOpenProcurementDrawer(saved);
-toast(action==='submit'?'采购计划已提交并保存':'采购计划已取消并保存');
+toast('采购计划已取消并保存');
 }catch(error){toast(`操作失败：${error.message}`,'error')}
 finally{purchasePlanUpdating.delete(planNo)}
 }
@@ -1084,9 +1085,9 @@ $('pcResetBtn')?.addEventListener('click',()=>{$('pcSearch').value='';$('pcStatu
 $('pcOnlyUrgentBtn')?.addEventListener('click',()=>{pcOnlyUrgent=!pcOnlyUrgent;$('pcOnlyUrgentBtn').textContent=pcOnlyUrgent?'查看全部':'仅看加急';pcPager.reset();renderPurchasePage()});
 $('pcGenerateBtn')?.addEventListener('click',pcGenerateFromGaps);
 $('pcSyncBtn')?.addEventListener('click',()=>syncYarnScope('purchase-plans','已刷新数据库采购记录；未执行 ERP/WMS 同步'));
-$('pcBatchSubmitBtn')?.addEventListener('click',async()=>{
-const button=$('pcBatchSubmitBtn');if(button.disabled)return;button.disabled=true;
-try{const drafts=pcFilteredPlans().filter(p=>p.status==='draft'&&!p.isErpLinked);if(!drafts.length)return toast('当前筛选无待提交计划');await pcRunBatch(drafts,p=>updatePurchasePlanToBackend({...p,status:'submitted'}))}finally{button.disabled=false}
+$('pcBatchSubmitBtn')?.addEventListener('click',()=>{
+if(!pcFilteredPlans().some(p=>p.status==='draft'&&!p.isErpLinked))return toast('当前筛选无待提交计划');
+purchasePushUnavailable();
 });
 $('pcPlanBody')?.addEventListener('click',e=>{const a=e.target.closest('[data-pc-action]');if(a)void pcHandleAction(a.dataset.pcAction,a.dataset.plan)});
 $('pcExportBtn')?.addEventListener('click',()=>downloadCsv([['计划号','采购单/合同号','单据日期','纱线编码','品名','规格','来源','周期','采购数量kg','已到货kg','供应商','最迟到货','状态','单据日期含义','数量含义','申请需求日期','含税单价'],...pcFilteredPlans().map(p=>[p.planNo,pcPurchaseOrderNoOf(p),p.documentDate?pcDateText(p.documentDate):'',p.code,p.name,p.spec,p.source,p.horizon?`未来${p.horizon}天`:'未记录',p.qty,p.receiptEvidenceMissing?'':p.received,p.supplier,pcDateText(p.latestDate),purchaseStatusText[p.status],p.documentDateKind||'采购单日期',p.quantityKind||'计划采购量',p.requirementDate||'',p.unitPrice??''])],'采购计划管理.csv'));
@@ -1095,7 +1096,7 @@ function closeModal(){$('modalMask').classList.remove('open');resetActionModal()
 function renderForecast(){}
 function renderTransits(){
 const kw=$('transitSearch').value.trim().toLowerCase(),st=$('transitStatus').value;
-const all=transits.filter(t=>{const m=materials.find(m=>m.code===t.code);return (!kw||[t.po,t.code,t.supplier,m?.spec,t.orderNo].join(' ').toLowerCase().includes(kw))&&(!st||t.status===st)}),data=transitPager.slice(all);
+const all=transits.filter(t=>{const m=materials.find(m=>m.code===t.code);return (!kw||[t.po,t.code,t.supplier,m?.spec,t.orderNo].join(' ').toLowerCase().includes(kw))&&(!st||(st==='delayed'?transitDelayed(t):t.status===st))}),data=transitPager.slice(all);
 $('transitBody').innerHTML=data.length?data.map(t=>{
 const m=materials.find(x=>x.code===t.code),pending=Math.max(0,t.qty-t.received),days=daysUntilEta(t);
 return `<tr><td class="number">${all.indexOf(t)+1}</td><td>${escapeHtml(t.po)}</td><td><button type="button" class="code-link transit-detail" data-id="${t.id}">${escapeHtml(t.code)}</button></td><td>${escapeHtml(m?.spec||'—')}</td><td>${escapeHtml(t.supplier||'—')}</td><td>${fmt(pending)} kg</td><td>${fmt(t.received)} kg</td><td>${pending?(t.arrivalConfirmed===false?'待确认':transitDateText(t,true)):'—'}${t.batches?.length>1?`<small>（${t.batches.length}批）</small>`:''}</td><td>${pending?(t.arrivalConfirmed===false||days===null?'—':days<0?`逾期 ${-days} 天`:`${days} 天`):'—'}</td><td><span class="stock-status ${t.status==='delayed'?'shortage':t.status==='received'?'sufficient':'tight'}">${transitText[t.status]||'采购待到'}</span></td><td><button class="btn small transit-detail" data-id="${t.id}" type="button">到货明细</button></td></tr>`;
@@ -1107,25 +1108,9 @@ const detail=await yarnApi(`/transits/${id}`),row=transits.find(t=>t.id===Number
 currentMaterial=null;$('drawerTitle').textContent=`采购到货 · ${detail.po}`;
 $('drawerSub').textContent='分批计划与实际入库记录';
 const body=$('drawerBody');
-const editorRow=b=>`<tr><td><input type="date" class="arrival-date" value="${escapeHtml(b.eta)}" required></td><td><input type="number" class="arrival-qty" min="0.001" step="0.001" value="${Number(b.qty)}" required></td><td><button type="button" class="btn small arrival-remove">删除</button></td></tr>`;
 const formatDate=v=>v?String(v).slice(0,10):'—';
-body.innerHTML=`<div class="detail-section"><div class="detail-title">采购与到货</div><p>采购数量 ${fmt(detail.qty)} kg · 累计到货 ${fmt(detail.received)} kg · 待到 ${fmt(detail.remaining)} kg</p><p>供应范围：${escapeHtml(detail.orderNo||'通用')}；纱线 ${escapeHtml(row?.code||'')}</p></div><div class="detail-section"><div class="detail-title">分批计划到货</div>${detail.plansStale?'<p class="arrival-warning">采购数量已变化，请重新维护分批计划。</p>':''}<table class="mini-table"><thead><tr><th>计划到货日期</th><th>计划数量（kg）</th><th>操作</th></tr></thead><tbody id="arrivalPlanRows">${detail.batches.map(b=>editorRow({...b,eta:detail.arrivalConfirmed===false?'':b.eta})).join('')}</tbody></table><div class="arrival-actions"><button type="button" class="btn small" id="arrivalAdd">添加批次</button><button type="button" class="btn small primary" id="arrivalSave">保存分批计划</button><span id="arrivalPlanTotal"></span></div></div><div class="detail-section"><div class="detail-title">实际到货记录</div><table class="mini-table"><thead><tr><th>入库单号</th><th>实际入库日期</th><th>数量（kg）</th></tr></thead><tbody>${detail.receipts.length?detail.receipts.map(r=>`<tr><td>${escapeHtml(r.receipt_no)}</td><td>${escapeHtml(formatDate(r.received_at))}</td><td>${fmt(r.quantity)}</td></tr>`).join(''):'<tr><td colspan="3">暂无可关联的实际入库记录</td></tr>'}</tbody></table></div>`;
-body.innerHTML='<div class="arrival-detail">'+body.innerHTML+'</div>';
-const total=()=>{$('arrivalPlanTotal').textContent='计划合计 '+fmt([...body.querySelectorAll('.arrival-qty')].reduce((n,e)=>n+Number(e.value||0),0))+' kg'};
-body.querySelector('#arrivalPlanRows').addEventListener('input',total);
-body.querySelector('#arrivalPlanRows').addEventListener('click',e=>{if(e.target.closest('.arrival-remove')){e.target.closest('tr').remove();total()}});
-$('arrivalAdd').onclick=()=>{$('arrivalPlanRows').insertAdjacentHTML('beforeend',editorRow({eta:row?.eta||isoDate(todayStart()),qty:0}));total()};
-$('arrivalSave').onclick=async()=>{
-const btn=$('arrivalSave');if(btn.disabled)return;
-const batches=[...$('arrivalPlanRows').rows].map(tr=>({expected_date:tr.querySelector('.arrival-date').value,quantity:tr.querySelector('.arrival-qty').value}));
-if(!batches.length||batches.some(b=>!b.expected_date||!Number.isFinite(Number(b.quantity))||Number(b.quantity)<=0))return toast('请填写每批有效的日期和数量','error');
-const sum=batches.reduce((n,b)=>n+Math.round(Number(b.quantity)*1000),0);
-if(sum!==Math.round(Number(detail.qty)*1000))return toast('分批计划数量合计必须等于采购数量','error');
-btn.disabled=true;
-try{await yarnApi(`/transits/${id}/arrival-plans`,{method:'PUT',body:JSON.stringify({revision:detail.revision,batches})});await loadYarnFromBackend(false);await openTransitDetail(id);toast('分批到货计划已保存')}catch(error){toast(error.message,'error')}finally{btn.disabled=false}
-};
-if(Number(detail.remaining)<=0){$('arrivalAdd').disabled=true;$('arrivalSave').disabled=true;body.querySelectorAll('input,.arrival-remove').forEach(e=>e.disabled=true)}
-total();$('drawerMask').classList.add('open');
+body.innerHTML=`<div class="arrival-detail"><div class="detail-section"><div class="detail-title">采购与到货</div><p>采购数量 ${fmt(detail.qty)} kg · 累计到货 ${fmt(detail.received)} kg · 待到 ${fmt(detail.remaining)} kg</p><p>供应范围：${escapeHtml(detail.orderNo||'通用')}；纱线 ${escapeHtml(row?.code||'')}</p></div><div class="detail-section"><div class="detail-title">分批计划到货</div>${detail.plansStale?'<p class="arrival-warning">采购数量已变化，分批计划待核对。</p>':''}<table class="mini-table"><thead><tr><th>计划到货日期</th><th>计划数量（kg）</th></tr></thead><tbody id="arrivalPlanRows">${(detail.batches||[]).map(b=>`<tr><td>${escapeHtml(detail.arrivalConfirmed===false?'待确认':formatDate(b.eta))}</td><td>${fmt(b.qty)}</td></tr>`).join('')||'<tr><td colspan="2">暂无分批计划</td></tr>'}</tbody></table></div><div class="detail-section"><div class="detail-title">实际到货记录</div><table class="mini-table"><thead><tr><th>入库单号</th><th>实际入库日期</th><th>数量（kg）</th></tr></thead><tbody>${detail.receipts?.length?detail.receipts.map(r=>`<tr><td>${escapeHtml(r.receipt_no)}</td><td>${escapeHtml(formatDate(r.received_at))}</td><td>${fmt(r.quantity)}</td></tr>`).join(''):'<tr><td colspan="3">暂无可关联的实际入库记录</td></tr>'}</tbody></table></div></div>`;
+$('drawerMask').classList.add('open');
 }catch(error){toast(`到货明细读取失败：${error.message}`,'error')}
 }
 $('transitBody').addEventListener('click',e=>{const button=e.target.closest('.transit-detail');if(button)void openTransitDetail(Number(button.dataset.id))});

@@ -6,7 +6,7 @@ const pick=(name,next)=>source.slice(source.indexOf(`  function ${name}(`),sourc
 const ctx=vm.createContext({ xinlanChainPlanned:c=>c.linkedScheduled===true,
  xinlanGanttStartDate:r=>new Date(r.start),xinlanGanttEndDate:r=>new Date(r.end),
  xinlanChainWarpingWindow:()=>({start:''}),F:String,O:[],me:()=>null,xinlanCandidateMachines:()=>[],xinlanOverviewWarpHandover:()=>({progressText:'',timeText:'正式排产后倒算',className:'scheduled'}) });
-vm.runInContext(pick('xinlanFormalTaskForDue','xinlanChainDueVerdict')+pick('xinlanPlannedMomentText','xinlanBeamLedgerType')+pick('xinlanOverviewDyeTiming','xinlanOverviewDyeCard')+pick('xinlanOverviewDyeCard','xinlanSchemeResourceRecommendationHtml'),ctx);
+vm.runInContext(pick('xinlanFormalTaskForDue','xinlanChainDueVerdict')+pick('xinlanDisplayQuantity','xinlanCheckProseClean')+pick('xinlanPlannedMomentText','xinlanBeamLedgerType')+pick('xinlanOverviewDyeTiming','xinlanOverviewDyeCard')+pick('xinlanOverviewDyeCard','xinlanSchemeResourceRecommendationHtml'),ctx);
 const d={id:'D1',backendTaskId:1,backendPlanStatus:'CONFIRMED',backendTaskStatus:'SCHEDULED',backendLockState:'LOCKED',ganttStartAt:'2026-10-30T00:00:00Z',ganttEndAt:'2026-10-30T01:30:00Z',order:'PO1',batchNo:'B1',qty:2000};
 const timing=rows=>ctx.xinlanOverviewDyeTiming({chains:[]},rows);
 let checks=0;
@@ -26,6 +26,12 @@ const chains=[{order:'PO1',batchNo:'B1',dyeIds:['D1'],beamQty:1},{order:'PO2',ba
 check(()=>{const r=ctx.xinlanOverviewDyeCard({chains,dyes:[shared]},{});assert.match(r.detailHtml,/5,000米/);assert.doesNotMatch(r.detailHtml,/备纱|整经交接/);});
 check(()=>assert.match(ctx.xinlanOverviewDyeCard({chains:[chains[1]],dyes:[shared]},{}).detailHtml,/3,000米/));
 check(()=>assert.match(ctx.xinlanOverviewDyeCard({chains:[chains[0]],dyes:[d,{...d,id:'D3',backendTaskId:3}]},{}).detailHtml,/2,000米/));
+for (const qty of [0, undefined]) {
+ check(()=>assert.match(ctx.xinlanOverviewDyeCard({chains:[chains[0]],dyes:[{...d,qty}]},{}).detailHtml,/数量待核对/));
+}
+check(()=>assert.match(ctx.xinlanOverviewDyeCard({chains,dyes:[{
+ ...shared, mergeMembers:[shared.mergeMembers[0],{...shared.mergeMembers[1],shareQuantity:0}],
+}]},{}).detailHtml,/数量待核对/));
 vm.runInContext(pick('xinlanOverviewTaskLine','xinlanSchemeYarnFocusChain')+pick('xinlanConclusionPrerequisiteTaskHtml','xinlanConclusionPrerequisiteStageHtml'),ctx);
 const prep={label:'整经交接',taskId:'WARP-B1',quantity:'3轴',progressText:'',window:'计划窗口待同步',prerequisite:'前置依据'};
 check(()=>{const html=ctx.xinlanOverviewTaskLine(prep);assert.match(html,/整经交接/);assert.doesNotMatch(html,/完成量未回传/);});

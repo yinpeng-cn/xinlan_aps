@@ -1,5 +1,8 @@
+import json
+
 from app.api.v1.module_system.auth.schema import AuthSchema
 from app.core.exceptions import CustomException
+from app.utils.audit_payload import read_structured_payload, redact_fields
 from app.utils.excel_util import ExcelUtil
 
 from .crud import OperationLogCRUD
@@ -15,6 +18,15 @@ class OperationLogService:
     日志模块服务层
     """
 
+    @staticmethod
+    def _public_log(row) -> dict:
+        data = OperationLogOutSchema.model_validate(row).model_dump()
+        auth_endpoint = "/auth/" in (data.get("request_path") or "")
+        for field in ("request_payload", "response_json"):
+            value = read_structured_payload(data[field]) if not auth_endpoint else None
+            data[field] = json.dumps(redact_fields(value), ensure_ascii=False) if value is not None else None
+        return data
+
     @classmethod
     async def get_log_detail_service(cls, auth: AuthSchema, id: int) -> dict:
         """
@@ -28,8 +40,9 @@ class OperationLogService:
         - dict: 日志详情字典
         """
         log = await OperationLogCRUD(auth).get_by_id_crud(id=id)
-        log_dict = OperationLogOutSchema.model_validate(log).model_dump()
-        return log_dict
+        if log is None:
+            raise CustomException(msg="操作日志不存在", status_code=404)
+        return cls._public_log(log)
 
     @classmethod
     async def get_log_list_service(
@@ -51,10 +64,9 @@ class OperationLogService:
         """
 
         log_list = await OperationLogCRUD(auth).get_list_crud(
-            search=search.__dict__, order_by=order_by
+            search=search.__dict__ if search else {}, order_by=order_by
         )
-        log_dict_list = [OperationLogOutSchema.model_validate(log).model_dump() for log in log_list]
-        return log_dict_list
+        return [cls._public_log(log) for log in log_list]
 
     @classmethod
     async def create_log_service(cls, auth: AuthSchema, data: OperationLogCreateSchema) -> dict:
@@ -124,7 +136,8 @@ class OperationLogService:
         data = operation_log_list.copy()
         for item in data:
             # 处理状态
-            item["response_code"] = "成功" if item.get("response_code") == 200 else "失败"
+            code = item.get("response_code") or 0
+            item["response_code"] = "成功" if 200 <= code < 400 and item.get("status") != "1" else "失败"
             # 处理日志类型 - 修正与schema.py保持一致
             item["type"] = "登录日志" if item.get("type") == 1 else "操作日志"
             item["creator"] = (

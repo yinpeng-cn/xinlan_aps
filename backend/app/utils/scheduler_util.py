@@ -3,6 +3,7 @@
 """
 
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Callable
 
 from apscheduler.events import (
@@ -19,6 +20,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.date import DateTrigger
 from apscheduler.triggers.interval import IntervalTrigger
+from sqlalchemy.engine import make_url
 
 from app.config.setting import settings
 from app.core.logger import log
@@ -40,7 +42,7 @@ class SchedulerUtil:
     _initialized: bool = False
 
     @classmethod
-    async def init_system_scheduler(cls) -> AsyncIOScheduler:
+    async def init_system_scheduler(cls, *, paused: bool = False) -> AsyncIOScheduler:
         """
         初始化系统调度器
 
@@ -52,10 +54,20 @@ class SchedulerUtil:
 
         try:
             # 配置 jobstores - 使用数据库存储（SCHEDULER_JOBSTORE_URL 可指向独立库，避免同库多实例互删任务）
+            jobstore_url = make_url(settings.SCHEDULER_JOBSTORE_URL or settings.DB_URI)
+            database = jobstore_url.database
+            if (
+                jobstore_url.get_backend_name() == "sqlite"
+                and database
+                and database != ":memory:"
+                and not database.startswith("file:")
+            ):
+                Path(database).parent.mkdir(parents=True, exist_ok=True)
+
             jobstores = {
                 "default": {
                     "type": "sqlalchemy",
-                    "url": settings.SCHEDULER_JOBSTORE_URL or settings.DB_URI,
+                    "url": jobstore_url,
                     "tablename": "apscheduler_jobs",
                 }
             }
@@ -88,7 +100,7 @@ class SchedulerUtil:
             )
 
             # 启动调度器
-            cls._scheduler.start()
+            cls._scheduler.start(paused=paused)
             cls._initialized = True
 
             log.info("✅ 定时任务调度器初始化完成")

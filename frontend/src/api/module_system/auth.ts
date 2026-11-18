@@ -48,7 +48,6 @@ export interface LoginFormData {
   captcha: string;
   remember: boolean;
   login_type: string;
-  _method?: string; // 添加可选的_method属性
 }
 
 // 刷新令牌

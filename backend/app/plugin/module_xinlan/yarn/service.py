@@ -294,6 +294,7 @@ class YarnService:
         rows = await YarnCRUD.transit_list(session, tenant_id)
         plans_by_id = await PurchaseArrivals.plans(session, tenant_id, [r.id for r, _ in rows])
         result: list[dict] = []
+        today = datetime.now(cls.LOCAL_TZ).date().isoformat()
         for transit, material in rows:
             source_status = (transit.status or '').upper()
             if source_status in {'CANCELLED', 'CANCELED', '已取消'}:
@@ -302,11 +303,14 @@ class YarnService:
             arrival_confirmed = PurchaseArrivals.confirmed(transit, plans_by_id.get(transit.id, []))
             received = transit.actual_received_qty or Decimal(0)
             pending = max(Decimal(0), transit.quantity - received)
-            today = datetime.now(cls.LOCAL_TZ).date().isoformat()
-            late = arrival_confirmed and any(b['remaining'] > 0 and b['eta'] < today for b in batches)
-            front_status = ('received' if pending == 0 else 'delayed' if late or source_status == 'DELAYED'
-                            else 'partial' if received > 0 else 'shipping')
-            if status and status.lower() not in {front_status, source_status.lower()}:
+            late = pending > 0 and (source_status == 'DELAYED' or (
+                arrival_confirmed and any(b['remaining'] > 0 and b['eta'] < today for b in batches)
+            ))
+            front_status = 'received' if pending == 0 else 'partial' if received > 0 else 'shipping'
+            filter_status = (status or '').lower()
+            if (filter_status == 'delayed' and not late) or (
+                filter_status not in {'', 'delayed', front_status, source_status.lower()}
+            ):
                 continue
             eta = next((b['eta'] for b in batches if b['remaining'] > 0), batches[-1]['eta'])
             result.append(
@@ -322,6 +326,7 @@ class YarnService:
                     eta=eta if arrival_confirmed else None,
                     latestDate=batches[-1]['eta'] if arrival_confirmed else None,
                     status=front_status,
+                    delayed=late,
                     orderNo=transit.order_no,
                     supplyScope='order' if transit.order_no else 'general',
                     batches=batches, plansStale=stale, arrivalConfirmed=arrival_confirmed,

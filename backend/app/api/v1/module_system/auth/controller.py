@@ -118,7 +118,7 @@ async def get_new_token_controller(
         db=db, request=request, redis=redis, refresh_token=payload
     )
     token_dict = new_token.model_dump()
-    log.info(f"刷新token成功: {token_dict}")
+    log.info("刷新访问令牌成功")
     return SuccessResponse(data=token_dict, msg="刷新成功")
 
 

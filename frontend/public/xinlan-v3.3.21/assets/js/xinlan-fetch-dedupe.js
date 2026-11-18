@@ -10,6 +10,12 @@
   const inflight = new Map();
   const cache = new Map();
   const original = window.fetch.bind(window);
+  let pendingWrites = 0;
+
+  function clear(){
+    cache.clear();
+    inflight.clear();
+  }
 
   function pathname(input){
     const url = typeof input === "string" || input instanceof URL ? String(input) : input?.url || "";
@@ -75,19 +81,30 @@
       })();
       inflight.set(key,pending);
       pending.then(entry=>{
-        if (entry.expires > Date.now()) cache.set(key, entry);
-      },()=>{}).finally(()=>inflight.delete(key));
+        if (inflight.get(key) === pending && entry.expires > Date.now()) cache.set(key, entry);
+      },()=>{}).finally(()=>{
+        if(inflight.get(key) === pending) inflight.delete(key);
+      });
     }
     const entry=await withAbort(pending,signal);
     return replay(entry);
   }
 
   window.fetch = function(input, init){
-    const key = isXinlanApi(input);
-    if (!key) return original(input, init);
+    const path = isXinlanApi(input);
+    if (!path) return original(input, init);
     const method = String(init?.method || input?.method || "GET").toUpperCase();
-    if (method !== "GET") { cache.clear(); return original(input, init); }
+    if (method !== "GET") {
+      clear();
+      pendingWrites++;
+      return original(input, init).finally(()=>{pendingWrites--;});
+    }
+    if(pendingWrites || ["no-store", "reload", "no-cache"].includes(init?.cache ?? input?.cache)){
+      return original(input, init);
+    }
+    const authorization = new Headers(init?.headers ?? input?.headers).get("authorization");
+    const key = JSON.stringify([path, authorization, init?.credentials ?? input?.credentials ?? "same-origin"]);
     return shared(key, input, init);
   };
-  window.XinlanFetchCache = { clear(){ cache.clear(); }, size(){ return cache.size; } };
+  window.XinlanFetchCache = { clear, size(){ return cache.size; } };
 })();

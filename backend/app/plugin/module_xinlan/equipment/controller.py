@@ -8,7 +8,9 @@ from app.common.response import ResponseSchema
 from app.core.dependencies import AuthPermission, db_getter
 from app.core.router_class import OperationLogRoute
 
+from .crud import EquipmentFaultCRUD
 from .schema import (
+    EquipmentDeviceOutSchema,
     EquipmentFaultOutSchema,
     EquipmentFaultQueryParam,
     EquipmentFaultSummarySchema,
@@ -24,6 +26,15 @@ EquipmentFaultRouter = APIRouter(
 
 _QUERY_PERMISSION = ["module_xinlan:equipment_fault:query"]
 _ALL_RECORDS_QUERY = EquipmentFaultQueryParam(None, None, None, None, None, True)
+
+
+@EquipmentFaultRouter.get("/devices", summary="查询设备台账快照")
+async def get_equipment_devices_controller(
+    db: Annotated[AsyncSession, Depends(db_getter)],
+    auth: Annotated[AuthSchema, Depends(AuthPermission(_QUERY_PERMISSION))],
+) -> ResponseSchema[list[EquipmentDeviceOutSchema]]:
+    rows = await EquipmentFaultCRUD.get_device_rows(db, auth.tenant_id)
+    return ResponseSchema(data=rows, msg="设备台账查询成功")
 
 
 @EquipmentFaultRouter.get("", summary="查询设备状态与停机记录")

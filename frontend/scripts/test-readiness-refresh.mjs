@@ -17,10 +17,11 @@ function harness() {
   chains.push({ order: 'O2', batchNo: 'B1', formalScheduleException: { reason: 'other order' },
     mesDispatched: true, dispatchStatus: 'RECEIVED', linkedScheduled: true,
     resourceReservations: { reed: 2 } });
-  const list = { innerHTML: '', setAttribute() {}, removeAttribute() {} };
+  const list = { innerHTML: '', setAttribute() {}, removeAttribute() {}, querySelector: () => ({ addEventListener() {} }) };
   let timerId = 0;
   const window = {
     XinlanBackend: { schedule: { readiness: async () => ({ chains: [] }) } },
+    XinlanModuleRegistry: { current: () => 'plan' },
     setTimeout(fn) { timers.set(++timerId, fn); return timerId; },
     clearTimeout(id) { timers.delete(id); },
     addEventListener(name, fn) { listeners.set(name, fn); },
@@ -28,6 +29,7 @@ function harness() {
   };
   const ctx = vm.createContext({ window, E: chains, A: [], e: () => list, d: 'overview',
     St: () => ({}), xinlanChainWeaves: () => [],
+    overviewSelectionTargets: [], xinlanSyncOverviewSelectAll() {},
     CustomEvent: class { constructor(type, options) { this.type = type; this.detail = options.detail; } },
     xinlanMapLimited: async (ids, limit, fn) => Promise.all(ids.map(fn)),
     Pt() {}, xinlanRenderExecutionBar() {}, he() {}, console: { warn() {} },

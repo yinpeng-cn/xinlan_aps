@@ -15,6 +15,7 @@
 import { XinlanCustomerAPI, type CustomerUpdateForm, type XinlanCustomer } from "@/api/module_xinlan/customer";
 import { XinlanProductionBatchAPI, type XinlanProductionBatch } from "@/api/module_xinlan/productionBatch";
 import { XinlanScheduleAPI } from "@/api/module_xinlan/schedule";
+import { useUserStore } from "@/store";
 
 defineOptions({ name: "XinlanPrototype" });
 
@@ -38,6 +39,7 @@ interface CustomerChangeEventDetail {
 }
 
 interface XinlanWindow extends Window {
+  XinlanScheduleApi?: { sync: () => Promise<unknown> };
   XinlanBackend?: {
     customers: {
       list: () => Promise<LegacyCustomer[]>;
@@ -80,7 +82,7 @@ const loadError = ref("");
 const legacyReady = ref(false);
 const injectedNodes: HTMLElement[] = [];
 let shouldSyncCustomerChanges = false;
-// 排产方案已按需加载，产线监控不应等待尚未进入的排产页发出完成信号。
+// 排产总览在后台预加载，首页只等待自己的基础数据。
 const initialDataSources = new Set(["customer", "order", "process"]);
 const initialDataReady = new Set<string>();
 let legacyScriptsLoaded = false;
@@ -131,6 +133,13 @@ function readStoredToken(): string {
     }
   }
   return "";
+}
+
+function preloadScheduleOverview() {
+  const user = useUserStore();
+  if (!readStoredToken() || (!user.getBasicInfo.is_superuser && !user.getPerms.includes("module_xinlan:schedule:query"))) return;
+  // 和菜单入口走同一次同步，在途请求和已完成的数据都可直接复用。
+  void (window as XinlanWindow).XinlanScheduleApi?.sync();
 }
 
 function markInitialDataReady(event: Event) {
@@ -498,6 +507,7 @@ onMounted(async () => {
     await mountLegacyPage(generation);
     if (generation !== mountGeneration) return;
     legacyScriptsLoaded = true;
+    preloadScheduleOverview();
     updateInitialReadiness();
   } catch (error) {
     if (generation !== mountGeneration) return;

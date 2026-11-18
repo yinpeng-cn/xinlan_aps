@@ -119,8 +119,8 @@ httpRequest.interceptors.response.use(
     const data = response.data;
 
     // 检查请求是否失败
-    if (data.code !== ResultEnum.SUCCESS) {
-      ElMessage.error(data.msg);
+    if (data?.code !== ResultEnum.SUCCESS) {
+      ElMessage.error(data?.msg || "接口响应异常，请检查后端服务和代理配置");
       return Promise.reject(response);
     }
 

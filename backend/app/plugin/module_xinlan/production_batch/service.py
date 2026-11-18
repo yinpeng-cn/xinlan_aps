@@ -738,7 +738,8 @@ class ProductionBatchService:
                           ON tb.tenant_id = t.tenant_id AND tb.task_id = t.id
                         WHERE t.tenant_id = :tenant_id
                           AND p.status = 'TRIAL'
-                          AND t.status <> 'CANCELLED'
+                          AND t.lock_state = 'UNLOCKED'
+                          AND t.status IN ('PLANNED', 'PENDING')
                           AND tb.batch_id = ANY(:batch_ids)
                         """
                     ),
@@ -2671,6 +2672,7 @@ class ProductionBatchService:
             text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
             {"lock_key": f"xinlan:production-batch-chain:{tenant_id}:{production_order_no}"},
         )
+        await ScheduleService.try_acquire_formal_schedule_lock(session, tenant_id)
         context = await cls.get_order_context(session, tenant_id, production_order_no)
         if context is None:
             raise CustomException(msg="生产订单不存在", status_code=404)
@@ -2905,6 +2907,7 @@ class ProductionBatchService:
             text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
             {"lock_key": f"xinlan:production-batch-chain:{tenant_id}:{production_order_no}"},
         )
+        await ScheduleService.try_acquire_formal_schedule_lock(session, tenant_id)
         context = context or await cls.get_order_context(session, tenant_id, production_order_no)
         if context is None:
             raise CustomException(msg="生产订单不存在", status_code=404)

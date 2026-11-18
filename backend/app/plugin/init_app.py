@@ -69,7 +69,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[Any, Any]:
         # 初始化定时任务调度器
         from app.utils.scheduler_util import SchedulerUtil
 
-        await SchedulerUtil.init_system_scheduler()
+        # 持久化任务可能已经到期，等执行器和内置任务登记完成后再开始调度。
+        scheduler = await SchedulerUtil.init_system_scheduler(paused=True)
 
         # 注册 OAuth 到期检查定时任务（每5分钟执行一次）
         from app.utils.oauth_expire_check import check_expired_oauth_clients
@@ -165,6 +166,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[Any, Any]:
             reload=settings.ENVIRONMENT == EnvironmentEnum.DEV,
             redis_ready=settings.REDIS_ENABLE,
         )
+        scheduler.resume()
 
     except Exception as e:
         log.error(f"❌ 应用初始化失败: {e!s}")

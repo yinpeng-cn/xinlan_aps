@@ -3680,23 +3680,37 @@ body[data-plan-mode="weaving"] .pool-panel .panel-head .pool-status-pills{
 }
 
 
-/* ===== V3.2.58 方案级批次结果上下列宽严格对齐 =====
-   “原纱齐套 / 染色任务与时窗 / 织造资源需求与交接 / 织造任务与时窗”
-   分别与下方“预计完工 / 客户交期 / 交期判断 / 批次结论”使用同一列宽模板。 */
-.drawer.conclusion-detail-drawer .batch-result-flow,
+/* 五个阶段按业务顺序排布，织造资源和任务使用较宽的卡片。 */
+.drawer.conclusion-detail-drawer .batch-result-flow{
+  grid-template-columns:repeat(6,minmax(0,1fr));
+  align-items:start;
+  gap:12px;
+}
+.drawer.conclusion-detail-drawer .batch-result-flow > .batch-result-stage{
+  grid-column:span 2;
+}
+.drawer.conclusion-detail-drawer .batch-result-flow > :is(.beam,.weave){
+  grid-column:span 3;
+}
 .drawer.conclusion-detail-drawer .batch-result-outcome{
-  grid-template-columns:minmax(0,1fr) minmax(0,.9fr) minmax(0,1.2fr) minmax(0,.9fr) !important;
+  grid-template-columns:repeat(4,minmax(0,1fr));
 }
 @media(max-width:980px){
   .drawer.conclusion-detail-drawer .batch-result-flow,
   .drawer.conclusion-detail-drawer .batch-result-outcome{
-    grid-template-columns:repeat(2,minmax(0,1fr)) !important;
+    grid-template-columns:repeat(2,minmax(0,1fr));
+  }
+  .drawer.conclusion-detail-drawer .batch-result-flow > .batch-result-stage{
+    grid-column:1/-1;
+  }
+  .drawer.conclusion-detail-drawer .batch-result-flow > :is(.yarn,.prerequisite){
+    grid-column:auto;
   }
 }
 @media(max-width:620px){
   .drawer.conclusion-detail-drawer .batch-result-flow,
   .drawer.conclusion-detail-drawer .batch-result-outcome{
-    grid-template-columns:1fr !important;
+    grid-template-columns:minmax(0,1fr);
   }
 }
 
@@ -3789,7 +3803,11 @@ body[data-plan-mode="weaving"] .pool-panel .panel-head .pool-status-pills{
 .plan-yarn-supply-metrics>div:nth-child(3n){border-right:0}.plan-yarn-supply-metrics>div:nth-last-child(-n+3){border-bottom:0}
 .plan-yarn-supply-metrics span{display:block;font-size:11px;color:#9099a8}.plan-yarn-supply-metrics b{display:block;margin-top:4px;font-size:13px;color:#2f3d52;overflow-wrap:anywhere}.plan-yarn-supply-metrics b.warn{color:#d07a00}.plan-yarn-supply-metrics b.ok{color:#168553}
 .plan-yarn-track{margin-top:14px;padding:15px;border:1px solid #e4e9f1;border-radius:9px;background:#fff}
-.plan-yarn-section-title{display:flex;align-items:flex-end;justify-content:space-between;gap:14px;margin-bottom:10px}.plan-yarn-section-title b{font-size:14px;color:#2f3d52}.plan-yarn-section-title span{font-size:11px;color:#7e8ba0;text-align:right}
+.plan-yarn-track.has-shortage{border-color:#e7b0a9;box-shadow:inset 3px 0 #b42318}
+.plan-yarn-section-title{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px 14px;margin-bottom:10px}
+.plan-yarn-section-title > b{font-size:14px;color:#2f3d52;overflow-wrap:anywhere}
+.plan-yarn-section-title > span{font-size:11px;color:#7e8ba0;line-height:1.6}
+.plan-yarn-shortage{display:inline-block;padding:1px 6px;border-radius:4px;background:#fff0ee;color:#96251d;font-weight:700}
 .plan-yarn-table-wrap{overflow:auto;border:1px solid #e7ebf1;border-radius:7px}.plan-yarn-table-wrap table{width:100%;min-width:780px;border-collapse:collapse;font-size:12px}.plan-yarn-table-wrap th{padding:9px 10px;text-align:left;background:#f4f7fb;color:#67758b;font-weight:600;white-space:nowrap}.plan-yarn-table-wrap td{padding:10px;border-top:1px solid #edf0f5;color:#3f4c60;white-space:nowrap}.plan-yarn-table-wrap td.deadline{color:#175cd3;font-weight:650}.plan-yarn-empty{padding:28px;text-align:center;border:1px dashed #d5dce6;border-radius:7px;color:#8a96a8;font-size:12px;background:#fafbfc}
 @media(max-width:760px){.plan-yarn-supply-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.plan-yarn-supply-metrics>div:nth-child(3n){border-right:1px solid #edf0f5}.plan-yarn-supply-metrics>div:nth-child(2n){border-right:0}.plan-yarn-supply-metrics>div:nth-last-child(-n+3){border-bottom:1px solid #edf0f5}.plan-yarn-supply-metrics>div:nth-last-child(-n+2){border-bottom:0}}
 
@@ -6104,20 +6122,6 @@ body[data-plan-mode="weaving"] .pool-panel .panel-head .pool-status-pills{
 .linkage-panel.readable .linkage-row.overview-drop-target.overview-drop-after{
   box-shadow:inset 0 -3px 0 #5361a8 !important;
 }
-.drawer.overview-detail-drawer.conclusion-detail-drawer{
-  width:min(900px,96vw) !important;
-  max-width:900px !important;
-}
-.drawer.overview-detail-drawer.conclusion-detail-drawer .drawer-body{
-  padding:16px 18px !important;
-}
-@media(max-width:900px){
-  .drawer.overview-detail-drawer.conclusion-detail-drawer{
-    width:100vw !important;
-    max-width:100vw !important;
-  }
-}
-
 /* ===== V3.3.50 独立链路调整窗口 ===== */
 .linkage-panel.readable .linkage-row > .linkage-actions > .linkage-action[data-scheme-adjust]{
   background:#f7f8ff !important;

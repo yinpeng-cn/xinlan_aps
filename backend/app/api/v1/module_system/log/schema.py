@@ -1,4 +1,4 @@
-import re
+from ipaddress import ip_address
 
 from fastapi import Query
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -25,6 +25,7 @@ class OperationLogCreateSchema(BaseModel):
     description: str | None = Field(default=None, max_length=255, description="描述")
     created_id: int | None = Field(default=None, description="创建人ID")
     updated_id: int | None = Field(default=None, description="更新人ID")
+    actor_name: str | None = Field(default=None, description="操作时已认证的操作者名称")
 
     @field_validator("type")
     @classmethod
@@ -50,11 +51,7 @@ class OperationLogCreateSchema(BaseModel):
     def _validate_ip(cls, value: str | None):
         if value is None or value == "":
             return value
-        ipv4 = r"^(25[0-5]|2[0-4]\d|1\d{2}|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d{2}|[1-9]?\d)){3}$"
-        ipv6 = r"^([0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}$"
-        if not re.match(ipv4, value) and not re.match(ipv6, value):
-            raise ValueError("请求IP必须为有效的IPv4或IPv6地址")
-        return value
+        return str(ip_address(value))
 
 
 class OperationLogOutSchema(OperationLogCreateSchema, BaseSchema, UserBySchema):

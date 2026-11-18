@@ -71,7 +71,7 @@ def latest_segments(free, earliest, latest, seconds, working=None):
     return _fill_backwards(contiguous_pieces(pieces, working, seconds, latest_first=True), seconds)
 
 
-def planning_calendar_range(batches, now, *, anchor="due"):
+def planning_calendar_range(batches, now, *, anchor="due", allow_past=True):
     """Horizon for the chosen anchor; past dates stay available under `due`.
 
     贴交期倒排要把链路放进交期之前、甚至已经过去的窗口，所以视界覆盖到最晚交期，
@@ -81,9 +81,9 @@ def planning_calendar_range(batches, now, *, anchor="due"):
     dues = [due_end(b["due_at"]) for b in batches if b.get("due_at")]
     if not dues:
         return now.replace(second=0, microsecond=0), 365 * 24 * 60
-    if anchor == "asap":
+    if anchor == "asap" or not allow_past:
         start = now.replace(second=0, microsecond=0)
-        end = max(dues) + timedelta(days=365)
+        end = max(max(dues), now) + timedelta(days=365)
         return start, max(1, int((end - start).total_seconds() // 60))
     start = min(dues) - timedelta(days=365)
     end = max(dues)
@@ -101,8 +101,8 @@ def place_backward(tasks, links, batches, operations, relations, now, free_windo
     it in half. Relations use FS/SS/FF/SF and are checked after calendar
     segmentation; for start constraints the search retreats over calendar gaps,
     not wall duration.
-    Production callers enable allow_past: forecasts become recorded risks while
-    the due date remains the anchor. Calendar and physical constraints stay hard.
+    When past placement is disabled, callers may fall back to a forward plan
+    and record a due-date risk instead of creating an unexecutable schedule.
     """
     by_key = {id(t): t for t in tasks}
     members, by_batch = defaultdict(set), defaultdict(list)

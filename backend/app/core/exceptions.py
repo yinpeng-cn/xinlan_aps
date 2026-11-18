@@ -134,13 +134,11 @@ def handle_exception(app: FastAPI) -> None:
                 if "," in msg
                 else msg.replace("Value error", "").strip()
             )
-        log.error(
-            f"[参数验证异常] {request.method} {request.url.path} | 错误信息: {msg} | 原始错误: {exc.errors()}"
-        )
+        fields = [error.get("loc") for error in exc.errors()]
+        log.error(f"[参数验证异常] {request.method} {request.url.path} | 字段: {fields}")
         return ErrorResponse(
             msg=str(msg),
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            data=exc.body,
         )
 
     @app.exception_handler(ResponseValidationError)
@@ -157,13 +155,11 @@ def handle_exception(app: FastAPI) -> None:
         返回:
         - JSONResponse: 包含错误信息的 JSON 响应。
         """
-        log.error(
-            f"[响应验证异常] {request.method} {request.url.path} | 错误信息: 响应数据格式错误 | 详情: {exc.errors()}"
-        )
+        fields = [error.get("loc") for error in exc.errors()]
+        log.error(f"[响应验证异常] {request.method} {request.url.path} | 字段: {fields}")
         return ErrorResponse(
             msg="服务器响应格式错误",
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            data=exc.body,
         )
 
     @app.exception_handler(SQLAlchemyError)
@@ -182,13 +178,10 @@ def handle_exception(app: FastAPI) -> None:
         exc_type = type(exc).__name__
 
         # 对于生产环境，返回通用错误消息
-        log.error(
-            f"[数据库异常] {request.method} {request.url.path} | 错误类型: {exc_type} | 错误详情: {exc!s}"
-        )
+        log.error(f"[数据库异常] {request.method} {request.url.path} | 错误类型: {exc_type}")
         return ErrorResponse(
             msg=f"{error_msg}: {exc_type}",
             status_code=status.HTTP_400_BAD_REQUEST,
-            data=str(exc),
         )
 
     @app.exception_handler(ValueError)

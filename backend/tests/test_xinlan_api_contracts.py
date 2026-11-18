@@ -3,20 +3,184 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import pytest
+from fastapi import APIRouter, FastAPI, Request
 from fastapi.routing import APIRoute
+from fastapi.testclient import TestClient
 from pydantic import ValidationError
+from sqlalchemy import create_engine, text
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
-from app.core.exceptions import CustomException
+from app.core import router_class as operation_log
+from app.core.dependencies import db_getter, get_current_user
+from app.core.exceptions import CustomException, handle_exception
 from app.plugin.module_xinlan.customer.controller import CustomerRouter
+from app.plugin.module_xinlan.equipment.controller import EquipmentFaultRouter
+from app.plugin.module_xinlan.integration.service import IntegrationService
+from app.plugin.module_xinlan.integration.controller import IntegrationRouter
 from app.plugin.module_xinlan.process_route.controller import ProcessRouteRouter
 from app.plugin.module_xinlan.process_route.schema import ProcessPrecedenceCreateSchema
 from app.plugin.module_xinlan.production_batch.controller import ProductionBatchRouter
 from app.plugin.module_xinlan.production_batch.service import ProductionBatchService
 from app.plugin.module_xinlan.resource.controller import ResourceRouter
 from app.plugin.module_xinlan.schedule.controller import ScheduleRouter
-from app.plugin.module_xinlan.schedule.schema import ScheduleAdjustSchema
+from app.plugin.module_xinlan.schedule.schema import ScheduleAdjustSchema, ScheduleGenerateSchema
 from app.plugin.module_xinlan.schedule.service import ScheduleService
 from main import create_app
+
+
+def test_operation_log_records_failures_and_redacts_credentials(monkeypatch):
+    app = FastAPI()
+    handle_exception(app)
+    router = APIRouter(route_class=operation_log.OperationLogRoute)
+    capture = AsyncMock()
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    monkeypatch.setattr(operation_log, "async_db_session", lambda: AsyncSession(engine))
+    monkeypatch.setattr(operation_log.settings, "OPERATION_LOG_RECORD", True)
+    monkeypatch.setattr(operation_log.OperationLogService, "create_log_service", capture)
+
+    @router.post("/action/{code}")
+    async def action(request: Request, code: int, payload: dict):
+        request.scope.update(user_id=92, tenant_id="2", audit_actor_name="审核员")
+        if code >= 400:
+            raise CustomException(msg="测试失败", status_code=code)
+        if code == 201:
+            return {"success": False, "msg": "测试业务失败"}
+        return {"data": {"access_token": "synthetic-response-secret", "job": "保存成功"}}
+
+    @router.post("/api/v1/auth/login")
+    async def login(payload: dict):
+        return {"data": {"access_token": "synthetic-response-secret"}}
+
+    @router.post("/database-error")
+    async def database_error():
+        raise SQLAlchemyError("synthetic-sql-value")
+
+    app.include_router(router)
+    with TestClient(app) as client:
+        request_data = {"nested": [{"newPassword": "synthetic-request-secret"}], "work": "测试订单"}
+        responses = [client.post(f"/action/{code}", json=request_data, headers={
+            "Referer": "https://example.test/docs", "X-Forwarded-For": "invalid"
+        }) for code in (403, 500, 200, 201)]
+        assert [response.status_code for response in responses] == [403, 500, 200, 200]
+        assert client.post("/api/v1/auth/login", json=request_data).status_code == 200
+        failed = client.post("/database-error")
+        assert failed.status_code == 400 and "synthetic-sql-value" not in failed.text
+        invalid = client.post("/api/v1/auth/login", json=["synthetic-malformed-credential"])
+        assert invalid.status_code == 422 and "synthetic-malformed-credential" not in invalid.text
+    asyncio.run(engine.dispose())
+
+    assert capture.await_count == 7
+    calls = [call.kwargs for call in capture.await_args_list]
+    assert [call["data"].response_code for call in calls] == [403, 500, 200, 200, 200, 400, 422]
+    assert all(call["auth"].tenant_id == "2" and call["data"].actor_name == "审核员" for call in calls[:3])
+    success_log = calls[2]["data"]
+    assert "测试订单" in success_log.request_payload and "synthetic-request-secret" not in success_log.request_payload
+    assert "保存成功" in success_log.response_json and "synthetic-response-secret" not in success_log.response_json
+    assert calls[3]["data"].status == "1"
+    assert calls[4]["data"].request_payload == "{}" and calls[4]["data"].response_json is None
+
+
+def test_legacy_auth_log_and_structured_payload_are_sanitized_on_read():
+    old_form = 'username: test\npassword: synthetic-password'
+    old_token = '{"data":{"refresh_token":"synthetic-token"}}'
+    log = operation_log.OperationLogService._public_log({
+        "request_path": "/api/v1/auth/login", "request_payload": old_form, "response_json": old_token,
+    })
+    assert log["request_payload"] is None and log["response_json"] is None
+    log = operation_log.OperationLogService._public_log({
+        "request_path": "/api/v1/system/user", "request_payload": '{"body":{"name":"Operator","password":"synthetic-password"}}',
+    })
+    assert "Operator" in log["request_payload"] and "synthetic-password" not in log["request_payload"]
+
+
+def test_audit_route_validates_dates_and_includes_last_microsecond(monkeypatch):
+    read = AsyncMock(return_value={})
+    monkeypatch.setattr(IntegrationService, "audit_page", read)
+    app = FastAPI()
+    handle_exception(app)
+    app.include_router(IntegrationRouter)
+    app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(
+        user=SimpleNamespace(is_superuser=True), tenant_id="2",
+    )
+    app.dependency_overrides[db_getter] = lambda: object()
+    with TestClient(app) as client:
+        path = "/integration/audit"
+        assert client.get(path, params={"date_from": "invalid"}).status_code == 422
+        assert client.get(path, params={"date_from": "2026-11-18", "date_to": "2026-11-17"}).status_code == 400
+        read.assert_not_awaited()
+        assert client.get(path, params={"date_from": "2026-11-17", "date_to": "2026-11-17"}).status_code == 200
+    search = read.await_args.args[2]
+    assert search["date_from"] == datetime(2026, 11, 17)
+    assert search["date_to"] == datetime(2026, 11, 17, 23, 59, 59, 999999)
+
+
+def test_audit_page_tenant_scope_and_multi_role_pagination() -> None:
+    async def run():
+        engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+        try:
+            async with AsyncSession(engine) as session:
+                for sql in (
+                    "CREATE TABLE sys_user (id int, tenant_id text, name text, username text)",
+                    "CREATE TABLE sys_role (id int, tenant_id text, name text)",
+                    "CREATE TABLE sys_user_roles (user_id int, role_id int, tenant_id text)",
+                    """CREATE TABLE sys_log (id int, tenant_id text, created_id int, created_time text,
+                       request_path text, request_method text, description text, response_code int,
+                       process_time text, request_payload text, actor_name text, status text)""",
+                    "INSERT INTO sys_user VALUES (1,'1','甲','a'),(2,'2','乙','b')",
+                    "INSERT INTO sys_role VALUES (1,'1','管理员'),(2,'1','计划员'),(3,'2','跨租户角色')",
+                    "INSERT INTO sys_user_roles VALUES (1,1,'1'),(1,2,'1'),(1,3,'1'),(2,3,'2')",
+                ):
+                    await session.execute(text(sql))
+                await session.execute(text("""INSERT INTO sys_log VALUES (
+                    :id,:tenant,:user,'2026-11-16','/api/v1/xinlan/customers','POST',:description,
+                    :response,'0.01s','{}',:actor,CASE WHEN :id = 1 THEN '1' ELSE '0' END)"""), [
+                    {"id": 1, "tenant": "1", "user": 1, "description": "第一条", "response": 200, "actor": "甲"},
+                    {"id": 2, "tenant": "1", "user": 1, "description": "第二条", "response": 403, "actor": "甲"},
+                    {"id": 3, "tenant": "2", "user": 2, "description": "租户二", "response": 200, "actor": None},
+                    {"id": 4, "tenant": "1", "user": 2, "description": "旧日志错标租户", "response": 403, "actor": None},
+                ])
+                first = await IntegrationService.audit_page(session, "1", {"page_size": 1})
+                second = await IntegrationService.audit_page(session, "1", {"page_no": 2, "page_size": 1})
+                other = await IntegrationService.audit_page(session, "2")
+                empty = await IntegrationService.audit_page(session, "3")
+                assert first["total"] == first["metrics"]["total"] == 2
+                assert first["metrics"]["denied"] == 1
+                assert first["has_next"] and not second["has_next"]
+                assert [first["items"][0]["id"], second["items"][0]["id"]] == [2, 1]
+                assert second["items"][0]["result"] == "FAILED"
+                failed = await IntegrationService.audit_page(session, "1", {"result": "FAILED"})
+                assert [item["id"] for item in failed["items"]] == [1]
+                assert set(first["items"][0]["role_names"].split("、")) == {"管理员", "计划员"}
+                assert [item["id"] for item in other["items"]] == [3]
+                assert empty["total"] == 0 and empty["items"] == []
+                await session.execute(text("DELETE FROM sys_user WHERE id IN (1, 2)"))
+                after_delete = await IntegrationService.audit_page(session, "1")
+                assert after_delete["total"] == after_delete["metrics"]["total"] == 2
+                assert {item["operator_name"] for item in after_delete["items"]} == {"甲"}
+        finally:
+            await engine.dispose()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("quantity", [0, None])
+def test_schedule_generation_rejects_invalid_batch_before_reservations(monkeypatch, quantity) -> None:
+    monkeypatch.setattr(ScheduleService, "_release_expired_machine_plan_reservations", AsyncMock())
+    monkeypatch.setattr(ScheduleService, "_release_unlocked_formal_state", AsyncMock())
+    rows = [{"id": 21, "batch_no": "B-021", "quantity": quantity}]
+    monkeypatch.setattr(ScheduleService, "_resolve_merge_groups", AsyncMock(return_value=(rows, {}, {})))
+    monkeypatch.setattr(ScheduleService, "_unconfirmed_tail_batch_ids", AsyncMock(return_value=set()))
+    yarns = AsyncMock()
+    monkeypatch.setattr(ScheduleService, "_fix_batch_yarns", yarns)
+    session = SimpleNamespace(scalar=AsyncMock(return_value=True), execute=AsyncMock(return_value=SimpleNamespace(
+        mappings=lambda: SimpleNamespace(all=lambda: rows),
+    )))
+    with pytest.raises(CustomException, match="B-021") as blocked:
+        asyncio.run(ScheduleService.generate_plan(session, "1", ScheduleGenerateSchema(), None))
+    assert blocked.value.status_code == 400
+    yarns.assert_not_awaited()
 
 
 def test_xinlan_routes_require_business_permissions() -> None:
@@ -144,6 +308,7 @@ def test_xinlan_schedule_routes_require_expected_permissions() -> None:
         ("POST", "/schedules/tasks/{task_id}/unlock"): "module_xinlan:schedule:unlock",
             ("POST", "/schedules/tasks/unlock-batch"): "module_xinlan:schedule:unlock",
         ("GET", "/schedules/mes-dispatches"): "module_xinlan:schedule:query",
+        ("GET", "/schedules/mes-dispatches/{dispatch_no}"): "module_xinlan:schedule:query",
         ("POST", "/schedules/mes-dispatches/{dispatch_no}/retry"): "module_xinlan:schedule:dispatch",
         ("POST", "/schedules/mes-export"): "module_xinlan:schedule:dispatch",
         ("POST", "/schedules/mes-send"): "module_xinlan:schedule:dispatch",
@@ -201,6 +366,89 @@ def test_production_batch_routes_require_schedule_permissions() -> None:
         actual[(next(iter(route.methods)), route.path)] = auth[0].permissions[0]
 
     assert actual == expected
+
+
+@pytest.mark.parametrize(
+    ("granted", "allowed"),
+    [
+        (["confirm"], False),
+        (["generate"], False),
+        (["confirm", "generate"], True),
+    ],
+)
+def test_confirm_and_generate_requires_both_permissions(monkeypatch, granted, allowed) -> None:
+    route = next(
+        route for route in ProductionBatchRouter.routes
+        if route.path.endswith("/confirm-and-generate-schedule-chain")
+    )
+    permission = next(
+        dependency.call for dependency in route.dependant.dependencies
+        if type(dependency.call).__name__ == "AuthPermission"
+    )
+    monkeypatch.setattr(permission, "redis", None)
+    role_menus = SimpleNamespace(fetchall=lambda: [(10,)])
+    menus = SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: [
+        SimpleNamespace(permission=f"module_xinlan:schedule:{name}") for name in granted
+    ]))
+    auth = SimpleNamespace(
+        db=SimpleNamespace(execute=AsyncMock(side_effect=[role_menus, menus])),
+        user=SimpleNamespace(id=1, is_superuser=False, roles=[SimpleNamespace(id=1, status="0")]),
+    )
+
+    if allowed:
+        assert asyncio.run(permission(auth)) is auth
+    else:
+        with pytest.raises(CustomException) as error:
+            asyncio.run(permission(auth))
+        assert error.value.status_code == 403
+
+
+def test_equipment_ledger_contains_devices_without_faults_and_respects_tenant() -> None:
+    route = next(route for route in EquipmentFaultRouter.routes if route.path.endswith("/devices"))
+    permission = next(
+        dependency.call for dependency in route.dependant.dependencies
+        if type(dependency.call).__name__ == "AuthPermission"
+    )
+    assert permission.permissions == ["module_xinlan:equipment_fault:query"]
+
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False})
+    with engine.connect() as connection:
+        connection.exec_driver_sql("ATTACH DATABASE ':memory:' AS public")
+        connection.exec_driver_sql("""
+            CREATE TABLE public.xinlan_machine (
+                id INTEGER, tenant_id TEXT, machine_code TEXT, machine_name TEXT,
+                status TEXT, source_system TEXT, updated_time TEXT, workshop_id INTEGER,
+                machine_type TEXT, machine_model TEXT, batch_capacity NUMERIC
+            )
+        """)
+        connection.exec_driver_sql("""
+            CREATE TABLE public.xinlan_workshop (id INTEGER, tenant_id TEXT, workshop_name TEXT)
+        """)
+        connection.exec_driver_sql("""
+            INSERT INTO public.xinlan_machine VALUES
+                (1, '1', 'P1', '片染机 P1', 'AVAILABLE', 'ERP', NULL, 3, 'DYEING', NULL, 5000),
+                (2, '2', 'P1', '其他租户设备', 'AVAILABLE', 'ERP', NULL, 3, 'WEAVING', NULL, 6000)
+        """)
+        connection.exec_driver_sql("INSERT INTO public.xinlan_workshop VALUES (3, '2', '其他租户车间')")
+        db = SimpleNamespace(execute=AsyncMock(side_effect=connection.execute))
+        app = FastAPI()
+        app.include_router(EquipmentFaultRouter)
+        app.dependency_overrides[db_getter] = lambda: db
+        app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(
+            user=SimpleNamespace(is_superuser=True), tenant_id="1",
+        )
+        response = TestClient(app).get(route.path)
+
+    assert response.status_code == 200
+    assert response.json()["data"] == [{
+        "id": 1,
+        "machine_code": "P1",
+        "machine_name": "片染机 P1",
+        "workshop_name": None,
+        "status": "AVAILABLE",
+        "source_system": "ERP",
+        "updated_time": None,
+    }]
 
 
 def test_locked_order_ignores_cancelled_batch_history() -> None:
@@ -469,6 +717,8 @@ def test_schedule_overview_aggregates_all_chain_plans(monkeypatch) -> None:
     """联动总览必须汇总全部已建链方案，不能被旧的已确认方案独占视图。"""
 
     class _FakeScalars:
+        rowcount = 0
+
         def __init__(self, ids) -> None:
             self._ids = ids
 
@@ -501,13 +751,21 @@ def test_schedule_overview_aggregates_all_chain_plans(monkeypatch) -> None:
     async def fake_plans_out(cls, session, plan_models):
         return plans
 
+    from app.plugin.module_xinlan.equipment.crud import EquipmentFaultCRUD
+
+    async def fake_device_rows(session, tenant_id):
+        assert tenant_id == "1"
+        return [{"machine_code": "LEDGER-ONLY"}]
+
     monkeypatch.setattr(ScheduleService, "_plans_out", classmethod(fake_plans_out))
+    monkeypatch.setattr(EquipmentFaultCRUD, "get_device_rows", staticmethod(fake_device_rows))
     result = asyncio.run(ScheduleService.overview(_FakeSession(), "1"))
 
     assert result["plan_ids"] == [21, 12]
     assert result["current_plan"]["id"] == 21
     assert result["plan_count"] == 2
     assert result["task_count"] == 3
+    assert result["devices"] == [{"machine_code": "LEDGER-ONLY"}]
     assert [task["id"] for task in result["tasks"]] == [200, 146, 147]
 
 

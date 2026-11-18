@@ -3,7 +3,7 @@
   const defs={
     "business-analysis":{host:"businessAnalysisHost",template:"business-analysisTemplate",styles:["assets/css/business-analysis.css","assets/css/hf-responsive-overrides.css"]},
     "warp-beam":{host:"warpBeamHost",template:"warp-beamTemplate",styles:["assets/css/warp-beam.css?v=20261102-simple-add"]},
-    "reed-management":{host:"reedManagementHost",template:"reed-managementTemplate",styles:["assets/css/p0-operations.css","assets/css/hf-responsive-overrides.css"]},
+    "reed-management":{host:"reedManagementHost",template:"reed-managementTemplate",styles:["assets/css/p0-operations.css?v=20261117-reed-forecast","assets/css/hf-responsive-overrides.css"]},
     "customer-master":{host:"customerMasterHost",template:"customer-masterTemplate",styles:["assets/css/customer-master.css","assets/css/hf-responsive-overrides.css"]},
     "order-management":{host:"orderManagementHost",template:"order-managementTemplate",styles:["assets/css/order-management.css","assets/css/hf-responsive-overrides.css"]},
     "process-data":{host:"processDataHost",template:"process-dataTemplate",styles:["assets/css/process-data.css","assets/css/process-admin.css","assets/css/hf-responsive-overrides.css"]},

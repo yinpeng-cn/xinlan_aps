@@ -19,9 +19,10 @@ const __APP_INFO__ = {
 const pathSrc = resolve(__dirname, "src");
 
 // Vite配置  https://cn.vitejs.dev/config
-export default defineConfig(({ mode }: ConfigEnv): UserConfig => {
+export default defineConfig(({ command, mode }: ConfigEnv): UserConfig => {
   const env = loadEnv(mode, process.cwd());
   const isProduction = mode === "production";
+  const generateDeclarations = command === "serve";
 
   return {
     base: "/", // 修改为根路径，避免/web前缀问题
@@ -44,16 +45,16 @@ export default defineConfig(({ mode }: ConfigEnv): UserConfig => {
       port: Number(env.VITE_APP_PORT),
       open: true,
       proxy: {
-        // 代理 /dev-api 的请求
-        [env.VITE_APP_BASE_API]: {
-          target: "http://127.0.0.1:8002", // 代理目标地址：https://后端地址
+        // 开发环境文件缺失时，仍代理前端默认的 API 路径。
+        [env.VITE_APP_BASE_API || "/api/v1"]: {
+          target: "http://127.0.0.1:8001", // 代理目标地址：https://后端地址
           secure: false, // 请求是否https
           changeOrigin: true, // 是否跨域
           // rewrite: (path: string) => path.replace(new RegExp("^" + env.VITE_APP_BASE_API), ""),
         },
         // 代理 SSO 开发文档请求
         "/sso-doc": {
-          target: "http://127.0.0.1:8002",
+          target: "http://127.0.0.1:8001",
           secure: false,
           changeOrigin: true,
         },
@@ -85,8 +86,8 @@ export default defineConfig(({ mode }: ConfigEnv): UserConfig => {
           globalsPropValue: true,
         },
         vueTemplate: true,
-        // 导入函数类型声明文件路径 (false:关闭自动生成)
-        dts: "src/types/auto-imports.d.ts",
+        // 声明文件由开发服务维护，构建复用已入库的类型声明。
+        dts: generateDeclarations && "src/types/auto-imports.d.ts",
       }),
       // 组件自动导入
       Components({
@@ -96,8 +97,7 @@ export default defineConfig(({ mode }: ConfigEnv): UserConfig => {
         ],
         // 指定自定义组件位置(默认:src/components)
         dirs: ["src/components", "src/**/components"],
-        // 导入组件类型声明文件路径 (false:关闭自动生成)
-        dts: "src/types/components.d.ts",
+        dts: generateDeclarations && "src/types/components.d.ts",
       }),
     ],
     // 预加载项目必需的组件

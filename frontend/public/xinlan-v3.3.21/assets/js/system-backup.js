@@ -122,8 +122,13 @@
       }).join("");
     }
     window.XinlanPermissions?.apply?.();
+    const unavailable=Boolean(state.error)||!state.policy;
+    for(const id of ["createBackupBtn","saveBackupPolicyBtn"]){
+      const button=$(id);
+      if(button)button.disabled=unavailable||state.busy;
+    }
     const running=state.items.some(row=>row.drill_status==='RUNNING');
-    const drillButton=$('runDrillBtn');if(drillButton)drillButton.disabled=running||!state.latestSuccess;
+    const drillButton=$('runDrillBtn');if(drillButton)drillButton.disabled=unavailable||running||!state.latestSuccess;
     root.querySelectorAll('[data-backup-drill]').forEach(el=>{el.style.pointerEvents=running?'none':'';el.setAttribute('aria-disabled',String(running));});
   }
 

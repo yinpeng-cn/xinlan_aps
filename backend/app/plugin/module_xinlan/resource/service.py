@@ -73,6 +73,10 @@ def _comb_no_key(value: object) -> str:
     return f"{float(match.group(1)):g}" if match else ""
 
 
+def _comb_spec_key(value: str | None) -> str:
+    return "".join((value or "").replace("/", "·").split())
+
+
 class ResourceService:
     """资源模块业务层：统一做租户过滤、字段转换和资源预测。"""
 
@@ -1458,17 +1462,21 @@ class ResourceService:
         return grouped
 
     @staticmethod
-    async def _comb_mounted_qty(session: AsyncSession, tenant_id: str) -> dict[str, float]:
-        """台账「当前在机」把数：ERP 钢筘档案与数采接口都没有在机数量，
-        唯一有依据的来源是正式排产锁定时形成的 COMB 预占（HELD 且任务 LOCKED）。
-        """
+    async def _comb_reservation_quantities(
+        session: AsyncSession, tenant_id: str
+    ) -> tuple[dict[str, float], dict[str, float]]:
+        """分别统计正式预占总量和当前时刻生效的预占量。"""
 
         rows = (
             await session.execute(
                 text(
                     """
                     SELECT r.resource_code,
-                           COALESCE(SUM(GREATEST(COALESCE(r.reserved_qty, 1), 1)), 0) AS qty
+                           SUM(GREATEST(COALESCE(r.reserved_qty, 1), 1)) AS qty,
+                           COALESCE(SUM(GREATEST(COALESCE(r.reserved_qty, 1), 1)) FILTER (
+                               WHERE r.reserved_from <= CURRENT_TIMESTAMP
+                                 AND CURRENT_TIMESTAMP < r.reserved_to
+                           ), 0) AS current_qty
                     FROM public.xinlan_resource_reservation r
                     JOIN public.xinlan_schedule_task t
                       ON t.tenant_id = r.tenant_id AND t.id = r.task_id
@@ -1482,7 +1490,13 @@ class ResourceService:
                 {"tenant_id": tenant_id},
             )
         ).all()
-        return {str(code): float(qty) for code, qty in rows}
+        quantities: dict[str, float] = {}
+        current: dict[str, float] = {}
+        for code, qty, current_qty in rows:
+            key = _comb_spec_key(code)
+            quantities[key] = quantities.get(key, 0.0) + float(qty)
+            current[key] = current.get(key, 0.0) + float(current_qty)
+        return quantities, current
 
     @staticmethod
     def _comb_out(
@@ -1490,9 +1504,28 @@ class ResourceService:
         workshop: WorkshopModel | None = None,
         ends_per_dent: list[float] | None = None,
         mounted_qty: float | None = None,
+        formal_reserved_qty: float = 0.0,
     ) -> dict:
         dents = sorted(ends_per_dent or [])
-        return {"id": row.id, "comb_code": row.comb_code, "comb_no": row.comb_no, "specification": row.specification, "width": row.width, "inventory_qty": float(row.inventory_qty) if row.inventory_qty is not None else 0.0, "in_machine_qty": float(row.in_machine_qty) if row.in_machine_qty is not None else 0.0, "mounted_qty": float(mounted_qty if mounted_qty is not None else (row.in_machine_qty or 0)), "workshop_id": row.workshop_id, "workshop_name": workshop.workshop_name if workshop else None, "location_code": row.location_code, "status": row.status, "created_time": row.created_time, "updated_time": row.updated_time, "ends_per_dent": dents[0] if len(dents) == 1 else None, "ends_per_dent_options": dents}
+        return {
+            "id": row.id,
+            "comb_code": row.comb_code,
+            "comb_no": row.comb_no,
+            "specification": row.specification,
+            "width": row.width,
+            "inventory_qty": float(row.inventory_qty or 0),
+            "in_machine_qty": float(row.in_machine_qty or 0),
+            "mounted_qty": float(mounted_qty if mounted_qty is not None else (row.in_machine_qty or 0)),
+            "formal_reserved_qty": formal_reserved_qty,
+            "workshop_id": row.workshop_id,
+            "workshop_name": workshop.workshop_name if workshop else None,
+            "location_code": row.location_code,
+            "status": row.status,
+            "created_time": row.created_time,
+            "updated_time": row.updated_time,
+            "ends_per_dent": dents[0] if len(dents) == 1 else None,
+            "ends_per_dent_options": dents,
+        }
 
     @classmethod
     async def combs(cls, session: AsyncSession, tenant_id: str, query: ResourceQuery) -> list[dict]:
@@ -1506,22 +1539,26 @@ class ResourceService:
             statement = statement.where(CombModel.workshop_id == query.workshop_id)
         rows = (await session.execute(statement.order_by(CombModel.comb_code))).all()
         dents = await cls._comb_ends_per_dent(session, tenant_id)
-        mounted = await cls._comb_mounted_qty(session, tenant_id)
+        formal_reserved, current_reserved = await cls._comb_reservation_quantities(session, tenant_id)
         # 在机数量可能已包含正式排产预占的钢筘，同一规格两边取大值，避免重复计算。
         ledger_mounted: dict[str, float] = {}
         for row, _ in rows:
-            key = " ".join((row.specification or "").replace("/", "·").split()).replace(" ", "")
+            key = _comb_spec_key(row.specification)
             ledger_mounted[key] = ledger_mounted.get(key, 0.0) + float(row.in_machine_qty or 0)
-        return [
-            cls._comb_out(
-                row,
-                workshop,
-                dents.get(_comb_no_key(row.comb_no), []),
-                max(mounted.get(" ".join((row.specification or "").replace("/", "·").split()).replace(" ", ""), 0.0),
-                    ledger_mounted.get(" ".join((row.specification or "").replace("/", "·").split()).replace(" ", ""), 0.0)),
+        result = []
+        for row, workshop in rows:
+            key = _comb_spec_key(row.specification)
+            reserved_qty = formal_reserved.get(key, 0.0)
+            result.append(
+                cls._comb_out(
+                    row,
+                    workshop,
+                    dents.get(_comb_no_key(row.comb_no), []),
+                    mounted_qty=max(current_reserved.get(key, 0.0), ledger_mounted[key]),
+                    formal_reserved_qty=reserved_qty,
+                )
             )
-            for row, workshop in rows
-        ]
+        return result
 
     @classmethod
     async def save_comb(cls, session: AsyncSession, tenant_id: str, data: CombCreate | CombUpdate, row_id: int | None = None) -> dict | None:
@@ -1556,9 +1593,14 @@ class ResourceService:
             row.version = (row.version or 0) + 1
         await session.flush()
         workshop = await session.scalar(select(WorkshopModel).where(WorkshopModel.id == row.workshop_id, WorkshopModel.tenant_id == tenant_id)) if row.workshop_id else None
-        mounted = await cls._comb_mounted_qty(session, tenant_id)
-        spec_key = " ".join((row.specification or "").replace("/", "·").split()).replace(" ", "")
-        return cls._comb_out(row, workshop, mounted_qty=mounted.get(spec_key, 0.0))
+        formal_reserved, current_reserved = await cls._comb_reservation_quantities(session, tenant_id)
+        spec_key = _comb_spec_key(row.specification)
+        reserved_qty = formal_reserved.get(spec_key, 0.0)
+        return cls._comb_out(
+            row, workshop,
+            mounted_qty=max(current_reserved.get(spec_key, 0.0), float(row.in_machine_qty or 0)),
+            formal_reserved_qty=reserved_qty,
+        )
 
     @staticmethod
     async def delete_comb(session: AsyncSession, tenant_id: str, row_id: int) -> bool:

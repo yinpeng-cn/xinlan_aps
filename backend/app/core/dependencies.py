@@ -180,6 +180,8 @@ async def get_current_user(
     # 设置请求上下文
     request.scope["user_id"] = user.id
     request.scope["user_username"] = user.username
+    request.scope["tenant_id"] = user.tenant_id
+    request.scope["audit_actor_name"] = user.name or user.username
 
     auth.user = user
     auth.tenant_id = user.tenant_id
@@ -194,6 +196,8 @@ class AuthPermission:
         permissions: list[str] | None = None,
         check_data_scope: bool = True,
         redis: Redis | None = Depends(redis_getter),
+        *,
+        require_all: bool = False,
     ) -> None:
         """
         初始化权限验证
@@ -202,10 +206,12 @@ class AuthPermission:
         - permissions (list[str] | None): 权限标识列表。
         - check_data_scope (bool): 是否启用严格模式校验。
         - redis (Redis | None): Redis 连接，用于权限集缓存。
+        - require_all (bool): 是否要求具备权限列表中的全部权限。
         """
         self.permissions = permissions or []
         self.check_data_scope = check_data_scope
         self.redis = redis
+        self.require_all = require_all
 
     async def __call__(self, auth: AuthSchema = Depends(get_current_user)) -> AuthSchema:
         """
@@ -289,9 +295,9 @@ class AuthPermission:
                 except Exception as e:
                     log.warning(f"用户权限集缓存写入失败: {e}")
 
-        # 权限验证 - 满足任一权限即可
-        if not any(perm in user_permissions for perm in self.permissions):
-            log.error(f"用户缺少任何所需的权限: {self.permissions}")
+        matches = all if self.require_all else any
+        if not matches(perm in user_permissions for perm in self.permissions):
+            log.error(f"用户未满足接口权限要求: {self.permissions}")
             raise CustomException(msg="无权限操作", code=10403, status_code=403)
 
         return auth

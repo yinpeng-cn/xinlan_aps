@@ -149,7 +149,13 @@ async def confirm_and_generate_schedule_chain_controller(
     production_order_no: str,
     data: ProductionBatchPlanSchema,
     db: Annotated[AsyncSession, Depends(db_getter)],
-    auth: Annotated[AuthSchema, Depends(AuthPermission(["module_xinlan:schedule:confirm", "module_xinlan:schedule:generate"]))],
+    auth: Annotated[
+        AuthSchema,
+        Depends(AuthPermission(
+            ["module_xinlan:schedule:confirm", "module_xinlan:schedule:generate"],
+            require_all=True,
+        )),
+    ],
 ) -> ResponseSchema[dict]:
     return ResponseSchema(
         data=await ProductionBatchService.confirm_and_generate_schedule_chain(

@@ -5,11 +5,15 @@
   // backend schedule state authoritative for the important actions.
   const statusId = "scheduleBackendStatus";
   let latestOverview = null;
+  let latestOverviewBatchCount = null;
   let backendTasks = [];
   let latestWorkshopTasks = [];
   let overviewRequest = null;
+  let overviewRequestScope = "";
   let latestOverviewAt = 0;
-  const OVERVIEW_CACHE_TTL = 15_000;
+  let overviewGeneration = 0;
+  const OVERVIEW_CACHE_TTL = 60_000;
+  const loadedOverviewScopes = new Set();
   const workshopRequests = new Map();
   let actionBound = false;
   const inFlightActions = new Set();
@@ -97,8 +101,9 @@
         if (id != null) batchIds.add(String(id));
       }
     });
+    latestOverviewBatchCount = batchIds.size;
     const node = document.getElementById("overviewTabCount");
-    if (node) node.textContent = String(batchIds.size);
+    if (node) node.textContent = String(latestOverviewBatchCount);
   }
 
   function queryString(params = {}) {
@@ -133,13 +138,38 @@
   }
 
   async function syncOverview(force = false, options = {}) {
-    if (!force && !overviewRequest && latestOverview && Date.now() - latestOverviewAt < OVERVIEW_CACHE_TTL) return latestOverview;
-    if (overviewRequest) return overviewRequest;
+    const requestedWorkshop = ["织造", "染色"].includes(options?.workshop) ? options.workshop : "";
+    const summaryOnly = options.summaryOnly === true;
+    const scope = summaryOnly ? "summary" : requestedWorkshop;
+    if (overviewRequest) {
+      if (!force && (summaryOnly || overviewRequestScope === scope)) return overviewRequest;
+      await overviewRequest;
+      return syncOverview(force, options);
+    }
+    const fresh = !force && latestOverview && Date.now() - latestOverviewAt < OVERVIEW_CACHE_TTL;
+    if (fresh && (summaryOnly || loadedOverviewScopes.has(requestedWorkshop)
+      || (requestedWorkshop === "织造" && loadedOverviewScopes.has("")))) return latestOverview;
+    overviewRequestScope = scope;
     overviewRequest = (async () => {
       try {
-       latestOverview = await request("/xinlan/schedules/overview");
-       latestOverviewAt = Date.now();
-      applyBackendOverview(latestOverview);
+      let overview = latestOverview;
+      if (!fresh) {
+        loadedOverviewScopes.clear();
+        overviewGeneration++;
+      }
+      overview = await (fresh ? overview : request("/xinlan/schedules/overview"));
+      if (!fresh) {
+        latestOverview = overview;
+        latestOverviewAt = Date.now();
+        applyBackendOverview(latestOverview);
+      }
+      if (summaryOnly) return latestOverview;
+      // 染色详情可以补读现有快照。新快照必须同时包含两车间的任务，
+      // 否则织造状态和合缸链路会丢失染色前置工序。
+      const dyeDetailOnly = fresh && requestedWorkshop === "染色" && loadedOverviewScopes.has("");
+      const workshops = dyeDetailOnly ? ["染色"] : ["织造", "染色"];
+      if (!dyeDetailOnly) loadedOverviewScopes.add("");
+      if (requestedWorkshop === "染色") loadedOverviewScopes.add("染色");
       const current = latestOverview?.current_plan;
       const planIds = visiblePlanIds(latestOverview);
       const taskTotal = Array.isArray(latestOverview?.tasks)
@@ -153,12 +183,10 @@
             }`
           : "排产数据已同步：当前没有已确认建链的排产方案",
       );
-      const requestedWorkshop = options?.workshop === "织造" || options?.workshop === "染色"
-        ? options.workshop
-        : "";
       window.dispatchEvent(
         new CustomEvent("xinlan:schedule-backend-loaded", {
-          detail: { ...latestOverview, __requestedWorkshops: requestedWorkshop ? [requestedWorkshop] : ["织造", "染色"] },
+          detail: { ...latestOverview, __overviewGeneration: overviewGeneration,
+            __requestedWorkshops: workshops },
         }),
       );
       // 当前没有已建链方案时不会产生 readiness 请求，必须在开始本轮同步后
@@ -168,23 +196,21 @@
           detail: { failedPlanIds: [], failureDetails: [] },
         }));
       }
-      // 总览需要两车间数据；进入单个车间页时只取当前车间，避免每次切换
-      // 都额外执行另一车间的复杂关联和资源齐套查询。
-      // 总览保留纱线需求和齐套摘要，但不请求完整染色资源明细；
-      // 展开染色详情时再取完整资源和下游任务。
-      // 先让总览主表显示，车间任务和资源齐套在后台补齐；避免一个慢车间
-      // 查询阻塞整个总览页面。syncWorkshop 自己负责错误提示和局部清空。
-      if (requestedWorkshop) void syncWorkshop(requestedWorkshop, planIds, { includeResources: true });
-      else void Promise.all([
-        syncWorkshop("织造", planIds, { includeResources: "dye_summary" }),
-        syncWorkshop("染色", planIds, { includeResources: "dye_summary" }),
-      ]);
+      // 两车间任务回传后才允许下一次菜单请求开始。否则染色摘要可以被误当作
+      // 随后的染色详情请求已完成，提前解除本轮就绪性闸门。
+      await Promise.all(workshops.map((workshop) => syncWorkshop(workshop, planIds, {
+        includeResources: workshop === "染色" && requestedWorkshop === "染色" ? true : "dye_summary",
+      })));
       return latestOverview;
       } catch (error) {
+        if (summaryOnly) return null;
+        latestOverview = null;
+        latestOverviewBatchCount = null;
+        loadedOverviewScopes.clear();
         showStatus(`排产数据加载失败：${error.message}`, true);
         // 请求失败时通知页面清空已映射任务，避免继续显示初始化的原型排产数据。
         window.dispatchEvent(new CustomEvent("xinlan:schedule-backend-loaded", {
-          detail: null,
+          detail: { __requestError: error.message || "排产总览接口异常" },
         }));
         return null;
       } finally {
@@ -211,8 +237,19 @@
     const current = latestOverview?.current_plan;
     const planNo = ids.length > 1 ? `${ids.length} 个已建链方案汇总` : current?.plan_no || "";
     // 同一车间切换方案集合后，旧请求不能复用，否则页面会显示上一个方案的任务。
-    const requestKey = `${ids.join(",")}:${workshop}`;
+    const generation = overviewGeneration;
+    const include = workshop === "织造" && options.includeResources ? "dye_summary" : options.includeResources;
+    const scope = `${ids.join(",")}:${workshop}:${generation}`;
+    const requestKey = `${scope}:${include || ""}`;
     if (workshopRequests.has(requestKey)) return workshopRequests.get(requestKey);
+    if (include === "dye_summary" && workshopRequests.has(`${scope}:true`)) {
+      return workshopRequests.get(`${scope}:true`);
+    }
+    if (include === true && workshopRequests.has(`${scope}:dye_summary`)) {
+      await workshopRequests.get(`${scope}:dye_summary`);
+      if (generation !== overviewGeneration) return [];
+      return syncWorkshop(workshop, ids, options);
+    }
     const requestPromise = (async () => {
       try {
       // 染色详情页的纱线、织轴和下游关系必须来自后端，不能继续使用原型计算值。
@@ -220,18 +257,23 @@
       // 请求数线性膨胀、连接池排队。织造页也带同一参数，只为取回批次物料齐套率
       // （后端只回标量，不会把染色的资源负载挂到织造行上）。
       const params = { workshop, plan_ids: ids.join(",") };
-      if (options.includeResources === "dye_summary") params.include = "dye_summary";
-      else if (options.includeResources) params.include = "dye_resources";
-      latestWorkshopTasks = await request("/xinlan/schedules/tasks" + queryString(params));
+      if (include === "dye_summary") params.include = "dye_summary";
+      else if (include) params.include = "dye_resources";
+      const tasks = await request("/xinlan/schedules/tasks" + queryString(params));
+      if (generation !== overviewGeneration) return [];
+      latestWorkshopTasks = tasks;
       window.dispatchEvent(new CustomEvent("xinlan:schedule-workshop-loaded", {
         detail: { workshop, plan_ids: ids, plan_no: planNo, plan_count: ids.length, tasks: latestWorkshopTasks },
       }));
       return latestWorkshopTasks;
       } catch (error) {
+        if (generation !== overviewGeneration) return [];
+        loadedOverviewScopes.delete("");
+        loadedOverviewScopes.delete(workshop);
         showStatus(`${workshop}车间排产数据加载失败：${error.message}`, true);
         // 失败也要发送空结果，让当前车间移除旧的数据库任务和原型任务。
         window.dispatchEvent(new CustomEvent("xinlan:schedule-workshop-loaded", {
-          detail: { workshop, plan_ids: ids, plan_no: planNo, plan_count: ids.length, tasks: [] },
+          detail: { workshop, plan_ids: ids, plan_no: planNo, plan_count: ids.length, tasks: [], error: error.message },
         }));
         return [];
       } finally {
@@ -263,6 +305,7 @@
     }),
     sync: syncOverview,
     overview: () => latestOverview,
+    overviewBatchCount: () => latestOverviewBatchCount,
     // 其他页面（设备负荷等）必须和总览用同一批方案，避免各页口径不一致。
     planIds: () => visiblePlanIds(),
     workshopTasks: () => latestWorkshopTasks,
@@ -408,12 +451,18 @@
     syncOverview(true);
   });
   bindBackendActions();
+  window.addEventListener("xinlan:readiness-loaded", (event) => {
+    if (event.detail?.failedPlanIds?.length || event.detail?.failureDetails?.length) loadedOverviewScopes.clear();
+  });
   window.addEventListener("xinlan:module-changed", (event) => {
     if (event.detail?.name !== "plan") return;
     // 从首页首次进入时，原型内部 mode 已是 overview，le() 会直接返回。
     // 外部模块入口必须启动查询；随后同一次点击触发的 le() 由在途请求去重。
     const mode = event.detail.mode || document.body.dataset.planMode || "overview";
-    if (mode === "pending") return;
+    if (mode === "pending") {
+      void syncOverview(false, { summaryOnly: true });
+      return;
+    }
     const workshop = mode === "weaving" ? "织造" : mode === "dye" ? "染色" : "";
     void syncOverview(false, workshop ? { workshop } : {});
   });

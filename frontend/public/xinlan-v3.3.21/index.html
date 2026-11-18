@@ -8,7 +8,7 @@
 <link href="assets/css/plan-schedule.css?v=20261105-merged-conclusion-v14" rel="stylesheet"/>
 <link href="assets/css/p0-interaction-safety.css" rel="stylesheet"/>
 <link href="assets/css/mes-dispatch-overview.css?v=20261105-dispatch-readable" rel="stylesheet"/>
-<link href="assets/css/aps-closed-loop-fixes.css?v=20261106-risk-color-v16" rel="stylesheet"/>
+<link href="assets/css/aps-closed-loop-fixes.css?v=20261116-conclusion-layout" rel="stylesheet"/>
 </head>
 <body>
 <div class="app">
@@ -42,7 +42,6 @@
 <div class="menu-item" data-app-module="reed-management" data-permission="module_xinlan:reed:query"><span class="menu-ico">筘</span><span>钢筘管理</span></div>
 <div class="menu-item" data-app-module="workshop-calendar"><span class="menu-ico">▦</span><span>车间日历</span></div>
 <div class="menu-item" data-app-module="equipment-fault"><span class="menu-ico">◇</span><span>设备状态与停机记录</span></div>
-<div class="menu-item" data-app-module="order-management"><span class="menu-ico">单</span><span>订单管理</span></div>
 <div class="yarn-menu-root collapsed" id="yarnMenuRoot">
 <div aria-expanded="false" class="menu-item yarn-menu-parent" id="yarnMenuParent" role="button" tabindex="0">
 <span class="menu-ico">纱</span><span>纱线管理</span><span class="menu-arrow">⌄</span>
@@ -703,20 +702,19 @@
   <div class="fault-page-head">
     <div class="fault-title-block">
       <div class="fault-page-title">设备状态与停机记录</div>
-      <div class="fault-page-sub">设备主数据、实时状态、故障、保养和维修计划由ERP/MES同步；APS仅只读展示并计算排产影响。</div>
+      <div class="fault-page-sub">查看 APS 设备台账、停机记录及排产影响。</div>
     </div>
     <div class="fault-head-spacer"></div>
     <div class="fault-head-actions">
-      <button class="btn primary" id="faultSyncBtn">同步ERP/MES设备状态</button>
+      <button class="btn primary" id="faultSyncBtn">刷新本地快照</button>
       <button class="btn" id="faultRecalculateBtn">重新校验排产影响</button>
       <button class="btn" id="faultExportBtn">导出记录</button>
     </div>
   </div>
   <div class="fault-page-body">
     <div class="equipment-source-strip">
-      <div><b>事实来源：</b>ERP设备台账 / MES设备状态与维修计划</div>
-      <div><b>最近同步：</b><span id="faultLastSync">暂无同步记录</span></div>
-      <div><b>APS处理：</b>转换为不可用时窗、识别受影响任务、触发消息与局部重排</div>
+      <div>数据来自本地 PostgreSQL 快照。ERP/MES 实时设备状态同步待接入。</div>
+      <div><b>停机记录更新：</b><span id="faultLastSync">正在读取</span></div>
     </div>
     <div class="fault-stats">
       <div class="fault-stat-card"><div class="fault-stat-icon red">!</div><div class="fault-stat-main"><div class="fault-stat-value" id="faultStatUnavailable">0</div><div class="fault-stat-label">当前不可用设备</div></div></div>
@@ -726,11 +724,17 @@
     </div>
     <div class="fault-panel">
       <div class="fault-subtabs">
-        <button class="fault-subtab active" data-fault-tab="current">当前状态与停机</button>
+        <button class="fault-subtab active" data-fault-tab="devices">设备台账</button>
+        <button class="fault-subtab" data-fault-tab="current">当前停机记录</button>
         <button class="fault-subtab" data-fault-tab="history">历史停机记录</button>
         <button class="fault-subtab" data-fault-tab="statistics">停机统计</button>
       </div>
-      <div class="fault-tab-pane active" data-fault-pane="current">
+      <div class="fault-tab-pane active" data-fault-pane="devices">
+        <div class="fault-table-wrap"><table class="fault-table"><thead><tr>
+          <th>设备编码</th><th>设备名称</th><th>车间</th><th>APS 台账状态</th><th>台账来源</th><th>台账更新</th>
+        </tr></thead><tbody id="faultDevicesBody"><tr><td colspan="6" class="fault-empty">正在读取设备台账…</td></tr></tbody></table></div>
+      </div>
+      <div class="fault-tab-pane" data-fault-pane="current">
         <div class="fault-filter-bar">
           <div class="fault-search"><svg viewbox="0 0 24 24"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path></svg><input id="faultSearchInput" placeholder="搜索设备、来源单号或停机原因"/></div>
           <select class="fault-filter-select" id="faultWorkshopFilter"><option value="">全部车间</option></select>
@@ -745,7 +749,7 @@
         </tr></thead><tbody id="faultCurrentBody"></tbody></table></div>
       </div>
       <div class="fault-tab-pane" data-fault-pane="history">
-        <div class="repair-record-toolbar"><span>只读展示ERP/MES已关闭的故障、保养和维修记录</span><span style="flex:1"></span><button class="btn small" id="repairRecordExportBtn">导出历史记录</button></div>
+        <div class="repair-record-toolbar"><span>已关闭的故障、保养和维修记录</span><span style="flex:1"></span><button class="btn small" id="repairRecordExportBtn">导出历史记录</button></div>
         <div class="fault-table-wrap"><table class="repair-record-table"><thead><tr><th>来源单号</th><th>设备</th><th>类型</th><th>原因/内容</th><th>开始时间</th><th>恢复时间</th><th>停机时长</th><th>来源</th><th>操作</th></tr></thead><tbody id="faultHistoryBody"></tbody></table></div>
       </div>
       <div class="fault-tab-pane" data-fault-pane="statistics">
@@ -938,7 +942,6 @@
 <div class="setting-nav-item" data-panel="resource"><span class="setting-nav-icon">◎</span><span>资源与预警</span></div>
 <div class="setting-group-title">业务规则</div>
 <div class="setting-nav-item" data-panel="capacity"><span class="setting-nav-icon">▥</span><span>产能矩阵</span><span class="setting-badge" id="capacityMatrixBadge">0</span></div>
-<div class="setting-nav-item" data-panel="shiftcalendar"><span class="setting-nav-icon">◴</span><span>日历与班次</span></div>
 <div class="setting-nav-item" data-panel="mapping"><span class="setting-nav-icon">⇄</span><span>固定工艺映射</span><span class="setting-badge" id="mappingBadge">4</span></div>
 <div class="setting-nav-item" data-panel="customer"><span class="setting-nav-icon">♙</span><span>客户等级</span></div>
 <div class="setting-group-title">平台管理</div>
@@ -1087,13 +1090,18 @@
 </tbody></table></div></div>
 </div>
 <!-- 客户等级 -->
-<div class="setting-panel" data-search="客户等级 优先级" id="panel-customer">
+<div class="setting-panel" data-search="客户等级 优先级 地区特殊交期 运输缓冲" id="panel-customer">
 <div class="panel-heading"><div class="panel-icon">♙</div><div><div class="panel-title">客户等级</div><div class="panel-sub">等级按「优先系数」参与排产的客户等级权重（等级越高越早完成），S/A/B/C 默认 1.5/1.25/1.1/1.0；允许延期天数按「交期紧迫度」折算进排产交期（未维护的客户不改动交期）。</div></div></div>
 <div class="section-card"><div class="section-head"><span class="section-title">等级规则</span><div class="right"><button class="btn small" id="customerLevelManageBtn">维护等级</button></div></div><div class="table-wrap"><table><thead><tr><th>等级</th><th>优先系数</th><th>允许延期</th><th>典型客户</th><th>操作</th></tr></thead><tbody>
 <tr><td><span class="pill red">S</span></td><td><input class="input number config-input" id="apsCustomerFactorS" min="0" step="0.01" type="number" value="1.50"/></td><td><input class="input number config-input" id="apsCustomerDelayS" min="0" step="1" type="number" value="0"/> 天</td><td>战略客户</td><td><span class="link">编辑</span></td></tr>
 <tr><td><span class="pill blue">A</span></td><td><input class="input number config-input" id="apsCustomerFactorA" min="0" step="0.01" type="number" value="1.25"/></td><td><input class="input number config-input" id="apsCustomerDelayA" min="0" step="1" type="number" value="1"/> 天</td><td>重点客户</td><td><span class="link">编辑</span></td></tr>
 <tr><td><span class="pill green">B</span></td><td><input class="input number config-input" id="apsCustomerFactorB" min="0" step="0.01" type="number" value="1.10"/></td><td><input class="input number config-input" id="apsCustomerDelayB" min="0" step="1" type="number" value="2"/> 天</td><td>稳定客户</td><td><span class="link">编辑</span></td></tr>
 <tr><td><span class="pill gray">C</span></td><td><input class="input number config-input" id="apsCustomerFactorC" min="0" step="0.01" type="number" value="1.00"/></td><td><input class="input number config-input" id="apsCustomerDelayC" min="0" step="1" type="number" value="3"/> 天</td><td>普通客户</td><td><span class="link">编辑</span></td></tr>
+</tbody></table></div></div>
+<div class="section-card"><div class="section-head"><span class="section-title">地区特殊交期</span></div><div class="table-wrap"><table><thead><tr><th>地区</th><th>默认交期</th><th>运输缓冲</th><th>启用</th><th>操作</th></tr></thead><tbody>
+<tr data-customer-region="韩国"><td>韩国</td><td><input aria-label="韩国默认交期" class="input number config-input" id="regionKoreaDue" type="number" required min="1" step="1" value="35"/> 天</td><td><input aria-label="韩国运输缓冲" class="input number config-input" id="regionKoreaBuffer" type="number" required min="0" step="1" value="5"/> 天</td><td><input aria-label="启用韩国规则" id="regionKoreaEnabled" type="checkbox" checked/></td><td><button class="btn small" type="button" data-edit-region>编辑</button></td></tr>
+<tr data-customer-region="国内华东"><td>国内华东</td><td><input aria-label="国内华东默认交期" class="input number config-input" id="regionEastChinaDue" type="number" required min="1" step="1" value="20"/> 天</td><td><input aria-label="国内华东运输缓冲" class="input number config-input" id="regionEastChinaBuffer" type="number" required min="0" step="1" value="2"/> 天</td><td><input aria-label="启用国内华东规则" id="regionEastChinaEnabled" type="checkbox" checked/></td><td><button class="btn small" type="button" data-edit-region>编辑</button></td></tr>
+<tr data-customer-region="欧美"><td>欧美</td><td><input aria-label="欧美默认交期" class="input number config-input" id="regionEuropeAmericaDue" type="number" required min="1" step="1" value="45"/> 天</td><td><input aria-label="欧美运输缓冲" class="input number config-input" id="regionEuropeAmericaBuffer" type="number" required min="0" step="1" value="7"/> 天</td><td><input aria-label="启用欧美规则" id="regionEuropeAmericaEnabled" type="checkbox" checked/></td><td><button class="btn small" type="button" data-edit-region>编辑</button></td></tr>
 </tbody></table></div></div>
 </div>
 <!-- 系统集成 -->
@@ -1117,7 +1125,7 @@
 <div class="p0-modal-mask" id="roleCreateMask"><div class="p0-modal" role="dialog" aria-modal="true" aria-labelledby="roleCreateTitle"><div class="p0-modal-head"><span id="roleCreateTitle">新增角色</span><button class="p0-modal-close" id="roleCreateClose" type="button">×</button></div><div class="p0-modal-body"><div class="p0-form-grid"><label class="p0-form-label" for="roleCreateName">角色名称</label><div class="p0-form-control"><input class="input" id="roleCreateName" maxlength="64" placeholder="例如：计划主管"/></div><label class="p0-form-label" for="roleCreateCode">角色编码</label><div class="p0-form-control"><input class="input" id="roleCreateCode" maxlength="16" placeholder="例如：PLANNER"/></div><label class="p0-form-label" for="roleCreateOrder">显示排序</label><div class="p0-form-control"><input class="input" id="roleCreateOrder" min="1" type="number" value="10"/></div><label class="p0-form-label" for="roleCreateScope">数据范围</label><div class="p0-form-control"><select class="select" id="roleCreateScope"><option value="1">仅本人</option><option value="2">本部门</option><option value="3">本部门及以下</option><option value="4">全部数据</option></select></div><label class="p0-form-label" for="roleCreateDescription">角色说明</label><div class="p0-form-control full"><textarea class="input" id="roleCreateDescription" maxlength="255" placeholder="说明该角色的业务职责"></textarea></div></div><div class="p0-inline-note">角色创建后默认没有业务权限，请在角色权限矩阵中为该角色勾选权限。</div></div><div class="p0-modal-foot"><button class="btn" id="roleCreateCancel" type="button">取消</button><button class="btn primary" id="roleCreateSubmit" type="button">保存角色</button></div></div></div>
 </div>
 <!-- 安全与通知（结构照高保真设计图；控件值接 sys_param，见 assets/js/xinlan-settings-real.js） -->
-<div class="setting-panel" data-search="安全 登录 锁定 高风险 二次确认 通知 渠道 站内消息 企业微信 邮件" id="panel-security">
+<div class="setting-panel" data-search="安全 登录 锁定 高风险 二次确认 通知 渠道 站内消息" id="panel-security">
 <div class="panel-heading"><div class="panel-icon">◈</div><div><div class="panel-title">安全与通知</div><div class="panel-sub">配置登录安全、高风险操作确认和系统异常通知策略。</div></div></div>
 <div class="section-card"><div class="section-head"><span class="section-title">登录与操作安全</span></div><div class="section-body">
 <div class="setting-row"><div><div class="setting-name">高风险操作二次确认</div><div class="setting-help">正式排产、下发MES、解锁和恢复备份时必须再次确认。</div></div><div class="control"><div class="switch on param-switch" data-param="xinlan_confirm_high_risk_enabled"></div><span class="switch-label">启用</span></div></div>
@@ -1125,7 +1133,7 @@
 <div id="loginLockBox"></div>
 </div></div>
 <div class="section-card"><div class="section-head"><span class="section-title">异常通知</span></div><div class="section-body">
-<div class="setting-row"><div><div class="setting-name">通知渠道</div><div class="setting-help">同步失败、备份失败、MES下发失败和高风险权限变更时通知管理员。</div></div><div class="control"><div class="radio-group" id="noticeChannelGroup"><label class="check-item"><input data-notice-channel="inapp" type="checkbox"/>站内消息</label><label class="check-item"><input data-notice-channel="wecom" type="checkbox"/>企业微信</label><label class="check-item"><input data-notice-channel="mail" type="checkbox"/>邮件</label></div></div></div>
+<div class="setting-row"><div><div class="setting-name">通知渠道</div><div class="setting-help">同步失败、备份失败、MES下发失败和高风险权限变更时通知管理员。</div></div><div class="control"><div class="radio-group" id="noticeChannelGroup"><label class="check-item"><input data-notice-channel="inapp" type="checkbox"/>站内消息</label></div></div></div>
 <div class="notice" id="noticeChannelNote"></div>
 </div></div>
 </div>
@@ -1524,33 +1532,33 @@
 <div class="msg-toast" id="msgToast"></div>
 </section>
 </template>
-<script src="assets/js/xinlan-fetch-dedupe.js"></script><script src="assets/js/app-shell.js?v=20261102-simple-add"></script>
+<script src="assets/js/xinlan-fetch-dedupe.js?v=20261117-review"></script><script src="assets/js/app-shell.js?v=20261117-reed-forecast"></script>
 <script src="assets/js/xinlan-pager.js?v=20261108-pager-once"></script>
 <script src="assets/js/master-data.js?v=20261105-current-routes"></script>
 <script src="assets/js/aps-policy.js"></script>
 <script src="assets/js/yarn-purchase-shared.js?v=20261107-transit-eta"></script>
 <script src="assets/js/preparation-window-contract.js?v=20261105-before-dye-v3"></script>
-<script charset="utf-8" src="assets/js/plan-schedule.js?v=20261114-high-fidelity-due-layout"></script>
+<script charset="utf-8" src="assets/js/plan-schedule.js?v=20261117-overview-preload"></script>
 <script src="assets/js/warp-beam-export.js?v=20261105-joint-beam-v1"></script>
 <script src="assets/js/warp-beam.js?v=20261105-joint-beam-v1"></script>
-<script src="assets/js/equipment-fault.js"></script>
+<script src="assets/js/equipment-fault.js?v=20261117-review"></script>
 <script src="assets/js/workshop-calendar.js"></script>
 <script src="assets/js/system-settings.js?v=20261106-yarn-rename-v1"></script>
-<script src="assets/js/p0-foundation.js?v=20261106-capacity-refresh-v1"></script>
+<script src="assets/js/p0-foundation.js?v=20261116-acceptance"></script>
 <script src="assets/js/p0-governance.js?v=20261113-rule-publish"></script>
 <script src="assets/js/yarn-inventory.js"></script>
 <script src="assets/js/purchase-plan.js"></script>
-<script src="assets/js/p0-operations.js?v=20261106-export-label"></script>
+<script src="assets/js/p0-operations.js?v=20261117-reed-forecast"></script>
 <script src="assets/js/xinlan-settings-real.js"></script>
 <script src="assets/js/p1-execution.js?v=20261106-yarn-rename-v1"></script>
-<script src="assets/js/schedule-api.js?v=20261114-overview-sync-fix"></script>
+<script src="assets/js/schedule-api.js?v=20261117-review"></script>
 
 
 <script src="assets/js/business-analysis.js?v=20261106-yarn-rename-v1"></script>
 <script src="assets/js/message-center.js?v=20261105-readable-time-v2"></script>
 <script src="assets/js/process-data.js?v=20261105-current-routes"></script>
 <script src="assets/js/process-admin.js"></script>
-<script src="assets/js/customer-master.js"></script><script src="assets/js/order-management.js?v=20261105-due-time-v7"></script><script src="assets/js/system-backup.js?v=20261103-real-drill"></script><script src="assets/js/p0-interaction-safety.js?v=20261106-export-label"></script>
+<script src="assets/js/customer-master.js"></script><script src="assets/js/order-management.js?v=20261105-due-time-v7"></script><script src="assets/js/system-backup.js?v=20261117-review"></script><script src="assets/js/p0-interaction-safety.js?v=20261106-export-label"></script>
 <script src="assets/js/aps-closed-loop-fixes.js?v=20261105-beam-priority-v5"></script>
 <script src="assets/js/account-menu.js?v=20261108-pwd13"></script>
 </body>

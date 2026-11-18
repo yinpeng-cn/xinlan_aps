@@ -18,3 +18,13 @@ assert.equal(ctx.xinlanDeliveryDeadline('2026-11-27 17:30').toISOString(),'2026-
 assert.equal(ctx.xinlanDeliveryDeadline('2026-11-27T09:30:00Z').toISOString(),'2026-11-27T09:30:00.000Z');
 assert.equal(ctx.xinlanSchemeDeliveryTiming([{ganttEndAt:'2026-11-27T09:30:00Z'}],'2026-11-27 17:30').buffer,0);
 console.log('PASS: explicit deadline time and timezone preserved');
+
+const margin=ctx.xinlanDeliveryMarginText;
+assert.equal(margin(null),'待计算');
+assert.equal(margin(24),'24 小时');
+assert.equal(margin(-24),'逾期 24 小时');
+assert.equal(margin(36),'1.5 天');
+assert.equal(margin(-36),'逾期 1.5 天');
+assert.equal(margin(-0.1),'逾期 0.1 小时');
+assert.equal(margin(-0.001),'逾期 不足 0.01 小时');
+console.log('PASS: margins switch to days only past 24 hours and preserve fractional lateness');

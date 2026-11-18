@@ -29,6 +29,34 @@ def test_pledges_respect_order_and_planned_date():
     assert result[(1,'a')]==0 and result[(1,'b')]==80
 
 
+def test_transit_receipt_status_is_independent_of_lateness(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from app.plugin.module_xinlan.yarn.crud import YarnCRUD
+
+    eta = datetime.now(timezone.utc) - timedelta(days=2)
+    yarn = SimpleNamespace(material_code="Y1")
+    rows = [
+        (SimpleNamespace(id=i, status="DELAYED", quantity=Decimal(100),
+                         actual_received_qty=Decimal(received), expected_arrival_at=eta,
+                         purchase_order_no=f"PO-{i}", supplier_code="SUP", order_no=None,
+                         source_system="ERP"), yarn)
+        for i, received in enumerate((0, 20, 100), 1)
+    ]
+    monkeypatch.setattr(YarnCRUD, "transit_list", AsyncMock(return_value=rows))
+    monkeypatch.setattr(Arrivals, "plans", AsyncMock(return_value={}))
+
+    async def run():
+        results = await YarnService.transit_list(None, "test")
+        assert [(r["status"], r["delayed"], Decimal(r["remaining"])) for r in results] == [
+            ("shipping", True, 100), ("partial", True, 80), ("received", False, 0),
+        ]
+        assert [r["id"] for r in await YarnService.transit_list(None, "test", "delayed")] == [1, 2]
+        assert [r["id"] for r in await YarnService.transit_list(None, "test", "partial")] == [2]
+
+    asyncio.run(run())
+
+
 @pytest.mark.skipif(not URL,reason='requires explicit rollback PG test URL')
 def test_plans_status_revision_and_supply():
     asyncio.run(database_contract())

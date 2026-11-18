@@ -16,7 +16,7 @@ import json
 import re
 from datetime import timedelta
 
-from sqlalchemy import text
+from sqlalchemy import bindparam, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import CustomException
@@ -481,9 +481,9 @@ class IntegrationService:
         return "NORMAL"
 
     @staticmethod
-    def _result_of(code: int | None) -> str:
+    def _result_of(code: int | None, status: str | None = None) -> str:
         value = int(code or 0)
-        if value >= 500:
+        if value >= 500 or status == "1":
             return "FAILED"
         if value >= 400:
             return "DENIED"
@@ -502,13 +502,15 @@ class IntegrationService:
 
     @classmethod
     def _filters(cls, search: dict, params: dict) -> str:
-        clauses = []
+        clauses = ["l.tenant_id = :tenant_id", "(l.actor_name IS NOT NULL OR u.id IS NOT NULL)"]
         keyword = (search.get("keyword") or "").strip()
         if keyword:
             params["keyword"] = f"%{keyword}%"
             clauses.append(
                 "(l.description ILIKE :keyword OR l.request_path ILIKE :keyword "
-                "OR coalesce(u.name, '') ILIKE :keyword OR coalesce(l.request_payload::text, '') ILIKE :keyword)"
+                "OR coalesce(l.actor_name, u.name, u.username, '') ILIKE :keyword "
+                "OR ((l.actor_name IS NOT NULL OR l.request_path LIKE '%/insert-analysis') "
+                "AND coalesce(l.request_payload::text, '') ILIKE :keyword))"
             )
         module = (search.get("module") or "").strip()
         if module:
@@ -545,18 +547,18 @@ class IntegrationService:
             clauses.append(conditions[risk])
         result = (search.get("result") or "").strip().upper()
         if result == "SUCCESS":
-            clauses.append("l.response_code >= 200 AND l.response_code < 400")
+            clauses.append("l.response_code >= 200 AND l.response_code < 400 AND coalesce(l.status, '0') <> '1'")
         elif result == "DENIED":
-            clauses.append("l.response_code >= 400 AND l.response_code < 500")
+            clauses.append("l.response_code >= 400 AND l.response_code < 500 AND coalesce(l.status, '0') <> '1'")
         elif result == "FAILED":
-            clauses.append("l.response_code >= 500")
+            clauses.append("(l.response_code >= 500 OR l.status = '1')")
         if search.get("date_from"):
             params["date_from"] = search["date_from"]
             clauses.append("l.created_time >= :date_from")
         if search.get("date_to"):
             params["date_to"] = search["date_to"]
             clauses.append("l.created_time <= :date_to")
-        return ("WHERE " + " AND ".join(clauses)) if clauses else ""
+        return "WHERE " + " AND ".join(clauses)
 
     @staticmethod
     def _bind_patterns(params: dict, prefix: str, patterns: tuple[str, ...]) -> list[int]:
@@ -568,18 +570,21 @@ class IntegrationService:
 
     @classmethod
     async def audit_metrics(cls, session: AsyncSession, tenant_id: str) -> dict:
-        """页顶指标：与筛选无关的全库统计。"""
+        """当前租户的页顶指标，与列表筛选无关。"""
         row = (
             await session.execute(
                 text(
                     """
                     SELECT count(*) AS total,
-                           count(*) FILTER (WHERE created_time >= current_date) AS today,
-                           count(*) FILTER (WHERE response_code = 403) AS denied,
-                           count(DISTINCT created_id) FILTER (WHERE created_id IS NOT NULL) AS operators
-                    FROM sys_log
+                           count(*) FILTER (WHERE l.created_time >= current_date) AS today,
+                           count(*) FILTER (WHERE l.response_code = 403) AS denied,
+                           count(DISTINCT l.created_id) AS operators
+                    FROM sys_log l
+                    LEFT JOIN sys_user u ON u.id = l.created_id AND u.tenant_id = l.tenant_id
+                    WHERE l.tenant_id = :tenant_id AND (l.actor_name IS NOT NULL OR u.id IS NOT NULL)
                     """
-                )
+                ),
+                {"tenant_id": tenant_id},
             )
         ).mappings().first()
         total = int(row["total"] or 0)
@@ -587,13 +592,15 @@ class IntegrationService:
             await session.execute(
                 text(
                     """
-                    SELECT description, request_method
-                    FROM sys_log
-                    ORDER BY created_time DESC
+                    SELECT l.description, l.request_method
+                    FROM sys_log l
+                    LEFT JOIN sys_user u ON u.id = l.created_id AND u.tenant_id = l.tenant_id
+                    WHERE l.tenant_id = :tenant_id AND (l.actor_name IS NOT NULL OR u.id IS NOT NULL)
+                    ORDER BY l.created_time DESC, l.id DESC
                     LIMIT :limit
                     """
                 ),
-                {"limit": AUDIT_SCAN_LIMIT},
+                {"tenant_id": tenant_id, "limit": AUDIT_SCAN_LIMIT},
             )
         ).mappings().all()
         high_risk = sum(1 for row_ in scanned if cls._risk_of(row_["description"], row_["request_method"]) == "HIGH")
@@ -632,14 +639,12 @@ class IntegrationService:
         search = search or {}
         page_no = max(1, int(search.get("page_no") or 1))
         page_size = max(1, min(int(search.get("page_size") or 20), 100))
-        params: dict = {"limit": page_size, "offset": (page_no - 1) * page_size}
+        params: dict = {"tenant_id": tenant_id, "limit": page_size, "offset": (page_no - 1) * page_size}
         clause = cls._filters(search, params)
 
         base = f"""
             FROM sys_log l
-            LEFT JOIN sys_user u ON u.id = l.created_id
-            LEFT JOIN sys_user_roles ur ON ur.user_id = l.created_id
-            LEFT JOIN sys_role r ON r.id = ur.role_id
+            LEFT JOIN sys_user u ON u.id = l.created_id AND u.tenant_id = l.tenant_id
             {clause}
         """
         total = int(
@@ -649,14 +654,11 @@ class IntegrationService:
                 text(
                     f"""
                     SELECT l.id, l.created_time, l.request_path, l.request_method, l.description,
-                           l.response_code, l.process_time, l.tenant_id, l.created_id,
+                           l.response_code, l.status, l.process_time, l.tenant_id, l.created_id,
                            l.request_payload,
-                           coalesce(u.name, u.username) AS operator_name
+                           coalesce(l.actor_name, u.name, u.username) AS operator_name
                     {base}
-                    GROUP BY l.id, l.created_time, l.request_path, l.request_method, l.description,
-                             l.response_code, l.process_time, l.tenant_id, l.created_id,
-                             l.request_payload, u.name, u.username
-                    ORDER BY l.created_time DESC
+                    ORDER BY l.created_time DESC, l.id DESC
                     LIMIT :limit OFFSET :offset
                     """
                 ),
@@ -664,18 +666,24 @@ class IntegrationService:
             )
         ).mappings().all()
 
+        operator_ids = sorted({int(row["created_id"]) for row in rows if row["created_id"] is not None})
         role_rows = (
             await session.execute(
                 text(
                     """
-                    SELECT ur.user_id, coalesce(string_agg(DISTINCT r.name, '、'), '') AS role_names
-                    FROM sys_user_roles ur JOIN sys_role r ON r.id = ur.role_id
-                    GROUP BY ur.user_id
+                    SELECT DISTINCT ur.user_id, r.name
+                    FROM sys_user_roles ur
+                    JOIN sys_role r ON r.id = ur.role_id AND r.tenant_id = ur.tenant_id
+                    WHERE ur.tenant_id = :tenant_id AND ur.user_id IN :operator_ids
+                    ORDER BY ur.user_id, r.name
                     """
-                )
+                ).bindparams(bindparam("operator_ids", expanding=True)),
+                {"tenant_id": tenant_id, "operator_ids": operator_ids},
             )
         ).mappings().all()
-        roles_by_user = {int(row["user_id"]): row["role_names"] for row in role_rows}
+        roles_by_user: dict[int, list[str]] = {}
+        for row in role_rows:
+            roles_by_user.setdefault(int(row["user_id"]), []).append(row["name"])
 
         items = []
         task_ids: set[int] = set()
@@ -698,9 +706,9 @@ class IntegrationService:
                     "action": row["description"] or row["request_method"],
                     "operator_id": row["created_id"],
                     "operator_name": row["operator_name"] or "未记录",
-                    "role_names": roles_by_user.get(int(row["created_id"] or 0), ""),
+                    "role_names": "、".join(roles_by_user.get(row["created_id"], [])),
                     "risk": cls._risk_of(row["description"] or "", row["request_method"] or ""),
-                    "result": cls._result_of(row["response_code"]),
+                    "result": cls._result_of(row["response_code"], row["status"]),
                     "response_code": row["response_code"],
                     "process_time": row["process_time"],
                     "detail": cls._detail_of(row),
@@ -711,8 +719,8 @@ class IntegrationService:
                     "reason": None,
                 }
             )
-        await cls._attach_objects(session, items, task_ids, plan_ids)
-        await cls._attach_changes(session, items)
+        await cls._attach_objects(session, tenant_id, items, task_ids, plan_ids)
+        await cls._attach_changes(session, tenant_id, items)
         return {
             "items": items,
             "total": total,
@@ -724,7 +732,7 @@ class IntegrationService:
         }
 
     @staticmethod
-    async def _attach_objects(session: AsyncSession, items: list[dict], task_ids: set[int], plan_ids: set[int]) -> None:
+    async def _attach_objects(session: AsyncSession, tenant_id: str, items: list[dict], task_ids: set[int], plan_ids: set[int]) -> None:
         """把路径里的数字 id 回查成业务编号（订单号 / 批次号 / 方案号）。"""
         tasks: dict[int, dict] = {}
         plans: dict[int, dict] = {}
@@ -736,11 +744,12 @@ class IntegrationService:
                         f"""
                         SELECT t.id, t.task_no, b.batch_no, o.production_order_no
                         FROM xinlan_schedule_task t
-                        LEFT JOIN xinlan_production_batch b ON b.id = t.batch_id
-                        LEFT JOIN xinlan_production_order o ON o.id = b.production_order_id
-                        WHERE t.id IN ({ids})
+                        LEFT JOIN xinlan_production_batch b ON b.id = t.batch_id AND b.tenant_id = t.tenant_id
+                        LEFT JOIN xinlan_production_order o ON o.id = b.production_order_id AND o.tenant_id = b.tenant_id
+                        WHERE t.tenant_id = :tenant_id AND t.id IN ({ids})
                         """
-                    )
+                    ),
+                    {"tenant_id": tenant_id},
                 )
             ).mappings().all()
             tasks = {int(row["id"]): dict(row) for row in rows}
@@ -748,7 +757,8 @@ class IntegrationService:
             ids = ", ".join(str(int(value)) for value in plan_ids)
             rows = (
                 await session.execute(
-                    text(f"SELECT id, plan_no, status FROM xinlan_schedule_plan WHERE id IN ({ids})")
+                    text(f"SELECT id, plan_no, status FROM xinlan_schedule_plan WHERE tenant_id = :tenant_id AND id IN ({ids})"),
+                    {"tenant_id": tenant_id},
                 )
             ).mappings().all()
             plans = {int(row["id"]): dict(row) for row in rows}
@@ -779,9 +789,13 @@ class IntegrationService:
                 item["object_label"] = f"{kind} #{value}"
 
     @staticmethod
-    async def _attach_changes(session: AsyncSession, items: list[dict]) -> None:
+    async def _attach_changes(session: AsyncSession, tenant_id: str, items: list[dict]) -> None:
         """按方案/任务 + 时间就近（±3 分钟）关联排产变更审计，取变更前后值。"""
-        keyed = [item for item in items if item.get("task_id") or item.get("plan_id")]
+        keyed = [
+            item for item in items
+            if item["result"] == "SUCCESS" and item.get("operator_id") and item.get("created_time")
+            and (item.get("task_id") or item.get("plan_id"))
+        ]
         if not keyed:
             return
         task_ids = sorted({int(item["task_id"]) for item in keyed if item.get("task_id")})
@@ -797,16 +811,17 @@ class IntegrationService:
             await session.execute(
                 text(
                     f"""
-                    SELECT plan_id, task_id, change_type, reason_text,
+                    SELECT plan_id, task_id, operated_by, change_type, reason_text,
                            before_json::text AS before_json, after_json::text AS after_json,
                            (operated_at AT TIME ZONE 'Asia/Shanghai') AS operated_at
                     FROM xinlan_schedule_change_audit
-                    WHERE ({' OR '.join(conditions)}) AND operated_at AT TIME ZONE 'Asia/Shanghai' >= :floor
+                    WHERE tenant_id = :tenant_id AND ({' OR '.join(conditions)})
+                      AND operated_at AT TIME ZONE 'Asia/Shanghai' >= :floor
                     ORDER BY operated_at DESC
                     LIMIT 500
                     """
                 ),
-                {"floor": floor},
+                {"tenant_id": tenant_id, "floor": floor},
             )
         ).mappings().all()
         pool = [dict(row) for row in rows]
@@ -816,6 +831,8 @@ class IntegrationService:
                 continue
             best = None
             for row in pool:
+                if row["operated_by"] != item["operator_id"]:
+                    continue
                 same_task = item.get("task_id") and row.get("task_id") == item["task_id"]
                 same_plan = item.get("plan_id") and row.get("plan_id") == item["plan_id"]
                 if not (same_task or same_plan):

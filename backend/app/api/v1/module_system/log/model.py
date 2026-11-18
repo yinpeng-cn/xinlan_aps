@@ -26,4 +26,5 @@ class OperationLogModel(ModelMixin, UserMixin):
     request_browser: Mapped[str | None] = mapped_column(String(64), nullable=True, comment="浏览器")
     response_code: Mapped[int] = mapped_column(Integer, comment="响应状态码")
     response_json: Mapped[str | None] = mapped_column(Text, nullable=True, comment="响应体")
+    actor_name: Mapped[str | None] = mapped_column(Text, nullable=True, comment="操作时已认证的操作者名称")
     process_time: Mapped[str | None] = mapped_column(String(20), nullable=True, comment="处理时间")

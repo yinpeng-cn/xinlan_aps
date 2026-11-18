@@ -37,11 +37,11 @@
     const draftPayload=settingsPayload||{};
     const published={...(replace?{}:publishedDoc(currentRules)),...draftPayload,policy:clone(config)};
     delete published.customerRegions;
-    delete published.customer_regions;
     // 系统设置表单使用驼峰字段，后端运行规则使用下划线字段；发布时统一转换，
     // 防止草稿能在页面显示但固定映射、客户等级等没有进入 published。
     if(Array.isArray(draftPayload.fixedMappings))published.fixed_mappings=clone(draftPayload.fixedMappings);
     if(Array.isArray(draftPayload.customerLevels))published.customer_levels=clone(draftPayload.customerLevels);
+    if(Array.isArray(draftPayload.customerRegions))published.customer_regions=clone(draftPayload.customerRegions);
     ["batch","lock","resource","schedule"].forEach(section=>{if(draftPayload[section])published[section]=clone(draftPayload[section]);});
     // 历史快照写服务器；跨设备回滚必须恢复全部运行区段，不能只复制policy。
     const previous=publishedDoc(currentRules),history=[...(currentRules.history||[])];

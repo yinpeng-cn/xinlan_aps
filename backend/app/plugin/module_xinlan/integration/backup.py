@@ -31,6 +31,7 @@ from .model import BackupRecordModel
 from .restore_drill import RestoreDrill
 
 BACKUP_DIR = BASE_DIR / "backups"
+BACKUP_OWNER_TENANT_ID = "1"
 BACKUP_FILE_RE = re.compile(r"^xinlan_backup_[A-Z]+_\d{8}_\d{6}_[0-9a-f]{4}\.dump$")
 DEFAULT_KEEP_COUNT = 7
 DEFAULT_BACKUP_TIME = "02:30"
@@ -196,25 +197,28 @@ class BackupService:
     # ------------------------------------------------------------------
 
     @staticmethod
-    async def policy(session: AsyncSession) -> dict:
+    async def policy(session: AsyncSession | None) -> dict:
         """当前生效的自动备份策略。参数缺失或写坏时逐项回退默认值，不阻断页面。"""
 
-        enabled = as_bool(await get_param_value("xinlan_backup_enabled", session, default="true"), default=True)
-        raw_time = (await get_param_value("xinlan_backup_time", session, default=DEFAULT_BACKUP_TIME)) or DEFAULT_BACKUP_TIME
+        async def param(key: str, default: str) -> str:
+            return await get_param_value(key, session, default=default, tenant_id=BACKUP_OWNER_TENANT_ID) or default
+
+        enabled = as_bool(await param("xinlan_backup_enabled", "true"), default=True)
+        raw_time = await param("xinlan_backup_time", DEFAULT_BACKUP_TIME)
         matched = TIME_RE.match(raw_time.strip())
         if not matched:
             matched = TIME_RE.match(DEFAULT_BACKUP_TIME)
-        raw_frequency = (await get_param_value("xinlan_backup_frequency", session, default="daily")) or "daily"
+        raw_frequency = await param("xinlan_backup_frequency", "daily")
         frequency = raw_frequency.strip().lower()
         if frequency not in FREQUENCY_LABELS:
             frequency = "daily"
         keep_count = as_int(
-            await get_param_value("xinlan_backup_keep_count", session, default=str(DEFAULT_KEEP_COUNT)),
+            await param("xinlan_backup_keep_count", str(DEFAULT_KEEP_COUNT)),
             DEFAULT_KEEP_COUNT,
         )
         keep_count = max(1, keep_count)
         timeout = as_int(
-            await get_param_value("xinlan_backup_timeout_seconds", session, default=str(DEFAULT_TIMEOUT_SECONDS)),
+            await param("xinlan_backup_timeout_seconds", str(DEFAULT_TIMEOUT_SECONDS)),
             DEFAULT_TIMEOUT_SECONDS,
         )
         timeout = max(60, timeout)
@@ -508,10 +512,12 @@ class BackupService:
         record = await session.get(BackupRecordModel, backup_id)
         if not record or str(record.tenant_id) != str(tenant_id):
             raise CustomException(msg="备份记录不存在", status_code=404)
+        if record.status != "SUCCESS":
+            raise CustomException(msg="只有成功归档才能下载或演练", status_code=409)
         path = Path(record.file_path)
-        if path.parent.resolve() != BACKUP_DIR.resolve() or not BACKUP_FILE_RE.match(path.name):
+        if path.resolve().parent != BACKUP_DIR.resolve() or not BACKUP_FILE_RE.fullmatch(path.name):
             raise CustomException(msg="备份路径不合法", status_code=400)
-        if not path.exists():
+        if not path.is_file():
             raise CustomException(msg="备份文件已不在磁盘上（可能已过保留期）", status_code=404)
         return record, path
 
@@ -604,7 +610,7 @@ class BackupService:
         """
 
         policy = await cls.policy(session)
-        removed_orphans = await cls._remove_orphans(session, tenant_id)
+        removed_orphans = await cls._remove_orphans(session)
         if removed_orphans:
             log.info(f"[备份] 清理无档案记录的孤儿归档 {removed_orphans} 个")
         keep = int(policy["keep_count"] or 0)
@@ -634,7 +640,7 @@ class BackupService:
         return len(rows)
 
     @staticmethod
-    async def _remove_orphans(session: AsyncSession, tenant_id: str) -> int:
+    async def _remove_orphans(session: AsyncSession) -> int:
         """删掉磁盘上没有任何档案记录、且已存在超过 1 小时的 .dump。
 
         只在「pg_dump 已落盘、但那次请求的事务最终回滚」时才会产生孤儿文件。
@@ -643,13 +649,8 @@ class BackupService:
 
         if not BACKUP_DIR.exists():
             return 0
-        known = set(
-            (
-                await session.scalars(
-                    select(BackupRecordModel.file_name).where(BackupRecordModel.tenant_id == tenant_id)
-                )
-            ).all()
-        )
+        # 归档目录由所有租户共用，孤儿判定须保留任一租户登记的文件。
+        known = set((await session.scalars(select(BackupRecordModel.file_name))).all())
         fresh_after = datetime.now() - timedelta(hours=1)
         removed = 0
         for path in BACKUP_DIR.glob("*.dump"):
@@ -676,7 +677,7 @@ class BackupService:
                     return
                 result = await BackupService.create_backup(
                     session,
-                    tenant_id="1",
+                    tenant_id=BACKUP_OWNER_TENANT_ID,
                     backup_type="AUTO",
                     operator_name="系统定时任务",
                 )

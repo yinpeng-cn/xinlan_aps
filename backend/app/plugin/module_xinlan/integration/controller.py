@@ -1,4 +1,5 @@
 from typing import Annotated
+from datetime import date, datetime, time
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Response
@@ -8,16 +9,23 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.module_system.auth.schema import AuthSchema
 from app.common.response import ResponseSchema
-from app.core.dependencies import AuthPermission, db_getter
+from app.core.dependencies import AuthPermission, db_getter, get_current_user
+from app.core.exceptions import CustomException
 from app.core.router_class import OperationLogRoute
 
-from .backup import BackupService
+from .backup import BACKUP_OWNER_TENANT_ID, BackupService
 from .service import IntegrationService
 from .incremental_sync import IncrementalSyncService
 
 IntegrationRouter = APIRouter(route_class=OperationLogRoute, tags=["Xinlan集成观测"])
 
 CSV_HEADERS = {"Content-Disposition": 'attachment; filename="xinlan_table_export.csv"'}
+
+
+async def require_backup_admin(auth: Annotated[AuthSchema, Depends(get_current_user)]) -> AuthSchema:
+    if not auth.user or not auth.user.is_superuser or auth.tenant_id != BACKUP_OWNER_TENANT_ID:
+        raise CustomException(msg="整库备份仅限平台超级管理员操作", code=10403, status_code=403)
+    return auth
 
 
 @IntegrationRouter.post("/integration/incremental-sync", summary="触发运营数据增量同步")
@@ -77,9 +85,11 @@ async def audit_page(
     module: str | None = None,
     risk: str | None = None,
     result: str | None = None,
-    date_from: str | None = None,
-    date_to: str | None = None,
+    date_from: date | None = None,
+    date_to: date | None = None,
 ) -> ResponseSchema[dict]:
+    if date_from and date_to and date_from > date_to:
+        raise CustomException(msg="开始日期不能晚于结束日期", status_code=400)
     search = {
         "page_no": page_no,
         "page_size": page_size,
@@ -87,8 +97,8 @@ async def audit_page(
         "module": module,
         "risk": risk,
         "result": result,
-        "date_from": f"{date_from} 00:00:00" if date_from else None,
-        "date_to": f"{date_to} 23:59:59" if date_to else None,
+        "date_from": datetime.combine(date_from, time.min) if date_from else None,
+        "date_to": datetime.combine(date_to, time.max) if date_to else None,
     }
     return ResponseSchema(data=await IntegrationService.audit_page(db, auth.tenant_id, search), msg="审计日志查询成功")
 
@@ -114,7 +124,7 @@ async def export_table(
 @IntegrationRouter.get("/integration/backups", summary="查询备份档案")
 async def list_backups(
     db: Annotated[AsyncSession, Depends(db_getter)],
-    auth: Annotated[AuthSchema, Depends(AuthPermission(["module_xinlan:backup:query"]))],
+    auth: Annotated[AuthSchema, Depends(require_backup_admin)],
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
 ) -> ResponseSchema[dict]:
     return ResponseSchema(data=await BackupService.list_backups(db, auth.tenant_id, limit=limit), msg="备份档案查询成功")
@@ -124,7 +134,7 @@ async def list_backups(
 async def save_backup_policy(
     data: BackupPolicySchema,
     db: Annotated[AsyncSession, Depends(db_getter)],
-    auth: Annotated[AuthSchema, Depends(AuthPermission(["module_xinlan:backup:create"]))],
+    auth: Annotated[AuthSchema, Depends(require_backup_admin)],
 ) -> ResponseSchema[dict]:
     policy = await BackupService.save_policy(
         db,
@@ -142,7 +152,7 @@ async def save_backup_policy(
 @IntegrationRouter.post("/integration/backup", summary="创建整库备份")
 async def create_backup(
     db: Annotated[AsyncSession, Depends(db_getter)],
-    auth: Annotated[AuthSchema, Depends(AuthPermission(["module_xinlan:backup:create"]))],
+    auth: Annotated[AuthSchema, Depends(require_backup_admin)],
 ) -> ResponseSchema[dict]:
     record = await BackupService.create_backup(
         db,
@@ -161,7 +171,7 @@ async def create_backup(
 async def download_backup(
     backup_id: int,
     db: Annotated[AsyncSession, Depends(db_getter)],
-    auth: Annotated[AuthSchema, Depends(AuthPermission(["module_xinlan:backup:download"]))],
+    auth: Annotated[AuthSchema, Depends(require_backup_admin)],
 ) -> FileResponse:
     record, path = await BackupService.resolve_file(db, auth.tenant_id, backup_id)
     return FileResponse(
@@ -175,7 +185,7 @@ async def download_backup(
 async def verify_backup(
     backup_id: int,
     db: Annotated[AsyncSession, Depends(db_getter)],
-    auth: Annotated[AuthSchema, Depends(AuthPermission(["module_xinlan:backup:verify"]))],
+    auth: Annotated[AuthSchema, Depends(require_backup_admin)],
 ) -> ResponseSchema[dict]:
     record = await BackupService.verify_drill(
         db,

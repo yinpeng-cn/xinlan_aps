@@ -17,6 +17,33 @@ class EquipmentFaultCRUD:
     """设备停机页面需要的数据访问层。"""
 
     @staticmethod
+    async def get_device_rows(session: AsyncSession, tenant_id: str) -> list[dict]:
+        result = await session.execute(
+            select(
+                MachineModel.id,
+                MachineModel.machine_code,
+                MachineModel.machine_name,
+                MachineModel.machine_type,
+                MachineModel.machine_model,
+                MachineModel.batch_capacity,
+                WorkshopModel.workshop_name,
+                MachineModel.status,
+                MachineModel.source_system,
+                MachineModel.updated_time,
+            )
+            .outerjoin(
+                WorkshopModel,
+                and_(
+                    WorkshopModel.id == MachineModel.workshop_id,
+                    WorkshopModel.tenant_id == MachineModel.tenant_id,
+                ),
+            )
+            .where(MachineModel.tenant_id == tenant_id)
+            .order_by(MachineModel.machine_code)
+        )
+        return [dict(row) for row in result.mappings()]
+
+    @staticmethod
     async def get_fault_rows(
         session: AsyncSession,
         tenant_id: str,

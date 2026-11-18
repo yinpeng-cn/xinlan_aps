@@ -16,6 +16,7 @@ except ImportError:  # pragma: no cover - optional runtime fallback
 
 from app.core.exceptions import CustomException
 from app.core.read_cache import READ_CACHE
+from app.plugin.module_xinlan.equipment.crud import EquipmentFaultCRUD
 from app.plugin.module_xinlan.equipment.model import (
     EquipmentFaultModel,
     MachineModel,
@@ -302,11 +303,11 @@ class ScheduleService:
                           ON p.id = sol.product_id AND p.tenant_id = sol.tenant_id
                         LEFT JOIN public.xinlan_process_route route
                           ON route.id = pb.route_id AND route.tenant_id = pb.tenant_id
-                        WHERE tb.task_id = ANY(:task_ids)
+                        WHERE tb.tenant_id = :tenant_id AND tb.task_id = ANY(:task_ids)
                         ORDER BY tb.task_id, tb.id
                         """
                     ),
-                    {"task_ids": task_ids},
+                    {"tenant_id": tenant_id, "task_ids": task_ids},
                 )
             ).mappings().all()
             for link in link_rows:
@@ -410,11 +411,11 @@ class ScheduleService:
                 # 普通任务也必须回填其唯一批次的订单元数据。此前只有合缸任务
                 # 设置 merge_members，前端读取普通任务的 product/due/color 等
                 # 字段时只能显示“待同步”。
-                primary = members[0]
+                primary = next((member for member in members if member["batch_id"] == row.get("batch_id")), members[0])
                 for key in (
                     "production_order_no", "sales_order_no", "customer_name",
                     "color_code", "product_code", "product_name", "specification",
-                    "promised_date", "planning_due_date", "batch_no", "route_code", "route_version",
+                    "promised_date", "planning_due_date", "batch_no", "batch_quantity", "route_code", "route_version",
                 ):
                     row[key] = primary.get(key)
                 row["batch_ids"] = [member["batch_id"] for member in members]
@@ -2299,6 +2300,7 @@ class ScheduleService:
         horizon_minutes: int | None = None,
         initial_solution: dict[tuple[int, int], tuple[MachineModel, datetime, datetime, list[tuple[datetime, datetime]] | None]] | None = None,
         mapping_scope: dict[int, set[int]] | None = None,
+        start_floor: datetime | None = None,
     ) -> dict[tuple[int, int], tuple[MachineModel, datetime, datetime, list[tuple[datetime, datetime]] | None]] | None:
         """用 CP-SAT 做全局设备分配；返回 None 时由调用方使用顺序启发式。
 
@@ -2315,6 +2317,9 @@ class ScheduleService:
         epoch = now.replace(second=0, microsecond=0)
         print("[CP-SAT] === V3 policy-driven objective ===", flush=True)
         horizon = horizon_minutes or 365 * 24 * 60
+        earliest_minute = max(0, ceil(((start_floor or now) - epoch).total_seconds() / 60))
+        if earliest_minute >= horizon:
+            return None
         model = cp_model.CpModel()
         machine_intervals: dict[int, list] = {machine.id: [] for machine in machines}
         machine_assignments: dict[int, list] = {machine.id: [] for machine in machines}
@@ -2451,7 +2456,7 @@ class ScheduleService:
                     for machine in eligible
                 }
                 costs = device_cost_penalties(eligible, durations, policy)
-                start = model.NewIntVar(0, horizon, f"start_{batch['id']}_{operation.id}")
+                start = model.NewIntVar(earliest_minute, horizon, f"start_{batch['id']}_{operation.id}")
                 end = model.NewIntVar(0, horizon, f"end_{batch['id']}_{operation.id}")
                 choices = []
                 segment_vars: dict[int, list] = {}
@@ -4647,6 +4652,7 @@ class ScheduleService:
             "tasks": merged_tasks,
             "plan_count": len(plans),
             "task_count": len(merged_tasks),
+            "devices": await EquipmentFaultCRUD.get_device_rows(session, tenant_id),
             "plans": plans,
             "mode": "LOCAL_DATABASE",
         }
@@ -5151,6 +5157,14 @@ class ScheduleService:
                 },
             )
 
+    @staticmethod
+    async def try_acquire_formal_schedule_lock(session: AsyncSession, tenant_id: str) -> None:
+        if not await session.scalar(
+            text("SELECT pg_try_advisory_xact_lock(hashtext(:key))"),
+            {"key": f"formal-schedule:{tenant_id}"},
+        ):
+            raise CustomException(msg="当前有排产操作正在处理，请刷新后重试", status_code=409)
+
     @classmethod
     async def generate_plan(
         cls,
@@ -5167,10 +5181,12 @@ class ScheduleService:
         本轮被确认订单的批次只认本轮尾量决策（协议 §4.1 未确认部分计入未锁数、不得生成链路），
         按住名单里的批次即使状态仍是 READY 也不建链，除非已被本轮合缸组认领。
         """
-        await cls._release_expired_machine_plan_reservations(session, tenant_id)
         requested_date = data.schedule_start_date
         # 在回收旧试排、固定原纱等写入之前校验日期，错误请求不能影响原方案。
         cls._requested_start_floor(requested_date, datetime.now(timezone.utc))
+        # 拆合缸组合入口可能已持有批次行锁，避免等待正式排产锁形成反向等待。
+        await cls.try_acquire_formal_schedule_lock(session, tenant_id)
+        await cls._release_expired_machine_plan_reservations(session, tenant_id)
         # 多订单联合排产：一次请求覆盖全部选中订单，合缸成员扩展只做一次，
         # 避免按订单循环生成时共享批次（如合缸尾量）被排进多个方案。
         scope_order_nos = [no for no in (data.production_order_nos or []) if no]
@@ -5264,6 +5280,16 @@ class ScheduleService:
                     "请先完成合缸配对，或把尾量改选「保持尾量独立生产」后再生成链路",
                     status_code=400,
                 )
+        invalid_batch_nos = [
+            row["batch_no"] for row in batch_rows
+            if row["quantity"] is None
+            or not Decimal(str(row["quantity"])).is_finite()
+            or row["quantity"] <= 0
+        ]
+        if invalid_batch_nos:
+            raise CustomException(
+                msg=f"批次数量必须为正数，请核对生产批次：{'、'.join(invalid_batch_nos)}", status_code=400,
+            )
         resolved_batch_ids = {int(row["id"]) for row in batch_rows}
         await cls._fix_batch_yarns(session, tenant_id, resolved_batch_ids, datetime.now(timezone.utc), operator_id)
         # 重排会作废旧方案；这些旧方案身上的"已确认建链"审计必须转到新方案，
@@ -5634,7 +5660,9 @@ class ScheduleService:
             placement_anchor = "asap"
         start_floor = cls._requested_start_floor(requested_date, now)
         # 候选设备和 CP-SAT 使用同一排产视界；映射本身不等于真实可排资源。
-        epoch, horizon = planning_calendar_range(batch_rows, start_floor, anchor=placement_anchor)
+        epoch, horizon = planning_calendar_range(
+            batch_rows, start_floor, anchor=placement_anchor, allow_past=False,
+        )
 
         def _has_real_capacity_and_calendar(machine, operation_mappings=None, owner_product_id=None) -> bool:
             """正式候选须有最小连续量（米/日）或旧数据的产能回退，并有工作日历。"""
@@ -6265,6 +6293,7 @@ class ScheduleService:
             preparation_by_product_route,
             horizon_minutes=horizon,
             initial_solution=heuristic_solution,
+            start_floor=start_floor,
             mapping_scope=mapping_scope,
         )
         plan.solver_status = "CP_SAT" if cp_solution else "SEQUENTIAL_HEURISTIC"
@@ -6343,6 +6372,8 @@ class ScheduleService:
                     task.machine_id, task.start_at, task.end_at,
                 ):
                     issues.append(f"任务 {task.task_no} 的机台或时间已偏离求解结果")
+                elif task.start_at < start_floor:
+                    issues.append(f"任务 {task.task_no} 的开工时间早于本轮排产起点")
             for task in generated_tasks:
                 machine = machine_by_id[task.machine_id]
                 segments = getattr(task, "_calendar_segments", None) or [(task.start_at, task.end_at)]
@@ -6415,7 +6446,7 @@ class ScheduleService:
                       + "；".join(issues[:3]), flush=True)
             results = place_backward(generated_tasks, task_batch_links,
                 batch_by_id, operation_by_id, precedence_rows,
-                now, _backward_free, _backward_handover, allow_past=True, working=_backward_working)
+                start_floor, _backward_free, _backward_handover, working=_backward_working)
             late = [result for result in results if result["strategy"] != "BACKWARD"]
             if not late:
                 return results
@@ -6481,14 +6512,8 @@ class ScheduleService:
                 raise CustomException(msg=f"任务 {task.task_no} 没有落在任何可生产班次内", status_code=400)
         await session.flush()
         # 持久化任务-批次关联（普通任务一条；合缸共享染色任务多条）。
-        next_link_id = (
-            await session.execute(
-                select(ScheduleTaskBatchModel.id).order_by(ScheduleTaskBatchModel.id.desc()).limit(1)
-            )
-        ).scalar_one_or_none() or 0
-        for offset, (task, batch_id, share_qty) in enumerate(task_batch_links, start=1):
+        for task, batch_id, share_qty in task_batch_links:
             session.add(ScheduleTaskBatchModel(
-                id=next_link_id + offset,
                 tenant_id=tenant_id,
                 tenant_name=tenant_name,
                 task_id=task.id,
@@ -6751,8 +6776,9 @@ class ScheduleService:
             placement_anchor = "asap"
         start_floor = cls._requested_start_floor(requested_date, now)
         basis = objective_params["capacity_basis"]
-        calendar_epoch, calendar_horizon = planning_calendar_range(batches.values(), start_floor,
-                                                                   anchor=placement_anchor)
+        calendar_epoch, calendar_horizon = planning_calendar_range(
+            batches.values(), start_floor, anchor=placement_anchor, allow_past=False,
+        )
         available = cls._calendar_availability(machines, calendars,
             {t.id: {"shifts": t.shifts or []} for t in templates},
             calendar_epoch, calendar_horizon)
@@ -6877,7 +6903,7 @@ class ScheduleService:
                                 if row.get("due_risk") else [])
         else:
             result = place_backward(tasks, allocations,
-                batches, by_operation, relations, now, free, gap, allow_past=True, working=working)
+                batches, by_operation, relations, start_floor, free, gap, working=working)
             late = [r for r in result if r["strategy"] != "BACKWARD"]
             if late:
                 # 交期前倒排不成立时改顺排：方案仍可执行，交期风险写进任务告警。
@@ -6919,9 +6945,9 @@ class ScheduleService:
     ) -> dict:
         # 保存点保证服务直接调用时也不会遗留半次确认或被删除的旧预占。
         async with session.begin_nested():
-            await cls._release_expired_machine_plan_reservations(session, tenant_id)
             await session.execute(text("SELECT pg_advisory_xact_lock(hashtext(:key))"),
                                   {"key": f"formal-schedule:{tenant_id}"})
+            await cls._release_expired_machine_plan_reservations(session, tenant_id)
             return await cls._confirm_plan_transaction(session, tenant_id, plan_id, data, operator_id)
 
     @classmethod
@@ -7900,9 +7926,9 @@ class ScheduleService:
                            operator_id, operator_roles=None) -> dict:
         """人工调整在一个保存点内终检和保存，保留正式任务的锁定状态。"""
         async with session.begin_nested():
-            await cls._release_expired_machine_plan_reservations(session, tenant_id)
             await session.execute(text("SELECT pg_advisory_xact_lock(hashtext(:key))"),
                                   {"key": f"formal-schedule:{tenant_id}"})
+            await cls._release_expired_machine_plan_reservations(session, tenant_id)
             ids = sorted(item.task_id for item in data.items)
             # 与现有排产资源锁使用相同事务；同租户批量调整固定顺序加锁。
             await session.execute(text("SELECT pg_advisory_xact_lock(hashtext(:key))"),

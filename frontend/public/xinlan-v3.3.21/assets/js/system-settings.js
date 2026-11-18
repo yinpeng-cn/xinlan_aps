@@ -416,6 +416,23 @@
       return {grade,factor:Number(factor?.value||0),delay_days:Number(delay?.value||0)};
     }).filter(Boolean);
   }
+  function readCustomerRegions(){
+    return qsa('[data-customer-region]').map(row=>{
+      const [due,buffer,enabled]=qsa('input',row);
+      return {region:row.dataset.customerRegion,default_due_days:Number(due.value),transport_buffer_days:Number(buffer.value),enabled:enabled.checked};
+    });
+  }
+  function applyCustomerRegions(rows){
+    if(!Array.isArray(rows))return;
+    qsa('[data-customer-region]').forEach(row=>{
+      const rule=rows.find(item=>item?.region===row.dataset.customerRegion);
+      if(!rule)return;
+      const [due,buffer,enabled]=qsa('input',row);
+      if(Number.isInteger(rule.default_due_days)&&rule.default_due_days>0)due.value=rule.default_due_days;
+      if(Number.isInteger(rule.transport_buffer_days)&&rule.transport_buffer_days>=0)buffer.value=rule.transport_buffer_days;
+      if(typeof rule.enabled==='boolean')enabled.checked=rule.enabled;
+    });
+  }
   function buildConfigMap(selector,kind){
     const map=new Map();
     policyControls(selector).forEach(el=>map.set(getConfigElementKey(el,kind),el));
@@ -431,6 +448,7 @@
       erp:JSON.parse(JSON.stringify(erpConfig)),
       fixedMappings:JSON.parse(JSON.stringify(window.XinlanMasterData?.state?.fixedMappings||[])),
       customerLevels:readCustomerLevels(),
+      customerRegions:readCustomerRegions(),
       shiftTemplates:JSON.parse(JSON.stringify(window.XinlanMasterData?.state?.shiftTemplates||[])),
       resourceCalendars:JSON.parse(JSON.stringify(window.XinlanMasterData?.state?.resourceCalendars||[])),
       policyVersion:window.XinlanAPSPolicy?.getConfig?.().version||"默认规则",
@@ -549,7 +567,7 @@
     const currentPublished=doc.published&&typeof doc.published==='object'?doc.published:doc;
     const draft={...payload,policy:payload.policy||currentPublished.policy||null};
     delete draft.customerRegions;
-    delete draft.customer_regions;
+    if(Array.isArray(payload.customerRegions))draft.customer_regions=payload.customerRegions;
     if(Array.isArray(payload.fixedMappings))draft.fixed_mappings=payload.fixedMappings;
     if(Array.isArray(payload.customerLevels))draft.customer_levels=payload.customerLevels;
     RUNTIME_SECTIONS.forEach(section=>{if(patch[section])draft[section]={...(currentPublished[section]||{}),...patch[section]}});
@@ -563,7 +581,7 @@
       if(Array.isArray(rules.fixed_mappings))window.XinlanMasterData?.registerFixedMappings?.(rules.fixed_mappings);
       const draftPayload=raw.draft?.settingsPayload;
       if(draftPayload)applyConfig(draftPayload);
-      // 等级规则读取独立的 customer_levels，不再兼容已删除的地区规则。
+      applyCustomerRegions(draftPayload?.customer_regions??draftPayload?.customerRegions??rules.customer_regions);
       const customerLevels=draftPayload?.customerLevels||draftPayload?.customer_levels||rules.customer_levels;
       const levelRows=Array.isArray(customerLevels)?customerLevels:[];
       levelRows.forEach(item=>{
@@ -592,6 +610,7 @@
       (data.checks||[]).forEach(x=>{const el=checkMap.get(x.key);if(el)el.checked=!!x.checked});
     }
     if(data.erp){erpConfig=normalizeErpConfig(data.erp)}
+    applyCustomerRegions(data.customerRegions??data.customer_regions);
     if(Array.isArray(data.fixedMappings))window.XinlanMasterData?.registerFixedMappings?.(data.fixedMappings);
     if(Array.isArray(data.shiftTemplates))window.XinlanMasterData?.registerShiftTemplates?.(data.shiftTemplates);
     if(Array.isArray(data.resourceCalendars))window.XinlanMasterData?.registerResourceCalendars?.(data.resourceCalendars);
@@ -711,6 +730,10 @@
   mask.addEventListener('click',e=>{if(e.target===mask)closeModal()});
   qs('#addMappingBtn').addEventListener('click',()=>openModal('mapping'));
   qs('#customerLevelManageBtn')?.addEventListener('click',()=>openModal('customer'));
+  qsa('[data-edit-region]').forEach(button=>button.addEventListener('click',()=>{
+    const input=qs('input[type="number"]',button.closest('tr'));
+    input?.focus();input?.select();
+  }));
   root.querySelectorAll('#panel-customer .link').forEach(link=>link.addEventListener('click',()=>{
     const row=link.closest('tr');
     openModal('customer',row);

@@ -4,6 +4,18 @@ from fastapi import Query
 from pydantic import BaseModel, Field
 
 
+class EquipmentDeviceOutSchema(BaseModel):
+    """APS 设备台账快照。status 为本地台账状态。"""
+
+    id: int
+    machine_code: str
+    machine_name: str
+    workshop_name: str | None
+    status: str
+    source_system: str | None
+    updated_time: datetime | None
+
+
 class AffectedTaskOutSchema(BaseModel):
     """受设备不可用时窗影响的排程任务。"""
 

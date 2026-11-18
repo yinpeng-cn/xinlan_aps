@@ -74,6 +74,7 @@ class YarnTransitOutSchema(BaseModel):
     eta: str | None
     latestDate: str | None
     status: str = "shipping"
+    delayed: bool = False
     supplyScope: str = "general"
     orderNo: str | None = None
     batches: list[dict] = Field(default_factory=list)

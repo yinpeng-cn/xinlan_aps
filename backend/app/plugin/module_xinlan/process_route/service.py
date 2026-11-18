@@ -560,7 +560,7 @@ class ProductResourceMappingService:
                 JOIN public.xinlan_operation AS operation
                   ON operation.id = mapping.operation_id
                  AND operation.tenant_id = mapping.tenant_id
-                LEFT JOIN public.xinlan_machine AS machine
+                JOIN public.xinlan_machine AS machine
                   ON machine.tenant_id = mapping.tenant_id
                  AND machine.machine_code = mapping.resource_code
                  AND mapping.resource_type = 'MACHINE'

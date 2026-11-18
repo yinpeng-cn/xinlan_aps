@@ -18,6 +18,7 @@
     return raw;
   }
   function registerMachines(rows){
+    maps.machines.clear();
     (rows||[]).forEach(row=>{if(!row||!row.id)return;row.id=normalizeMachineId(row.id);row.workCenterId=row.workCenterId||(/^W/.test(row.id)?"WC-WEAVE":/^SD/.test(row.id)?"WC-ROPE-DYE":"WC-SHEET-DYE");row.calendarId=row.calendarId||`CAL-${row.id}`;const old=maps.machines.get(row.id);if(old&&old!==row)Object.assign(old,row);else maps.machines.set(row.id,row)});
     state.machines=[...maps.machines.values()];emit("master:machines",{rows:state.machines});return state.machines;
   }
