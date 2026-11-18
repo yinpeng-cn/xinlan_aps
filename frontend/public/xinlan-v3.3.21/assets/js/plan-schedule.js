@@ -2699,15 +2699,17 @@
     );
   }
   function we() {
-    const t = A.filter((plan) => $e(plan) && xinlanWorkshopVisiblePlan(plan)),
-      c = t.filter(be).length,
-      o = t.filter((plan) => plan.conflict).length,
-      l = t.length;
-    ((e("alertUnscheduled").textContent = l),
-      (e("alertConflict").textContent = o),
-      (e("alertRisk").textContent = c),
-      e("poolRailCount") && (e("poolRailCount").textContent = l),
-      e("poolRailRisk") && (e("poolRailRisk").textContent = c));
+    // 总览只需要侧栏徽标，不为隐藏的车间头部和任务池扫描资源风险。
+    if (d === "weaving" || d === "dye") {
+      const tasks = A.filter((plan) => $e(plan) && xinlanWorkshopVisiblePlan(plan)),
+        riskCount = tasks.filter(be).length,
+        conflictCount = tasks.filter((plan) => plan.conflict).length;
+      e("alertUnscheduled").textContent = tasks.length;
+      e("alertConflict").textContent = conflictCount;
+      e("alertRisk").textContent = riskCount;
+      if (e("poolRailCount")) e("poolRailCount").textContent = tasks.length;
+      if (e("poolRailRisk")) e("poolRailRisk").textContent = riskCount;
+    }
     const dyeCount = xinlanBackendWorkshopTaskCounts.dye ?? A.filter(
       (plan) => "织造" !== plan.process && xinlanWorkshopVisiblePlan(plan),
     ).length;
@@ -7360,15 +7362,17 @@
       className: f ? "ok" : $.length ? "bad" : "warn",
     };
   }
+  function xinlanTasksLocked(tasks) {
+    return tasks.length > 0 && tasks.every((task) => task.status === "locked" || task.status === "running");
+  }
   function gt(e) {
     const t = Ct(e);
-    return t.length &&
-      t.every((e) => "locked" === e.status || "running" === e.status)
+    return xinlanTasksLocked(t)
       ? "locked"
       : e.linkedScheduleException ||
           "risk" === e.status ||
           "tight" === e.status ||
-          t.some((e) => e && be(e) && "unscheduled" !== e.status)
+          t.some((e) => e && "unscheduled" !== e.status && be(e))
         ? "risk"
         : t.length &&
             t.every((e) => e.machine && e.start && "unscheduled" !== e.status)
@@ -8888,9 +8892,7 @@
     const shortage = yarns.reduce((total, yarn) => total + ((yarn.has_spot_shortage ?? yarn.has_shortage) ? spotGap(yarn) : 0), 0) * share;
     const supplyShortage = yarns.reduce((total, yarn) => total + (yarn.has_shortage ? Math.max(0, Number(yarn.shortage_qty) || 0) : 0), 0) * share;
     const demand = sum("required_qty") * share, stock = yarns.reduce((total, yarn) => total + spotOf(yarn), 0);
-    // 这里的 yarns 只来自后端就绪性，「是否已预占」以服务器任务锁状态为准。
-    // 不能调 xinlanChainPlanned：它内部的 gt() 会反向触发织轴/钢筘资源校验，
-    // 资源校验又通过 yarn getState 回到本函数，任务解锁后会形成无限递归。
+    // 后端纱线的「是否已预占」只认服务器任务锁状态，不使用页面的已排产展示状态。
     const planned = row.formally_scheduled === true
       || Boolean(chain?.linkedScheduled && xinlanChainLockedOnServer(chain));
     const status = !known ? "待同步" : supplyShortage > 0 ? "供应待落实" : shortage > 0 ? "采购保障" : planned ? "已预占" : "现货满足";
@@ -8909,11 +8911,7 @@
       supplier: "—", formal: planned, phase: planned ? "final" : "rolling", transitAllocations: [], source: "backend",
     };
   }
-  // 纱线状态与织轴/钢筘资源校验互为输入：St() 要算最晚备齐时刻，而时刻依赖
-  // “链路是否已排产” gt()；gt()→be()→ve()→织轴齐套校验又会经
-  // XinlanPlanYarnBridge.getState 回到 St()。就绪性桥被清空（页面同步中、
-  // 解锁后重新同步）时前面的短路失效，两层互相重入直到爆栈。
-  // 深度>0 只回占位、不继续求解，外层这一次照常算完，环就此断开。
+  // 资源候选计算也会读取纱线状态；计算中重入时只返回占位，不继续求解。
   let xinlanYarnStateDepth = 0;
   function xinlanPendingYarnState(chain) {
     return {
@@ -13718,7 +13716,7 @@
     };
   }
   function xinlanChainFormalSelectable(chain) {
-    if (!chain || chain.linkedScheduled || "locked" === gt(chain)) return false;
+    if (!chain || chain.linkedScheduled || xinlanTasksLocked(Ct(chain))) return false;
     if (!xinlanHasProductionQuantity(chain.qty)) return false;
     if (chain.linkedScheduleException) return false;
     // V3.2.85：正式排产失败是一次有效执行结论，不能因为基础前置检查仍通过就自动删除。
@@ -14661,7 +14659,8 @@
     // 这样阻断链路保持在“未排产”，不会因旧任务锁状态回到“已排”。
     const readiness = window.XinlanReadinessBridge?.get(chain?.order, chain?.batchNo);
     if (Array.isArray(readiness?.blocked_by) && readiness.blocked_by.length) return false;
-    return Boolean(chain && ((chain.linkedScheduled && xinlanChainLockedOnServer(chain)) || "locked" === gt(chain)));
+    // 这里只判断锁定状态，不走 gt() 的齐套、候选资源和风险计算。
+    return Boolean(chain && ((chain.linkedScheduled && xinlanChainLockedOnServer(chain)) || xinlanTasksLocked(Ct(chain))));
   }
   function xinlanChainLifecycleText(chain) {
     const tasks = Ct(chain),
