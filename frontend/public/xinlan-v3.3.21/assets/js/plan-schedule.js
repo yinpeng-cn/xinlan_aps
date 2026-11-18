@@ -314,20 +314,32 @@
   // 表头在滚动容器之外，本身不会随列表横向滚动；列表纵向滚动条与行的内边距还会让两行
   // 可用宽度相差十几像素，所以表头列宽直接取行的实际值，再跟随 scrollLeft 平移，
   // 否则「操作」等右侧列被裁在可视区外，表头与行也对不上。
-  function xinlanSyncOverviewHead(list) {
-    const head = list?.parentElement?.querySelector?.(".linkage-table-head");
-    if (!head) return;
-    const row = list.querySelector(".linkage-row");
-    const tracks = row ? getComputedStyle(row).gridTemplateColumns : "";
-    if (tracks && "none" !== tracks) head.style.setProperty("grid-template-columns", tracks, "important");
-    head.style.transform = list.scrollLeft ? `translateX(${-list.scrollLeft}px)` : "";
+  let xinlanOverviewHeadFrame = null;
+  function xinlanQueueOverviewHeadLayout(list) {
+    if (!list || xinlanOverviewHeadFrame !== null) return;
+    xinlanOverviewHeadFrame = requestAnimationFrame(() => {
+      xinlanOverviewHeadFrame = null;
+      if (d !== "overview" || window.XinlanModuleRegistry?.current?.() !== "plan") return;
+      const head = list.parentElement?.querySelector(".linkage-table-head");
+      if (!head) return;
+      const row = list.querySelector(".linkage-row");
+      const tracks = row ? getComputedStyle(row).gridTemplateColumns : "";
+      if (tracks && tracks !== "none" && head.style.gridTemplateColumns !== tracks)
+        head.style.setProperty("grid-template-columns", tracks, "important");
+      xinlanSyncOverviewHeadScroll(list, head);
+    });
+  }
+  function xinlanSyncOverviewHeadScroll(list, head) {
+    const left = list.scrollLeft;
+    head.style.transform = left ? `translateX(${-left}px)` : "";
   }
   function xinlanBindOverviewHeadScroll(list) {
     if (!list || list.dataset.overviewHeadBound === "1") return;
-    if (!list.parentElement?.querySelector?.(".linkage-table-head")) return;
+    const head = list.parentElement?.querySelector?.(".linkage-table-head");
+    if (!head) return;
     list.dataset.overviewHeadBound = "1";
-    const sync = () => xinlanSyncOverviewHead(list);
-    list.addEventListener("scroll", sync, { passive: !0 });
+    const sync = () => xinlanQueueOverviewHeadLayout(list);
+    list.addEventListener("scroll", () => xinlanSyncOverviewHeadScroll(list, head), { passive: !0 });
     window.addEventListener("resize", sync, { passive: !0 });
     "function" == typeof ResizeObserver && new ResizeObserver(sync).observe(list);
   }
@@ -15037,7 +15049,7 @@
     }
     return [...new Map(rows.map((chain) => [chain.id, chain])).values()];
   }
-  function xinlanUpdateOverviewHeader(visibleSchemes) {
+  function xinlanUpdateOverviewHeader(visibleSchemes, allSchemes) {
     const allVisibleChains = visibleSchemes.flatMap((scheme) => scheme.chains || []);
     const currentCount = allVisibleChains.length;
     const shortageCount = allVisibleChains.filter((chain) => Number(St(chain).supplyShortage || 0) > 0).length;
@@ -15053,7 +15065,7 @@
     e("linkageDispatchReadyCount") && (e("linkageDispatchReadyCount").textContent = String(dispatchReadyCount));
 
     // 状态数量跟随当前搜索、组合筛选和风险筛选，但不受当前状态按钮本身影响。
-    const statusScope = xinlanOverviewFilteredSchemes(Gt(), { ignoreStatus: true, ignorePendingStage: true });
+    const statusScope = xinlanOverviewFilteredSchemes(allSchemes, { ignoreStatus: true, ignorePendingStage: true });
     // 页签计数按**链路条数**（与左侧「联动排产总览」徽标同口径）：合缸把多条链路并成
     // 一行展示，按行数计会看着比链路少一条。
     const schemeChainCount = (scheme) => Math.max(1, (scheme?.chains || []).length);
@@ -15081,7 +15093,7 @@
       if (node) node.textContent = String(value);
     });
     // 风险数量跟随当前生产状态和其他组合条件，不受已勾选风险类型/等级影响。
-    const riskScope = xinlanOverviewFilteredSchemes(Gt(), { ignoreRisk: true }),
+    const riskScope = xinlanOverviewFilteredSchemes(allSchemes, { ignoreRisk: true }),
       riskCount = riskScope.filter((scheme) => xinlanSchemeRiskProfile(scheme).hasRisk).length;
     if (e("linkageRiskCount")) e("linkageRiskCount").textContent = String(riskCount);
 
@@ -15146,7 +15158,7 @@
         });
       })());
     const i = xinlanOverviewOrderedSchemes(xinlanOverviewFilteredSchemes(a));
-    xinlanUpdateOverviewHeader(i);
+    xinlanUpdateOverviewHeader(i, a);
     const linkageList = e("linkageList");
     xinlanBindOverviewVirtualScroll(linkageList);
     xinlanBindOverviewHeadScroll(linkageList);
@@ -15463,7 +15475,7 @@
     }
     (
       xinlanApplyOverviewVirtualSpacers(overviewPager ? 0 : i.length, linkageList),
-      xinlanSyncOverviewHead(linkageList),
+      xinlanQueueOverviewHeadLayout(linkageList),
       linkageList.querySelectorAll("[data-scheme-select]").forEach(
         (e) => {
           e.onclick = (event) => event.stopPropagation();

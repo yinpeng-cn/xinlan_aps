@@ -16,7 +16,8 @@
     if(persisted.length!==auditLogs.length){auditLogs=persisted;storage.set(AUDIT_KEY,auditLogs)}
   }
   const Audit={
-    log(action,object="—",options={}){const role=Permissions?.roleLabel?.()||"系统管理员",row={id:`AUD-${Date.now()}-${Math.random().toString(16).slice(2,6)}`,at:now(),module:options.module||"系统",action,object,operator:options.operator||String(document.getElementById("currentUserName")?.textContent||"").trim()||"—",role,risk:options.risk||"NORMAL",result:options.result||"SUCCESS",detail:options.detail||"",before:options.before??"—",after:options.after??"—"};auditLogs.unshift(row);auditLogs=auditLogs.slice(0,2000);storage.set(AUDIT_KEY,auditLogs);window.dispatchEvent(new CustomEvent("xinlan:audit-log",{detail:row}));renderAudit();return row;},
+    // The audit table renders server data; a local entry does not change its rows.
+    log(action,object="—",options={}){const role=Permissions?.roleLabel?.()||"系统管理员",row={id:`AUD-${Date.now()}-${Math.random().toString(16).slice(2,6)}`,at:now(),module:options.module||"系统",action,object,operator:options.operator||String(document.getElementById("currentUserName")?.textContent||"").trim()||"—",role,risk:options.risk||"NORMAL",result:options.result||"SUCCESS",detail:options.detail||"",before:options.before??"—",after:options.after??"—"};auditLogs.unshift(row);auditLogs=auditLogs.slice(0,2000);storage.set(AUDIT_KEY,auditLogs);window.dispatchEvent(new CustomEvent("xinlan:audit-log",{detail:row}));return row;},
     all:()=>clone(auditLogs)
   };
   window.XinlanAudit=Audit;
