@@ -115,7 +115,7 @@ async def generate_split_merge_proposals_controller(
     """生成可审阅建议；不确认批次，也不直接生成排产任务。
 
     页面可传入本轮的单批容量 `batch_capacity`：传入时以页面设定的值为准，
-    并据此重算合缸候选；不传时回退到产品资源映射的参考容量。
+    并据此重算合缸候选；未指定时优先沿用同产品、同规格的有效历史容量。
     """
     return ResponseSchema(
         data=await ProductionBatchService.generate_split_merge_proposals(

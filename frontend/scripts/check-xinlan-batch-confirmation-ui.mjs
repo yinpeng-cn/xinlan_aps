@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import vm from "node:vm";
 
 const source = fs.readFileSync(
   new URL("../public/xinlan-v3.3.21/assets/js/plan-schedule.js", import.meta.url),
@@ -14,11 +15,6 @@ assert.doesNotMatch(
   source,
   /if \(databaseBacked\) \{[\s\S]*?return `<section class="review-section batch-suggestion-section">/,
   "数据库批次不能绕过高保真原型的尾量处理界面",
-);
-assert.match(
-  source,
-  /kind: !sourceBatches\.length\s*\?\s*"locked"\s*:\s*xinlanFiniteNumber\(batch\.quantity\) < Math\.max\(1, xinlanFiniteNumber\(e\.techCard\.beamCapacity\)\) \? "tail" : "normal"/,
-  "已排产批次只作历史展示，不能进入本轮尾量处理",
 );
 assert.doesNotMatch(source, /已确认合缸方案|confirmed-merge-schemes/, "拆合缸方案页不再重复展示已确认合缸记录");
 assert.match(
@@ -76,5 +72,64 @@ assert.match(
   /member_has_pending_batch/,
   "合缸候选必须标记成员订单是否仍有待排尾量",
 );
+
+const batchDecision = vm.runInNewContext(
+  source.slice(source.indexOf("  function tt("), source.indexOf("  function at(")) + "\ntt",
+  { xinlanFiniteNumber: Number, xinlanSmallQtyThreshold: () => 3000 },
+);
+const order = {
+  order: "NEW-ORDER",
+  unplannedQty: 28600,
+  techCard: { beamCapacity: 5600 },
+  dbBatches: [6200, 6200, 6200, 6200, 3800].map((quantity, index) => ({
+    batch_no: `NEW-ORDER-P${index + 1}`, quantity, status: "READY",
+  })),
+  mergeProposals: [
+    { tail: 3800, source: 1000, risk: "LOW" },
+    { tail: 600, source: 5000, risk: "LOW" },
+    { tail: 600, source: 5001, risk: "HIGH" },
+  ].map(({ tail, source, risk }, index) => ({
+    proposal_no: `MERGE-${index}`, member_production_order_no: `SOURCE-${index}`,
+    member_batch_no: "P01", member_quantity: source, member_has_pending_batch: true,
+    proposal_order_quantity: tail, total_quantity: tail + source, risk_level: risk,
+  })),
+};
+const inherited = batchDecision(order);
+assert.equal(inherited.capacity, 5600);
+assert.deepEqual(Array.from(inherited.batches, (batch) => batch.qty), [5600, 5600, 5600, 5600, 5600, 600]);
+assert.equal(inherited.tailQty, 600);
+assert.equal(inherited.mergeCandidatesStale, true);
+assert.deepEqual(Array.from(inherited.candidates, (candidate) => candidate.overCapacity), [false, true]);
+
+const opened = { ...order, batchDecision: inherited };
+const generated = { production_order_no: opened.order };
+const requests = [];
+const ensureMergeProposals = vm.runInNewContext(
+  source.slice(source.indexOf("  const xinlanMergeSyncAttempted"), source.indexOf("  async function xinlanRecalculateMergeProposals")) +
+    "\nxinlanEnsureMergeProposals",
+  {
+    O: [opened],
+    xinlanSplitAutoGenerate: () => true,
+    window: { XinlanBackend: { productionBatches: {
+      async generateSplitMergeProposals(...args) { requests.push(args); return generated; },
+    } } },
+  },
+);
+assert.equal(await ensureMergeProposals(opened), generated);
+assert.equal(await ensureMergeProposals(opened), false);
+assert.deepEqual(requests, [["NEW-ORDER", 5600]]);
+
+const overridden = batchDecision({ ...order, batchCapacityOverride: 6500 });
+assert.equal(overridden.capacity, 6500);
+assert.equal(overridden.tailQty, 2600);
+assert.equal(overridden.candidates.length, 0);
+
+const confirmed = batchDecision({
+  ...order, unplannedQty: 0, batchConfirmed: true, confirmedBatchCapacity: 6200,
+  dbBatches: order.dbBatches.map((batch) => ({ ...batch, status: "SCHEDULED" })),
+});
+assert.equal(confirmed.capacity, 6200);
+assert.equal(confirmed.tailQty, 0);
+assert(confirmed.batches.every((batch) => batch.kind === "locked"));
 
 console.log("Xinlan batch-confirmation UI regression checks passed");

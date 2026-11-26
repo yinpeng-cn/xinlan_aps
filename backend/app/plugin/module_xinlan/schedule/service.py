@@ -4866,6 +4866,7 @@ class ScheduleService:
         session: AsyncSession,
         tenant_id: str,
         batch_rows: list[dict],
+        merge_capacity_limits: dict[int, Decimal] | None = None,
     ) -> tuple[list[dict], list[dict], dict[int, dict]]:
         """读取已确认合缸提案，解析成员尾量批次，返回(扩展后批次行, 合缸组, 批次->组映射)。
 
@@ -4969,6 +4970,7 @@ class ScheduleService:
                 "items": [],
             })["items"].append(row)
 
+        capacity_limits = merge_capacity_limits or {}
         groups: list[dict] = []
         claimed_batch_ids: set[int] = set()
         for proposal_id, proposal in proposals.items():
@@ -4996,6 +4998,12 @@ class ScheduleService:
                     break
                 members.append(chosen)
             if not valid or not members:
+                continue
+            if any(
+                int(member["id"]) in capacity_limits
+                and proposal["total_qty"] > capacity_limits[int(member["id"])]
+                for member in members
+            ):
                 continue
             route_ids = {int(member["route_id"]) for member in members}
             operation_rows = (
@@ -5174,12 +5182,14 @@ class ScheduleService:
         operator_id: int | None,
         pending_unconfirmed_tail_ids: set[int] | None = None,
         pending_tail_decision_scope_ids: set[int] | None = None,
+        merge_capacity_limits: dict[int, Decimal] | None = None,
     ) -> dict:
         """按批次顺序生成最小可用试排；生成即按台账口径预占设备、织轴与钢筘。
 
         pending_unconfirmed_tail_ids / pending_tail_decision_scope_ids 由拆合缸确认流程传入：
         本轮被确认订单的批次只认本轮尾量决策（协议 §4.1 未确认部分计入未锁数、不得生成链路），
         按住名单里的批次即使状态仍是 READY 也不建链，除非已被本轮合缸组认领。
+        merge_capacity_limits 提供本轮批次的合缸上限，整缸或选择其他处置的批次传 0。
         """
         requested_date = data.schedule_start_date
         # 在回收旧试排、固定原纱等写入之前校验日期，错误请求不能影响原方案。
@@ -5250,7 +5260,7 @@ class ScheduleService:
         # 已确认合缸方案要求把多个订单的尾量批次排进同一条染色任务。
         # 这里把合缸成员订单的批次一并纳入本次排产范围，并构建合缸分组。
         batch_rows, merge_groups, merge_group_by_batch = await cls._resolve_merge_groups(
-            session, tenant_id, batch_rows,
+            session, tenant_id, batch_rows, merge_capacity_limits,
         )
         # 协议 §4.1：拆/合缸确认里选了「进入合缸候选池」或「进入未排数」的尾量属未确认部分，
         # 计入未锁数，不得生成排产链路（口径见 _unconfirmed_tail_batch_ids）。

@@ -143,7 +143,7 @@ export const XinlanProductionBatchAPI = {
     return request<ApiResponse<ProductionBatchContext>>({
       url: `${API_PATH}/by-order/${encodeURIComponent(productionOrderNo)}/generate-split-merge-proposals`,
       method: "post",
-      // 页面设定的单批容量是合缸判定的权威口径；不传时后端回退到产品资源映射的参考值。
+      // 页面可传本轮使用的容量。未指定时，后端优先沿用同产品、同规格的历史容量。
       data: batchCapacity ? { batch_capacity: batchCapacity } : {},
     });
   },

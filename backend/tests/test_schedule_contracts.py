@@ -1,5 +1,6 @@
 import asyncio
 from contextlib import nullcontext
+from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 import pytest
@@ -118,3 +119,68 @@ def test_production_batch_operations_respect_formal_schedule_lock(method, schema
     assert conflict.value.status_code == 409
     assert session.scalar.await_args.args[1] == {"key": "formal-schedule:t"}
     load_order.assert_not_awaited()
+
+
+def test_merge_groups_skip_old_accepted_full_batch_and_over_capacity_tail():
+    batches = [
+        {"id": batch_id, "production_order_id": order_id, "quantity": quantity, "product_id": 7, "route_id": 8}
+        for batch_id, order_id, quantity in [(10, 1, 5600), (11, 1, 600), (20, 2, 100), (30, 3, 5001), (40, 4, 5000)]
+    ]
+    accepted = [
+        {
+            "proposal_id": proposal_id, "proposal_no": f"MERGE-{proposal_id}", "operation_id": 9,
+            "total_quantity": tail + source, "production_order_id": order_id, "member_quantity": quantity,
+        }
+        for proposal_id, source_id, tail, source in [(1, 2, 5600, 100), (2, 3, 600, 5001), (3, 4, 600, 5000)]
+        for order_id, quantity in [(1, tail), (source_id, source)]
+    ]
+    session = SimpleNamespace(execute=AsyncMock(side_effect=[
+        SimpleNamespace(mappings=lambda: SimpleNamespace(all=lambda: accepted)),
+        SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: [SimpleNamespace(route_id=8, operation_id=9)])),
+    ]))
+
+    _, groups, group_by_batch = asyncio.run(ScheduleService._resolve_merge_groups(
+        session, "t", batches, {10: Decimal(0), 11: Decimal(5600)},
+    ))
+
+    assert [group["proposal_id"] for group in groups] == [3]
+    assert set(group_by_batch) == {11, 40}
+
+
+@pytest.mark.parametrize("merged_quantity", [None, 5601, 5600])
+def test_confirmed_chain_records_history_only_when_requested_tail_actually_merges(monkeypatch, merged_quantity):
+    order = {
+        "production_order_id": 1, "production_order_no": "PO-1", "batch_capacity": 5600,
+        "production_order": {"quantity": 6200},
+        "batches": [
+            {"id": 10, "batch_no": "P01", "quantity": 5600, "status": "READY"},
+            {"id": 11, "batch_no": "P02", "quantity": 600, "status": "READY"},
+        ],
+    }
+    plan = {"id": 100, "summary": {"merge_groups": []}}
+    if merged_quantity is not None:
+        plan["summary"]["merge_groups"].append({
+            "total_quantity": merged_quantity,
+            "members": [{"production_order_no": "PO-1", "batch_no": "P02"}],
+        })
+    session = SimpleNamespace(execute=AsyncMock(), scalar=AsyncMock(return_value=True))
+    generate = AsyncMock(return_value=plan)
+    record = AsyncMock(return_value={"capacity": 5600})
+    monkeypatch.setattr("app.plugin.module_xinlan.production_batch.service.assert_order_budget", AsyncMock())
+    monkeypatch.setattr(ProductionBatchService, "get_order_context", AsyncMock(return_value=order))
+    monkeypatch.setattr(ProductionBatchService, "_latest_plan_for_current_batches", AsyncMock(return_value=None))
+    monkeypatch.setattr(ProductionBatchService, "_record_chain_generation", record)
+    monkeypatch.setattr(ProductionBatchService, "refresh_merge_proposals_for_pending_orders", AsyncMock())
+    monkeypatch.setattr(ScheduleService, "generate_plan", generate)
+
+    request = ProductionBatchPlanSchema(tail_option="merge")
+    if merged_quantity == 5600:
+        result = asyncio.run(ProductionBatchService.generate_schedule_chain(session, "t", "PO-1", request, None))
+        assert result["generated_batch_ids"] == [10, 11]
+        assert record.await_args.args[-2].batch_capacity == Decimal(5600)
+    else:
+        with pytest.raises(CustomException, match="未能按本轮尾量及单批容量生成合缸链路") as error:
+            asyncio.run(ProductionBatchService.generate_schedule_chain(session, "t", "PO-1", request, None))
+        assert error.value.status_code == 409
+        record.assert_not_awaited()
+    assert generate.await_args.kwargs["merge_capacity_limits"] == {10: Decimal(0), 11: Decimal(5600)}

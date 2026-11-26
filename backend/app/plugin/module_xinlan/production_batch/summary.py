@@ -3,9 +3,10 @@
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .service import _BATCH_SELECT
-from .order_card import ORDER_CARD_SELECT
+from .batch_capacity import apply_batch_capacities
 from .history_projection import project_contexts
+from .order_card import ORDER_CARD_SELECT
+from .service import _BATCH_SELECT
 
 _SUMMARY_SQL = (
     """
@@ -140,7 +141,7 @@ FROM (
                    'workshop_id', ranked.workshop_id, 'workshop_code', ranked.workshop_code,
                    'workshop_name', ranked.workshop_name)
                    ORDER BY ranked.operation_id, ranked.resource_type, ranked.resource_code) AS rows,
-               -- 单批容量只取本产品自己的映射，同类产品的映射只提供候选设备。
+                -- 没有匹配历史时，回退到本产品自己的映射。
                (SELECT MIN(m2.max_batch_qty)
                   FROM public.xinlan_product_resource_mapping m2
                  WHERE m2.tenant_id = po.tenant_id AND m2.product_id = p.id
@@ -213,7 +214,9 @@ async def list_order_summaries(
         },
     )
     row = result.mappings().one()
-    items = await project_contexts(session, tenant_id, row["items"])
+    items = row["items"]
+    await apply_batch_capacities(session, tenant_id, items)
+    items = await project_contexts(session, tenant_id, items)
     total = row["total"]
     return {
         "items": items,

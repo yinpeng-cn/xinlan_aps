@@ -628,27 +628,14 @@
       const databaseBatchQty = batches
         .filter((row) => String(row.status || "").toUpperCase() !== "CANCELLED")
         .reduce((sum, row) => sum + numberValue(row.quantity), 0);
-      // 单批容量以产品资源映射中的 max_batch_qty 为准；数据库已有批次只是当前拆分结果，不能反向抬高上限。
-      // 映射没维护时取系统设置的「染缸最大批量」，最后才退回订单整量——
-      // 之前的整量兜底会让页面直接拆出比染缸上限还大的一缸。
+      // 后端按同产品、同成品规格匹配有效历史，并在无历史时提供默认容量。
       const configuredBatchCapacity = numberValue(context.batch_capacity);
-      // 有效方案快照中的容量是本轮确认时的业务参数，优先于产品资源
-      // 映射的默认值；重新计算回滚后该快照会由后端移除，再恢复默认容量。
-      const persistedBatchCapacity = [...backendSchemeHistory]
-        .reverse()
-        .map((snapshot) => numberValue(snapshot?.capacity))
-        .find((capacity) => capacity > 0) || 0;
-      // 用户本轮手填的容量优先级最高：方案快照要确认后才写入，产品资源映射
-      // 对演示数据为空，重载时若不先取这里，手填值会被默认容量覆盖。
+      const confirmedBatchCapacity = numberValue(latestScheme?.capacity);
       const draftedBatchCapacity = xinlanBatchCapacityDraft(
         context.production_order_no || order.production_order_no || "",
       );
-      const batchCapacity = draftedBatchCapacity > 0
-        ? draftedBatchCapacity
-        : persistedBatchCapacity > 0
-          ? persistedBatchCapacity
-        : configuredBatchCapacity > 0
-          ? configuredBatchCapacity
+      const batchCapacity = configuredBatchCapacity > 0
+        ? configuredBatchCapacity
         : xinlanBatchMaxQty();
       // “已锁”沿用高保真页面口径：有效方案已经形成的链路也计入已锁，
       // 进入合缸候选池/未排数的尾量不计入。正式排产后用数据库状态校正，
@@ -852,7 +839,6 @@
           fixedDyeWorkshop: dyeWorkshopHint || (hasDyeOperation ? "未维护候选车间" : "本路线不涉及染色工序"),
           fixedRouteScope: "非固定工艺",
           fixedRoutePolicy: "排产时根据资源能力、日历与交期自动推荐资源。",
-          // 单批参考容量来自产品资源映射；无配置时才使用订单批次作为兼容回退。
           beamCapacity: batchCapacity,
           reedSpec: combSpec || "待维护",
           // 卡片「钢筘规格」显示订单要求原值（2026-11-10）：筘幅(米) · 筘号# · 穿入数；reedSpec 仍保留台账规格串给资源匹配用
@@ -879,11 +865,9 @@
         poolBatches: backendTailBatches.filter((row) => ["waiting", "reserved"].includes(row.status)),
         tailBatches: backendTailBatches,
         schemeHistory: backendSchemeHistory,
-        batchCapacityOverride: draftedBatchCapacity > 0
-          ? draftedBatchCapacity
-          : persistedBatchCapacity > 0
-            ? persistedBatchCapacity
-            : null,
+        confirmedBatchCapacity,
+        batchCapacityHistoryOrderNo: String(context.batch_capacity_history_order_no || ""),
+        batchCapacityOverride: draftedBatchCapacity > 0 ? draftedBatchCapacity : null,
         batchDecision: null,
         lockedQtyTotal: logicalLockedQty,
         unplannedQty: logicalUnplannedQty,
@@ -922,10 +906,8 @@
     return true;
   }
 
-  // 合缸判定的权威口径是页面上的“单批参考容量”。后端只在收到该值时才按它重算，
-  // 因此这里把页面的 batchDecision.capacity 透传给生成接口，避免出现
-  // “页面按 1000 拆缸、后端按 1200 找候选”的口径分裂。
-  // 每个「订单@容量」组合只自动尝试一次，防止重算后仍无候选时反复请求。
+  // 将计划员已查看的容量传给生成接口，保持本轮拆缸和合缸候选一致。
+  // 每个订单、容量、尾量组合只自动尝试一次，防止没有合适来源时反复请求。
   const xinlanMergeSyncAttempted = new Set();
 
   // 用户手工填写的单批参考容量按订单号记住。改容量后会用新容量重算合缸候选，
@@ -941,63 +923,60 @@
     return Number(order?.batchDecision?.capacity || 0) || 0;
   }
 
-  function xinlanMergeTail(order) {
-    const capacity = xinlanMergeCapacity(order);
-    const batches = order?.batchDecision?.batches || [];
-    const explicit = batches.find((batch) => batch.kind === "tail");
-    if (explicit && Number(explicit.qty) > 0) return explicit;
-    return batches.find(
-      (batch) => capacity > 0 && Number(batch.qty) > 0 && Number(batch.qty) < capacity,
-    );
-  }
-
   function xinlanMergeGeneratable(order) {
-    if (!order) return false;
+    if (!order || order.batchConfirmed) return false;
     if (!window.XinlanBackend?.productionBatches?.generateSplitMergeProposals) return false;
     if (!order.batchDecision?.databaseBacked) return false;
-    if (!xinlanMergeTail(order)) return false;
+    if (!(order.batchDecision.tailQty > 0)) return false;
     return (order.dbBatches || []).some((batch) =>
       ["MATERIAL_WAIT", "READY"].includes(String(batch.status || "").toUpperCase()));
   }
 
-  // 打开待确认订单时补齐合缸候选；返回是否真的发起了生成（调用方据此决定刷新）。
-  async function xinlanEnsureMergeProposals(order) {
+  // 打开待确认订单时补齐合缸候选，或替换仍按旧容量计算的候选。
+  async function xinlanEnsureMergeProposals(order, force = false) {
     if (!xinlanMergeGeneratable(order)) return false;
     // 系统设置里关掉「拆缸建议自动生成」后不再自动请求重算，
     // 改由计划员在方案页点「重新计算方案」显式触发。
-    if (!xinlanSplitAutoGenerate()) return false;
-    if ((order.mergeProposals || []).length > 0) return false;
+    if (!force && (!xinlanSplitAutoGenerate() ||
+        (order.batchDecision.candidates.length && !order.batchDecision.mergeCandidatesStale))) return false;
     const capacity = xinlanMergeCapacity(order);
-    const attemptKey = `${order.order}@${capacity}`;
-    if (xinlanMergeSyncAttempted.has(attemptKey)) return false;
+    const tailQty = order.batchDecision.tailQty;
+    const attemptKey = `${order.order}@${capacity}@${tailQty}`;
+    if (!force && xinlanMergeSyncAttempted.has(attemptKey)) return false;
     xinlanMergeSyncAttempted.add(attemptKey);
     try {
-      await window.XinlanBackend.productionBatches.generateSplitMergeProposals(
+      const context = await window.XinlanBackend.productionBatches.generateSplitMergeProposals(
         order.order,
         capacity > 0 ? capacity : undefined,
       );
-      return true;
+      return O.includes(order) && xinlanMergeCapacity(order) === capacity &&
+        order.batchDecision.tailQty === tailQty ? context : false;
     } catch (error) {
-      console.warn("合缸候选自动生成失败", error);
+      xinlanMergeSyncAttempted.delete(attemptKey);
+      console.warn("合缸候选更新失败", error);
       return false;
     }
   }
 
   // 容量被手工修改后必须立即用新容量重算，否则页面与后端口径不一致。
   async function xinlanRecalculateMergeProposals(order) {
-    if (!xinlanMergeGeneratable(order)) return false;
-    const capacity = xinlanMergeCapacity(order);
     try {
-      await window.XinlanBackend.productionBatches.generateSplitMergeProposals(
-        order.order,
-        capacity > 0 ? capacity : undefined,
-      );
+      const context = await xinlanEnsureMergeProposals(order, true);
+      if (!context || l !== order.id || !O.includes(order)) return false;
+      await xinlanReloadProductionOrdersKeepSelection(order.order, { context, syncTasks: false });
+      bt();
+      return true;
     } catch (error) {
       console.warn("按页面容量重算合缸候选失败", error);
       return false;
     }
-    await xinlanReloadProductionOrdersKeepSelection(order.order);
-    return true;
+  }
+
+  async function xinlanRefreshBatchTabCandidates(order) {
+    const context = await xinlanEnsureMergeProposals(order);
+    if (!context || l !== order.id || u[order.id] !== "batch") return;
+    await xinlanReloadProductionOrdersKeepSelection(order.order, { context, syncTasks: false });
+    if (l === order.id) bt();
   }
 
   // 重新读取数据库订单时，tt(order) 会重新建立系统推荐方案。
@@ -1078,10 +1057,9 @@
       const selectedOrder = O.find((order) => order.order === selectedOrderNo);
       l = selectedOrder?.id || null;
       // 后端按页面容量重算后，候选要重新读一次才会出现在合缸建议里。
-      if (await xinlanEnsureMergeProposals(selectedOrder)) {
-        await xinlanLoadBackendProductionOrders();
-        await xinlanMapLimited(O.filter((order) => order.order === selectedOrderNo || manualSelections.has(order.order)), 4,
-          (order) => xinlanEnsureOrderDetail(order));
+      const refreshedContext = await xinlanEnsureMergeProposals(selectedOrder);
+      if (refreshedContext) {
+        await xinlanLoadBackendProductionOrders([refreshedContext], true);
         O.forEach((order) => xinlanRestoreManualBatchSelection(
           order,
           manualSelections.get(String(order.order || "")),
@@ -5132,6 +5110,9 @@
       });
     // 数据库批次沿用原型的拆合缸状态机，避免真实订单绕过尾量处理界面。
     if (databaseBatches.length) {
+      const confirmedCapacity = e.batchConfirmed ? xinlanFiniteNumber(e.confirmedBatchCapacity) : 0;
+      const capacity = Math.max(1, confirmedCapacity || xinlanFiniteNumber(e.batchCapacityOverride)
+        || xinlanFiniteNumber(e.techCard.beamCapacity));
       const historicalLinkedBatchNos = new Set(
         (e.schemeHistory || []).flatMap((snapshot) =>
           (snapshot?.batches || [])
@@ -5147,18 +5128,12 @@
       // 正式排产后批次状态会变为 SCHEDULED/COMPLETED，不能因为它们不再属于
       // “待处理批次”就把确认页的批次表渲染为空；此时展示现有正式批次。
       const displayBatches = sourceBatches.length ? sourceBatches : databaseBatches;
-      const lastOpenBatchIndex = sourceBatches.reduce(
-        (last, batch, index) => (["MATERIAL_WAIT", "READY"].includes(String(batch.status || "").toUpperCase()) ? index : last),
-        -1,
-      );
-      let batches = displayBatches.map((batch, index) => ({
+      let batches = displayBatches.map((batch) => ({
         no: String(batch.batch_no || "-"),
         qty: Math.max(0, xinlanFiniteNumber(batch.quantity)),
-          // 只有数量小于固定单批容量才是尾量；最后一个完整批次不能被标成尾量。
-          // 全部批次已排产时这里只是历史展示，不能再进入本轮尾量决策。
-          kind: !sourceBatches.length
-            ? "locked"
-            : xinlanFiniteNumber(batch.quantity) < Math.max(1, xinlanFiniteNumber(e.techCard.beamCapacity)) ? "tail" : "normal",
+        kind: !sourceBatches.length
+          ? "locked"
+          : xinlanFiniteNumber(batch.quantity) < capacity ? "tail" : "normal",
         status: String(batch.status || ""),
         source: "database",
       }));
@@ -5185,25 +5160,13 @@
           batches = proposalItems.map((row, index) => ({
             no: `拟PC-${String(index + 1).padStart(2, "0")}`,
             qty: Math.max(0, xinlanFiniteNumber(row.quantity)),
-            kind: index === proposalItems.length - 1 && xinlanFiniteNumber(row.quantity) < xinlanFiniteNumber(e.techCard.beamCapacity) ? "tail" : "normal",
+            kind: index === proposalItems.length - 1 && xinlanFiniteNumber(row.quantity) < capacity ? "tail" : "normal",
             status: "DRAFT",
             source: "split-proposal",
             proposalNo: String(latestSplitProposal.proposal_no || ""),
           }));
         }
       }
-      // 手工修改单批容量后必须以该值为准，不能再被数据库中已有批次数量反向覆盖。
-      const capacityOverride = xinlanFiniteNumber(e.batchCapacityOverride);
-      const sourceQuantities = sourceBatches
-        .map((batch) => xinlanFiniteNumber(batch.quantity ?? batch.qty))
-        .filter((quantity) => quantity > 0);
-      const capacityCandidates = [
-        xinlanFiniteNumber(e.techCard.beamCapacity),
-        ...sourceQuantities,
-      ].filter((value) => Number.isFinite(value) && value > 0);
-      const capacity = capacityOverride > 0
-        ? capacityOverride
-        : Math.max(1, ...capacityCandidates);
       // 上一轮“进入未排数”会撤销尾量批次，数据库中没有 P02 可供前端直接
       // 展示。此时根据当前真实未排数量生成下一轮草案，批次序号取该订单
       // 已存在历史批次的最大序号 + 1；草案只用于显示，确认时由后端正式建号。
@@ -5238,9 +5201,11 @@
       }
       const sourceMatchesCapacity = calculatedQuantities.length === sourceBatches.length &&
         calculatedQuantities.every((quantity, index) => quantity === Math.max(0, xinlanFiniteNumber(sourceBatches[index]?.quantity)));
-      // 数据库已有批次可能来自旧的默认拆分（例如 900+900），不能覆盖当前固定容量规则。
-      // 只有数量和容量规则一致时才沿用真实批次；不一致时仅重建前端建议，不改写数据库。
-      const recalculatedFromCapacity = scheduleQty > 0 && !sourceMatchesCapacity && !needsNextRoundDraft;
+      const displayedMatchesCapacity = calculatedQuantities.length === batches.length &&
+        calculatedQuantities.every((quantity, index) => quantity === batches[index].qty);
+      // 旧批次和旧拆分建议都要与本轮容量计算一致，确认前只更新页面建议。
+      const recalculatedFromCapacity = scheduleQty > 0 && !needsNextRoundDraft &&
+        (!sourceMatchesCapacity || !displayedMatchesCapacity);
       if (recalculatedFromCapacity) {
         let remaining = scheduleQty;
         let sequence = 1;
@@ -5275,9 +5240,17 @@
         }));
       const renderedBatches = [...lockedDisplayBatches, ...batches];
       const tail = batches.find((batch) => batch.kind === "tail");
+      let mergeCandidatesStale = false;
       const proposalByNo = new Map();
       const proposals = (Array.isArray(e.mergeProposals) ? e.mergeProposals : [])
         .reduce((items, proposal, index) => {
+          if (!tail) return items;
+          const total = xinlanFiniteNumber(proposal.total_quantity);
+          if (Math.abs(xinlanFiniteNumber(proposal.proposal_order_quantity) - tail.qty) > 0.000001 ||
+              (proposal.risk_level === "HIGH") !== (total > capacity)) {
+            mergeCandidatesStale = true;
+            return items;
+          }
           const proposalNo = String(proposal.proposal_no || `proposal-${index}`);
           const memberOrder = String(proposal.member_production_order_no || "").trim();
           const memberBatch = String(proposal.member_batch_no || "").trim();
@@ -5306,6 +5279,7 @@
               order: memberOrder,
               batch: memberBatch,
               qty,
+              total,
               due: member.due,
               status: member.status,
               confirmed: memberConfirmed,
@@ -5316,14 +5290,15 @@
           }
           candidate.sources.push(member);
           return items;
-        }, []);
+        }, []).filter((candidate) => {
+          candidate.qty = candidate.sources.reduce((sum, member) => sum + member.qty, 0);
+          if (Math.abs(tail.qty + candidate.qty - candidate.total) <= 0.000001) return true;
+          mergeCandidatesStale = true;
+          return false;
+        });
       // 候选是否可确认取决于整组来源，而不是第一个成员；合缸总量按整组来源
       // 累加，超上限判定必须用总量，不能只看第一个成员。
       proposals.forEach((candidate) => {
-        candidate.qty = (candidate.sources || []).reduce(
-          (sum, member) => sum + Number(member.qty || 0),
-          0,
-        );
         candidate.confirmed = (candidate.sources || []).every((member) => member.confirmed);
         candidate.status = candidate.confirmed ? "已确认可用" : "方案未确认";
         candidate.overCapacity = !!tail && tail.qty + candidate.qty > capacity;
@@ -5355,6 +5330,7 @@
         scheduleQty,
         mergePlanningThreshold: xinlanSmallQtyThreshold(),
         tailQty: tail?.qty || 0,
+        mergeCandidatesStale,
         allCandidates: proposals,
         candidates: proposals,
         recommendedOption,
@@ -5497,7 +5473,7 @@
       !0)
     );
   }
-  async function ct(e) {
+  async function ct(e, candidatesOnly = false) {
     if (!e || e.batchConfirmed) return false;
     if (e.relatedPreconfirm) {
       he("该来源方案正被其他订单预确认占用，不能重新计算", "error");
@@ -5508,7 +5484,7 @@
       return false;
     }
     if (e.databaseBacked || (Array.isArray(e.dbBatches) && e.dbBatches.length > 0)) {
-      if (e.schemeHistory?.length && window.XinlanBackend?.productionBatches?.recalculateSplitMerge) {
+      if (!candidatesOnly && e.schemeHistory?.length && window.XinlanBackend?.productionBatches?.recalculateSplitMerge) {
         try {
           await window.XinlanBackend.productionBatches.recalculateSplitMerge(
             e.order,
@@ -5521,6 +5497,11 @@
           he(error instanceof Error ? error.message : "重新计算方案失败", "error");
           return false;
         }
+      }
+      if (xinlanMergeGeneratable(e)) {
+        const updated = await xinlanRecalculateMergeProposals(e);
+        he(updated ? "合缸候选已按当前单批容量重新计算" : "合缸候选更新失败，请重试", updated ? "success" : "error");
+        return updated;
       }
     }
     e.splitMergeConfirmed = false;
@@ -5815,7 +5796,7 @@
       M = O.some((t) => t.relatedPreconfirm?.ownerOrderId === e.id),
       D = e.batchConfirmed
         ? ""
-        : `<div class="batch-header-actions">${M ? '<button class="batch-header-action release" type="button" data-release-related-preconfirm>撤销关联预确认</button>' : ""}${t.recommendationStale ? '<button class="batch-header-action" type="button" data-recalculate-candidates>重新计算方案</button>' : ""}${e.lastBatchDeleteUndo?.round === t.round ? '<button class="batch-header-action undo" type="button" data-undo-batch-delete>撤销上次删除</button>' : ""}<button class="batch-header-action" type="button" data-restore-initial-batch ${
+        : `<div class="batch-header-actions">${M ? '<button class="batch-header-action release" type="button" data-release-related-preconfirm>撤销关联预确认</button>' : ""}${t.recommendationStale || t.mergeCandidatesStale ? `<button class="batch-header-action" type="button" data-recalculate-candidates>${t.mergeCandidatesStale ? "更新合缸候选" : "重新计算方案"}</button>` : ""}${e.lastBatchDeleteUndo?.round === t.round ? '<button class="batch-header-action undo" type="button" data-undo-batch-delete>撤销上次删除</button>' : ""}<button class="batch-header-action" type="button" data-restore-initial-batch ${
             (function (e) {
               const t = e?.initialBatchDraft,
                 a = e?.batchDecision;
@@ -6366,6 +6347,9 @@
         .forEach((e) =>
           e.classList.toggle("active", e.dataset.inlineReviewPane === d),
         ));
+    if (d === "batch") {
+      void xinlanRefreshBatchTabCandidates(n).catch((error) => console.warn("合缸候选刷新失败", error));
+    }
     const q = t.querySelector(
       '[data-inline-review-pane="batch"] .batch-summary-item:nth-child(2) .batch-summary-value',
     );
@@ -6417,6 +6401,15 @@
     const M = t.querySelector(
       '[data-inline-review-pane="batch"] .batch-summary-item:nth-child(3) .batch-summary-value',
     );
+    if (M && n.batchDecision.databaseBacked) {
+      M.title = n.batchConfirmed && n.confirmedBatchCapacity > 0
+        ? "本轮确认时保存的容量"
+        : n.batchCapacityOverride > 0
+          ? "本轮设定的容量"
+          : n.batchCapacityHistoryOrderNo
+            ? `沿用同产品、同规格订单 ${n.batchCapacityHistoryOrderNo} 的历史容量`
+            : "默认容量（暂无匹配的历史容量）";
+    }
     if (M)
       if ((M.classList.add("batch-capacity-editor"), n.batchConfirmed))
         M.innerHTML = `<span class="batch-capacity-display">${n.batchDecision.capacity.toLocaleString()} 米</span>`;
@@ -6476,7 +6469,8 @@
                       0)
                     );
                   })(n, i) &&
-                  (pt(),
+                  (void xinlanRecalculateMergeProposals(n),
+                  pt(),
                   he(
                     // 超过系统设置的染缸最大批量只提示、不阻断：染缸能不能一次染这么多
                     // 由计划员判断，但他必须在改大前看到这条口径。
@@ -6484,8 +6478,7 @@
                       ? `单批参考容量已改为 ${i.toLocaleString()} 米，已超过系统设置的染缸最大批量 ${xinlanBatchMaxQty().toLocaleString()} 米，请确认染缸能一次生产该数量；生产批次已按新容量重新计算`
                       : `单批参考容量已改为 ${i.toLocaleString()} 米，生产批次已重新计算`,
                     i > xinlanBatchMaxQty() ? "error" : "success",
-                  ),
-                  void xinlanRecalculateMergeProposals(n))
+                  ))
                 : bt();
             }),
             t.focus(),
@@ -6545,6 +6538,9 @@
                 t.dataset.inlineReviewPane === e.dataset.inlineReviewTab,
               ),
             ));
+        if (e.dataset.inlineReviewTab === "batch") {
+          void xinlanRefreshBatchTabCandidates(n).catch((error) => console.warn("合缸候选刷新失败", error));
+        }
       }),
     ),
       t.querySelectorAll('input[name="batchOption"]').forEach((t) =>
@@ -6614,7 +6610,7 @@
       t
         .querySelector("[data-recalculate-candidates]")
         ?.addEventListener("click", async () => {
-          await ct(n);
+          await ct(n, n.batchDecision.mergeCandidatesStale);
         }),
       t
         .querySelector("[data-generate-split-proposal]")

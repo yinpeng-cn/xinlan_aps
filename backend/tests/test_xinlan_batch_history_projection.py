@@ -1,7 +1,18 @@
 from copy import deepcopy
+from decimal import Decimal
 
 from app.plugin.module_xinlan.production_batch.history_projection import project_history
 from app.plugin.module_xinlan.production_batch.service import ProductionBatchService
+
+
+def test_merge_tail_uses_only_quantity_outside_existing_chains():
+    order = {
+        "production_order": {"quantity": 28600},
+        "batches": [{"id": 1, "batch_no": "P01", "quantity": 6200, "status": "READY"}],
+        "scheme_history": [{"batches": [{"no": "P01", "status": "已生成链路", "chainId": "CHAIN-1"}]}],
+    }
+    # Remaining 22,400 m fills four 5,600 m batches. P01 is linked even though it is still READY.
+    assert ProductionBatchService._tail_quantity(order, Decimal(5600)) == 0
 
 
 def context():
