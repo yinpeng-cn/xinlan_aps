@@ -22,12 +22,56 @@ from app.plugin.module_xinlan.integration.controller import IntegrationRouter
 from app.plugin.module_xinlan.process_route.controller import ProcessRouteRouter
 from app.plugin.module_xinlan.process_route.schema import ProcessPrecedenceCreateSchema
 from app.plugin.module_xinlan.production_batch.controller import ProductionBatchRouter
+from app.plugin.module_xinlan.production_batch.schema import ProductionBatchPlanSchema
 from app.plugin.module_xinlan.production_batch.service import ProductionBatchService
 from app.plugin.module_xinlan.resource.controller import ResourceRouter
 from app.plugin.module_xinlan.schedule.controller import ScheduleRouter
 from app.plugin.module_xinlan.schedule.schema import ScheduleAdjustSchema, ScheduleGenerateSchema
 from app.plugin.module_xinlan.schedule.service import ScheduleService
 from main import create_app
+
+
+def test_piece_dye_workshop_choice_is_required_and_tenant_scoped() -> None:
+    piece_dye = {
+        "scheduling_parameters": {"dye_mode": "片染"},
+        "process_card": {"operations": [{"operation_name": "片染"}]},
+    }
+    with pytest.raises(CustomException, match="请选择片染适配车间"):
+        asyncio.run(ProductionBatchService._validate_dye_workshop_choice(
+            SimpleNamespace(), "1", piece_dye, None,
+        ))
+
+    valid_result = SimpleNamespace(
+        mappings=lambda: SimpleNamespace(
+            first=lambda: {"id": 1, "workshop_code": "WS-DY-01", "workshop_name": "片染车间"}
+        )
+    )
+    session = SimpleNamespace(execute=AsyncMock(return_value=valid_result))
+    selected = asyncio.run(ProductionBatchService._validate_dye_workshop_choice(
+        session, "1", piece_dye, "WS-DY-01",
+    ))
+    assert selected == {"id": 1, "workshop_code": "WS-DY-01", "workshop_name": "片染车间"}
+
+    missing_result = SimpleNamespace(
+        mappings=lambda: SimpleNamespace(first=lambda: None)
+    )
+    session.execute = AsyncMock(return_value=missing_result)
+    with pytest.raises(CustomException, match="不存在或不属于当前租户"):
+        asyncio.run(ProductionBatchService._validate_dye_workshop_choice(
+            session, "1", piece_dye, "WS-DY-99",
+        ))
+
+
+def test_non_piece_dye_does_not_require_workshop_choice() -> None:
+    beam_dye = {
+        "scheduling_parameters": {"dye_mode": "束染"},
+        "process_card": {"operations": [{"operation_name": "束染"}]},
+    }
+    assert asyncio.run(ProductionBatchService._validate_dye_workshop_choice(
+        SimpleNamespace(), "1", beam_dye, None,
+    )) is None
+    assert ProductionBatchPlanSchema(dye_workshop_code="WS-DY-02").dye_workshop_code == "WS-DY-02"
+    assert ScheduleGenerateSchema(dye_workshop_code="WS-DY-02").dye_workshop_code == "WS-DY-02"
 
 
 def test_operation_log_records_failures_and_redacts_credentials(monkeypatch):
@@ -255,6 +299,7 @@ def test_xinlan_resource_routes_require_expected_permissions() -> None:
         ("DELETE", "/workshop-calendars/definition"): "module_xinlan:calendar:delete",
         ("GET", "/workshops"): "module_xinlan:calendar:query",
         ("GET", "/shift-templates"): "module_xinlan:calendar:query",
+        ("GET", "/shift-templates/resource-options"): "module_xinlan:calendar:query",
         ("POST", "/shift-templates"): "module_xinlan:calendar:create",
         ("PUT", "/shift-templates/{row_id}"): "module_xinlan:calendar:update",
         ("DELETE", "/shift-templates/{row_id}"): "module_xinlan:calendar:delete",

@@ -92,10 +92,17 @@ class CalendarUpdate(BaseModel):
     status: str | None = None
 
 
+class ShiftTemplateLoomTypeQuantity(BaseModel):
+    loom_type: str = Field(..., min_length=1, max_length=64)
+    quantity: int = Field(..., ge=1)
+
+
 class ShiftTemplateCreate(BaseModel):
     template_code: str = Field(..., min_length=1, max_length=64)
     template_name: str = Field(..., min_length=1, max_length=128)
     shifts: list[dict] = Field(default_factory=list)
+    dye_workshop_codes: list[str] = Field(..., min_length=1)
+    loom_type_quantities: list[ShiftTemplateLoomTypeQuantity] = Field(default_factory=list)
     active: bool = True
 
 
@@ -103,6 +110,8 @@ class ShiftTemplateUpdate(BaseModel):
     template_code: str | None = Field(default=None, min_length=1, max_length=64)
     template_name: str | None = Field(default=None, min_length=1, max_length=128)
     shifts: list[dict] | None = None
+    dye_workshop_codes: list[str] | None = Field(default=None, min_length=1)
+    loom_type_quantities: list[ShiftTemplateLoomTypeQuantity] | None = None
     active: bool | None = None
 
 

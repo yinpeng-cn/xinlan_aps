@@ -1,22 +1,24 @@
 import json
-import re
 from datetime import datetime, timezone
 from decimal import Decimal
+import re
 from uuid import uuid4
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import CustomException
-from app.plugin.module_xinlan.schedule.model import SchedulePlanModel, ScheduleSnapshotModel
+from app.utils.system_param_util import get_json_param
+
 from app.plugin.module_xinlan.schedule.schema import ScheduleGenerateSchema
 from app.plugin.module_xinlan.schedule.service import ScheduleService
+from app.plugin.module_xinlan.schedule.model import SchedulePlanModel, ScheduleSnapshotModel
 
-from .batch_capacity import apply_batch_capacities, read_batch_rules
-from .history_projection import project_contexts
-from .order_card import ORDER_CARD_SELECT
-from .quantity_budget import assert_order_budget
 from .schema import ProductionBatchConfirmSchema, ProductionBatchPlanSchema
+from .quantity_budget import assert_order_budget
+from .order_card import ORDER_CARD_SELECT
+from .history_projection import project_contexts
+
 
 _BATCH_SELECT = text(
     """
@@ -83,6 +85,16 @@ _MERGE_MAX_CANDIDATES = 3
 # 超出固定单批容量的相容来源仍以「超上限备选」展示，供计划员比较后调整容量；
 # 这类方案只读展示，确认与排产都不会采用。
 _MERGE_MAX_OVER_CAPACITY_CANDIDATES = 3
+
+
+async def _read_batch_rules(session: AsyncSession, tenant_id: str) -> dict:
+    """读取系统设置里的拆并缸规则（xinlan_operational_rules 的 batch 段）。
+
+    未配置或格式异常时返回空字典，调用方各自回退到声明默认值。
+    """
+    rules = await get_json_param("xinlan_operational_rules", session, tenant_id=tenant_id)
+    batch = rules.get("batch") if isinstance(rules, dict) else None
+    return batch if isinstance(batch, dict) else {}
 
 
 def _merge_due_window_days(batch_rules: dict) -> int:
@@ -298,6 +310,50 @@ class ProductionBatchService:
             str(row.get("status") or "").upper() in ("SCHEDULED", "COMPLETED")
             for row in active_batches
         )
+
+    @staticmethod
+    def _is_piece_dye_context(context: dict) -> bool:
+        dye_mode = str((context.get("scheduling_parameters") or {}).get("dye_mode") or "").strip()
+        operation_names = " ".join(
+            str(row.get("operation_name") or "")
+            for row in (context.get("process_card") or {}).get("operations", [])
+        )
+        return "片染" in f"{dye_mode} {operation_names}"
+
+    @classmethod
+    async def _validate_dye_workshop_choice(
+        cls,
+        session: AsyncSession,
+        tenant_id: str,
+        context: dict,
+        workshop_code: str | None,
+    ) -> dict | None:
+        is_piece_dye = cls._is_piece_dye_context(context)
+        code = str(workshop_code or "").strip()
+        if is_piece_dye and not code:
+            raise CustomException(msg="请选择片染适配车间", status_code=400)
+        if not code:
+            return None
+        if not is_piece_dye:
+            raise CustomException(msg="只有片染工序可以选择片染适配车间", status_code=400)
+        row = (
+            await session.execute(
+                text(
+                    """
+                    SELECT id, workshop_code, workshop_name
+                    FROM public.xinlan_workshop
+                    WHERE tenant_id = :tenant_id
+                      AND workshop_code = :workshop_code
+                      AND workshop_name IN ('片染车间', '片染二车间')
+                    LIMIT 1
+                    """
+                ),
+                {"tenant_id": tenant_id, "workshop_code": code},
+            )
+        ).mappings().first()
+        if row is None:
+            raise CustomException(msg="片染适配车间不存在或不属于当前租户", status_code=400)
+        return _as_dict(row)
 
     @staticmethod
     async def _assert_plan_covers_batches(
@@ -696,22 +752,6 @@ class ProductionBatchService:
                 return plans[0] if plans else None
         return None
 
-    @staticmethod
-    def _plan_matches_merge_limits(
-        plan: dict, order_no: str, limits_by_batch_no: dict[str, Decimal], required_merge_nos: set[str],
-    ) -> bool:
-        merged_nos: set[str] = set()
-        for group in (plan.get("summary") or {}).get("merge_groups") or []:
-            total = Decimal(str(group.get("total_quantity") or 0))
-            for member in group.get("members") or []:
-                batch_no = member.get("batch_no")
-                if member.get("production_order_no") != order_no or batch_no not in limits_by_batch_no:
-                    continue
-                if total <= 0 or total > limits_by_batch_no[batch_no]:
-                    return False
-                merged_nos.add(batch_no)
-        return required_merge_nos <= merged_nos
-
     @classmethod
     async def _remove_excluded_trial_tasks(
         cls,
@@ -1035,8 +1075,6 @@ class ProductionBatchService:
             "id": f"SCH-{order_no}-{plan.get('id')}",
             "round": current_round,
             "productionOrderNo": order_no,
-            "productId": (after_context.get("product") or {}).get("product_id"),
-            "productSpec": (after_context.get("order_process_card") or {}).get("product_spec"),
             "planId": plan.get("id"),
             "planNo": plan.get("plan_no"),
             "planStatus": plan.get("status"),
@@ -1082,6 +1120,8 @@ class ProductionBatchService:
             user_id,
             data.batch_capacity,
         )
+        if data.dye_workshop_code:
+            snapshot["dyeWorkshopCode"] = data.dye_workshop_code
         before_payload = {
             "production_order_no": before_context["production_order_no"],
             "order_status": (before_context.get("production_order") or {}).get("status"),
@@ -1558,7 +1598,6 @@ class ProductionBatchService:
                 """
                 WITH candidate AS (
                     SELECT p.id, p.proposal_no, p.total_quantity, p.score, p.risk_level, p.status,
-                           current_item.quantity AS proposal_order_quantity,
                            CASE WHEN p.risk_level = 'HIGH' THEN 1 ELSE 0 END AS risk_class,
                            row_number() OVER (
                                -- 有效候选与超上限备选分别排名、分别限量，保证容量内的
@@ -1570,15 +1609,16 @@ class ProductionBatchService:
                                    p.total_quantity DESC NULLS LAST, p.id
                            ) AS rank_no
                     FROM public.xinlan_merge_proposal p
-                    JOIN public.xinlan_merge_proposal_item current_item
-                      ON current_item.tenant_id = p.tenant_id
-                     AND current_item.merge_proposal_id = p.id
-                     AND current_item.production_order_id = :order_id
                     WHERE p.tenant_id = :tenant_id
                       AND p.status IN ('PROPOSED', 'DRAFT', 'ACCEPTED', 'CONFIRMED', 'PRECONFIRMED')
+                      AND EXISTS (
+                          SELECT 1 FROM public.xinlan_merge_proposal_item current_item
+                          WHERE current_item.tenant_id = p.tenant_id
+                            AND current_item.merge_proposal_id = p.id
+                            AND current_item.production_order_id = :order_id
+                      )
                 )
                 SELECT p.id, p.proposal_no, p.total_quantity, p.score, p.risk_level, p.status,
-                       p.proposal_order_quantity,
                        i.production_order_id AS member_production_order_id,
                        pending_member_batch.quantity AS member_quantity,
                        i.quantity AS proposal_member_quantity,
@@ -1712,7 +1752,7 @@ class ProductionBatchService:
                 SELECT po.id, po.production_order_no, po.quantity, po.quantity_unit,
                        po.planning_due_date,
                        po.status, po.confirmed_by, po.confirmed_at,
-                       so.sales_order_no, so.order_date, so.promised_date, so.promised_at, so.priority_level,
+                       so.sales_order_no, so.contract_no, so.order_date, so.promised_date, so.promised_at, so.priority_level,
                        so.color_number,
                        so.salesperson_name, so.delivery_mode,
                        sol.id AS sales_order_line_id, sol.line_no, sol.product_id,
@@ -2010,7 +2050,7 @@ class ProductionBatchService:
             "sales_order": {
                 key: order_row[key]
                 for key in (
-                    "sales_order_no", "order_date", "promised_date", "promised_at", "priority_level",
+                    "sales_order_no", "contract_no", "order_date", "promised_date", "promised_at", "priority_level",
                     "salesperson_name", "delivery_mode", "color_number",
                 )
             } if order_row else None,
@@ -2052,32 +2092,24 @@ class ProductionBatchService:
             "quantity_summary": quantity_summary,
             "history": [_as_dict(row) for row in history_result.mappings().all()],
         }
-        await apply_batch_capacities(session, tenant_id, [context])
         return (await project_contexts(session, tenant_id, [context]))[0]
 
     @staticmethod
     def _effective_batch_capacity(context: dict, override: Decimal | None = None) -> Decimal:
-        """优先使用本轮明确设定的容量，否则沿用订单上下文的容量。"""
+        """单批容量：计划员在页面上设定的值优先，其次才是产品资源映射的参考值。"""
         if override is not None and Decimal(str(override)) > 0:
             return Decimal(str(override))
         return Decimal(str(context.get("batch_capacity") or 0))
 
-    @classmethod
-    def _locked_batch_ids(cls, context: dict) -> set[int]:
-        return cls._historical_linked_batch_ids(context) | {
-            int(row["id"])
-            for row in cls._active_batch_rows(context)
-            if row.get("id") is not None and row["status"] in ("SCHEDULED", "COMPLETED")
-        }
-
     @staticmethod
-    def _open_quantity(context: dict, locked_ids: set[int]) -> Decimal:
+    def _open_quantity(context: dict) -> Decimal:
+        """未锁定数量 = 订单数量 - 已正式排产/已完工数量。"""
         order_quantity = Decimal(str((context.get("production_order") or {}).get("quantity") or 0))
         locked = sum(
             (
                 Decimal(str(row.get("quantity") or 0))
                 for row in context.get("batches", [])
-                if int(row.get("id") or 0) in locked_ids
+                if row.get("status") in ("SCHEDULED", "COMPLETED")
             ),
             Decimal("0"),
         )
@@ -2085,10 +2117,14 @@ class ProductionBatchService:
 
     @classmethod
     def _tail_quantity(cls, context: dict, capacity: Decimal) -> Decimal:
-        """只对尚未建链、尚未锁定的数量计算本轮尾量。"""
+        """本轮尾量：按容量优先拆分后不足一整缸的那一批；无尾量返回 0。"""
         if capacity <= 0:
             return Decimal("0")
-        return cls._open_quantity(context, cls._locked_batch_ids(context)) % capacity
+        quantities = _canonical_split_quantities(cls._open_quantity(context), capacity)
+        if not quantities:
+            return Decimal("0")
+        last = quantities[-1]
+        return last if last < capacity else Decimal("0")
 
     @classmethod
     async def refresh_merge_proposals(
@@ -2107,7 +2143,7 @@ class ProductionBatchService:
 
         幂等：同一 (本单, 来源单) 组合只保留一条 PROPOSED 提案；不再成立的旧
         草案转为 REJECTED 作审计，已 ACCEPTED/CONFIRMED 的提案不会被改写。
-        单批容量优先使用本轮指定值，否则沿用订单上下文的历史容量或默认值。
+        单批容量以页面传入值为准，未传时才回退到产品资源映射的参考值。
         合缸兼容条件（颜色 / 工艺 / 交期差窗口）取系统设置的并缸推荐规则；
         批量重算的调用方可以把已读到的 batch_rules 传进来，避免逐单重复读参数。
         """
@@ -2126,7 +2162,7 @@ class ProductionBatchService:
             rules = (
                 batch_rules
                 if batch_rules is not None
-                else await read_batch_rules(session, tenant_id)
+                else await _read_batch_rules(session, tenant_id)
             )
             source_result = await session.execute(
                 _MERGE_SOURCE_SELECT,
@@ -2435,7 +2471,7 @@ class ProductionBatchService:
         if not pending_order_nos:
             return 0
         # 拆并缸规则对所有待确认订单是同一份，读一次传下去，避免逐单重复读参数。
-        batch_rules = await read_batch_rules(session, tenant_id)
+        batch_rules = await _read_batch_rules(session, tenant_id)
         refreshed = 0
         for production_order_no in pending_order_nos:
             refreshed += await cls.refresh_merge_proposals(
@@ -2454,13 +2490,14 @@ class ProductionBatchService:
         batch_capacity: Decimal | None = None,
     ) -> dict:
         """按单批上限生成可审阅的拆分建议，并同步重算合缸候选；重复调用不重复落库。"""
-        await ScheduleService.try_acquire_formal_schedule_lock(session, tenant_id)
         context = await cls.get_order_context(session, tenant_id, production_order_no)
         if context is None:
             raise CustomException(msg="生产订单不存在", status_code=404)
-        batch_rules = await read_batch_rules(session, tenant_id)
+        # 系统设置的拆并缸规则：单批容量与合缸兼容条件都取这同一份。
+        batch_rules = await _read_batch_rules(session, tenant_id)
 
         order = context["production_order"] or {}
+        product = context["product"] or {}
         pending_quantity = sum(
             (
                 Decimal(str(row.get("quantity") or 0))
@@ -2479,27 +2516,49 @@ class ProductionBatchService:
                 batch_capacity=batch_capacity, batch_rules=batch_rules,
             )
             return await cls.get_order_context(session, tenant_id, production_order_no)
-        max_batch_qty = cls._effective_batch_capacity(context, batch_capacity)
-        quantities = _canonical_split_quantities(pending_quantity, max_batch_qty)
-        if not quantities:
-            raise CustomException(msg="固定单批容量必须大于 0", status_code=400)
+        # 单批容量以计划员在页面上设定的值为准；页面未传时才回退到产品资源映射。
+        max_batch_qty = batch_capacity
+        if max_batch_qty is None:
+            # 系统设置中的“染缸最大批量”是后端默认值；接口传入的单次覆盖值优先。
+            configured = batch_rules.get("max_batch_qty")
+            if configured not in (None, ""):
+                try:
+                    max_batch_qty = Decimal(str(configured))
+                except (TypeError, ValueError):
+                    max_batch_qty = None
+        if max_batch_qty is None:
+            capacity_result = await session.execute(
+                text(
+                    """
+                    SELECT MIN(max_batch_qty) AS max_batch_qty
+                    FROM public.xinlan_product_resource_mapping
+                    WHERE tenant_id = :tenant_id AND product_id = :product_id
+                      AND status = 'ACTIVE' AND max_batch_qty > 0
+                    """
+                ),
+                {"tenant_id": tenant_id, "product_id": product.get("product_id")},
+            )
+            max_batch_qty = capacity_result.scalar_one_or_none()
+        if max_batch_qty is None or Decimal(str(max_batch_qty)) <= 0:
+            # 没有可用容量就无法拆分；合缸候选仍按上下文容量重算一次。
+            await cls.refresh_merge_proposals(
+                session, tenant_id, production_order_no, user_id,
+                batch_capacity=batch_capacity, batch_rules=batch_rules,
+            )
+            return await cls.get_order_context(session, tenant_id, production_order_no)
 
-        # 待备料总量相同时，容量的变化仍可能改变各批及尾量，必须逐批比对。
+        # 只复用与当前待备料批次数量完全一致的有效建议。固定方案号
+        # 不能作为有效性的依据，否则订单数量或批次状态变化后仍会复用
+        # 旧演示建议。
         existing_current = await session.execute(
             text(
                 """
-                SELECT proposal.id
-                FROM public.xinlan_split_proposal proposal
-                WHERE proposal.tenant_id = :tenant_id
-                  AND proposal.production_order_id = :order_id
-                  AND proposal.status IN ('PROPOSED', 'DRAFT')
-                  AND proposal.total_quantity = :pending_quantity
-                  AND ARRAY(
-                      SELECT item.quantity
-                      FROM public.xinlan_split_proposal_item item
-                      WHERE item.tenant_id = proposal.tenant_id AND item.split_proposal_id = proposal.id
-                      ORDER BY item.split_seq, item.id
-                  ) = CAST(:quantities AS numeric[])
+                SELECT id
+                FROM public.xinlan_split_proposal
+                WHERE tenant_id = :tenant_id
+                  AND production_order_id = :order_id
+                  AND status IN ('PROPOSED', 'DRAFT')
+                  AND total_quantity = :pending_quantity
                 LIMIT 1
                 """
             ),
@@ -2507,7 +2566,6 @@ class ProductionBatchService:
                 "tenant_id": tenant_id,
                 "order_id": context["production_order_id"],
                 "pending_quantity": pending_quantity,
-                "quantities": quantities,
             },
         )
         if existing_current.scalar_one_or_none() is not None:
@@ -2526,7 +2584,7 @@ class ProductionBatchService:
                 SET status = 'REJECTED',
                     confirmed_reason = COALESCE(
                         confirmed_reason,
-                        '当前待备料数量、批次状态或单批容量已变化，旧拆分建议失效'
+                        '当前待备料数量或批次状态已变化，旧拆分建议失效'
                     )
                 WHERE tenant_id = :tenant_id
                   AND production_order_id = :order_id
@@ -2557,6 +2615,14 @@ class ProductionBatchService:
                 f"{datetime.now(timezone.utc):%Y%m%d%H%M%S%f}"
             )
 
+        total_quantity = pending_quantity
+        if total_quantity <= 0:
+            raise CustomException(msg="生产订单数量无效，不能生成拆分建议", status_code=400)
+
+        # 已有批次可能来自旧的默认拆分（例如 900+900）；生成新建议时必须
+        # 以当前订单量和产品单批上限重新计算，不能把旧批次数量当成算法结果。
+        quantities = _canonical_split_quantities(total_quantity, Decimal(str(max_batch_qty)))
+
         proposal_result = await session.execute(
             text(
                 """
@@ -2575,7 +2641,7 @@ class ProductionBatchService:
                 "tenant_name": order.get("tenant_name") or "默认租户",
                 "proposal_no": proposal_no,
                 "production_order_id": context["production_order_id"],
-                "total_quantity": pending_quantity,
+                "total_quantity": total_quantity,
                 "split_count": len(quantities),
                 "risk_level": "LOW" if len(quantities) == 1 else "MEDIUM",
                 "created_id": user_id,
@@ -2646,7 +2712,6 @@ class ProductionBatchService:
         data: ProductionBatchConfirmSchema, user_id: int | None,
         batch_capacity: Decimal | None = None,
         schedule_qty: Decimal | None = None,
-        tail_option: str | None = None,
     ) -> dict:
         """确认当前订单关联的拆分/合缸建议，并将无物料缺口批次置为可建链。"""
         await session.execute(
@@ -2666,11 +2731,26 @@ class ProductionBatchService:
         now = datetime.now(timezone.utc)
         # 确认前重新校正尚未正式排产的批次，避免旧演示拆分在固定单批
         # 容量变化后继续被当作有效结果。已排产/已完成批次不参与调整。
-        locked_ids = cls._locked_batch_ids(context)
-        effective_capacity = cls._effective_batch_capacity(context, batch_capacity)
+        historical_linked_ids = cls._historical_linked_batch_ids(context)
+        locked_ids = historical_linked_ids | {
+            int(row["id"])
+            for row in context["batches"]
+            if row.get("id") is not None and row["status"] in ("SCHEDULED", "COMPLETED")
+        }
+        locked_quantity = sum(
+            (Decimal(str(row["quantity"] or 0)) for row in context["batches"] if int(row.get("id") or 0) in locked_ids),
+            Decimal("0"),
+        )
+        order_quantity = Decimal(str((context["production_order"] or {}).get("quantity") or 0))
+        effective_capacity = Decimal(str(
+            batch_capacity
+            if batch_capacity is not None
+            else context.get("batch_capacity")
+            or 0
+        ))
         if effective_capacity <= 0:
             raise CustomException(msg="固定单批容量必须大于 0", status_code=400)
-        open_quantity = cls._open_quantity(context, locked_ids)
+        open_quantity = max(Decimal("0"), order_quantity - locked_quantity)
         requested_quantity = (
             open_quantity
             if schedule_qty is None
@@ -2705,29 +2785,29 @@ class ProductionBatchService:
             ),
             {"tenant_id": tenant_id, "order_id": context["production_order_id"], "reason": data.reason},
         )
-        tail_quantity = open_quantity % effective_capacity
-        if tail_quantity and str(tail_option or "").strip().lower() in ("", "merge"):
-            await session.execute(
-                text(
-                    """
-                    UPDATE public.xinlan_merge_proposal AS proposal
-                    SET status = 'ACCEPTED', confirmed_reason = :reason
-                    FROM public.xinlan_merge_proposal_item item
-                    WHERE proposal.tenant_id = :tenant_id
-                      AND item.tenant_id = proposal.tenant_id AND item.merge_proposal_id = proposal.id
-                      AND item.production_order_id = :order_id AND item.quantity = :tail_quantity
-                      AND proposal.status IN ('PROPOSED', 'DRAFT')
-                      AND proposal.total_quantity <= :capacity
-                    """
-                ),
-                {
-                    "tenant_id": tenant_id,
-                    "order_id": context["production_order_id"],
-                    "reason": data.reason,
-                    "tail_quantity": tail_quantity,
-                    "capacity": effective_capacity,
-                },
-            )
+        await session.execute(
+            text(
+                """
+                UPDATE public.xinlan_merge_proposal
+                -- 合缸方案表的状态约束使用 ACCEPTED 表示业务确认。
+                -- 超出本单固定单批容量的方案只是只读比较项，不能被确认，
+                -- 否则排产会把它当成正式合缸组使用。
+                SET status = 'ACCEPTED', confirmed_reason = :reason
+                WHERE tenant_id = :tenant_id AND id IN (
+                    SELECT DISTINCT merge_proposal_id
+                    FROM public.xinlan_merge_proposal_item
+                    WHERE tenant_id = :tenant_id AND production_order_id = :order_id
+                ) AND status IN ('PROPOSED', 'DRAFT')
+                  AND total_quantity <= :capacity
+                """
+            ),
+            {
+                "tenant_id": tenant_id,
+                "order_id": context["production_order_id"],
+                "reason": data.reason,
+                "capacity": effective_capacity,
+            },
+        )
         await session.execute(
             text(
                 """
@@ -2774,6 +2854,9 @@ class ProductionBatchService:
         before_context = await cls.get_order_context(session, tenant_id, production_order_no)
         if before_context is None:
             raise CustomException(msg="生产订单不存在", status_code=404)
+        await cls._validate_dye_workshop_choice(
+            session, tenant_id, before_context, data.dye_workshop_code,
+        )
         if cls._all_active_batches_locked(before_context):
             raise CustomException(
                 msg="该生产订单已全部建链并锁定，不能重复确认方案",
@@ -2787,7 +2870,6 @@ class ProductionBatchService:
             user_id,
             batch_capacity=data.batch_capacity,
             schedule_qty=data.schedule_qty,
-            tail_option=data.tail_option,
         )
         # 第二轮只对上一轮确认后仍未排的批次建链。不能按生产订单号把
         # 已经在历史方案中建链的 P01 一并重新送入排产，否则总览会出现
@@ -2878,9 +2960,9 @@ class ProductionBatchService:
         context = context or await cls.get_order_context(session, tenant_id, production_order_no)
         if context is None:
             raise CustomException(msg="生产订单不存在", status_code=404)
-        # 本轮判断尾量和保存确认历史共用同一容量，后续刷新上下文时不再重新选取。
-        capacity = cls._effective_batch_capacity(context, data.batch_capacity)
-        data = data.model_copy(update={"batch_capacity": capacity})
+        await cls._validate_dye_workshop_choice(
+            session, tenant_id, context, data.dye_workshop_code,
+        )
         await assert_order_budget(session, tenant_id, [context['production_order_id']])
         if cls._all_active_batches_locked(context):
             raise CustomException(
@@ -2903,51 +2985,30 @@ class ProductionBatchService:
         tail_hold_ids, tail_decision_scope_ids = cls._pending_tail_hold_and_release(
             before_context or context, context, data.tail_option, data.batch_capacity,
         )
-        tail_option = str(data.tail_option or "").strip().lower()
-        merge_requested = tail_option == "merge"
-        tail_quantity = cls._tail_quantity(context, capacity)
-        merge_limits: dict[int, Decimal] = {}
-        limits_by_batch_no: dict[str, Decimal] = {}
-        required_merge_nos: set[str] = set()
-        mergeable_tail_ids: set[int] = set()
-        for row in cls._active_batch_rows(context):
-            batch_id = int(row.get("id") or 0)
-            if batch_id not in pending_ready_ids:
-                continue
-            can_merge = tail_option in ("", "merge") and tail_quantity > 0 and (
-                Decimal(str(row["quantity"])) == tail_quantity
-            )
-            limit = capacity if can_merge else Decimal(0)
-            merge_limits[batch_id] = limit
-            limits_by_batch_no[row["batch_no"]] = limit
-            if merge_requested and can_merge:
-                required_merge_nos.add(row["batch_no"])
-                mergeable_tail_ids.add(batch_id)
-        if merge_requested and (len(mergeable_tail_ids) != 1 or mergeable_tail_ids != tail_hold_ids):
-            raise CustomException(msg="本轮没有已备料的有效尾量，请重新计算拆合缸方案", status_code=409)
         # 本轮实际建链批次必须排除进入合缸候选池/进入未排数的尾量。
         # 该集合同时用于确认覆盖校验和接口返回，避免尾量被误判为缺失批次。
-        excluded_batch_ids = set() if merge_requested else tail_hold_ids
-        resolved_batch_ids = pending_ready_ids - excluded_batch_ids
+        resolved_batch_ids = pending_ready_ids - tail_hold_ids
         # 整单都是暂缓尾量时，确认的业务结果就是入池/转未排，没有本轮生产任务。
         # 只在明确的这两种处置下保存方案；merge 仍必须交给生成器校验真实合缸关系。
         deferred_only = (
             not resolved_batch_ids
-            and tail_option in ("pool", "unplanned")
+            and str(data.tail_option or "").strip().lower() in ("pool", "unplanned")
         )
         if deferred_only:
             for history in (context.get("scheme_history") or [])[-1:]:
-                if history.get("selection") != tail_option:
+                if history.get("selection") != str(data.tail_option).strip().lower():
                     continue
                 if not history.get("planId") or history.get("status") == "已撤销":
                     continue
-                if Decimal(str(history.get("capacity") or 0)) != capacity:
+                if Decimal(str(history.get("capacity") or 0)) != Decimal(str(
+                    data.batch_capacity if data.batch_capacity is not None else context.get("batch_capacity") or 0
+                )):
                     continue
                 plans = await ScheduleService.list_plans(session, tenant_id, plan_id=int(history["planId"]))
                 if plans and plans[0].get("status") == "DRAFT" and plans[0].get("summary") == {
                     "deferred_only": True,
                     "production_order_no": production_order_no,
-                    "tail_option": tail_option,
+                    "tail_option": str(data.tail_option).strip().lower(),
                     "deferred_batch_ids": sorted(tail_hold_ids),
                     "task_count": 0,
                 }:
@@ -2959,15 +3020,17 @@ class ProductionBatchService:
                 break
         # 进入未排数/候选池的尾量不能继续沿用旧 TRIAL 方案中的任务；否则
         # 旧染色、织轴和织造任务会在确认页与总览中“复活”。清理后再做方案复用。
-        await cls._remove_excluded_trial_tasks(session, tenant_id, excluded_batch_ids)
+        await cls._remove_excluded_trial_tasks(session, tenant_id, tail_hold_ids)
         plan = None if deferred_only else await cls._latest_plan_for_current_batches(
             session,
             tenant_id,
             context,
-            excluded_batch_ids=excluded_batch_ids,
+            excluded_batch_ids=tail_hold_ids,
         )
-        if plan is not None and not cls._plan_matches_merge_limits(
-            plan, production_order_no, limits_by_batch_no, required_merge_nos,
+        if (
+            plan is not None
+            and data.dye_workshop_code
+            and (plan.get("summary") or {}).get("dye_workshop_code") != data.dye_workshop_code
         ):
             plan = None
         # `_latest_plan_for_current_batches` 已按当前未正式排产批次的实际任务关联做
@@ -2982,16 +3045,15 @@ class ProductionBatchService:
             plan = await ScheduleService.generate_plan(
                 session,
                 tenant_id,
-                ScheduleGenerateSchema(plan_name=data.plan_name, production_order_no=production_order_no),
+                ScheduleGenerateSchema(
+                    plan_name=data.plan_name,
+                    production_order_no=production_order_no,
+                    dye_workshop_code=data.dye_workshop_code,
+                ),
                 user_id,
                 pending_unconfirmed_tail_ids=tail_hold_ids,
                 pending_tail_decision_scope_ids=tail_decision_scope_ids,
-                merge_capacity_limits=merge_limits,
             )
-        if merge_requested and not cls._plan_matches_merge_limits(
-            plan, production_order_no, limits_by_batch_no, required_merge_nos,
-        ):
-            raise CustomException(msg="未能按本轮尾量及单批容量生成合缸链路，请重新计算方案", status_code=409)
         after_context = await cls.get_order_context(session, tenant_id, production_order_no)
         snapshot = await cls._record_chain_generation(
             session,
@@ -3008,7 +3070,7 @@ class ProductionBatchService:
             await cls.get_order_context(session, tenant_id, production_order_no)
             if deferred_only else after_context
         )
-        if tail_option == "unplanned" and tail_hold_ids:
+        if str(data.tail_option or "").strip().lower() == "unplanned" and tail_hold_ids:
             await session.execute(
                 text(
                     """

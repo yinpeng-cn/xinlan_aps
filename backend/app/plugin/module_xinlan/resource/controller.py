@@ -38,6 +38,17 @@ async def list_shift_templates(
     return ResponseSchema(data=await ResourceService.shift_templates(db, auth.tenant_id), msg="班次模板查询成功")
 
 
+@ResourceRouter.get("/shift-templates/resource-options", summary="查询班次模板资源选项")
+async def get_shift_template_resource_options(
+    db: Annotated[AsyncSession, Depends(db_getter)],
+    auth: Annotated[AuthSchema, Depends(AuthPermission(["module_xinlan:calendar:query"]))],
+) -> ResponseSchema[dict]:
+    return ResponseSchema(
+        data=await ResourceService.shift_template_resource_options(db, auth.tenant_id),
+        msg="班次模板资源选项查询成功",
+    )
+
+
 @ResourceRouter.post("/shift-templates", summary="新增班次模板")
 async def create_shift_template(
     data: ShiftTemplateCreate,

@@ -42,6 +42,10 @@ _COMB_DENT_SUFFIX = re.compile(r"/\s*(\d+(?:\.\d+)?)")
 # 占用计划按业务周（周一 00:00 起）切窗口，用车间日历同一套东八区口径，避免跨零点错一天。
 _CN_TZ = timezone(timedelta(hours=8))
 
+SHIFT_TEMPLATE_DYE_WORKSHOP_NAMES = ("片染车间", "片染二车间")
+# 临时展示选项；客户提供正式织机类型词表后在这里统一替换。
+SHIFT_TEMPLATE_LOOM_TYPES = ("织机类型01", "织机类型02")
+
 # ?view=slim 只回排产注册表与台账表格消费的列：线上 1.4 万根轴按全量 41 列返回约 17.7MB，
 # 而计划排产注册表只用到这些字段；全量视图保持不变，供台账搜索/导出/编辑使用。
 BEAM_SLIM_FIELDS = (
@@ -94,6 +98,8 @@ class ResourceService:
             "template_code": row.template_code,
             "template_name": row.template_name,
             "shifts": row.shifts or [],
+            "dye_workshop_codes": row.dye_workshop_codes or [],
+            "loom_type_quantities": row.loom_type_quantities or [],
             "active": row.active,
             "created_time": row.created_time,
             "updated_time": row.updated_time,
@@ -140,6 +146,61 @@ class ResourceService:
         ]
 
     @classmethod
+    async def shift_template_resource_options(
+        cls, session: AsyncSession, tenant_id: str
+    ) -> dict:
+        rows = (await session.execute(
+            select(
+                WorkshopModel.workshop_code,
+                WorkshopModel.workshop_name,
+            ).where(
+                WorkshopModel.tenant_id == tenant_id,
+                WorkshopModel.workshop_name.in_(SHIFT_TEMPLATE_DYE_WORKSHOP_NAMES),
+            )
+        )).all()
+        order = {name: index for index, name in enumerate(SHIFT_TEMPLATE_DYE_WORKSHOP_NAMES)}
+        dye_workshops = sorted(
+            (
+                {"code": row[0], "name": row[1]}
+                for row in rows
+            ),
+            key=lambda item: order.get(item["name"], len(order)),
+        )
+        return {
+            "dye_workshops": dye_workshops,
+            "loom_types": [{"type": item} for item in SHIFT_TEMPLATE_LOOM_TYPES],
+        }
+
+    @classmethod
+    async def _validate_shift_template_resources(
+        cls, session: AsyncSession, tenant_id: str, values: dict
+    ) -> None:
+        if "dye_workshop_codes" in values:
+            codes = list(dict.fromkeys(
+                str(code).strip()
+                for code in (values["dye_workshop_codes"] or [])
+                if str(code).strip()
+            ))
+            if not codes:
+                raise CustomException(msg="请至少选择一条染色线", status_code=400)
+            valid_codes = set((await session.scalars(
+                select(WorkshopModel.workshop_code).where(
+                    WorkshopModel.tenant_id == tenant_id,
+                    WorkshopModel.workshop_name.in_(SHIFT_TEMPLATE_DYE_WORKSHOP_NAMES),
+                    WorkshopModel.workshop_code.in_(codes),
+                )
+            )).all())
+            if valid_codes != set(codes):
+                raise CustomException(msg="染色线不存在或不属于当前租户", status_code=400)
+            values["dye_workshop_codes"] = codes
+
+        if "loom_type_quantities" in values:
+            quantities = values["loom_type_quantities"] or []
+            configured = set(SHIFT_TEMPLATE_LOOM_TYPES)
+            if any(item.get("loom_type") not in configured for item in quantities):
+                raise CustomException(msg="织机类型选项尚未配置", status_code=400)
+
+    @classmethod
     async def save_shift_template(
         cls, session: AsyncSession, tenant_id: str, data: ShiftTemplateCreate | ShiftTemplateUpdate,
         row_id: int | None = None, user_id: int | None = None,
@@ -152,6 +213,9 @@ class ResourceService:
             if row is None:
                 return None
         values = data.model_dump(exclude_unset=True)
+        if row is not None and "dye_workshop_codes" not in values:
+            values["dye_workshop_codes"] = row.dye_workshop_codes or []
+        await cls._validate_shift_template_resources(session, tenant_id, values)
         if row is None:
             now = datetime.now(timezone.utc)
             row = ShiftTemplateModel(

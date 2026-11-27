@@ -64,6 +64,7 @@ interface XinlanWindow extends Window {
         tailOption?: string,
         batchCapacity?: number,
         scheduleQty?: number,
+        dyeWorkshopCode?: string,
       ) => Promise<unknown>;
       recalculateSplitMerge: (productionOrderNo: string, reason?: string) => Promise<unknown>;
       generateSplitMergeProposals: (productionOrderNo: string, batchCapacity?: number) => Promise<unknown>;
@@ -304,6 +305,7 @@ function installCustomerBridge() {
         tailOption,
         batchCapacity,
         scheduleQty,
+        dyeWorkshopCode,
       ) {
         const response = await XinlanProductionBatchAPI.confirmAndGenerateScheduleChain(
           productionOrderNo,
@@ -312,6 +314,7 @@ function installCustomerBridge() {
           tailOption,
           batchCapacity,
           scheduleQty,
+          dyeWorkshopCode,
         );
         return response.data.data;
       },

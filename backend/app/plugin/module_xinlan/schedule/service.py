@@ -4866,7 +4866,6 @@ class ScheduleService:
         session: AsyncSession,
         tenant_id: str,
         batch_rows: list[dict],
-        merge_capacity_limits: dict[int, Decimal] | None = None,
     ) -> tuple[list[dict], list[dict], dict[int, dict]]:
         """读取已确认合缸提案，解析成员尾量批次，返回(扩展后批次行, 合缸组, 批次->组映射)。
 
@@ -4970,7 +4969,6 @@ class ScheduleService:
                 "items": [],
             })["items"].append(row)
 
-        capacity_limits = merge_capacity_limits or {}
         groups: list[dict] = []
         claimed_batch_ids: set[int] = set()
         for proposal_id, proposal in proposals.items():
@@ -4998,12 +4996,6 @@ class ScheduleService:
                     break
                 members.append(chosen)
             if not valid or not members:
-                continue
-            if any(
-                int(member["id"]) in capacity_limits
-                and proposal["total_qty"] > capacity_limits[int(member["id"])]
-                for member in members
-            ):
                 continue
             route_ids = {int(member["route_id"]) for member in members}
             operation_rows = (
@@ -5182,16 +5174,25 @@ class ScheduleService:
         operator_id: int | None,
         pending_unconfirmed_tail_ids: set[int] | None = None,
         pending_tail_decision_scope_ids: set[int] | None = None,
-        merge_capacity_limits: dict[int, Decimal] | None = None,
     ) -> dict:
         """按批次顺序生成最小可用试排；生成即按台账口径预占设备、织轴与钢筘。
 
         pending_unconfirmed_tail_ids / pending_tail_decision_scope_ids 由拆合缸确认流程传入：
         本轮被确认订单的批次只认本轮尾量决策（协议 §4.1 未确认部分计入未锁数、不得生成链路），
         按住名单里的批次即使状态仍是 READY 也不建链，除非已被本轮合缸组认领。
-        merge_capacity_limits 提供本轮批次的合缸上限，整缸或选择其他处置的批次传 0。
         """
         requested_date = data.schedule_start_date
+        selected_dye_workshop = None
+        if data.dye_workshop_code:
+            selected_dye_workshop = await session.scalar(
+                select(WorkshopModel).where(
+                    WorkshopModel.tenant_id == tenant_id,
+                    WorkshopModel.workshop_code == data.dye_workshop_code,
+                    WorkshopModel.workshop_name.in_(("片染车间", "片染二车间")),
+                )
+            )
+            if selected_dye_workshop is None:
+                raise CustomException(msg="片染适配车间不存在或不属于当前租户", status_code=400)
         # 在回收旧试排、固定原纱等写入之前校验日期，错误请求不能影响原方案。
         cls._requested_start_floor(requested_date, datetime.now(timezone.utc))
         # 拆合缸组合入口可能已持有批次行锁，避免等待正式排产锁形成反向等待。
@@ -5260,7 +5261,7 @@ class ScheduleService:
         # 已确认合缸方案要求把多个订单的尾量批次排进同一条染色任务。
         # 这里把合缸成员订单的批次一并纳入本次排产范围，并构建合缸分组。
         batch_rows, merge_groups, merge_group_by_batch = await cls._resolve_merge_groups(
-            session, tenant_id, batch_rows, merge_capacity_limits,
+            session, tenant_id, batch_rows,
         )
         # 协议 §4.1：拆/合缸确认里选了「进入合缸候选池」或「进入未排数」的尾量属未确认部分，
         # 计入未锁数，不得生成排产链路（口径见 _unconfirmed_tail_batch_ids）。
@@ -5627,6 +5628,27 @@ class ScheduleService:
         operations_by_route = await cls._drop_unscheduled_operations(
             session, tenant_id, operations_by_route
         )
+        operation_definitions = {
+            int(row.id): row
+            for row in (
+                await session.scalars(
+                    select(OperationModel).where(
+                        OperationModel.tenant_id == tenant_id,
+                        OperationModel.id.in_({
+                            int(operation.operation_id)
+                            for operations in operations_by_route.values()
+                            for operation in operations
+                        }),
+                    )
+                )
+            ).all()
+        }
+        dye_operation_ids = {
+            operation_id
+            for operation_id, operation in operation_definitions.items()
+            if "染" in f"{operation.operation_name or ''} {operation.operation_category or ''}"
+            or "DYE" in f"{operation.operation_code or ''} {operation.operation_category or ''}".upper()
+        }
         # 设备能力按面料类别维护：订单产品自身没有历史映射时，同类产品的映射就是
         # 它的候选设备来源，因此这里按类别展开产品范围再读映射。
         mapping_scope = await cls._load_mapping_scope(
@@ -5702,6 +5724,11 @@ class ScheduleService:
                 for row in calendars
             )
 
+        def _matches_selected_dye_workshop(machine, operation: ProcessOperationModel) -> bool:
+            if selected_dye_workshop is None or int(operation.operation_id) not in dye_operation_ids:
+                return True
+            return int(machine.workshop_id or 0) == int(selected_dye_workshop.id)
+
         # 当前请求只把所选批次涉及的兼容设备送入求解器。此前这里把租户下
         # 所有 AVAILABLE 设备、全部锁定任务和全部设备日历交给 CP-SAT，
         # 设备越多，候选变量和时间区间越多，页面就越容易长时间无响应。
@@ -5716,17 +5743,28 @@ class ScheduleService:
                     operation.operation_id,
                     mapping_scope.get(batch["product_id"]),
                 )
-                selected_machine_ids.update(
-                    machine.id
+                operation_candidates = [
+                    machine
                     for machine in machines
                     if cls._machine_matches_operation(
                         machine, operation, operation_mappings,
                         owner_product_id=batch["product_id"],
                     )
+                    and _matches_selected_dye_workshop(machine, operation)
                     and _has_real_capacity_and_calendar(
                         machine, operation_mappings, batch["product_id"]
                     )
-                )
+                ]
+                if (
+                    selected_dye_workshop is not None
+                    and int(operation.operation_id) in dye_operation_ids
+                    and not operation_candidates
+                ):
+                    raise CustomException(
+                        msg=f"所选{selected_dye_workshop.workshop_name}没有符合工艺且可排产的染色设备",
+                        status_code=400,
+                    )
+                selected_machine_ids.update(machine.id for machine in operation_candidates)
         if selected_machine_ids:
             machines = [machine for machine in machines if machine.id in selected_machine_ids]
             selected_machine_codes = {machine.machine_code for machine in machines}
@@ -5789,6 +5827,10 @@ class ScheduleService:
                     row["status"] == "MATERIAL_WAIT" for row in batch_rows
                 ),
                 "available_machine_count": len(machines),
+                "dye_workshop_code": data.dye_workshop_code,
+                "dye_workshop_name": (
+                    selected_dye_workshop.workshop_name if selected_dye_workshop else None
+                ),
             },
             created_time=now,
             created_id=operator_id,
@@ -5840,6 +5882,7 @@ class ScheduleService:
                     machine, operation, operation_mappings,
                     owner_product_id=batch["product_id"],
                 )
+                and _matches_selected_dye_workshop(machine, operation)
                 and _has_real_capacity_and_calendar(
                     machine, operation_mappings, batch["product_id"]
                 )
@@ -6537,6 +6580,10 @@ class ScheduleService:
         trial_hold = {"reserved_task_count": 0, "reserved_beam_count": 0, "reserved_comb_count": 0}
         total_minutes = sum((task.end_at - task.start_at).total_seconds() / 60 for task in generated_tasks)
         plan.summary = {
+            "dye_workshop_code": data.dye_workshop_code,
+            "dye_workshop_name": (
+                selected_dye_workshop.workshop_name if selected_dye_workshop else None
+            ),
             "joint_beam_selection": joint_selection,
             "generated_task_count": len(generated_tasks),
             "warning_count": len(warnings),

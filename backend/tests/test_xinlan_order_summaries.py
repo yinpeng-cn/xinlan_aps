@@ -37,10 +37,7 @@ def test_internal_summary_calls_cannot_bypass_page_bounds(page, page_size):
 def test_summary_http_validates_pages_and_uses_authenticated_tenant():
     session = session_with({
         "total": 2,
-        "items": [{
-            "production_order_no": "PO-1", "production_order_id": 1,
-            "detail_loaded": False, "batch_capacity": 4000,
-        }],
+        "items": [{"production_order_no": "PO-1", "detail_loaded": False}],
     })
     app = FastAPI()
     app.include_router(ProductionBatchRouter)
@@ -59,29 +56,3 @@ def test_summary_http_validates_pages_and_uses_authenticated_tenant():
     assert response.status_code == 200
     assert response.json()["data"]["has_more"] is True
     assert session.execute.call_args.args[1]["tenant_id"] == "tenant-authenticated"
-
-
-def test_summary_prefers_matched_history_and_keeps_default_for_unmatched_order():
-    session = session_with({
-        "total": 2,
-        "items": [
-            {
-                "production_order_no": f"PO-{order_id}", "production_order_id": order_id,
-                "product": {"product_id": 10}, "order_process_card": {"product_spec": spec},
-                "batch_capacity": 6200,
-            }
-            for order_id, spec in [(1, "C32/128"), (2, "C32/126")]
-        ],
-    })
-    history_result = Mock()
-    history_result.mappings.return_value = [{
-        "order_id": 1, "production_order_no": "HISTORY-ORDER", "capacity": 5600,
-    }]
-    session.execute.side_effect = [session.execute.return_value, history_result]
-
-    items = asyncio.run(list_order_summaries(session, "t"))["items"]
-
-    assert [(item["batch_capacity"], item["batch_capacity_history_order_no"]) for item in items] == [
-        (5600, "HISTORY-ORDER"), (6200, None),
-    ]
-    assert session.execute.await_count == 2

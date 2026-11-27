@@ -122,12 +122,13 @@ export const XinlanProductionBatchAPI = {
     tail_option?: string,
     batch_capacity?: number,
     schedule_qty?: number,
+    dye_workshop_code?: string,
   ) {
     return request<ApiResponse<Record<string, unknown>>>({
       url: `${API_PATH}/by-order/${encodeURIComponent(productionOrderNo)}/confirm-and-generate-schedule-chain`,
       method: "post",
       timeout: CHAIN_GENERATION_TIMEOUT_MS,
-      data: { plan_name, reason, tail_option, batch_capacity, schedule_qty },
+      data: { plan_name, reason, tail_option, batch_capacity, schedule_qty, dye_workshop_code },
     });
   },
 
@@ -143,7 +144,7 @@ export const XinlanProductionBatchAPI = {
     return request<ApiResponse<ProductionBatchContext>>({
       url: `${API_PATH}/by-order/${encodeURIComponent(productionOrderNo)}/generate-split-merge-proposals`,
       method: "post",
-      // 页面可传本轮使用的容量。未指定时，后端优先沿用同产品、同规格的历史容量。
+      // 页面设定的单批容量是合缸判定的权威口径；不传时后端回退到产品资源映射的参考值。
       data: batchCapacity ? { batch_capacity: batchCapacity } : {},
     });
   },

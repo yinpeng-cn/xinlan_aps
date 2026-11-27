@@ -52,6 +52,12 @@ class ScheduleGenerateSchema(BaseModel):
     # 局部重排时优先按批次收窄范围；为空时保持按订单联合排产。
     batch_ids: list[int] = Field(default_factory=list, max_length=256)
     schedule_start_date: date | None = Field(default=None, description="生产最早开工日期（北京时间），从当天可用工作时段起排，备纱、整经按实际生产时间倒算")
+    dye_workshop_code: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=64,
+        description="生产批次确认时为片染工序选择的适配车间编码",
+    )
 
 
 class ScheduleConfirmSchema(BaseModel):

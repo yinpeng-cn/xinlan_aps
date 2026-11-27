@@ -161,6 +161,12 @@ class ShiftTemplateModel(MappedBase):
     template_code: Mapped[str] = mapped_column(String(64), nullable=False)
     template_name: Mapped[str] = mapped_column(String(128), nullable=False)
     shifts: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    dye_workshop_codes: Mapped[list] = mapped_column(
+        JSON, nullable=False, default=list, server_default=text("'[]'::json")
+    )
+    loom_type_quantities: Mapped[list] = mapped_column(
+        JSON, nullable=False, default=list, server_default=text("'[]'::json")
+    )
     active: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
     created_time: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     updated_time: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
