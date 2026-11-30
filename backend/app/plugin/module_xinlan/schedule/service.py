@@ -1,4 +1,5 @@
 import json
+from copy import deepcopy
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from math import ceil
@@ -92,6 +93,13 @@ def is_effective_shortage(shortage_qty: Decimal | None, required_qty: Decimal | 
     if shortage_qty is None:
         return False
     return Decimal(str(shortage_qty)) > shortage_tolerance(required_qty)
+
+
+def _merge_due_anchor(rules: dict) -> str:
+    """已发布拆并缸规则中的交期锚点；旧配置固定沿用最早交期。"""
+    batch_rules = rules.get("batch") if isinstance(rules, dict) else None
+    configured = batch_rules.get("merge_due_anchor") if isinstance(batch_rules, dict) else None
+    return configured if configured in {"earliest", "latest"} else "earliest"
 
 
 def _json_default(value):
@@ -425,6 +433,25 @@ class ScheduleService:
                 row["batch_ids"] = [int(row["batch_id"])] if row.get("batch_id") is not None else []
                 row["merge_members"] = None
                 row["merge_proposal_no"] = None
+        plan_ids = sorted({int(row["plan_id"]) for row in task_rows if row.get("plan_id") is not None})
+        if plan_ids:
+            plans = (await session.scalars(select(SchedulePlanModel).where(
+                SchedulePlanModel.tenant_id == tenant_id,
+                SchedulePlanModel.id.in_(plan_ids),
+            ))).all()
+            merge_due_by_task_no = {}
+            for plan in plans:
+                summary = plan.summary if isinstance(plan.summary, dict) else {}
+                for group in summary.get("merge_groups", []):
+                    if group.get("task_no") and group.get("effective_due_at"):
+                        merge_due_by_task_no[group["task_no"]] = {
+                            "merge_effective_due_at": group["effective_due_at"],
+                            "merge_due_anchor": group.get("due_anchor") or summary.get("merge_due_anchor") or "earliest",
+                        }
+            for row in task_rows:
+                effective = merge_due_by_task_no.get(row.get("task_no"))
+                if effective:
+                    row.update(effective)
         return task_rows
 
     @classmethod
@@ -2557,7 +2584,7 @@ class ScheduleService:
                         # 截平会让每台空机同分，选择永远落到台账顺序号最小的那台，把织造
                         # 全压在单台设备上，其余织机空转。
                         if batch.get("due_at") and placement_anchor != "asap":
-                            effective_due = due_end(batch["due_at"])
+                            effective_due = due_end(batch.get("schedule_due_at") or batch["due_at"])
                             delay_days = (customer_delay_days or {}).get(
                                 str(batch.get("customer_level") or "").strip().upper(), 0,
                             )
@@ -2647,13 +2674,17 @@ class ScheduleService:
             if batch.get("due_at"):
                 # 有效交期 = 承诺交期 + 该客户等级的允许延期天数（等级未维护则不修正）。
                 # 只改目标函数里的交期口径，不动页面展示与预检用的原始交期。
-                effective_due = due_end(batch["due_at"])
+                schedule_due = batch.get("schedule_due_at") or batch["due_at"]
+                hard_due = due_end(schedule_due)
+                objective_due = due_end(schedule_due)
                 delay_days = (customer_delay_days or {}).get(
                     str(batch.get("customer_level") or "").strip().upper(), 0,
                 )
                 if delay_days:
-                    effective_due = effective_due + timedelta(days=delay_days)
-                due_minute = minute(effective_due)
+                    hard_due += timedelta(days=delay_days)
+                    objective_due += timedelta(days=delay_days)
+                hard_due_minute = minute(hard_due)
+                objective_due_minute = minute(objective_due)
                 batch_ends = [
                     operation_vars[batch["id"]][operation.operation_id]["end"]
                     for operation in operations
@@ -2664,7 +2695,7 @@ class ScheduleService:
                     # 「完工 <= 交期」保证不违约；「开工尽量靠后」是经典 ALAP 口径。
                     # 不能按「完工尽量靠后」写：那样慢机台反而更贴交期，求解器会
                     # 故意派最慢的设备（实测同一批货派到日产能 1/8 的织机）。
-                    model.Add(batch_ends[-1] <= due_minute)
+                    model.Add(batch_ends[-1] <= hard_due_minute)
                     due_alap_terms.extend(
                         -operation_vars[batch["id"]][operation.operation_id]["start"]
                         for operation in operations
@@ -2672,10 +2703,10 @@ class ScheduleService:
                     )
                 elif batch_ends:
                     late = model.NewIntVar(0, horizon, f"late_{batch['id']}")
-                    model.Add(late >= batch_ends[-1] - due_minute)
+                    model.Add(late >= batch_ends[-1] - objective_due_minute)
                     # 「交期紧迫度」叠加「交期分段权重」：命中哪一段，就用哪一段的
                     # 系数放大交期权重，越接近交期每迟到一分钟罚得越重。
-                    days_to_due = max(0.0, (effective_due - epoch).total_seconds() / 86400.0)
+                    days_to_due = max(0.0, (objective_due - epoch).total_seconds() / 86400.0)
                     due_coefficient = max(0, due_weight * due_factor_percent(days_to_due) // 100)
                     if due_coefficient:
                         order_terms.append(late * due_coefficient)
@@ -5263,6 +5294,24 @@ class ScheduleService:
         batch_rows, merge_groups, merge_group_by_batch = await cls._resolve_merge_groups(
             session, tenant_id, batch_rows,
         )
+        operational_rules = await get_json_param(
+            "xinlan_operational_rules", session, tenant_id=tenant_id,
+        )
+        merge_due_anchor = _merge_due_anchor(operational_rules)
+        merge_effective_due_by_batch: dict[int, datetime] = {}
+        for group in merge_groups:
+            member_dues = [
+                member["batch"].get("due_at")
+                for member in group["members"]
+                if member["batch"].get("due_at")
+            ]
+            if len(member_dues) != len(group["members"]):
+                continue
+            effective_due = (max if merge_due_anchor == "latest" else min)(member_dues)
+            for member in group["members"]:
+                batch = member["batch"]
+                batch["schedule_due_at"] = effective_due
+                merge_effective_due_by_batch[int(batch["id"])] = effective_due
         # 协议 §4.1：拆/合缸确认里选了「进入合缸候选池」或「进入未排数」的尾量属未确认部分，
         # 计入未锁数，不得生成排产链路（口径见 _unconfirmed_tail_batch_ids）。
         # 已被本轮合缸组认领的尾量必须留下，否则「确认合缸」会静默失效、缸内成员各排一缸。
@@ -5684,7 +5733,6 @@ class ScheduleService:
             )
         ).all()
         now = datetime.now(timezone.utc)
-        operational_rules = await get_json_param("xinlan_operational_rules", session, tenant_id=tenant_id)
         # 顺序回退与合缸排产也要按产能矩阵折算时长，口径必须与 CP-SAT 完全一致。
         planning_params = cls._planning_objective_params(operational_rules.get("policy") or {})
         placement_anchor = planning_params["placement_anchor"]
@@ -5904,6 +5952,15 @@ class ScheduleService:
         def _heuristic_batch_key(batch: dict):
             """与 CP-SAT 同源的交期分段和客户等级优先级，用于回退顺序。"""
             due_at = batch.get("due_at")
+            group = merge_group_by_batch.get(int(batch["id"]))
+            if group:
+                member_dues = [
+                    member["batch"].get("due_at")
+                    for member in group["members"]
+                    if member["batch"].get("due_at")
+                ]
+                if member_dues:
+                    due_at = (max if merge_due_anchor == "latest" else min)(member_dues)
             if not due_at:
                 return (1, 0, datetime.max, str(batch.get("batch_no") or batch["id"]))
             effective_due = due_end(due_at)
@@ -6269,13 +6326,20 @@ class ScheduleService:
             merge_meta.append({
                 "proposal_no": group["proposal_no"],
                 "task_no": shared_task.task_no,
+                "due_anchor": merge_due_anchor,
+                "effective_due_at": (
+                    merge_effective_due_by_batch.get(int(first_batch["id"])).isoformat()
+                    if merge_effective_due_by_batch.get(int(first_batch["id"])) else None
+                ),
                 "operation_id": group["operation_id"],
                 "total_quantity": float(total_qty),
                 "members": [
                     {
                         "production_order_no": batch["production_order_no"],
+                        "batch_id": int(batch["id"]),
                         "batch_no": batch["batch_no"],
                         "quantity": float(batch["quantity"]),
+                        "promised_due_at": batch["due_at"].isoformat() if batch.get("due_at") else None,
                     }
                     for _member, batch, _tasks, _earliest in member_states
                 ],
@@ -6404,6 +6468,9 @@ class ScheduleService:
             # 否则交期宽松的订单会把近几天的空档吃光，把急单挤到后面去。
             dues = [due_end(batch_by_id[bid]["due_at"]) for bid in batches_by_task.get(id(task), [])
                     if (batch_by_id.get(bid) or {}).get("due_at")]
+            if len(dues) > 1:
+                selected_due = (max if merge_due_anchor == "latest" else min)(dues)
+                dues = [selected_due]
             return (min(dues) if dues else datetime.max.replace(tzinfo=timezone.utc),
                     task.sequence_no, task.task_no)
 
@@ -6447,7 +6514,7 @@ class ScheduleService:
                     continue
                 delay_days = customer_delay_days.get(
                     str(batch.get("customer_level") or "").strip().upper(), 0)
-                if end_at > due_end(batch["due_at"]) + timedelta(days=delay_days):
+                if end_at > due_end(batch.get("schedule_due_at") or batch["due_at"]) + timedelta(days=delay_days):
                     issues.append(f"批次 {batch['batch_no']} 完工晚于有效交期")
             return issues
 
@@ -6465,6 +6532,14 @@ class ScheduleService:
                 ready = batch.get("material_ready_at")
                 if ready and start_at < ready:
                     risks.append(f"批次 {batch['batch_no']} 按交期倒排的开工早于预计物料就绪时间")
+                batch_end = max(
+                    task.end_at for task, linked_bid, _quantity in task_batch_links if linked_bid == bid
+                )
+                delay_days = customer_delay_days.get(
+                    str(batch.get("customer_level") or "").strip().upper(), 0,
+                )
+                if batch.get("due_at") and batch_end > due_end(batch["due_at"]) + timedelta(days=delay_days):
+                    risks.append(f"批次 {batch['batch_no']} 晚于原承诺交期（合缸按组级有效交期排产）")
                 results.append({
                     "batch_ids": [bid], "strategy": "CP_SAT", "reason": None, "risks": risks,
                 })
@@ -6497,9 +6572,25 @@ class ScheduleService:
                     return _cp_placement_results()
                 print("[CP-SAT] 倒排时间复核未通过，回退 place_backward 重新定时："
                       + "；".join(issues[:3]), flush=True)
-            results = place_backward(generated_tasks, task_batch_links,
-                batch_by_id, operation_by_id, precedence_rows,
-                start_floor, _backward_free, _backward_handover, working=_backward_working)
+            effective_due_by_shared_task = {}
+            linked_due_batches: dict[int, list[int]] = {}
+            for linked_task, linked_batch_id, _quantity in task_batch_links:
+                linked_due_batches.setdefault(id(linked_task), []).append(linked_batch_id)
+            for task_identity, linked_batch_ids in linked_due_batches.items():
+                if len(linked_batch_ids) < 2:
+                    continue
+                group_dues = [
+                    merge_effective_due_by_batch[bid]
+                    for bid in linked_batch_ids if bid in merge_effective_due_by_batch
+                ]
+                if group_dues:
+                    effective_due_by_shared_task[task_identity] = due_end(group_dues[0])
+            results = place_backward(
+                generated_tasks, task_batch_links, batch_by_id, operation_by_id,
+                precedence_rows, start_floor, _backward_free, _backward_handover,
+                working=_backward_working,
+                effective_due_by_task=effective_due_by_shared_task,
+            )
             late = [result for result in results if result["strategy"] != "BACKWARD"]
             if not late:
                 return results
@@ -6605,6 +6696,7 @@ class ScheduleService:
                 "reserved_comb_count": trial_hold["reserved_comb_count"],
             },
             "merge_group_count": len(merge_meta),
+            "merge_due_anchor": merge_due_anchor,
             "merge_groups": merge_meta,
         }
         if requested_date is not None:
@@ -6800,7 +6892,8 @@ class ScheduleService:
             ScheduleTaskBatchModel.task_id.in_(ids)))).scalars().all()
         bids = sorted({l.batch_id for l in links} | {t.batch_id for t in tasks if t.batch_id})
         rows = (await session.execute(text("""
-            SELECT b.id,b.route_id,b.quantity,b.material_ready_at,sol.product_id,
+            SELECT b.id,b.batch_no,b.route_id,b.quantity,b.material_ready_at,sol.product_id,
+                   c.customer_level,
                    COALESCE(po.planning_due_date::timestamp AT TIME ZONE 'Asia/Shanghai',
                             so.promised_at,
                             so.promised_date::timestamp AT TIME ZONE 'Asia/Shanghai') AS due_at
@@ -6808,6 +6901,7 @@ class ScheduleService:
             JOIN public.xinlan_production_order po ON po.tenant_id=b.tenant_id AND po.id=b.production_order_id
             JOIN public.xinlan_sales_order_line sol ON sol.tenant_id=po.tenant_id AND sol.id=po.sales_order_line_id
             JOIN public.xinlan_sales_order so ON so.tenant_id=sol.tenant_id AND so.id=sol.sales_order_id
+            LEFT JOIN public.xinlan_customer c ON c.tenant_id=so.tenant_id AND c.id=so.customer_id
             WHERE b.tenant_id=:tenant AND b.id=ANY(:ids)
         """), {"tenant": tenant_id, "ids": bids})).mappings().all()
         batches = {row["id"]: dict(row) for row in rows}
@@ -6823,6 +6917,7 @@ class ScheduleService:
             ShiftTemplateModel.tenant_id == tenant_id, ShiftTemplateModel.active.is_(True)))).all()
         now = datetime.now(timezone.utc)
         rules = await get_json_param("xinlan_operational_rules", session, tenant_id=tenant_id)
+        merge_due_anchor = _merge_due_anchor(rules)
         objective_params = cls._planning_objective_params(rules.get("policy") or {})
         placement_anchor = objective_params["placement_anchor"]
         requested_date_text = (plan.summary or {}).get("schedule_start_date")
@@ -6934,16 +7029,50 @@ class ScheduleService:
         allocations = [(task_by_id[l.task_id], l.batch_id, l.quantity) for l in links]
         if not allocations:
             allocations = [(t, t.batch_id, batches[t.batch_id]["quantity"]) for t in tasks]
+        linked_batches: dict[int, list[int]] = {}
+        effective_due_by_shared_task = {}
+        for allocated_task, allocated_batch_id, _quantity in allocations:
+            identity = id(allocated_task)
+            linked_batches.setdefault(identity, []).append(allocated_batch_id)
+        for identity, member_batch_ids in linked_batches.items():
+            if len(member_batch_ids) < 2:
+                continue
+            member_dues = [batches[bid]["due_at"] for bid in member_batch_ids if batches[bid].get("due_at")]
+            if member_dues:
+                effective_due_by_shared_task[identity] = due_end(
+                    (max if merge_due_anchor == "latest" else min)(member_dues)
+                )
         original = {t.id: (t.start_at, t.end_at, [(s.start_at, s.end_at) for s in segments if s.task_id == t.id]) for t in tasks}
+        # Persist the same effective date used by confirmation so task responses and
+        # plan summaries explain the selected group rule alongside member deadlines.
+        summary = deepcopy(plan.summary or {})
+        merge_meta_by_task = {
+            item.get("task_no"): item
+            for item in summary.get("merge_groups", [])
+            if item.get("task_no")
+        }
+        task_by_identity = {id(task): task for task in tasks}
+        for identity, due in effective_due_by_shared_task.items():
+            task = task_by_identity.get(identity)
+            item = merge_meta_by_task.get(task.task_no) if task else None
+            if item is not None:
+                item["due_anchor"] = merge_due_anchor
+                item["effective_due_at"] = due.isoformat()
+                for member in item.get("members", []):
+                    matching = batches.get(int(member.get("batch_id") or 0))
+                    if matching:
+                        member["promised_due_at"] = (
+                            matching["due_at"].isoformat() if matching.get("due_at") else None
+                        )
+        summary["merge_due_anchor"] = merge_due_anchor
         if placement_anchor == "asap":
-            linked_batches: dict[int, list[int]] = {}
-            for allocated_task, allocated_batch_id, _quantity in allocations:
-                linked_batches.setdefault(id(allocated_task), []).append(allocated_batch_id)
-
             def _due_first(task):
                 # 与试排同一口径：顺排先到先得，交期最早的组件先抢早班。
                 dues = [due_end(batches[bid]["due_at"]) for bid in linked_batches.get(id(task), [])
                         if batches.get(bid, {}).get("due_at")]
+                if len(dues) > 1:
+                    selected_due = (max if merge_due_anchor == "latest" else min)(dues)
+                    dues = [selected_due]
                 return (min(dues) if dues else datetime.max.replace(tzinfo=timezone.utc),
                         task.sequence_no, task.task_no)
 
@@ -6960,7 +7089,8 @@ class ScheduleService:
                                 if row.get("due_risk") else [])
         else:
             result = place_backward(tasks, allocations,
-                batches, by_operation, relations, start_floor, free, gap, working=working)
+                batches, by_operation, relations, start_floor, free, gap, working=working,
+                effective_due_by_task=effective_due_by_shared_task)
             late = [r for r in result if r["strategy"] != "BACKWARD"]
             if late:
                 # 交期前倒排不成立时改顺排：方案仍可执行，交期风险写进任务告警。
@@ -6976,6 +7106,23 @@ class ScheduleService:
                     r["risks"] = ["无法在交期前完成，已改为顺排（存在交期风险）" if r.get("due_risk")
                                   else "按交期倒排不成立，已改为顺排"]
                 result = [r for r in result if r["strategy"] == "BACKWARD"] + forward_results
+        batch_ends: dict[int, datetime] = {}
+        for task, batch_id, _quantity in allocations:
+            batch_ends[batch_id] = max(batch_ends.get(batch_id, task.end_at), task.end_at)
+        customer_delay_days = cls._customer_delay_days(rules)
+        for result_row in result:
+            for batch_id in result_row.get("batch_ids", []):
+                batch = batches.get(batch_id) or {}
+                due_at = batch.get("due_at")
+                end_at = batch_ends.get(batch_id)
+                if due_at and end_at:
+                    delay_days = customer_delay_days.get(
+                        str(batch.get("customer_level") or "").strip().upper(), 0,
+                    )
+                    if end_at > due_end(due_at) + timedelta(days=delay_days):
+                        result_row.setdefault("risks", []).append(
+                            f"批次 {batch.get('batch_no') or batch_id} 晚于原承诺交期（合缸按组级有效交期排产）"
+                        )
         for task in tasks:
             risks = [risk for r in result
                      if any(t.id == task.id and bid in r["batch_ids"] for t, bid, _ in allocations)
@@ -6990,7 +7137,7 @@ class ScheduleService:
                 session.add(ScheduleTaskSegmentModel(tenant_id=tenant_id, task_id=task.id,
                     segment_no=number, machine_id=task.machine_id, start_at=start, end_at=end,
                     processing_minutes=max(1, int((end - start).total_seconds() // 60)), created_time=now))
-        plan.summary = {**(plan.summary or {}), "placement_anchor": placement_anchor,
+        plan.summary = {**summary, "placement_anchor": placement_anchor,
                         "formal_placement": result,
                         **({"planning_start_at": planning_now.isoformat()} if requested_date is not None else {})}
         await session.flush()

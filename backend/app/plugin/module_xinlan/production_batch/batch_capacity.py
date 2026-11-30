@@ -18,7 +18,9 @@ _HISTORICAL_CAPACITY_SQL = text(
             AS input(order_id bigint, product_id bigint, product_spec text)
     ), latest_rounds AS (
         SELECT DISTINCT ON (po.id, audit.after_json ->> 'round')
-               po.production_order_no, sol.product_id,
+               po.production_order_no,
+               CASE WHEN audit.after_json ? 'productId'
+                   THEN audit.after_json ->> 'productId' ELSE CAST(sol.product_id AS text) END AS product_id,
                upper(btrim(CASE WHEN audit.after_json ? 'productSpec'
                    THEN audit.after_json ->> 'productSpec' ELSE card.product_spec END)) AS product_spec,
                audit.after_json, audit.change_type, audit.operated_at, audit.id
@@ -40,22 +42,19 @@ _HISTORICAL_CAPACITY_SQL = text(
         ) card ON NOT (audit.after_json ? 'productSpec')
         WHERE po.tenant_id = :tenant_id
           AND po.status <> 'CANCELLED' AND sol.status <> 'CANCELLED'
-          AND sol.product_id IN (SELECT product_id FROM requested)
         ORDER BY po.id, audit.after_json ->> 'round', audit.operated_at DESC, audit.id DESC
     )
     SELECT DISTINCT ON (requested.order_id)
            requested.order_id, history.production_order_no, qty.capacity
     FROM requested
     JOIN latest_rounds history
-      ON history.product_id = requested.product_id AND history.product_spec = requested.product_spec
+      ON history.product_id = CAST(requested.product_id AS text) AND history.product_spec = requested.product_spec
     CROSS JOIN LATERAL (
         SELECT CASE WHEN history.after_json ->> 'capacity' ~ '^[0-9]{1,5}([.][0-9]+)?$'
                     THEN CAST(history.after_json ->> 'capacity' AS numeric) END AS capacity
     ) qty
     WHERE history.change_type = 'BATCH_SCHEME_CONFIRMED'
       AND COALESCE(history.after_json ->> 'status', '') <> '已撤销'
-      AND (NOT (history.after_json ? 'productId')
-           OR history.after_json ->> 'productId' = CAST(history.product_id AS text))
       AND qty.capacity > 0 AND qty.capacity <= 50000
     -- 审计随重排转记时 operated_at 会变，用原确认时间确定跨订单继承顺序。
     ORDER BY requested.order_id,
@@ -68,7 +67,7 @@ _HISTORICAL_CAPACITY_SQL = text(
 
 async def read_batch_rules(session: AsyncSession, tenant_id: str) -> dict:
     rules = await get_json_param("xinlan_operational_rules", session, tenant_id=tenant_id)
-    batch = rules.get("batch")
+    batch = rules.get("batch") if isinstance(rules, dict) else None
     return batch if isinstance(batch, dict) else {}
 
 

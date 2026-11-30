@@ -484,7 +484,8 @@
     {section:'batch',field:'max_batch_qty',panel:'panel-batch',label:'染缸最大批量',kind:'number'},
     {section:'batch',field:'auto_generate',panel:'panel-batch',label:'拆缸建议自动生成',kind:'switch'},
     {section:'batch',field:'small_qty_threshold',panel:'panel-batch',label:'小批量数量阈值',kind:'number'},
-    {section:'batch',field:'max_due_date_gap_days',panel:'panel-batch',label:'最大交期差距',kind:'number'},
+    {section:'batch',field:'max_due_date_gap_days',panel:'panel-batch',label:'最大交期差距',kind:'number',min:0,integer:true},
+    {section:'batch',field:'merge_due_anchor',id:'mergeDueAnchor',panel:'panel-batch',label:'合缸交期口径',kind:'text'},
     {section:'batch',field:'color_rule',panel:'panel-batch',label:'颜色兼容要求',kind:'text'},
     {section:'batch',field:'process_check',panel:'panel-batch',label:'工艺一致性校验',kind:'switch'},
     {section:'lock',field:'freeze_days',panel:'panel-lock',label:'计划冷冻期',kind:'number'},
@@ -530,7 +531,7 @@
       if(field.kind==='switch'){(rules[field.section]??={})[field.field]=el.classList.contains('on');return}
       if(field.kind==='number'){
         const value=Number(el.value);
-        if(!el.value.trim()||!Number.isFinite(value)||value<field.min||value>field.max)throw new Error(`${field.label}超出允许范围`);
+        if(!el.value.trim()||!Number.isFinite(value)||(field.min!==undefined&&value<field.min)||(field.max!==undefined&&value>field.max)||(field.integer&&!Number.isInteger(value)))throw new Error(`${field.label}超出允许范围`);
         if(Number.isFinite(value))(rules[field.section]??={})[field.field]=value;
         return;
       }
@@ -575,6 +576,8 @@
     return postRuntimeRules(row,rules);
   }
   async function loadOperationalRules(){
+    // 远端刷新只回填已保存的运行规则；用户正在编辑时保留本地表单。
+    if(dirty)return;
     try{
       const {doc:raw}=await readRuntimeDoc(),rules=raw.published&&typeof raw.published==='object'?raw.published:raw;
       if(rules.policy&&window.XinlanAPSPolicy){window.XinlanAPSPolicy.persist(rules.policy,{commit:false,silent:true});window.XinlanAPSPolicy.applyToSettings(root);}
@@ -595,8 +598,10 @@
       if(draftPayload)applyRuntimeRules(draftPayload);
     }catch(_){/* 后端参数不可用时保留本地已加载策略 */}
   }
-  // 每次进入系统设置都重读一遍，保证页面显示就是排产引擎实际读取的值。
+  // 已保存草稿优先显示在可编辑表单；没有草稿时显示已发布运行值。
   window.addEventListener('xinlan:module-changed',event=>{if(event.detail?.name==='system-settings')loadOperationalRules()});
+  // 发布或回滚可能来自当前设置页，也可能在其他流程更新；及时把生效值回填到控件。
+  window.addEventListener('xinlan:rule-version-published',()=>loadOperationalRules());
   function applyConfig(data){
     if(data.policy&&window.XinlanAPSPolicy){window.XinlanAPSPolicy.persist(data.policy,{commit:false,silent:true});window.XinlanAPSPolicy.applyToSettings(root);}
     // 旧版按数组序号保存的配置会在页面结构变化后错位，因此不再导入其普通表单字段。

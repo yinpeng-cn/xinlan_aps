@@ -91,7 +91,7 @@ def planning_calendar_range(batches, now, *, anchor="due", allow_past=True):
 
 
 def place_backward(tasks, links, batches, operations, relations, now, free_windows, handover, *,
-                   allow_past=False, working=None):
+                   allow_past=False, working=None, effective_due_by_task=None):
     """Mutate only wholly feasible components; return explicit failure reasons.
 
     free_windows(machine_id, other_tasks) subtracts external fixed reservations,
@@ -162,7 +162,8 @@ def place_backward(tasks, links, batches, operations, relations, now, free_windo
             operation_bounds = [(batches[b].get("earliest_by_operation") or {}).get(
                 operations[task.process_operation_id].operation_id) for b in members[key]]
             earliest = max([earliest] + [value for value in step_bounds + operation_bounds if value is not None])
-            latest = min(due_end(batches[b]["due_at"]) for b in members[key])
+            effective_due = (effective_due_by_task or {}).get(key)
+            latest = effective_due or min(due_end(batches[b]["due_at"]) for b in members[key])
             start_limit = None
             for succ, kind, lag in edges[key]:
                 start, end, _ = proposed[succ]

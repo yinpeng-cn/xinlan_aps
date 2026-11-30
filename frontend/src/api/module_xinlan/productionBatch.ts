@@ -123,12 +123,13 @@ export const XinlanProductionBatchAPI = {
     batch_capacity?: number,
     schedule_qty?: number,
     dye_workshop_code?: string,
+    merge_proposal_id?: number,
   ) {
     return request<ApiResponse<Record<string, unknown>>>({
       url: `${API_PATH}/by-order/${encodeURIComponent(productionOrderNo)}/confirm-and-generate-schedule-chain`,
       method: "post",
       timeout: CHAIN_GENERATION_TIMEOUT_MS,
-      data: { plan_name, reason, tail_option, batch_capacity, schedule_qty, dye_workshop_code },
+      data: { plan_name, reason, tail_option, batch_capacity, schedule_qty, dye_workshop_code, merge_proposal_id },
     });
   },
 

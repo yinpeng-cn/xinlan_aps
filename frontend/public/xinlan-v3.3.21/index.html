@@ -176,6 +176,7 @@
 <button class="chain-filter-btn" data-chain-filter="all" type="button"><span>全部</span><b data-chain-filter-count="all">0</b></button>
 <button class="chain-filter-btn active" data-chain-filter="pending" type="button"><span>未排</span><b data-chain-filter-count="pending">0</b></button>
 <button class="chain-filter-btn" data-chain-filter="formal" type="button"><span>已排</span><b data-chain-filter-count="formal">0</b></button>
+<button class="chain-filter-btn" data-chain-filter="risk" type="button"><span>风险</span><b data-chain-filter-count="risk">0</b></button>
 </div>
 <div class="chain-pending-stage-group" id="linkagePendingStageGroup" aria-label="未排阶段筛选">
 <span class="chain-pending-stage-caption">未排细分</span>
@@ -231,6 +232,7 @@
 <div class="pending-master-detail" id="pendingOrderBody">
 <aside class="pending-list-panel">
 <div class="pending-list-filters">
+<div class="meeting-pending-status"><label for="meetingPendingStatus">排产状态</label><select id="meetingPendingStatus"><option value="">全部状态</option><option>待确认</option><option>已排完</option><option>部分排产</option><option>已下发</option></select></div>
 <div class="pending-search-box">
 <svg aria-hidden="true" class="pending-search-icon" viewbox="0 0 24 24">
 <circle cx="11" cy="11" r="7"></circle>
@@ -1032,7 +1034,8 @@
 </div></div>
 <div class="section-card"><div class="section-head"><span class="section-title">并缸推荐规则</span><span class="section-tip">全部启用条件同时满足才进入推荐池</span></div><div class="section-body">
 <div class="setting-row"><div><div class="setting-name">小批量数量阈值</div><div class="setting-help">低于该数量的工单进入并缸候选，排产页的并缸规划阈值也取此值。</div></div><div class="control"><input class="input number config-input" step="100" type="number" value="3000"/><span class="unit">米</span></div></div>
-<div class="setting-row"><div><div class="setting-name">最大交期差距</div><div class="setting-help">两个订单交期相差超过该值时不推荐并缸。</div></div><div class="control"><input class="input number config-input" type="number" value="30"/><span class="unit">天</span></div></div>
+<div class="setting-row"><div><div class="setting-name">最大交期差距</div><div class="setting-help">两个订单交期相差超过该值时不推荐并缸；设置为 0 天时只允许同一天交期。</div></div><div class="control"><input class="input number config-input" min="0" step="1" type="number" value="7"/><span class="unit">天</span></div></div>
+<div class="setting-row"><div><div class="setting-name">合缸交期口径</div><div class="setting-help">合缸组共享染色任务的有效交期取组内最早或最晚日期，用于目标优化和倒排；成员原交期保留并单独提示超期风险。</div></div><div class="control"><select class="select config-input" id="mergeDueAnchor"><option value="earliest">首缸（最早交期）</option><option value="latest">末缸（最晚交期）</option></select></div></div>
 <div class="setting-row"><div><div class="setting-name">颜色兼容要求</div><div class="setting-help">控制是否必须同色或允许相近颜色并缸。</div></div><div class="control"><select class="select config-input"><option>必须同色</option><option>允许同色系</option><option>不限制颜色</option></select></div></div>
 <div class="setting-row"><div><div class="setting-name">工艺一致性校验</div><div class="setting-help">并缸前校验产品工艺路线、染色方式和设备适配性。</div></div><div class="control"><div class="switch on config-switch"></div><span class="switch-label">启用</span></div></div>
 </div></div>
@@ -1491,7 +1494,7 @@
 <main class="support-body"><section class="panel">
 <div class="notice" id="customerSyncNotice">客户编码、名称、地区及状态来源ERP；APS仅维护排产相关参数。客户规则变化只影响后续重新排产，不覆盖历史计划版本。</div>
 <div class="toolbar"><input id="customerSearch" placeholder="搜索客户编码、名称、地区或质量要求"/><select id="customerGradeFilter"><option value="">全部等级</option><option>S</option><option>A</option><option>B</option><option>C</option></select><span class="spacer"></span><span class="count" id="customerCount"></span></div>
-<div class="table-wrap"><table><thead><tr><th>客户编码</th><th>客户/地区</th><th>等级</th><th>特殊质量要求</th><th>来源/状态</th><th>操作</th></tr></thead><tbody id="customerBody"></tbody></table></div>
+<div class="table-wrap"><table><thead><tr><th>客户编码</th><th>客户/地区</th><th>特殊质量要求</th><th>来源/状态</th><th>操作</th></tr></thead><tbody id="customerBody"></tbody></table></div>
 </section></main>
 <div class="dialog-mask" id="customerDialogMask"><section class="dialog"><header><b id="customerDialogTitle"></b><button id="customerDialogClose">×</button></header><main id="customerDialogBody"></main><footer><button class="btn" id="customerDialogCancel">取消</button><button class="btn primary" id="customerDialogConfirm">保存</button></footer></section></div><div class="toast" id="customerToast"></div>
 </section>

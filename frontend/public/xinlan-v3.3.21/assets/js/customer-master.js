@@ -62,7 +62,7 @@
   function render(){
     const q=($("customerSearch").value||"").toLowerCase(),grade=$("customerGradeFilter").value;
     const rows=customers.filter(x=>(!q||`${x.code} ${x.name} ${x.region} ${x.quality}`.toLowerCase().includes(q))&&(!grade||x.grade===grade));
-    $("customerBody").innerHTML=pager.slice(rows).map(x=>`<tr><td><div class="code">${esc(x.code)}</div></td><td><div class="main">${esc(x.name)}</div><div class="sub">${esc(x.region)}</div></td><td><span class="tag ${x.grade==="S"?"high":x.grade==="A"?"temporary":x.grade==="B"?"medium":""}">${esc(x.grade?x.grade+"级":"未维护")}</span></td><td>${esc(x.quality)}</td><td>${esc(x.source||"ERP")}<div class="sub">${x.status==="active"?"生效":"停用"}</div></td><td><span class="link" data-customer-edit="${esc(x.code)}">编辑APS参数</span></td></tr>`).join("")||'<tr><td colspan="6" class="empty">没有符合条件的客户</td></tr>';
+    $("customerBody").innerHTML=pager.slice(rows).map(x=>`<tr><td><div class="code">${esc(x.code)}</div></td><td><div class="main">${esc(x.name)}</div><div class="sub">${esc(x.region)}</div></td><td>${esc(x.quality)}</td><td>${esc(x.source||"ERP")}<div class="sub">${x.status==="active"?"生效":"停用"}</div></td><td><span class="link" data-customer-edit="${esc(x.code)}">编辑APS参数</span></td></tr>`).join("")||'<tr><td colspan="5" class="empty">没有符合条件的客户</td></tr>';
   }
   function editDialog(row){
     if(!requirePermission("module_xinlan:customer:update"))return;

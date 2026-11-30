@@ -56,6 +56,7 @@ class ProductionBatchPlanSchema(BaseModel):
     plan_name: str = Field(default="生产批次确认后试排方案", min_length=1, max_length=128)
     reason: str | None = Field(default=None, max_length=512)
     tail_option: str | None = Field(default=None, max_length=32)
+    merge_proposal_id: int | None = Field(default=None, gt=0)
     # 页面允许计划员在本轮方案中覆盖产品资源映射的参考单批容量；
     # 该值只作用于本次拆合缸确认，不修改产品主数据。
     batch_capacity: Decimal | None = Field(default=None, gt=0, le=50000)

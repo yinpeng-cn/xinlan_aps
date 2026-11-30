@@ -59,6 +59,30 @@ def test_shared_task_connects_members_and_preserves_processing_quantity():
     assert extra.end_at-extra.start_at == timedelta(hours=2)
 
 
+def test_shared_task_uses_earliest_or_latest_group_deadline_without_rewriting_member_dues():
+    first_due, last_due = NOW+timedelta(days=10), NOW+timedelta(days=20)
+    ends = {}
+    for anchor, expected_due in [('earliest', first_due), ('latest', last_due)]:
+        task = NS(id=9, task_no='shared', machine_id=9, sequence_no=1,
+                  process_operation_id=1, start_at=NOW, end_at=NOW+timedelta(hours=1))
+        batches = {
+            1: dict(route_id=1, due_at=first_due, material_ready_at=NOW),
+            2: dict(route_id=1, due_at=last_due, material_ready_at=NOW),
+        }
+        result = place_backward(
+            [task], [(task, 1, 1000), (task, 2, 1000)], batches,
+            {1: NS(operation_id=1)}, [], NOW,
+            lambda mid, peers: [(NOW, NOW+timedelta(days=30))], lambda b, o: 0,
+            effective_due_by_task={id(task): due_end(expected_due)},
+        )
+        assert result[0]['strategy'] == 'BACKWARD'
+        assert task.end_at == due_end(expected_due)
+        assert batches[1]['due_at'] == first_due
+        assert batches[2]['due_at'] == last_due
+        ends[anchor] = task.end_at
+    assert ends['earliest'] != ends['latest']
+
+
 def test_material_ready_and_missing_due_are_explicit():
     tasks,b,ops = fixture()
     b[1]['material_ready_at'] = NOW+timedelta(days=20)
