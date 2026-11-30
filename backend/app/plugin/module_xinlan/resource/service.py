@@ -43,9 +43,9 @@ _COMB_DENT_SUFFIX = re.compile(r"/\s*(\d+(?:\.\d+)?)")
 _CN_TZ = timezone(timedelta(hours=8))
 
 SHIFT_TEMPLATE_DYE_WORKSHOPS = (
-    ("WS-DY-03", "束染车间"),
     ("WS-DY-01", "片染车间"),
     ("WS-DY-02", "片染二车间"),
+    ("WS-DY-03", "束染车间"),
     ("WS-DY-04", "浆染车间"),
 )
 SHIFT_TEMPLATE_SCOPE_LABELS = {
@@ -198,18 +198,7 @@ class ResourceService:
             by_code.get(code, {"code": code, "name": name, "dye_lines": []})
             for code, name in SHIFT_TEMPLATE_DYE_WORKSHOPS
         ]
-        loom_rows = (await session.execute(
-            select(MachineModel.machine_model, func.count(MachineModel.id))
-            .where(
-                MachineModel.tenant_id == tenant_id,
-                MachineModel.machine_type == "WEAVING",
-                MachineModel.status == "AVAILABLE",
-                MachineModel.machine_model.is_not(None),
-                func.btrim(MachineModel.machine_model) != "",
-            )
-            .group_by(MachineModel.machine_model)
-            .order_by(MachineModel.machine_model)
-        )).all()
+        loom_counts = await cls._shift_template_loom_counts(session, tenant_id)
         return {
             "scope_options": [
                 {"code": code, "name": name, "kind": "DYEING"}
@@ -220,10 +209,26 @@ class ResourceService:
             ],
             "dye_workshops": dye_workshops,
             "loom_types": [
-                {"type": row[0], "name": row[0], "available_count": int(row[1] or 0)}
-                for row in loom_rows
+                {"type": loom_type, "name": loom_type, "available_count": count}
+                for loom_type, count in loom_counts.items()
             ],
         }
+
+    @staticmethod
+    async def _shift_template_loom_counts(session: AsyncSession, tenant_id: str) -> dict[str, int]:
+        loom_type = func.trim(MachineModel.machine_model)
+        rows = (await session.execute(
+            select(loom_type, func.count(MachineModel.id))
+            .where(
+                MachineModel.tenant_id == tenant_id,
+                MachineModel.machine_type == "WEAVING",
+                MachineModel.status == "AVAILABLE",
+                loom_type != "",
+            )
+            .group_by(loom_type)
+            .order_by(loom_type)
+        )).all()
+        return dict(rows)
 
     @staticmethod
     def _validate_shift_rows(shifts: list[dict]) -> list[dict]:
@@ -323,9 +328,8 @@ class ResourceService:
             ]
             if invalid:
                 raise CustomException(msg="染色线不存在或不属于所选车间", status_code=400)
-            if scope_code != "WS-DY-02" and not selected_dye_codes:
+            if not selected_dye_codes and scope_code in machine_workshops.values():
                 raise CustomException(msg="请至少选择一条染色线", status_code=400)
-            values["loom_type_quantities"] = []
             values["dye_workshop_codes"] = [scope_code]
         elif scope_code == "WEAVING":
             selected_dye_codes = []
@@ -338,21 +342,14 @@ class ResourceService:
                 machine_workshops[code] for code in selected_dye_codes
             ))
 
-        loom_counts = dict((await session.execute(
-            select(MachineModel.machine_model, func.count(MachineModel.id))
-            .where(
-                MachineModel.tenant_id == tenant_id,
-                MachineModel.machine_type == "WEAVING",
-                MachineModel.status == "AVAILABLE",
-                MachineModel.machine_model.is_not(None),
-                func.btrim(MachineModel.machine_model) != "",
-            )
-            .group_by(MachineModel.machine_model)
-        )).all())
+        loom_counts = await cls._shift_template_loom_counts(session, tenant_id)
         normalized_quantities: list[dict] = []
+        seen_loom_types: set[str] = set()
         for item in values.get("loom_type_quantities") or []:
             loom_type = str(item.get("loom_type") or "").strip()
             quantity = int(item.get("quantity") or 0)
+            if loom_type in seen_loom_types:
+                raise CustomException(msg=f"织机类型“{loom_type}”重复", status_code=400)
             available = int(loom_counts.get(loom_type) or 0)
             if available <= 0:
                 raise CustomException(msg=f"织机类型“{loom_type}”不存在或当前不可用", status_code=400)
@@ -361,10 +358,9 @@ class ResourceService:
                     msg=f"织机类型“{loom_type}”数量应为 1～{available}", status_code=400
                 )
             normalized_quantities.append({"loom_type": loom_type, "quantity": quantity})
+            seen_loom_types.add(loom_type)
 
-        if scope_code in dye_scope_codes:
-            normalized_quantities = []
-        elif scope_code == "WEAVING" and not normalized_quantities:
+        if scope_code == "WEAVING" and not normalized_quantities:
             raise CustomException(msg="请至少选择一个织机类型", status_code=400)
         elif scope_code == "ALL" and not selected_dye_codes and not normalized_quantities:
             raise CustomException(msg="请至少选择一项染色线或织机类型", status_code=400)

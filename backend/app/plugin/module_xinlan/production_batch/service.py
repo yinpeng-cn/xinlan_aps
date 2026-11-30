@@ -160,6 +160,28 @@ def _resolve_withdraw_snapshot_batch_ids(
                 linked_batch_ids.add(batch_id)
     return (all_batch_ids, linked_batch_ids) if all_batch_ids else None
 
+
+def _withdraw_snapshot_quantities(
+    snapshot: dict, batch_id_by_no: dict[str, set[int]], existing_batch_ids: set[int],
+) -> dict[int, Decimal]:
+    """Count every round batch once, including deferred tails listed twice."""
+    quantities: dict[int, Decimal] = {}
+    for key in ("batches", "tailBatches"):
+        for item in snapshot.get(key) or []:
+            if not isinstance(item, dict):
+                continue
+            raw_id = item.get("id")
+            batch_id = int(raw_id) if raw_id is not None else None
+            if batch_id not in existing_batch_ids:
+                matches = batch_id_by_no.get(str(item.get("no") or ""), set())
+                batch_id = next(iter(matches)) if len(matches) == 1 else None
+            if batch_id is None:
+                raise CustomException(msg="确认快照批次无法唯一对应，不能安全撤回", status_code=409)
+            quantity = Decimal(str(item.get("qty") or 0))
+            if quantities.setdefault(batch_id, quantity) != quantity:
+                raise CustomException(msg="同一批次的历史数量不一致，不能安全撤回", status_code=409)
+    return quantities
+
 # 合缸兼容窗口默认值：系统设置未配置「最大交期差距」时按 7 天
 # （与页面 ze()/Ue() 的判定保持一致）。
 _MERGE_DUE_WINDOW_DAYS = 7
@@ -1906,7 +1928,7 @@ class ProductionBatchService:
                           ON p.tenant_id=t.tenant_id AND p.id=t.plan_id
                         WHERE p.status NOT IN ('CANCELLED','CANCELED')
                     """),
-                    {"tenant_id": tenant_id, "batch_ids": sorted(required_batch_ids)},
+                    {"tenant_id": tenant_id, "batch_ids": sorted(expected_batch_ids)},
                 )
             ).all()
         }
@@ -1984,26 +2006,75 @@ class ProductionBatchService:
             if item.get("id") is not None
             and str(item.get("status") or "").upper() in {"READY", "MATERIAL_WAIT"}
         ]
-        linked_quantities: dict[int, Decimal] = {}
-        for key in ("batches", "tailBatches"):
-            for item in after_snapshot.get(key) or []:
-                if not isinstance(item, dict):
-                    continue
-                raw_id = item.get("id")
-                batch_id = int(raw_id) if raw_id is not None else None
-                if batch_id not in current_batches_by_id:
-                    matches = current_batches_by_no.get(str(item.get("no") or ""), set())
-                    batch_id = next(iter(matches)) if len(matches) == 1 else None
-                if batch_id in required_batch_ids:
-                    # A tail is listed both among all batches and in the tail details.
-                    quantity = Decimal(str(item.get("qty") or 0))
-                    if linked_quantities.setdefault(batch_id, quantity) != quantity:
-                        raise CustomException(msg="同一批次的历史数量不一致，不能安全撤回", status_code=409)
-        snapshot_quantity = sum(linked_quantities.values(), Decimal("0"))
+        round_quantities = _withdraw_snapshot_quantities(
+            after_snapshot, current_batches_by_no, set(current_batches_by_id),
+        )
+        if set(round_quantities) != expected_batch_ids:
+            raise CustomException(msg="确认快照批次不完整，不能安全撤回", status_code=409)
+        # Deferred tails belong to this confirmation even though they have no
+        # schedule task. Lock and verify every round batch before restoring it.
+        locked_batches = (
+            await session.execute(
+                text("""
+                    SELECT id, quantity, status, actual_started_at, actual_finished_at
+                    FROM public.xinlan_production_batch
+                    WHERE tenant_id = :tenant_id AND production_order_id = :order_id
+                      AND id = ANY(:batch_ids)
+                    ORDER BY id FOR UPDATE
+                """),
+                {"tenant_id": tenant_id, "order_id": order_id, "batch_ids": sorted(expected_batch_ids)},
+            )
+        ).mappings().all()
+        if len(locked_batches) != len(expected_batch_ids):
+            raise CustomException(msg="确认批次已变化或不存在，不能安全撤回", status_code=409)
+        deferred_ids = expected_batch_ids - required_batch_ids
+        deferred_statuses = {"pool": {"READY", "MATERIAL_WAIT"}, "unplanned": {"CANCELLED"}}
+        selection = str(after_snapshot.get("selection") or "").lower()
+        allowed_deferred = deferred_statuses.get(selection, set())
+        if deferred_ids:
+            deferred_items = [
+                item for item in (after_snapshot.get("tailBatches" if selection == "pool" else "batches") or [])
+                if isinstance(item, dict) and not item.get("chainId")
+                and item.get("status") == ("waiting" if selection == "pool" else "进入未排数")
+            ]
+            deferred_quantities = _withdraw_snapshot_quantities(
+                {"batches": deferred_items}, current_batches_by_no, set(current_batches_by_id),
+            )
+            if not allowed_deferred or set(deferred_quantities) != deferred_ids:
+                raise CustomException(msg="本轮未建链批次来源不明确，不能安全撤回", status_code=409)
+        for batch in locked_batches:
+            batch_id = int(batch["id"])
+            if Decimal(str(batch["quantity"])) != round_quantities[batch_id]:
+                raise CustomException(msg="确认后的批次数量已变化，不能安全撤回", status_code=409)
+            if batch_id in deferred_ids and (
+                str(batch["status"] or "").upper() not in allowed_deferred
+                or batch["actual_started_at"] is not None or batch["actual_finished_at"] is not None
+            ):
+                raise CustomException(msg="本轮尾批状态已变化，不能安全撤回", status_code=409)
+        if deferred_ids:
+            active_deferred_tasks = int(await session.scalar(text("""
+                SELECT COUNT(DISTINCT t.id) FROM public.xinlan_schedule_task t
+                JOIN public.xinlan_schedule_plan p ON p.tenant_id=t.tenant_id AND p.id=t.plan_id
+                WHERE t.tenant_id=:tenant_id AND t.status NOT IN ('CANCELLED','CANCELED')
+                  AND p.status NOT IN ('CANCELLED','CANCELED')
+                  AND (t.batch_id = ANY(:batch_ids) OR EXISTS (
+                      SELECT 1 FROM public.xinlan_schedule_task_batch tb
+                      WHERE tb.tenant_id=t.tenant_id AND tb.task_id=t.id AND tb.batch_id = ANY(:batch_ids)))
+            """), {"tenant_id": tenant_id, "batch_ids": sorted(deferred_ids)}) or 0)
+            if active_deferred_tasks:
+                raise CustomException(msg="本轮尾批已用于其他有效任务，不能安全撤回", status_code=409)
+            accepted_merge = int(await session.scalar(text("""
+                SELECT COUNT(*) FROM public.xinlan_merge_proposal p
+                JOIN public.xinlan_merge_proposal_item i ON i.tenant_id=p.tenant_id AND i.merge_proposal_id=p.id
+                WHERE p.tenant_id=:tenant_id AND i.production_order_id=:order_id AND p.status='ACCEPTED'
+            """), {"tenant_id": tenant_id, "order_id": order_id}) or 0)
+            if accepted_merge:
+                raise CustomException(msg="订单存在已接受的合缸方案，请先处理后再撤回", status_code=409)
+        snapshot_quantity = sum(round_quantities.values(), Decimal("0"))
         # Prefer exact pre/post batch IDs. The before snapshot can include prior
         # rounds that remain READY, so treating every READY row as this round's
         # source would accidentally restore those earlier batches.
-        source_batches = [item for item in before_candidates if int(item["id"]) in required_batch_ids]
+        source_batches = [item for item in before_candidates if int(item["id"]) in expected_batch_ids]
         source_quantity = sum((Decimal(str(item.get("quantity") or 0)) for item in source_batches), Decimal("0"))
         audit_history_rows = (
             await session.execute(
@@ -2026,6 +2097,14 @@ class ProductionBatchService:
             except (TypeError, ValueError):
                 continue
             latest_round_events[history_round] = history_snapshot
+        for round_no, snapshot in latest_round_events.items():
+            if not deferred_ids or round_no <= current_round or snapshot.get("status") == "已撤销":
+                continue
+            later_scope = _resolve_withdraw_snapshot_batch_ids(
+                snapshot, current_batches_by_no, set(current_batches_by_id),
+            )
+            if later_scope is None or deferred_ids.intersection(later_scope[0]):
+                raise CustomException(msg="本轮尾批已有后续确认记录，不能安全撤回", status_code=409)
         if not source_batches or source_quantity != snapshot_quantity:
             prior_linked_batch_ids: set[int] = set()
             for history_row in audit_history_rows:
@@ -2061,7 +2140,7 @@ class ProductionBatchService:
             raise CustomException(msg="确认前源批次已不存在，不能安全恢复", status_code=409)
         # Only this round's linked batches belong to the withdrawal operation;
         # the snapshot may also contain unrelated batches from earlier rounds.
-        affected_batch_ids = source_batch_ids | required_batch_ids
+        affected_batch_ids = source_batch_ids | expected_batch_ids
 
         has_later_live_round = any(
             round_no > current_round and snapshot.get("status") != "已撤销"
@@ -2190,7 +2269,7 @@ class ProductionBatchService:
                         "user_id": user_id,
                     },
                 )
-            generated_batch_ids = required_batch_ids - source_batch_ids
+            generated_batch_ids = expected_batch_ids - source_batch_ids
             if generated_batch_ids:
                 await session.execute(
                     text(

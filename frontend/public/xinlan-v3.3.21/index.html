@@ -41,7 +41,6 @@
 <div class="menu-item" data-app-module="warp-beam"><span class="menu-ico">◎</span><span>织轴管理</span></div>
 <div class="menu-item" data-app-module="reed-management" data-permission="module_xinlan:reed:query"><span class="menu-ico">筘</span><span>钢筘管理</span></div>
 <div class="menu-item" data-app-module="workshop-calendar"><span class="menu-ico">▦</span><span>车间日历</span></div>
-<div class="menu-item" data-app-module="equipment-fault"><span class="menu-ico">◇</span><span>设备状态与停机记录</span></div>
 <div class="yarn-menu-root collapsed" id="yarnMenuRoot">
 <div aria-expanded="false" class="menu-item yarn-menu-parent" id="yarnMenuParent" role="button" tabindex="0">
 <span class="menu-ico">纱</span><span>纱线管理</span><span class="menu-arrow">⌄</span>
@@ -387,7 +386,6 @@
 <div class="integrated-module-host" data-integrated-module="reed-management" id="reedManagementHost"></div><div class="integrated-module-host" data-integrated-module="customer-master" id="customerMasterHost"></div><div class="integrated-module-host" data-integrated-module="order-management" id="orderManagementHost"></div>
 <div class="integrated-module-host" data-integrated-module="process-data" id="processDataHost"></div>
 
-<div class="integrated-module-host" data-integrated-module="equipment-fault" id="equipmentFaultHost"></div>
 <div class="integrated-module-host" data-integrated-module="workshop-calendar" id="workshopCalendarHost"></div>
 <div class="integrated-module-host" data-integrated-module="system-settings" id="systemSettingsHost"></div>
 <div class="integrated-module-host" data-integrated-module="yarn-purchase" id="yarnPurchaseHost"></div>
@@ -454,7 +452,6 @@
 <div class="menu-title">资源协同</div>
 <div class="menu-item active beam-root" data-beam-root="true"><span class="menu-ico">◎</span><span>织轴管理</span></div><div class="inventory-submenu beam-submenu"><div class="inventory-submenu-item beam-submenu-item active" data-beam-tab="ledger"><span class="inventory-submenu-dot"></span><span>织轴台账</span></div><div class="inventory-submenu-item beam-submenu-item" data-beam-tab="plan"><span class="inventory-submenu-dot"></span><span>占用计划</span></div><div class="inventory-submenu-item beam-submenu-item" data-beam-tab="forecast"><span class="inventory-submenu-dot"></span><span>需求预测</span></div></div>
 <div class="menu-item"><span class="menu-ico">▦</span><span>车间日历</span></div>
-<div class="menu-item"><span class="menu-ico">◇</span><span>设备状态与停机记录</span></div>
 <div class="menu-item inventory-root"><span class="menu-ico">△</span><span>纱线库存预警</span></div>
 <div class="inventory-submenu yarn-submenu">
 <div class="inventory-submenu-item"><span class="inventory-submenu-dot"></span><span>库存预警</span></div>
@@ -1045,8 +1042,11 @@
 </div></div>
 </div>
 <!-- 资源预警 -->
-<div class="setting-panel" data-search="织轴 织轴 机台 配比 1.9 预警 库存 绿色 黄色 红色 7天 40个 纱线 安全库存 安全天数 风险修正系数" id="panel-resource">
-<div class="panel-heading"><div class="panel-icon">◎</div><div><div class="panel-title">资源与预警</div><div class="panel-sub">维护织轴配比、未来需求阈值以及纱线库存颜色规则。</div></div></div>
+<div class="setting-panel" data-search="染线 换装 间隔 换色 分钟 织轴 机台 配比 1.9 预警 库存 绿色 黄色 红色 7天 40个 纱线 安全库存 安全天数 风险修正系数" id="panel-resource">
+<div class="panel-heading"><div class="panel-icon">◎</div><div><div class="panel-title">资源与预警</div><div class="panel-sub">维护染线换装间隔、织轴配比、需求预警和纱线库存规则。</div></div></div>
+<div class="section-card"><div class="section-head"><span class="section-title">染色线</span></div><div class="section-body">
+<div class="setting-row"><div><label class="setting-name" for="dyeChangeoverMinutes">染线换装间隔</label><div class="setting-help">同一条染线上，相邻任务经色相同可连续排产；换色或经色未知时预留此间隔。设为 0 可取消间隔。</div></div><div class="control"><input class="input number config-input" id="dyeChangeoverMinutes" type="number" min="0" step="1" required value="150"/><span class="unit">分钟</span></div></div>
+</div></div>
 <div class="section-card"><div class="section-head"><span class="section-title">织轴与机台</span></div><div class="section-body">
 <div class="setting-row"><div><div class="setting-name">织机 : 织轴配比</div><div class="setting-help">扩产或设备调整时，用于判断织轴配置是否与织机规模匹配。</div></div><div class="control"><span>1 台织机：</span><input class="input number config-input" value="1.9"/><span class="unit">个织轴</span></div></div>
 <div class="setting-row"><div><div class="setting-name">织轴需求预测窗口</div><div class="setting-help">统计未来指定天数内的织轴需求。</div></div><div class="control"><input class="input number config-input" type="number" value="2"/><span class="unit">天</span></div></div><div class="setting-row"><div><div class="setting-name">织轴了机周转缓冲</div><div class="setting-help">实际了机后经过清理、搬运和再次准备的统一缓冲时间；缓冲结束后织轴才重新进入空轴资源池。</div></div><div class="control"><input class="input number config-input" id="beamTurnaroundHours" min="0" type="number" value="2"/><span class="unit">小时</span></div></div>
@@ -1523,7 +1523,7 @@
 <div class="msg-toast" id="msgToast"></div>
 </section>
 </template>
-<script src="assets/js/xinlan-fetch-dedupe.js?v=20261117-review"></script><script src="assets/js/app-shell.js?v=20261130-hide-equipment"></script>
+<script src="assets/js/xinlan-fetch-dedupe.js?v=20261117-review"></script><script src="assets/js/app-shell.js?v=20261130-shift-resources"></script>
 <script src="assets/js/xinlan-pager.js?v=20261108-pager-once"></script>
 <script src="assets/js/master-data.js?v=20261105-current-routes"></script>
 <script src="assets/js/aps-policy.js"></script>
@@ -1532,9 +1532,8 @@
 <script charset="utf-8" src="assets/js/plan-schedule.js?v=20261130-overview-safe"></script>
 <script src="assets/js/warp-beam-export.js?v=20261105-joint-beam-v1"></script>
 <script src="assets/js/warp-beam.js?v=20261105-joint-beam-v1"></script>
-<script src="assets/js/equipment-fault.js?v=20261117-review"></script>
-<script src="assets/js/workshop-calendar.js"></script>
-<script src="assets/js/system-settings.js?v=20261106-yarn-rename-v1"></script>
+<script src="assets/js/workshop-calendar.js?v=20261130-shift-initial"></script>
+<script src="assets/js/system-settings.js?v=20261130-dye-changeover"></script>
 <script src="assets/js/p0-foundation.js?v=20261116-acceptance"></script>
 <script src="assets/js/p0-governance.js?v=20261113-rule-publish"></script>
 <script src="assets/js/yarn-inventory.js"></script>

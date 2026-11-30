@@ -32,7 +32,7 @@
   const typeLabel={normal:'正常生产',work:'正常生产',available:'正常生产',special:'特殊班次',stop:'停产',holiday:'节假日',maintenance:'保养',occupied:'占用',unknown:'未选择日期'};
   // 班次模板、特殊日期、停产计划与变更记录均来自后端；未接入前保持空列表。
   let shiftTemplates=[];
-  let shiftResourceOptions={scope_options:[],dye_workshops:[],loom_types:[]};
+  let shiftResourceOptions;
   // 车间下拉的真实来源是主数据表，页面不再写死车间名：写死的名字（如"织造车间"）
   // 与主数据（"织造一分厂"）对不上时，后端解析不到车间，日历会静默不生效。
   let workshops=[];
@@ -96,13 +96,11 @@
         calendarApi('/xinlan/shift-templates'),
         // 车间下拉取主数据；取不到时保留当前选项，不影响日历本身的展示。
         calendarApi('/xinlan/workshops').catch(()=>[]),
-        calendarApi('/xinlan/shift-templates/resource-options'),
+        calendarApi('/xinlan/shift-templates/resource-options').catch(()=>null),
       ]);
-      shiftResourceOptions={
-        scope_options:Array.isArray(resourceOptions?.scope_options)?resourceOptions.scope_options:[],
-        dye_workshops:Array.isArray(resourceOptions?.dye_workshops)?resourceOptions.dye_workshops:[],
-        loom_types:Array.isArray(resourceOptions?.loom_types)?resourceOptions.loom_types:[],
-      };
+      shiftResourceOptions=Array.isArray(resourceOptions?.scope_options)&&
+        Array.isArray(resourceOptions?.dye_workshops)&&Array.isArray(resourceOptions?.loom_types)
+        ?resourceOptions:null;
       if(Array.isArray(workshopRows)&&workshopRows.length){
         workshops=workshopRows.filter(item=>item.workshop_name!=="外协-金振");
       }
@@ -214,7 +212,9 @@
     if(!template.scopeCode)return false;
     if(template.scopeCode==='ALL')return true;
     if(template.scopeCode==='WEAVING')return String(workshopName||'').includes('织造');
-    return shiftResourceOptions.dye_workshops.some(item=>item.code===template.scopeCode&&item.name===workshopName);
+    const workshop=workshops.find(item=>item.workshop_name===workshopName);
+    if(workshop?.workshop_code===template.scopeCode)return true;
+    return shiftResourceOptions?.dye_workshops.some(item=>item.code===template.scopeCode&&item.name===workshopName)||false;
   }
   function renderShifts(){
     const q=state.query.toLowerCase();const rows=shiftTemplates.filter(x=>(!q||JSON.stringify(x).toLowerCase().includes(q))&&(!x.scopeCode||shiftTemplateAppliesToWorkshop(x,state.workshop)));
@@ -238,25 +238,38 @@
     if(!state.selected.size){toast('请先选择需要设置的日期','warn');return;}
     const current=defaultDayInfo(new Date());openModal('批量设置日期',`${state.workshop} · 已选择 ${state.selected.size} 个日期`,'batch',`<div class="xlwc-form-grid"><label>日历类型<select id="xlwcBatchType"><option value="normal">正常生产</option><option value="special">特殊班次</option><option value="stop">停产</option><option value="holiday">节假日</option></select></label><label>班次模板<select id="xlwcBatchShift">${shiftTemplates.filter(x=>shiftTemplateAppliesToWorkshop(x,state.workshop)).map(x=>`<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('')}</select></label><label class="wide">显示名称<input id="xlwcBatchLabel" value="${esc(current.label)}" placeholder="例如：周六加班、仅白班、停产清洗"/></label><label class="wide">备注<textarea id="xlwcBatchRemark" placeholder="填写调整原因或说明"></textarea></label></div>`);
   }
-  const shiftDyeScopes=new Set(['WS-DY-01','WS-DY-02','WS-DY-03','WS-DY-04']);
   function shiftScopeOptionsHtml(selected=''){
     return `<option value="">请选择适用范围</option>${shiftResourceOptions.scope_options.map(option=>`<option value="${esc(option.code)}"${option.code===selected?' selected':''}>${esc(option.name)}</option>`).join('')}`;
   }
   function selectedLoomQuantities(){
     return new Map([...document.querySelectorAll('[data-loom-type]:checked')].map(input=>{
       const quantity=document.querySelector(`[data-loom-quantity="${CSS.escape(input.value)}"]`);
-      return [input.value,Number(quantity?.value||1)];
+      return [input.value,quantity?.value??''];
     }));
   }
-  function renderShiftResources(scopeCode,selectedDyeCodes=new Set(),loomQuantities=new Map(),autoSelectAll=false){
-    const host=$('xlwcShiftResourceFields');if(!host)return;
-    const showDye=shiftDyeScopes.has(scopeCode)||scopeCode==='ALL',showLoom=scopeCode==='WEAVING'||scopeCode==='ALL';
-    const dyeWorkshops=scopeCode==='ALL'?shiftResourceOptions.dye_workshops:shiftResourceOptions.dye_workshops.filter(item=>item.code===scopeCode);
-    const dyeLines=dyeWorkshops.flatMap(workshop=>(workshop.dye_lines||[]).map(line=>({...line,workshopName:workshop.name})));
-    const dyeOptions=dyeLines.map(line=>{const checked=autoSelectAll||selectedDyeCodes.has(line.code);return `<label class="xlwc-choice"><input type="checkbox" data-dye-machine value="${esc(line.code)}"${checked?' checked':''}/><span>${esc(line.name||line.code)}${scopeCode==='ALL'?` · ${esc(line.workshopName)}`:''}</span></label>`}).join('');
-    const loomOptions=shiftResourceOptions.loom_types.map(option=>{const type=option.type,available=Number(option.available_count||0),selected=autoSelectAll||loomQuantities.has(type),quantity=Math.min(Math.max(1,Number(loomQuantities.get(type)||1)),Math.max(1,available));return `<div class="xlwc-loom-row"><label class="xlwc-choice"><input type="checkbox" data-loom-type value="${esc(type)}"${selected?' checked':''}/><span>${esc(option.name||type)} <small>可用 ${available} 台</small></span></label><label>数量<input type="number" min="1" max="${available}" step="1" data-loom-quantity="${esc(type)}" value="${quantity}"${selected?'':' disabled'}/></label></div>`}).join('');
-    host.innerHTML=`${showDye?`<div class="xlwc-resource-field wide"><span class="xlwc-field-label">染色线（可多选）${scopeCode!=='WS-DY-02'?'<b>*</b>':''}</span><div class="xlwc-choice-list">${dyeOptions||'<span class="xlwc-resource-empty">当前车间暂无染色线，可直接保存模板</span>'}</div></div>`:''}${showLoom?`<div class="xlwc-resource-field wide"><span class="xlwc-field-label">织机类型（可多选）${scopeCode==='WEAVING'?'<b>*</b>':''}</span><div class="xlwc-loom-list">${loomOptions||'<span class="xlwc-resource-empty">数据库中暂无可用织机类型</span>'}</div></div>`:''}${!showDye&&!showLoom?'<div class="xlwc-resource-empty wide">请选择适用范围后配置资源</div>':''}`;
-    host.querySelectorAll('[data-loom-type]').forEach(input=>input.addEventListener('change',()=>{const quantity=host.querySelector(`[data-loom-quantity="${CSS.escape(input.value)}"]`);if(quantity)quantity.disabled=!input.checked;}));
+  function shiftScopeKind(scopeCode){
+    return shiftResourceOptions.scope_options.find(option=>option.code===scopeCode)?.kind;
+  }
+  function shiftDyeWorkshops(scopeCode){
+    return scopeCode==='ALL'?shiftResourceOptions.dye_workshops:shiftResourceOptions.dye_workshops.filter(item=>item.code===scopeCode);
+  }
+  function shiftDyeSelectionRequired(scopeCode){
+    return shiftScopeKind(scopeCode)==='DYEING'&&shiftDyeWorkshops(scopeCode).some(item=>item.dye_lines?.length);
+  }
+  function renderShiftResources(scopeCode,selectedDyeCodes=new Set(),loomQuantities=new Map()){
+    const dyeField=$('xlwcShiftDyeField'),loomField=$('xlwcShiftLoomField');
+    const kind=shiftScopeKind(scopeCode),showDye=kind==='DYEING'||kind==='ALL';
+    const dyeLines=shiftDyeWorkshops(scopeCode).flatMap(workshop=>(workshop.dye_lines||[]).map(line=>({...line,workshopName:workshop.name})));
+    const dyeOptions=dyeLines.map(line=>`<label class="xlwc-choice"><input type="checkbox" data-dye-machine value="${esc(line.code)}"${selectedDyeCodes.has(line.code)?' checked':''}/><span>${esc(line.name||line.code)}${scopeCode==='ALL'?` · ${esc(line.workshopName)}`:''}</span></label>`).join('');
+    dyeField.innerHTML=showDye?`<div class="xlwc-resource-field"><span class="xlwc-field-label">染色线（可多选）${shiftDyeSelectionRequired(scopeCode)?'<b>*</b>':''}</span><div class="xlwc-choice-list">${dyeOptions||'<span class="xlwc-resource-empty">当前车间暂无可用染色线</span>'}</div></div>`:'';
+    dyeField.hidden=!showDye;
+    const loomOptions=shiftResourceOptions.loom_types.map(option=>{
+      const type=option.type,available=Number(option.available_count||0),selected=loomQuantities.has(type),quantity=loomQuantities.get(type)??1;
+      return `<div class="xlwc-loom-row"><label class="xlwc-choice"><input type="checkbox" data-loom-type value="${esc(type)}"${selected?' checked':''}/><span>${esc(option.name||type)} <small>可用 ${available} 台</small></span></label><label>数量<input type="number" min="1" max="${available}" step="1" data-loom-quantity="${esc(type)}" value="${esc(quantity)}"${selected?'':' disabled'}/></label></div>`;
+    }).join('');
+    loomField.innerHTML=kind?`<div class="xlwc-resource-field"><span class="xlwc-field-label">织机类型（可多选）${kind==='WEAVING'?'<b>*</b>':''}</span><div class="xlwc-loom-list">${loomOptions||'<span class="xlwc-resource-empty">暂无可用织机类型</span>'}</div></div>`:'';
+    loomField.hidden=!kind;
+    loomField.querySelectorAll('[data-loom-type]').forEach(input=>input.addEventListener('change',()=>{const quantity=loomField.querySelector(`[data-loom-quantity="${CSS.escape(input.value)}"]`);quantity.disabled=!input.checked;}));
   }
   function shiftRowsFromDom(){
     return [...document.querySelectorAll('[data-shift-row]')].map(row=>({name:row.querySelector('[data-shift-name]').value.trim(),start:row.querySelector('[data-shift-start]').value,end:row.querySelector('[data-shift-end]').value,breakMinutes:Number(row.dataset.breakMinutes||0)}));
@@ -278,14 +291,23 @@
     return '';
   }
   function shiftModal(id=null){
+    if(!shiftResourceOptions){
+      toast(shiftResourceOptions===null?'班次资源加载失败，请重新进入车间日历后重试':'班次资源正在加载，请稍后重试','warn');
+      return;
+    }
     const item=shiftTemplates.find(x=>String(x.id)===String(id)),selectedDyeCodes=new Set(item?.dyeMachineCodes||[]),loomQuantities=new Map((item?.loomTypeQuantities||[]).map(row=>[row.loom_type,Number(row.quantity||0)])),rows=item?.shifts?.length?item.shifts:[{name:'白班',start:'08:00',end:'16:00',breakMinutes:0}];
-    openModal(item?'编辑班次模板':'新增班次模板',item?item.template_code:'定义鑫兰车间可引用的班次模板','shift',`<div class="xlwc-form-grid"><label>模板编码<input id="xlwcShiftId" value="${esc(item?.template_code||'SHIFT-NEW')}"/></label><label>模板名称<input id="xlwcShiftName" value="${esc(item?.name||'新班次模板')}"/></label><label class="wide">适用范围<select id="xlwcShiftScope">${shiftScopeOptionsHtml(item?.scopeCode||'')}</select></label><div id="xlwcShiftResourceFields" class="xlwc-resource-fields wide"></div><div class="xlwc-shift-editor wide"><div class="xlwc-shift-editor-head"><span>班次设置 <b>*</b></span><button type="button" class="xlwc-mini-btn" id="xlwcAddShift">＋ 添加班次</button></div><div id="xlwcShiftRows"></div></div></div>`,id);
-    setTimeout(()=>{
-      renderShiftResources(item?.scopeCode||'',selectedDyeCodes,loomQuantities,false);renderShiftRows(rows);
-      $('xlwcShiftScope').addEventListener('change',event=>{const dye=new Set([...document.querySelectorAll('[data-dye-machine]:checked')].map(input=>input.value)),looms=selectedLoomQuantities();renderShiftResources(event.target.value,dye,looms,event.target.value==='ALL');});
-      $('xlwcAddShift').addEventListener('click',()=>{const current=shiftRowsFromDom();current.push({name:`班次${current.length+1}`,start:'08:00',end:'16:00',breakMinutes:0});renderShiftRows(current);});
-      $('xlwcShiftRows').addEventListener('click',event=>{const button=event.target.closest('[data-remove-shift]');if(!button)return;const current=shiftRowsFromDom();if(current.length<=1){toast('至少保留一个班次','warn');return;}const index=[...$('xlwcShiftRows').querySelectorAll('[data-shift-row]')].indexOf(button.closest('[data-shift-row]'));current.splice(index,1);renderShiftRows(current);});
-    },0);
+    const initialScope = item ? item.scopeCode || '' : (
+      shiftResourceOptions.dye_workshops.find(workshop => workshop.name === state.workshop)?.code
+      || shiftResourceOptions.dye_workshops[0]?.code || shiftResourceOptions.scope_options[0]?.code || ''
+    );
+    openModal(item?'编辑班次模板':'新增班次模板',item?item.template_code:'定义鑫兰车间可引用的班次模板','shift',`<div class="xlwc-form-grid"><label>模板编码<input id="xlwcShiftId" value="${esc(item?.template_code||'SHIFT-NEW')}"/></label><label>模板名称<input id="xlwcShiftName" value="${esc(item?.name||'新班次模板')}"/></label><label>适用范围<select id="xlwcShiftScope">${shiftScopeOptionsHtml(initialScope)}</select></label><div id="xlwcShiftDyeField"></div><div id="xlwcShiftLoomField" class="xlwc-shift-loom-field"></div><div class="xlwc-shift-editor wide"><div class="xlwc-shift-editor-head"><span>班次设置 <b>*</b></span><button type="button" class="xlwc-mini-btn" id="xlwcAddShift">＋ 添加班次</button></div><div id="xlwcShiftRows"></div></div></div>`,id);
+    renderShiftResources(initialScope,selectedDyeCodes,loomQuantities);renderShiftRows(rows);
+    $('xlwcShiftScope').addEventListener('change',event=>{
+      const dyeCodes=new Set([...document.querySelectorAll('[data-dye-machine]:checked')].map(input=>input.value));
+      renderShiftResources(event.target.value,dyeCodes,selectedLoomQuantities());
+    });
+    $('xlwcAddShift').addEventListener('click',()=>{const current=shiftRowsFromDom();current.push({name:`班次${current.length+1}`,start:'08:00',end:'16:00',breakMinutes:0});renderShiftRows(current);});
+    $('xlwcShiftRows').addEventListener('click',event=>{const button=event.target.closest('[data-remove-shift]');if(!button)return;const current=shiftRowsFromDom();if(current.length<=1){toast('至少保留一个班次','warn');return;}const index=[...$('xlwcShiftRows').querySelectorAll('[data-shift-row]')].indexOf(button.closest('[data-shift-row]'));current.splice(index,1);renderShiftRows(current);});
   }
   function shutdownModal(id=null){const item=shutdownPlans.find(x=>String(x.id)===String(id));openModal(item?'编辑停产计划':'新增停产计划',item?item.id:`${state.workshop}车间级停产时段`,'shutdown',`<div class="xlwc-form-grid"><label>计划编号<input id="xlwcStopId" value="${esc(item?.id||'STOP-NEW')}"/></label><label>车间<select id="xlwcStopWorkshop">${workshopOptionsHtml(item?.workshop||state.workshop)}</select></label><label>开始时间<input id="xlwcStopStart" type="datetime-local" value="${esc((item?.start||localText()).replace(' ','T'))}"/></label><label>结束时间<input id="xlwcStopEnd" type="datetime-local" value="${esc((item?.end||localText(12)).replace(' ','T'))}"/></label><label>影响班次<input id="xlwcStopShifts" value="${esc(item?.shifts||'全部班次')}"/></label><label>停产原因<input id="xlwcStopReason" value="${esc(item?.reason||'计划停产')}"/></label></div>`,id);setTimeout(()=>{const s=$('xlwcStopWorkshop');if(s)s.value=item?.workshop||state.workshop;},0);}
 
@@ -380,11 +402,12 @@
         logs.unshift({time:new Date().toLocaleString('zh-CN',{hour12:false}),type:'日期设置',object:`${state.workshop} / ${days.length}天`,summary:`批量设置为${label}`,user:currentUser(),result:'成功',trace:`TR-CAL-${Date.now().toString().slice(-4)}`});state.selected.clear();closeModal();renderCalendar();toast('日期设置已保存成功');}catch(error){toast(`保存失败：${error.message}`,'warn')}return;
     }
     if(state.modalAction==='shift'){
+      if(!shiftResourceOptions){toast('班次资源加载失败，请重新打开弹窗后重试','warn');return;}
       const templateCode=$('xlwcShiftId').value.trim(),templateName=$('xlwcShiftName').value.trim(),scopeCode=$('xlwcShiftScope').value;
       if(!templateCode||!templateName){toast('请填写模板编码和模板名称','warn');return;}
       if(!scopeCode){toast('请选择适用范围','warn');return;}
       const dyeMachineCodes=[...document.querySelectorAll('[data-dye-machine]:checked')].map(input=>input.value);
-      if(shiftDyeScopes.has(scopeCode)&&scopeCode!=='WS-DY-02'&&!dyeMachineCodes.length){toast('请至少选择一条染色线','warn');return;}
+      if(shiftDyeSelectionRequired(scopeCode)&&!dyeMachineCodes.length){toast('请至少选择一条染色线','warn');return;}
       const loomTypeQuantities=[];
       for(const input of document.querySelectorAll('[data-loom-type]:checked')){
         const quantityInput=document.querySelector(`[data-loom-quantity="${CSS.escape(input.value)}"]`),quantity=Number(quantityInput?.value||0),maximum=Number(quantityInput?.max||0);
@@ -394,7 +417,17 @@
       if(scopeCode==='WEAVING'&&!loomTypeQuantities.length){toast('请至少选择一个织机类型','warn');return;}
       if(scopeCode==='ALL'&&!dyeMachineCodes.length&&!loomTypeQuantities.length){toast('请至少选择一项染色线或织机类型','warn');return;}
       const shifts=shiftRowsFromDom(),shiftError=validateShiftRows(shifts);if(shiftError){toast(shiftError,'warn');return;}
-      const data={template_code:templateCode,template_name:templateName,shifts,scope_code:scopeCode,dye_machine_codes:dyeMachineCodes,loom_type_quantities:loomTypeQuantities,active:true};try{const path=state.editingId?`/xinlan/shift-templates/${state.editingId}`:'/xinlan/shift-templates';await calendarApi(path,{method:state.editingId?'PUT':'POST',body:JSON.stringify(data)});await loadCalendarData();closeModal();toast('班次模板已保存成功');}catch(error){toast(`保存失败：${error.message}`,'warn')}return;
+      const data={template_code:templateCode,template_name:templateName,shifts,scope_code:scopeCode,dye_machine_codes:dyeMachineCodes,loom_type_quantities:loomTypeQuantities};
+      try{
+        const path=state.editingId?`/xinlan/shift-templates/${state.editingId}`:'/xinlan/shift-templates';
+        await calendarApi(path,{method:state.editingId?'PUT':'POST',body:JSON.stringify(data)});
+        const template={scopeCode};
+        if(!shiftTemplateAppliesToWorkshop(template,state.workshop)){
+          const matchingWorkshop=workshopNames().find(name=>shiftTemplateAppliesToWorkshop(template,name));
+          if(matchingWorkshop){state.workshop=matchingWorkshop;state.selected.clear();}
+        }
+        await loadCalendarData();closeModal();toast('班次模板已保存成功');
+      }catch(error){toast(`保存失败：${error.message}`,'warn')}return;
     }
     if(state.modalAction==='shutdown'){
       const data={id:$('xlwcStopId').value.trim(),workshop:$('xlwcStopWorkshop').value,start:$('xlwcStopStart').value.replace('T',' '),end:$('xlwcStopEnd').value.replace('T',' '),shifts:$('xlwcStopShifts').value.trim(),reason:$('xlwcStopReason').value.trim(),affected:0,status:'待生效'};try{const payload={resource_type:'WORKSHOP',resource_code:data.workshop,calendar_type:'STOP',start_at:calendarInstant(data.start),end_at:calendarInstant(data.end),shift_name:data.shifts,reason:data.reason,status:'ACTIVE'};const saved=Number(state.editingId)?await calendarApi(`/xinlan/workshop-calendars/${state.editingId}`,{method:'PUT',body:JSON.stringify(payload)}):await calendarApi('/xinlan/workshop-calendars',{method:'POST',body:JSON.stringify(payload)});data.id=saved?.id||data.id;const index=shutdownPlans.findIndex(x=>String(x.id)===String(state.editingId));if(index>=0)shutdownPlans[index]={...shutdownPlans[index],...data};else shutdownPlans.push(data);closeModal();renderShutdowns();toast('停产计划已保存成功');}catch(error){toast(`保存失败：${error.message}`,'warn')}return;

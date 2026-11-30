@@ -8,7 +8,7 @@
     "order-management":{host:"orderManagementHost",template:"order-managementTemplate",styles:["assets/css/order-management.css","assets/css/hf-responsive-overrides.css"]},
     "process-data":{host:"processDataHost",template:"process-dataTemplate",styles:["assets/css/process-data.css","assets/css/process-admin.css","assets/css/hf-responsive-overrides.css"]},
     "message-center":{host:"messageCenterHost",template:"message-centerTemplate",styles:["assets/css/message-center.css"]},
-    "workshop-calendar":{host:"workshopCalendarHost",template:"workshop-calendarTemplate",styles:["assets/css/workshop-calendar.css"]},
+    "workshop-calendar":{host:"workshopCalendarHost",template:"workshop-calendarTemplate",styles:["assets/css/workshop-calendar.css?v=20261130-shift-resources"]},
     "system-settings":{host:"systemSettingsHost",template:"system-settingsTemplate",styles:["assets/css/system-settings.css","assets/css/p0-governance.css","assets/css/p0-operations.css","assets/css/system-admin.css","assets/css/hf-responsive-overrides.css"]},
     "yarn-purchase":{host:"yarnPurchaseHost",template:"yarn-purchaseTemplate",styles:["assets/css/yarn-inventory.css","assets/css/purchase-plan.css"]}
   };
