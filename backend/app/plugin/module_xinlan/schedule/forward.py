@@ -21,15 +21,15 @@ def _fill_forwards(pieces, seconds):
     return None
 
 
-def earliest_segments(free, earliest, seconds, working=None):
+def earliest_segments(free, earliest, seconds, working=None, strict=False):
     if seconds <= 0:
         return None
     pieces = [(max(start, earliest), end) for start, end in sorted(free) if end > max(start, earliest)]
-    return _fill_forwards(contiguous_pieces(pieces, working, seconds, latest_first=False), seconds)
+    return _fill_forwards(contiguous_pieces(pieces, working, seconds, latest_first=False, strict=strict), seconds)
 
 
 def place_forward(tasks, links, batches, operations, relations, now, free_windows, handover, batch_ids,
-                  *, seed_key=None, working=None):
+                  *, seed_key=None, working=None, task_free_windows=None, strict_windows=None):
     """Place components as early as their resources allow.
 
     Forward placement claims the first free window each component can use, so the
@@ -113,18 +113,23 @@ def place_forward(tasks, links, batches, operations, relations, now, free_window
                 seconds = sum((end-start).total_seconds() for start, end in
                               (getattr(task, '_calendar_segments', None) or [(task.start_at, task.end_at)]))
                 peers = [t for t in tasks if id(t) not in component] + placed
-                free = free_windows(task.machine_id, peers)
+                free = (task_free_windows(task, peers) if task_free_windows
+                        else free_windows(task.machine_id, peers))
                 spans = None if working is None else working(task.machine_id)
-                segments = earliest_segments(free, earliest, seconds, working=spans)
+                strict_blocks = strict_windows(task, peers) if strict_windows else []
+                strict = bool(strict_blocks)
+                grouping_spans = spans + strict_blocks if spans is not None and strict else spans
+                segments = earliest_segments(free, earliest, seconds, working=grouping_spans, strict=strict)
                 if segments and finish_limit and segments[-1][1] < finish_limit:
                     segments = earliest_segments(free, max(earliest, finish_limit-timedelta(seconds=seconds)),
-                                                 seconds, working=spans)
+                                                 seconds, working=grouping_spans, strict=strict)
                 if not segments:
                     failure = '当前资源日历内无足够可用班次，无法形成可执行顺排窗口'
                     break
                 proposed[key] = (segments[0][0], segments[-1][1], segments)
                 placed.append(SimpleNamespace(id=task.id, machine_id=task.machine_id,
-                    start_at=segments[0][0], end_at=segments[-1][1], _calendar_segments=segments))
+                    start_at=segments[0][0], end_at=segments[-1][1], _calendar_segments=segments,
+                    _dye_colors=getattr(task, '_dye_colors', frozenset())))
                 pending.remove(key)
             if failure:
                 break

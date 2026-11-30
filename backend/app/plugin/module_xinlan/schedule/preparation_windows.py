@@ -77,6 +77,23 @@ def schedule_timing_rules(document, *, require_explicit=False):
     return result
 
 
+def dye_changeover_minutes(document):
+    """读取同一染线相邻任务的换色间隔；兼容发布前已存在的规则。"""
+    if document is None:
+        document = {}
+    if not isinstance(document, dict):
+        raise ValueError("排产规则必须为对象")
+    if "published" in document:
+        document = document["published"]
+    resource = document.get("resource", {}) if isinstance(document, dict) else None
+    if not isinstance(resource, dict):
+        raise ValueError("资源与预警规则必须为对象")
+    value = resource.get("dye_changeover_minutes", 150)
+    if type(value) is not int or value < 0:
+        raise ValueError("染线换装间隔必须为非负整数分钟")
+    return value
+
+
 def preparation_windows(steps, rules):
     """One window per dye task/member batch, including merged/split tasks."""
     windows, seen = [], set()

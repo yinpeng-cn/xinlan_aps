@@ -43,14 +43,16 @@ def _seconds(pieces):
     return sum((end - start).total_seconds() for start, end in pieces)
 
 
-def contiguous_pieces(pieces, working, seconds, *, latest_first: bool):
+def contiguous_pieces(pieces, working, seconds, *, latest_first: bool, strict=False):
     """优先取能整段装下任务的块；夜班只拉长外壳，仍按日历片段逐段填充。"""
-    if working is None:
+    if working is None and not strict:
         return pieces
-    blocks = working_blocks(pieces, working)
+    blocks = working_blocks(pieces, working) if working is not None else [
+        (start, end, [(start, end)]) for start, end in sorted(pieces)
+    ]
     fitting = [block for block in blocks if _seconds(block[2]) >= seconds]
     if not fitting:
-        return pieces
+        return [] if strict else pieces
     return (fitting[-1] if latest_first else fitting[0])[2]
 
 
@@ -65,10 +67,10 @@ def _fill_backwards(pieces, seconds):
     return None
 
 
-def latest_segments(free, earliest, latest, seconds, working=None):
+def latest_segments(free, earliest, latest, seconds, working=None, strict=False):
     pieces = [(max(start, earliest), min(end, latest)) for start, end in free]
     pieces = [(start, end) for start, end in pieces if end > start]
-    return _fill_backwards(contiguous_pieces(pieces, working, seconds, latest_first=True), seconds)
+    return _fill_backwards(contiguous_pieces(pieces, working, seconds, latest_first=True, strict=strict), seconds)
 
 
 def planning_calendar_range(batches, now, *, anchor="due", allow_past=True):
@@ -91,7 +93,8 @@ def planning_calendar_range(batches, now, *, anchor="due", allow_past=True):
 
 
 def place_backward(tasks, links, batches, operations, relations, now, free_windows, handover, *,
-                   allow_past=False, working=None, effective_due_by_task=None):
+                   allow_past=False, working=None, effective_due_by_task=None, task_free_windows=None,
+                   strict_windows=None):
     """Mutate only wholly feasible components; return explicit failure reasons.
 
     free_windows(machine_id, other_tasks) subtracts external fixed reservations,
@@ -175,17 +178,21 @@ def place_backward(tasks, links, batches, operations, relations, now, free_windo
             seconds = sum((e - s).total_seconds() for s, e in
                           (getattr(task, "_calendar_segments", None) or [(task.start_at, task.end_at)]))
             other = [t for t in tasks if id(t) not in component] + placed
-            free = free_windows(task.machine_id, other)
+            free = (task_free_windows(task, other) if task_free_windows
+                    else free_windows(task.machine_id, other))
             spans = None if working is None else working(task.machine_id)
             if allow_past:
                 # Readiness forecasts are risks against the due-anchored plan,
                 # not instructions to move it to today or into a forward plan.
                 earliest = min((start for start, _ in free), default=latest)
-            segments = latest_segments(free, earliest, latest, seconds, working=spans)
+            strict_blocks = strict_windows(task, other) if strict_windows else []
+            strict = bool(strict_blocks)
+            grouping_spans = spans + strict_blocks if spans is not None and strict else spans
+            segments = latest_segments(free, earliest, latest, seconds, working=grouping_spans, strict=strict)
             if segments and start_limit and segments[0][0] > start_limit:
                 # Ending the predecessor at the required start is conservative
                 # but always satisfies SS/SF even across non-working periods.
-                segments = latest_segments(free, earliest, min(latest, start_limit), seconds, working=spans)
+                segments = latest_segments(free, earliest, min(latest, start_limit), seconds, working=grouping_spans, strict=strict)
             if not segments:
                 failure = "倒排视界内客户交期前可生产班次不足，请检查工作日历、资源占用和工序衔接"
                 break
@@ -193,7 +200,8 @@ def place_backward(tasks, links, batches, operations, relations, now, free_windo
             # Copy just scheduling fields for peer blockers; originals stay intact.
             from types import SimpleNamespace
             placed.append(SimpleNamespace(id=task.id, machine_id=task.machine_id,
-                start_at=segments[0][0], end_at=segments[-1][1], _calendar_segments=segments))
+                start_at=segments[0][0], end_at=segments[-1][1], _calendar_segments=segments,
+                _dye_colors=getattr(task, '_dye_colors', frozenset())))
         if failure:
             result.update(strategy="FAILED", reason=failure)
         else:

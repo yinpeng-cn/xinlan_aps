@@ -8,7 +8,6 @@
     "order-management":{host:"orderManagementHost",template:"order-managementTemplate",styles:["assets/css/order-management.css","assets/css/hf-responsive-overrides.css"]},
     "process-data":{host:"processDataHost",template:"process-dataTemplate",styles:["assets/css/process-data.css","assets/css/process-admin.css","assets/css/hf-responsive-overrides.css"]},
     "message-center":{host:"messageCenterHost",template:"message-centerTemplate",styles:["assets/css/message-center.css"]},
-    "equipment-fault":{host:"equipmentFaultHost",template:"equipment-faultTemplate",styles:["assets/css/equipment-fault.css","assets/css/hf-responsive-overrides.css"]},
     "workshop-calendar":{host:"workshopCalendarHost",template:"workshop-calendarTemplate",styles:["assets/css/workshop-calendar.css"]},
     "system-settings":{host:"systemSettingsHost",template:"system-settingsTemplate",styles:["assets/css/system-settings.css","assets/css/p0-governance.css","assets/css/p0-operations.css","assets/css/system-admin.css","assets/css/hf-responsive-overrides.css"]},
     "yarn-purchase":{host:"yarnPurchaseHost",template:"yarn-purchaseTemplate",styles:["assets/css/yarn-inventory.css","assets/css/purchase-plan.css"]}
@@ -34,7 +33,6 @@
     "warp-beam":{group:"资源与基础资料",label:"织轴管理"},
     "reed-management":{group:"资源与基础资料",label:"钢筘管理"},
     "workshop-calendar":{group:"资源与基础资料",label:"车间日历"},
-    "equipment-fault":{group:"资源与基础资料",label:"设备状态与停机记录"},
     "yarn-purchase":{group:"纱线管理",modes:{inventory:"纱线库存预警",transit:"采购待到",leftover:"筒脚料库存",purchase:"采购计划管理"}},
     "message-center":{group:"消息中心",label:"消息与待办"},
     "system-settings":{group:"系统设置",label:"系统设置"}
@@ -59,6 +57,7 @@
     if(subTarget)subTarget.classList.add("active");
   }
   function show(name="plan",mode=""){
+    if(name!=="plan"&&!registry[name])return;
     if(name!==currentName){previousName=currentName;previousMode=""}
     currentName=name;
     const external=name!=="plan";

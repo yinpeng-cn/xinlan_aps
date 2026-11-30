@@ -147,6 +147,8 @@ def test_real_formal_refresh_rebuilds_or_restores_without_accepting_stale_envelo
         async def execute(self,statement,params=None):
             if str(statement).startswith('DELETE'):
                 self.deleted+=1;return Result([])
+            if 'SELECT members.task_id, card.warp_color' in str(statement):
+                return Result([(t.id, 'BLUE') for t in tasks])
             return Result(next(self.reads, []))
         async def scalars(self,statement):return Result(next(self.scalar_reads))
         def add(self,value):self.added.append(value)
@@ -208,6 +210,8 @@ def test_formal_refresh_falls_back_to_forward_with_due_risk(monkeypatch):
         async def execute(self,statement,params=None):
             if str(statement).startswith('DELETE'):
                 self.deleted+=1;return Result([])
+            if 'SELECT members.task_id, card.warp_color' in str(statement):
+                return Result([(t.id, 'BLUE') for t in tasks])
             return Result(next(self.reads, []))
         async def scalars(self,statement):return Result(next(self.scalar_reads))
         def add(self,value):self.added.append(value)
@@ -259,6 +263,8 @@ def test_formal_refresh_asap_anchor_never_plans_in_the_past(monkeypatch):
         async def execute(self,statement,params=None):
             if str(statement).startswith('DELETE'):
                 self.deleted+=1;return Result([])
+            if 'SELECT members.task_id, card.warp_color' in str(statement):
+                return Result([(t.id, 'BLUE') for t in tasks])
             return Result(next(self.reads, []))
         async def scalars(self,statement):return Result(next(self.scalar_reads))
         def add(self,value):self.added.append(value)

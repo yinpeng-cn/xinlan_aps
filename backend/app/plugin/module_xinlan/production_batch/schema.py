@@ -1,7 +1,7 @@
 from datetime import datetime
 from decimal import Decimal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class ProductionBatchQuery:
@@ -42,6 +42,29 @@ class ProductionBatchConfirmSchema(BaseModel):
     """确认批次时记录操作说明；数据库当前没有单独的确认备注字段。"""
 
     reason: str | None = Field(default=None, max_length=512)
+
+
+class ProductionBatchWithdrawSchema(BaseModel):
+    """撤回指定计划中的订单确认轮次；batch_ids 用于消歧同计划多轮。"""
+
+    plan_id: int = Field(..., gt=0)
+    batch_ids: list[int] | None = Field(default=None, min_length=1, max_length=256)
+    reason: str = Field(..., min_length=1, max_length=512)
+
+    @field_validator("batch_ids")
+    @classmethod
+    def validate_batch_ids(cls, value: list[int] | None) -> list[int] | None:
+        if value is not None and (any(batch_id <= 0 for batch_id in value) or len(set(value)) != len(value)):
+            raise ValueError("批次 ID 必须为正数且不能重复")
+        return value
+
+    @field_validator("reason")
+    @classmethod
+    def validate_reason(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("必须填写撤回原因")
+        return value
 
 
 class ProductionBatchSyncSchema(BaseModel):

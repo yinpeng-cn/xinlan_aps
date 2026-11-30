@@ -7,6 +7,7 @@ from .service import _BATCH_SELECT
 from .order_card import ORDER_CARD_SELECT
 from .history_projection import project_contexts
 from .batch_capacity import apply_batch_capacities
+from .production_stage import load_production_stage_facts
 
 _SUMMARY_SQL = (
     """
@@ -60,6 +61,8 @@ FROM (
         'batch_capacity', resources.capacity,
         'batches', COALESCE(batches.rows, '[]'::jsonb),
         'scheme_history', COALESCE(history.rows, '[]'::jsonb),
+        'scheme_history_all', COALESCE((SELECT jsonb_agg(a.after_json ORDER BY a.operated_at, a.id)
+            FROM snapshots a WHERE a.after_json ->> 'productionOrderNo' = po.production_order_no), '[]'::jsonb),
         'tail_batches', COALESCE(history.latest -> 'tailBatches', '[]'::jsonb)
     ) AS context
     FROM selected po
@@ -215,6 +218,15 @@ async def list_order_summaries(
     )
     row = result.mappings().one()
     items = row["items"]
+    stage_facts = await load_production_stage_facts(
+        session,
+        tenant_id,
+        [int(item["production_order_id"]) for item in items if item.get("production_order_id") is not None],
+    )
+    for item in items:
+        facts = stage_facts.get(int(item["production_order_id"])) if item.get("production_order_id") else None
+        item["production_stage"] = facts["production_stage"] if facts else "待确认"
+        item["production_stage_facts"] = facts
     await apply_batch_capacities(session, tenant_id, items)
     items = await project_contexts(session, tenant_id, items)
     total = row["total"]

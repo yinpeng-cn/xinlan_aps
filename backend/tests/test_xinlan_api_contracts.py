@@ -1,4 +1,5 @@
 import asyncio
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -29,6 +30,47 @@ from app.plugin.module_xinlan.schedule.controller import ScheduleRouter
 from app.plugin.module_xinlan.schedule.schema import ScheduleAdjustSchema, ScheduleGenerateSchema
 from app.plugin.module_xinlan.schedule.service import ScheduleService
 from main import create_app
+
+
+def test_batch_auto_schedule_retries_incomplete_plan_without_locking_assumed_machine(monkeypatch) -> None:
+    service = ProductionBatchService
+    context = {"batches": [{"id": 7, "status": "READY"}, {"id": 8, "status": "MATERIAL_WAIT"}]}
+    risk = {"batch_id": 8, "label": "设备恢复假设", "detail": "设备 M1 当前停机"}
+    plan = {"id": 21, "summary": {"assumed_machine_recovery": [risk]}}
+    generate = AsyncMock(side_effect=[{"plan": {"id": 20}}, {"plan": plan}])
+    missing_batch = CustomException(msg="批次未全部生成链路", status_code=409, data={"missing_batch_ids": [8]})
+    check_coverage = AsyncMock(side_effect=[missing_batch, None])
+    confirm_plan = AsyncMock()
+    trial = SimpleNamespace(summary=plan["summary"])
+    rolled_back = []
+
+    @asynccontextmanager
+    async def savepoint():
+        try:
+            yield
+        except CustomException as exc:
+            rolled_back.append(exc)
+            raise
+
+    monkeypatch.setattr(service, "get_order_context", AsyncMock(return_value=context))
+    monkeypatch.setattr(service, "confirm_split_merge", AsyncMock(return_value=context))
+    monkeypatch.setattr(service, "generate_schedule_chain", generate)
+    monkeypatch.setattr(service, "_assert_plan_covers_batches", check_coverage)
+    monkeypatch.setattr(ScheduleService, "confirm_plan", confirm_plan)
+    monkeypatch.setattr(ScheduleService, "_get_plan", AsyncMock(return_value=trial))
+    monkeypatch.setattr(ScheduleService, "list_plans", AsyncMock(return_value=[plan]))
+
+    result = asyncio.run(service.confirm_and_generate_schedule_chain(
+        SimpleNamespace(begin_nested=savepoint, flush=AsyncMock()), "1", "PO1", ProductionBatchPlanSchema(), None,
+    ))
+
+    assert rolled_back == [missing_batch]
+    assert [call.kwargs["assume_machine_recovery"] for call in generate.await_args_list] == [False, True]
+    assert generate.await_args.kwargs["allow_material_wait_batch_ids"] == {8}
+    confirm_plan.assert_not_awaited()
+    assert result["formal_schedule_status"] == "blocked"
+    assert result["risks"] == trial.summary["automatic_schedule_risks"] == [risk]
+    assert trial.summary["automatic_schedule_risk_batch_ids"] == [7, 8]
 
 
 def test_piece_dye_workshop_choice_is_required_and_tenant_scoped() -> None:
@@ -419,6 +461,7 @@ def test_production_batch_routes_require_schedule_permissions() -> None:
             ("POST", "/production-batches/by-order/{production_order_no}/generate-schedule-chain"): "module_xinlan:schedule:generate",
             ("POST", "/production-batches/by-order/{production_order_no}/confirm-and-generate-schedule-chain"): "module_xinlan:schedule:confirm",
             ("POST", "/production-batches/by-order/{production_order_no}/recalculate-split-merge"): "module_xinlan:schedule:confirm",
+            ("POST", "/production-batches/by-order/{production_order_no}/withdraw-chain"): "module_xinlan:schedule:confirm",
             ("POST", "/production-batches/{batch_id}/confirm"): "module_xinlan:schedule:confirm",
     }
     actual = {}
@@ -463,6 +506,45 @@ def test_confirm_and_generate_requires_both_permissions(monkeypatch, granted, al
         user=SimpleNamespace(id=1, is_superuser=False, roles=[SimpleNamespace(id=1, status="0")]),
     )
 
+    if allowed:
+        assert asyncio.run(permission(auth)) is auth
+    else:
+        with pytest.raises(CustomException) as error:
+            asyncio.run(permission(auth))
+        assert error.value.status_code == 403
+
+
+@pytest.mark.parametrize(
+    ("granted", "allowed"),
+    [
+        (["confirm"], False),
+        (["adjust"], False),
+        (["confirm", "adjust"], True),
+    ],
+)
+def test_withdraw_chain_requires_confirm_and_adjust_permissions(monkeypatch, granted, allowed) -> None:
+    route = next(
+        route for route in ProductionBatchRouter.routes
+        if route.path.endswith("/withdraw-chain")
+    )
+    permission = next(
+        dependency.call for dependency in route.dependant.dependencies
+        if type(dependency.call).__name__ == "AuthPermission"
+    )
+    assert permission.require_all is True
+    assert permission.permissions == [
+        "module_xinlan:schedule:confirm",
+        "module_xinlan:schedule:adjust",
+    ]
+    monkeypatch.setattr(permission, "redis", None)
+    role_menus = SimpleNamespace(fetchall=lambda: [(10,)])
+    menus = SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: [
+        SimpleNamespace(permission=f"module_xinlan:schedule:{name}") for name in granted
+    ]))
+    auth = SimpleNamespace(
+        db=SimpleNamespace(execute=AsyncMock(side_effect=[role_menus, menus])),
+        user=SimpleNamespace(id=1, is_superuser=False, roles=[SimpleNamespace(id=1, status="0")]),
+    )
     if allowed:
         assert asyncio.run(permission(auth)) is auth
     else:

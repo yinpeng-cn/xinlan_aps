@@ -33,6 +33,7 @@ export interface ProductionBatchQuery {
 }
 
 export interface ProductionBatchContext {
+  production_stage?: string;
   production_order_no: string;
   production_order_id: number;
   production_order?: Record<string, unknown> | null;
@@ -130,6 +131,14 @@ export const XinlanProductionBatchAPI = {
       method: "post",
       timeout: CHAIN_GENERATION_TIMEOUT_MS,
       data: { plan_name, reason, tail_option, batch_capacity, schedule_qty, dye_workshop_code, merge_proposal_id },
+    });
+  },
+
+  withdrawChain(productionOrderNo: string, planId: number, reason: string, batchIds: number[]) {
+    return request<ApiResponse<ProductionBatchContext>>({
+      url: `${API_PATH}/by-order/${encodeURIComponent(productionOrderNo)}/withdraw-chain`,
+      method: "post",
+      data: { plan_id: planId, reason, batch_ids: batchIds },
     });
   },
 

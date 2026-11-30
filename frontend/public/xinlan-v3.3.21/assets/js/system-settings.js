@@ -493,6 +493,7 @@
     {section:'lock',field:'strict_readiness',panel:'panel-lock',label:'锁定前齐套校验',kind:'switch'},
     {section:'lock',field:'unlock_role',panel:'panel-lock',label:'最低解锁角色',kind:'text'},
     {section:'lock',field:'resource_release',panel:'panel-lock',label:'资源联动释放',kind:'switch'},
+    {section:'resource',field:'dye_changeover_minutes',id:'dyeChangeoverMinutes',panel:'panel-resource',label:'染线换装间隔',kind:'number',min:0,integer:true},
     {section:'resource',field:'beam_machine_ratio',panel:'panel-resource',label:'织机 : 织轴配比',kind:'number'},
     {section:'resource',field:'beam_forecast_days',panel:'panel-resource',label:'织轴需求预测窗口',kind:'number'},
     {section:'resource',field:'beam_turnaround_hours',panel:'panel-resource',label:'织轴了机周转缓冲',kind:'number'},

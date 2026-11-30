@@ -8,7 +8,8 @@ const start = new Date('2026-11-26T02:00:00Z');
 const end = new Date('2026-11-26T03:00:00Z');
 const task = {id:'DB-TASK-2811', machine:'P6', order:'MW262000', color:'白纬', qty:2000, status:'locked', process:'片染'};
 const ctx = vm.createContext({
-  Date, Math, Number, String, A:[task], machine:{id:'P6'}, bars:[],
+  Date, Math, Number, String, matchingPlans:[task], resource:{id:'P6'}, weaving:false, bars:[],
+  resourceLabels:[], renderResource:()=>'', totalTimelineHeight:0,
   s:new Date('2026-11-25T16:00:00Z'), viewDays:14,
   ganttFocusedTaskId:task.id, ganttEditMode:false, ganttDraftSnapshots:new Map(), machineStops:[],
   xinlanGanttStartDate:()=>start, xinlanGanttEndDate:()=>end,
@@ -22,9 +23,7 @@ const ctx = vm.createContext({
 vm.runInContext(pick('  function xinlanGanttScale()', '  function xinlanSnapHalfHour('),ctx);
 vm.runInContext(pick('  function xinlanGanttClipSpans(', '  function xinlanGanttGapSpans('),ctx);
 vm.runInContext('const scale=xinlanGanttScale(), dayW=scale.dayW;',ctx);
-const from=source.indexOf('      A.filter((plan) => plan.machine === machine.id',source.indexOf('  function xe()'));
-const to=source.indexOf('      rows.push(',from);
-const render=source.slice(from,to);
+const render=`{${pick('      const rowPlans = (weaving', '      const rowAttribute = weaving')}}`;
 vm.runInContext(render,ctx);
 const html=ctx.bars.join('');
 assert.match(html,/task-bar locked.*narrow tight/);
@@ -33,6 +32,7 @@ assert.match(html,/class="task-seg"/,'short production segment remains visible')
 assert.match(html,/task-short-label/);
 assert.match(html,/MW262000 · 2,000米/);
 assert.match(html,/2026-11-26T02:00:00.000Z.*2026-11-26T03:00:00.000Z/);
-ctx.bars.length=0;ctx.ganttFocusedTaskId='';vm.runInContext(render,ctx);
-assert.doesNotMatch(ctx.bars.join(''),/task-short-label/,'unfocused tiny tasks use their tooltip without overlapping labels');
-console.log('PASS: one-hour Gantt geometry, production segment, focused full label and unfocused tooltip');
+ctx.bars.length=0;ctx.ganttFocusedTaskId='';ctx.viewDays=0.5;vm.runInContext(render,ctx);
+assert.match(ctx.bars.join(''),/task-bar locked/,'the short task remains visible at the right edge');
+assert.doesNotMatch(ctx.bars.join(''),/task-short-label/,'unfocused tiny tasks use their tooltip when there is no room for a label');
+console.log('PASS: one-hour Gantt geometry, production segment, focused full label and right-edge tooltip');

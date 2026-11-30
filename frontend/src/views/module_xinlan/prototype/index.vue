@@ -67,6 +67,7 @@ interface XinlanWindow extends Window {
         dyeWorkshopCode?: string,
         mergeProposalId?: number,
       ) => Promise<unknown>;
+      withdrawChain: (productionOrderNo: string, planId: number, reason: string, batchIds: number[]) => Promise<unknown>;
       recalculateSplitMerge: (productionOrderNo: string, reason?: string) => Promise<unknown>;
       generateSplitMergeProposals: (productionOrderNo: string, batchCapacity?: number) => Promise<unknown>;
       generateScheduleChain: (productionOrderNo: string, planName?: string, reason?: string) => Promise<unknown>;
@@ -319,6 +320,10 @@ function installCustomerBridge() {
           dyeWorkshopCode,
           mergeProposalId,
         );
+        return response.data.data;
+      },
+      async withdrawChain(productionOrderNo, planId, reason, batchIds) {
+        const response = await XinlanProductionBatchAPI.withdrawChain(productionOrderNo, planId, reason, batchIds);
         return response.data.data;
       },
       async recalculateSplitMerge(productionOrderNo, reason) {

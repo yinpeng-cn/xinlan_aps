@@ -5,7 +5,9 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from app.plugin.module_xinlan.schedule.preparation_windows import preparation_rules, preparation_windows
+from app.plugin.module_xinlan.schedule.preparation_windows import (
+    dye_changeover_minutes, preparation_rules, preparation_windows,
+)
 from app.plugin.module_xinlan.schedule.backward import place_backward
 from app.plugin.module_xinlan.schedule.service import ScheduleService
 from app.api.v1.module_system.params.schema import ParamsCreateSchema, ParamsUpdateSchema
@@ -37,6 +39,22 @@ def test_zero_leads_share_dye_start_boundary():
     assert row['preparation_start_at'] == row['warping_start_at'] == START.isoformat()
     assert row['preparation_end_at'] == START.isoformat()
     assert row['warping_end_at'] == START.isoformat()
+
+
+def test_dye_gap_defaults_to_150_until_published():
+    draft = {'settingsPayload': {'resource': {'dye_changeover_minutes': 30}}}
+    assert dye_changeover_minutes({'draft': draft}) == 150
+    assert dye_changeover_minutes({'resource': {'dye_changeover_minutes': 60}, 'draft': draft}) == 60
+    assert dye_changeover_minutes({'published': {'resource': {'dye_changeover_minutes': 0}}, 'draft': draft}) == 0
+
+
+@pytest.mark.parametrize('value', [-1, 0.5, True, None, ''])
+def test_setting_rejects_invalid_dye_gap_in_draft_and_published(value):
+    payload = {'resource': {'dye_changeover_minutes': value}}
+    for document in ({'draft': {'settingsPayload': payload}}, {'published': payload}):
+        with pytest.raises(ValueError, match="染线换装间隔"):
+            ParamsUpdateSchema(config_name='规则', config_key='xinlan_operational_rules',
+                               config_value=json.dumps(document))
 
 
 def test_draft_cannot_affect_published_and_nested_legacy_draft_is_safe():

@@ -13,6 +13,7 @@ from .schema import (
     ProductionBatchPlanSchema,
     ProductionBatchQuery,
     ProductionBatchSyncSchema,
+    ProductionBatchWithdrawSchema,
 )
 from .service import ProductionBatchService
 from .summary import list_order_summaries
@@ -144,7 +145,7 @@ async def generate_schedule_chain_controller(
     )
 
 
-@ProductionBatchRouter.post("/by-order/{production_order_no}/confirm-and-generate-schedule-chain", summary="确认方案并生成排产链路")
+@ProductionBatchRouter.post("/by-order/{production_order_no}/confirm-and-generate-schedule-chain", summary="确认拆合缸方案并自动排产")
 async def confirm_and_generate_schedule_chain_controller(
     production_order_no: str,
     data: ProductionBatchPlanSchema,
@@ -157,12 +158,15 @@ async def confirm_and_generate_schedule_chain_controller(
         )),
     ],
 ) -> ResponseSchema[dict]:
-    return ResponseSchema(
-        data=await ProductionBatchService.confirm_and_generate_schedule_chain(
-            db, auth.tenant_id, production_order_no, data, auth.user.id if auth.user else None
-        ),
-        msg="方案确认并排产链路生成成功",
+    result = await ProductionBatchService.confirm_and_generate_schedule_chain(
+        db, auth.tenant_id, production_order_no, data, auth.user.id if auth.user else None
     )
+    messages = {
+        "confirmed": "方案已确认并完成自动排产",
+        "blocked": "试算已完成，排产资源待复核",
+        "deferred": "方案已确认，尾量已暂缓生产",
+    }
+    return ResponseSchema(data=result, msg=messages[result["formal_schedule_status"]])
 
 
 @ProductionBatchRouter.post("/by-order/{production_order_no}/recalculate-split-merge", summary="重新计算拆合缸方案")
@@ -177,6 +181,34 @@ async def recalculate_split_merge_controller(
             db, auth.tenant_id, production_order_no, data, auth.user.id if auth.user else None
         ),
         msg="拆合缸方案已回滚，可重新计算",
+    )
+
+
+@ProductionBatchRouter.post(
+    "/by-order/{production_order_no}/withdraw-chain",
+    summary="撤回指定排产链路并恢复生产批次确认",
+)
+async def withdraw_schedule_chain_controller(
+    production_order_no: str,
+    data: ProductionBatchWithdrawSchema,
+    db: Annotated[AsyncSession, Depends(db_getter)],
+    auth: Annotated[
+        AuthSchema,
+        Depends(AuthPermission(
+            ["module_xinlan:schedule:confirm", "module_xinlan:schedule:adjust"],
+            require_all=True,
+        )),
+    ],
+) -> ResponseSchema[dict]:
+    return ResponseSchema(
+        data=await ProductionBatchService.withdraw_schedule_chain(
+            db,
+            auth.tenant_id,
+            production_order_no,
+            data,
+            auth.user.id if auth.user else None,
+        ),
+        msg="排产链路已撤回，生产批次已恢复确认状态",
     )
 
 

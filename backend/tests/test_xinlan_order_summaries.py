@@ -34,10 +34,17 @@ def test_internal_summary_calls_cannot_bypass_page_bounds(page, page_size):
     session.execute.assert_not_called()
 
 
-def test_summary_http_validates_pages_and_uses_authenticated_tenant():
+def test_summary_http_validates_pages_and_uses_authenticated_tenant(monkeypatch):
+    async def empty_stage_facts(*_args, **_kwargs):
+        return {1: {"production_stage": "待确认"}}
+
+    monkeypatch.setattr(
+        "app.plugin.module_xinlan.production_batch.summary.load_production_stage_facts",
+        empty_stage_facts,
+    )
     session = session_with({
         "total": 2,
-        "items": [{"production_order_no": "PO-1", "detail_loaded": False}],
+        "items": [{"production_order_no": "PO-1", "production_order_id": 1, "detail_loaded": False}],
     })
     app = FastAPI()
     app.include_router(ProductionBatchRouter)
@@ -55,4 +62,4 @@ def test_summary_http_validates_pages_and_uses_authenticated_tenant():
     response = client.get("/production-batches/order-summaries?page_size=1")
     assert response.status_code == 200
     assert response.json()["data"]["has_more"] is True
-    assert session.execute.call_args.args[1]["tenant_id"] == "tenant-authenticated"
+    assert session.execute.call_args_list[0].args[1]["tenant_id"] == "tenant-authenticated"

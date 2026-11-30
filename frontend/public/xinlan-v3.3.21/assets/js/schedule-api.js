@@ -93,7 +93,7 @@
       ? overview.tasks
       : overviewPlans(overview).flatMap((plan) => plan?.tasks || []);
     // 页面任务不能按数组顺序覆盖原型对象；真实任务由车间接口补齐后再统一映射。
-    // 左侧“联动排产总览”按生产批次统计，不按染色/织造工序任务数统计。
+    // 接口批次数按去重后的生产批次统计。
     const batchIds = new Set();
     backendTasks.forEach((task) => {
       if (task?.batch_id != null) batchIds.add(String(task.batch_id));
@@ -102,8 +102,6 @@
       }
     });
     latestOverviewBatchCount = batchIds.size;
-    const node = document.getElementById("overviewTabCount");
-    if (node) node.textContent = String(latestOverviewBatchCount);
   }
 
   function queryString(params = {}) {

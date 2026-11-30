@@ -6,14 +6,24 @@ const pick=(name,next)=>source.slice(source.indexOf(`  function ${name}(`),sourc
 const ctx=vm.createContext({ xinlanChainPlanned:c=>c.linkedScheduled===true,
  xinlanGanttStartDate:r=>new Date(r.start),xinlanGanttEndDate:r=>new Date(r.end),
  xinlanChainWarpingWindow:()=>({start:''}),F:String,O:[],me:()=>null,xinlanCandidateMachines:()=>[],xinlanOverviewWarpHandover:()=>({progressText:'',timeText:'正式排产后倒算',className:'scheduled'}) });
-vm.runInContext(pick('xinlanFormalTaskForDue','xinlanChainDueVerdict')+pick('xinlanDisplayQuantity','xinlanCheckProseClean')+pick('xinlanPlannedMomentText','xinlanBeamLedgerType')+pick('xinlanOverviewDyeTiming','xinlanOverviewDyeCard')+pick('xinlanOverviewDyeCard','xinlanSchemeResourceRecommendationHtml'),ctx);
+vm.runInContext(pick('xinlanFormalTaskForDue','xinlanChainDueVerdict')+pick('xinlanDisplayQuantity','xinlanCheckProseClean')+pick('xinlanPlannedMomentText','xinlanBeamLedgerType')+pick('xinlanOverviewTrialLabel','xinlanOverviewFilteredSchemes')+pick('xinlanOverviewDyeTiming','xinlanOverviewDyeCard')+pick('xinlanOverviewDyeCard','xinlanSchemeResourceRecommendationHtml'),ctx);
 const d={id:'D1',backendTaskId:1,backendPlanStatus:'CONFIRMED',backendTaskStatus:'SCHEDULED',backendLockState:'LOCKED',ganttStartAt:'2026-10-30T00:00:00Z',ganttEndAt:'2026-10-30T01:30:00Z',order:'PO1',batchNo:'B1',qty:2000};
 const timing=rows=>ctx.xinlanOverviewDyeTiming({chains:[]},rows);
 let checks=0;
 const check=f=>{f();checks++;};
 check(()=>{const r=timing([d]);assert.equal(r.statusText,'已排');assert.equal(r.durationText,'1.5小时');assert.match(r.windowText,/08:00.*09:30/);});
-check(()=>{const r=timing([{...d,backendTaskStatus:'PLANNED',backendLockState:'UNLOCKED'}]);assert.equal(r.statusText,'待排');assert.equal(r.windowText,'正式排产时计算');});
-check(()=>assert.equal(timing([{...d,backendPlanStatus:'TRIAL'}]).statusText,'待排'));
+check(()=>{const r=timing([{...d,backendTaskStatus:'PLANNED',backendLockState:'UNLOCKED'}]);assert.equal(r.statusText,'试算参考');assert.match(r.windowText,/08:00.*09:30/);});
+check(()=>assert.equal(timing([{...d,backendPlanStatus:'TRIAL',backendPlacementStrategy:'BACKWARD'}]).statusText,'倒排参考'));
+Object.assign(ctx,{Ct:chain=>chain.tasks,xinlanSchemeProductionStatus:scheme=>scheme.state,aa:scheme=>({className:scheme.conclusion || 'ok'})});
+check(()=>{
+  const group=ctx.xinlanOverviewScheduleGroup;
+  const scheme={chains:[{tasks:[d]}],state:'formal'};
+  assert.equal(group(scheme,{hasRisk:false}),'formal');
+  assert.equal(group(scheme,{hasRisk:true}),'risk');
+  assert.equal(group({...scheme,state:'trial'},{hasRisk:false}),'risk');
+  assert.equal(group({...scheme,conclusion:'warn'},{hasRisk:false}),'risk');
+  assert.equal(group({...scheme,chains:[{tasks:[{...d,ganttEndAt:null}]}]},{hasRisk:true}),'');
+});
 check(()=>{const r=timing([d,{...d,id:'D2',backendTaskId:2,backendTaskStatus:'PLANNED',backendLockState:'UNLOCKED'}]);assert.equal(r.statusText,'部分已排');assert.match(r.windowText,/部分已排/);});
 check(()=>assert.equal(timing([{...d,backendTaskStatus:'RUNNING',backendLockState:'UNLOCKED'}]).statusText,'生产中'));
 check(()=>assert.equal(timing([{...d,backendTaskStatus:'COMPLETED',backendLockState:'UNLOCKED'}]).statusText,'已完成'));
