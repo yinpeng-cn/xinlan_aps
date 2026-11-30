@@ -52,6 +52,21 @@ assert.match(
   "容量输入框必须使用可读的浅色背景",
 );
 assert.match(
+  styles,
+  /\.piece-dye-workshop-field\s*\{[\s\S]*?grid-template-columns:\s*minmax\(0, 1fr\)[\s\S]*?align-items:\s*stretch/,
+  "染色适配车间的标签和下拉框必须上下排列",
+);
+assert.match(
+  source,
+  /const XINLAN_BEAM_DYE_WORKSHOPS = Object\.freeze\(\[\s*\{ code: "WS-DY-03", name: "束染车间" \}/,
+  "束染工序必须提供束染车间选项",
+);
+assert.match(
+  source,
+  /if \(xinlanIsBeamDyeCard\(card\)\) return XINLAN_BEAM_DYE_WORKSHOPS/,
+  "束染工序必须复用染色适配车间下拉框",
+);
+assert.match(
   source,
   /type=\"number\" min=\"1\" max=\"50000\" step=\"100\" value=\"\$\{e\}\" aria-label=\"单批参考容量\"/,
   "固定单批容量允许直接编辑 800 米等小于 1000 的值",

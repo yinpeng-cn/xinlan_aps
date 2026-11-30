@@ -344,13 +344,18 @@ class ProductionBatchService:
         )
 
     @staticmethod
-    def _is_piece_dye_context(context: dict) -> bool:
+    def _dye_type_context(context: dict) -> str | None:
         dye_mode = str((context.get("scheduling_parameters") or {}).get("dye_mode") or "").strip()
         operation_names = " ".join(
             str(row.get("operation_name") or "")
             for row in (context.get("process_card") or {}).get("operations", [])
         )
-        return "片染" in f"{dye_mode} {operation_names}"
+        dye_context = f"{dye_mode} {operation_names}"
+        if "片染" in dye_context:
+            return "片染"
+        if "束染" in dye_context:
+            return "束染"
+        return None
 
     @classmethod
     async def _validate_dye_workshop_choice(
@@ -360,14 +365,18 @@ class ProductionBatchService:
         context: dict,
         workshop_code: str | None,
     ) -> dict | None:
-        is_piece_dye = cls._is_piece_dye_context(context)
+        dye_type = cls._dye_type_context(context)
         code = str(workshop_code or "").strip()
-        if is_piece_dye and not code:
-            raise CustomException(msg="请选择片染适配车间", status_code=400)
+        if dye_type and not code:
+            raise CustomException(msg=f"请选择{dye_type}适配车间", status_code=400)
         if not code:
             return None
-        if not is_piece_dye:
-            raise CustomException(msg="只有片染工序可以选择片染适配车间", status_code=400)
+        if not dye_type:
+            raise CustomException(msg="只有片染或束染工序可以选择染色适配车间", status_code=400)
+        allowed_workshop_names = {
+            "片染": {"片染车间", "片染二车间"},
+            "束染": {"束染车间"},
+        }[dye_type]
         row = (
             await session.execute(
                 text(
@@ -376,15 +385,15 @@ class ProductionBatchService:
                     FROM public.xinlan_workshop
                     WHERE tenant_id = :tenant_id
                       AND workshop_code = :workshop_code
-                      AND workshop_name IN ('片染车间', '片染二车间')
+                      AND workshop_name IN ('片染车间', '片染二车间', '束染车间')
                     LIMIT 1
                     """
                 ),
                 {"tenant_id": tenant_id, "workshop_code": code},
             )
         ).mappings().first()
-        if row is None:
-            raise CustomException(msg="片染适配车间不存在或不属于当前租户", status_code=400)
+        if row is None or row["workshop_name"] not in allowed_workshop_names:
+            raise CustomException(msg=f"{dye_type}适配车间不存在或不属于当前租户", status_code=400)
         return _as_dict(row)
 
     @staticmethod

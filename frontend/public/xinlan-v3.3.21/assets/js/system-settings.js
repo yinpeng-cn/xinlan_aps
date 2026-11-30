@@ -858,12 +858,14 @@
   const savedCalendar={dyeing:{},weaving:{}};
   const workshopCodes={dyeing:'WS-DY-01',weaving:'WS-WV-01'};
   let persistedTemplates=[];
+  let shiftResourceOptions={dye_workshops:[],loom_types:[]};
   const calendarToken=()=>{for(const storage of [window.localStorage,window.sessionStorage]){const raw=storage.getItem('access_token');if(raw){try{const v=JSON.parse(raw);return typeof v==='string'?v:(v?.access_token||raw)}catch(_){return raw}}}return ''};
   async function calendarApi(path,options={}){const response=await fetch(`/api/v1${path}`,{...options,credentials:'include',headers:{'Content-Type':'application/json',...(calendarToken()?{Authorization:`Bearer ${calendarToken()}`}:{}) ,...(options.headers||{})}});const body=await response.json().catch(()=>({}));if(!response.ok)throw new Error(body.detail||body.msg||`请求失败（${response.status}）`);return body.data;}
   async function loadUnifiedCalendar(){
     try{
-      const [rows,templates]=await Promise.all([calendarApi('/xinlan/workshop-calendars'),calendarApi('/xinlan/shift-templates')]);
+      const [rows,templates,resources]=await Promise.all([calendarApi('/xinlan/workshop-calendars'),calendarApi('/xinlan/shift-templates'),calendarApi('/xinlan/shift-templates/resource-options')]);
       persistedTemplates=Array.isArray(templates)?templates:[];
+      shiftResourceOptions=resources&&typeof resources==='object'?resources:{dye_workshops:[],loom_types:[]};
       Object.keys(savedCalendar).forEach(key=>{savedCalendar[key]={};});
       (Array.isArray(rows)?rows:[]).forEach(row=>{const key=String(row.resource_code||'').includes('WV')?'weaving':String(row.resource_code||'').includes('DY')?'dyeing':null;if(!key)return;const date=String(row.start_at||'').slice(0,10);if(!date)return;const type=String(row.calendar_type||'WORK').toLowerCase();savedCalendar[key][date]={type:type==='holiday'?'holiday':(type==='stop'||type==='maintenance')?'off':'work',remark:row.reason||row.shift_name||'',shifts:row.shift_name||''};});
       renderWorkshopCalendar();
@@ -975,11 +977,14 @@
     const nonProdHours=Number(document.getElementById('calendarNonProdHours').value||0);
     const remark=document.getElementById('calendarRemark').value.trim();
     const workshop=activeWorkshop(), calendarType=type==='holiday'?'HOLIDAY':type==='off'?'STOP':'WORK';
-    let template=persistedTemplates.find(row=>Array.isArray(row.shifts)&&row.shifts.length===shifts);
+    const requiredScope=workshop==='dyeing'?'WS-DY-01':'WEAVING';
+    let template=persistedTemplates.find(row=>row.scope_code===requiredScope&&Array.isArray(row.shifts)&&row.shifts.length===shifts);
     try{
       if(!template){
         const generated=(shiftTemplates[shifts]||shiftTemplates[2]).map(item=>{const parts=item[1].split(' - ');return {name:item[0],start:parts[0],end:parts[1],breakMinutes:0};});
-        template=await calendarApi('/xinlan/shift-templates',{method:'POST',body:JSON.stringify({template_code:`${workshop.toUpperCase()}-${shifts}SHIFT`,template_name:`${workshop==='dyeing'?'染色':'织造'}${shifts}班模板`,shifts:generated,active:true})});
+        const dyeMachineCodes=workshop==='dyeing'?(shiftResourceOptions.dye_workshops||[]).find(item=>item.code==='WS-DY-01')?.dye_lines?.map(item=>item.code)||[]:[];
+        const loomTypeQuantities=workshop==='weaving'?(shiftResourceOptions.loom_types||[]).map(item=>({loom_type:item.type,quantity:1})):[];
+        template=await calendarApi('/xinlan/shift-templates',{method:'POST',body:JSON.stringify({template_code:`${workshop.toUpperCase()}-${shifts}SHIFT`,template_name:`${workshop==='dyeing'?'染色':'织造'}${shifts}班模板`,shifts:generated,scope_code:requiredScope,dye_machine_codes:dyeMachineCodes,loom_type_quantities:loomTypeQuantities,active:true})});
         persistedTemplates.push(template);
       }
       await Promise.all([...set].map(key=>calendarApi('/xinlan/workshop-calendars',{method:'POST',body:JSON.stringify({resource_type:'WORKSHOP',resource_code:workshopCodes[workshop],calendar_type:calendarType,shift_template_id:calendarType==='WORK'?template.id:null,start_at:`${key}T00:00:00`,end_at:`${key}T23:59:59`,shift_name:(template.shifts||[]).map(item=>`${item.name} ${item.start}—${item.end}`).join('、'),reason:remark||'系统设置维护',status:'ACTIVE'})})));

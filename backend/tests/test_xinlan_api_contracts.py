@@ -62,14 +62,37 @@ def test_piece_dye_workshop_choice_is_required_and_tenant_scoped() -> None:
         ))
 
 
-def test_non_piece_dye_does_not_require_workshop_choice() -> None:
+def test_beam_dye_workshop_choice_is_required_and_scoped() -> None:
     beam_dye = {
         "scheduling_parameters": {"dye_mode": "束染"},
         "process_card": {"operations": [{"operation_name": "束染"}]},
     }
-    assert asyncio.run(ProductionBatchService._validate_dye_workshop_choice(
-        SimpleNamespace(), "1", beam_dye, None,
-    )) is None
+    with pytest.raises(CustomException, match="请选择束染适配车间"):
+        asyncio.run(ProductionBatchService._validate_dye_workshop_choice(
+            SimpleNamespace(), "1", beam_dye, None,
+        ))
+
+    valid_result = SimpleNamespace(
+        mappings=lambda: SimpleNamespace(
+            first=lambda: {"id": 3, "workshop_code": "WS-DY-03", "workshop_name": "束染车间"}
+        )
+    )
+    session = SimpleNamespace(execute=AsyncMock(return_value=valid_result))
+    selected = asyncio.run(ProductionBatchService._validate_dye_workshop_choice(
+        session, "1", beam_dye, "WS-DY-03",
+    ))
+    assert selected == {"id": 3, "workshop_code": "WS-DY-03", "workshop_name": "束染车间"}
+
+    wrong_type_result = SimpleNamespace(
+        mappings=lambda: SimpleNamespace(
+            first=lambda: {"id": 1, "workshop_code": "WS-DY-01", "workshop_name": "片染车间"}
+        )
+    )
+    session.execute = AsyncMock(return_value=wrong_type_result)
+    with pytest.raises(CustomException, match="束染适配车间不存在或不属于当前租户"):
+        asyncio.run(ProductionBatchService._validate_dye_workshop_choice(
+            session, "1", beam_dye, "WS-DY-01",
+        ))
     assert ProductionBatchPlanSchema(dye_workshop_code="WS-DY-02").dye_workshop_code == "WS-DY-02"
     assert ScheduleGenerateSchema(dye_workshop_code="WS-DY-02").dye_workshop_code == "WS-DY-02"
 

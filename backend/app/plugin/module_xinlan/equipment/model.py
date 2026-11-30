@@ -161,6 +161,13 @@ class ShiftTemplateModel(MappedBase):
     template_code: Mapped[str] = mapped_column(String(64), nullable=False)
     template_name: Mapped[str] = mapped_column(String(128), nullable=False)
     shifts: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    # NULL 仅用于保留升级前没有适用范围信息的旧模板。
+    scope_code: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    dye_machine_codes: Mapped[list] = mapped_column(
+        JSON, nullable=False, default=list, server_default=text("'[]'::json")
+    )
+    # 旧版误把“染色线”保存成车间编码；保留字段供旧客户端兼容，新版以
+    # scope_code + dye_machine_codes 为准。
     dye_workshop_codes: Mapped[list] = mapped_column(
         JSON, nullable=False, default=list, server_default=text("'[]'::json")
     )

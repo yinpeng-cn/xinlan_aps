@@ -97,11 +97,25 @@ class ShiftTemplateLoomTypeQuantity(BaseModel):
     quantity: int = Field(..., ge=1)
 
 
+class ShiftTemplateShift(BaseModel):
+    name: str = Field(..., min_length=1, max_length=64)
+    start: str = Field(..., pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")
+    end: str = Field(..., pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")
+    breakMinutes: int = Field(default=0, ge=0, le=1439)
+
+
+ShiftTemplateScope = Literal[
+    "WS-DY-01", "WS-DY-02", "WS-DY-03", "WS-DY-04", "WEAVING", "ALL"
+]
+
+
 class ShiftTemplateCreate(BaseModel):
     template_code: str = Field(..., min_length=1, max_length=64)
     template_name: str = Field(..., min_length=1, max_length=128)
-    shifts: list[dict] = Field(default_factory=list)
-    dye_workshop_codes: list[str] = Field(..., min_length=1)
+    shifts: list[ShiftTemplateShift] = Field(..., min_length=1)
+    scope_code: ShiftTemplateScope
+    dye_machine_codes: list[str] = Field(default_factory=list)
+    dye_workshop_codes: list[str] = Field(default_factory=list)
     loom_type_quantities: list[ShiftTemplateLoomTypeQuantity] = Field(default_factory=list)
     active: bool = True
 
@@ -109,8 +123,10 @@ class ShiftTemplateCreate(BaseModel):
 class ShiftTemplateUpdate(BaseModel):
     template_code: str | None = Field(default=None, min_length=1, max_length=64)
     template_name: str | None = Field(default=None, min_length=1, max_length=128)
-    shifts: list[dict] | None = None
-    dye_workshop_codes: list[str] | None = Field(default=None, min_length=1)
+    shifts: list[ShiftTemplateShift] | None = Field(default=None, min_length=1)
+    scope_code: ShiftTemplateScope | None = None
+    dye_machine_codes: list[str] | None = None
+    dye_workshop_codes: list[str] | None = None
     loom_type_quantities: list[ShiftTemplateLoomTypeQuantity] | None = None
     active: bool | None = None
 

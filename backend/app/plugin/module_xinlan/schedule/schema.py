@@ -56,7 +56,7 @@ class ScheduleGenerateSchema(BaseModel):
         default=None,
         min_length=1,
         max_length=64,
-        description="生产批次确认时为片染工序选择的适配车间编码",
+        description="生产批次确认时为片染或束染工序选择的适配车间编码",
     )
 
 

@@ -42,9 +42,17 @@ _COMB_DENT_SUFFIX = re.compile(r"/\s*(\d+(?:\.\d+)?)")
 # 占用计划按业务周（周一 00:00 起）切窗口，用车间日历同一套东八区口径，避免跨零点错一天。
 _CN_TZ = timezone(timedelta(hours=8))
 
-SHIFT_TEMPLATE_DYE_WORKSHOP_NAMES = ("片染车间", "片染二车间")
-# 临时展示选项；客户提供正式织机类型词表后在这里统一替换。
-SHIFT_TEMPLATE_LOOM_TYPES = ("织机类型01", "织机类型02")
+SHIFT_TEMPLATE_DYE_WORKSHOPS = (
+    ("WS-DY-03", "束染车间"),
+    ("WS-DY-01", "片染车间"),
+    ("WS-DY-02", "片染二车间"),
+    ("WS-DY-04", "浆染车间"),
+)
+SHIFT_TEMPLATE_SCOPE_LABELS = {
+    **dict(SHIFT_TEMPLATE_DYE_WORKSHOPS),
+    "WEAVING": "织造车间",
+    "ALL": "全部车间",
+}
 
 # ?view=slim 只回排产注册表与台账表格消费的列：线上 1.4 万根轴按全量 41 列返回约 17.7MB，
 # 而计划排产注册表只用到这些字段；全量视图保持不变，供台账搜索/导出/编辑使用。
@@ -98,6 +106,9 @@ class ResourceService:
             "template_code": row.template_code,
             "template_name": row.template_name,
             "shifts": row.shifts or [],
+            "scope_code": row.scope_code,
+            "scope_name": SHIFT_TEMPLATE_SCOPE_LABELS.get(row.scope_code, "未配置（旧模板）"),
+            "dye_machine_codes": row.dye_machine_codes or [],
             "dye_workshop_codes": row.dye_workshop_codes or [],
             "loom_type_quantities": row.loom_type_quantities or [],
             "active": row.active,
@@ -149,56 +160,218 @@ class ResourceService:
     async def shift_template_resource_options(
         cls, session: AsyncSession, tenant_id: str
     ) -> dict:
-        rows = (await session.execute(
+        workshop_rows = (await session.execute(
             select(
+                WorkshopModel.id,
                 WorkshopModel.workshop_code,
                 WorkshopModel.workshop_name,
             ).where(
                 WorkshopModel.tenant_id == tenant_id,
-                WorkshopModel.workshop_name.in_(SHIFT_TEMPLATE_DYE_WORKSHOP_NAMES),
+                WorkshopModel.workshop_code.in_([row[0] for row in SHIFT_TEMPLATE_DYE_WORKSHOPS]),
             )
         )).all()
-        order = {name: index for index, name in enumerate(SHIFT_TEMPLATE_DYE_WORKSHOP_NAMES)}
-        dye_workshops = sorted(
-            (
-                {"code": row[0], "name": row[1]}
-                for row in rows
-            ),
-            key=lambda item: order.get(item["name"], len(order)),
-        )
-        return {
-            "dye_workshops": dye_workshops,
-            "loom_types": [{"type": item} for item in SHIFT_TEMPLATE_LOOM_TYPES],
+        workshop_by_id = {
+            int(row[0]): {"code": row[1], "name": row[2], "dye_lines": []}
+            for row in workshop_rows
         }
+        machine_rows = (await session.execute(
+            select(
+                MachineModel.workshop_id,
+                MachineModel.machine_code,
+                MachineModel.machine_name,
+                MachineModel.status,
+            ).where(
+                MachineModel.tenant_id == tenant_id,
+                MachineModel.workshop_id.in_(list(workshop_by_id)),
+                MachineModel.machine_type == "DYEING",
+                MachineModel.status == "AVAILABLE",
+            ).order_by(MachineModel.machine_code)
+        )).all() if workshop_by_id else []
+        for workshop_id, machine_code, machine_name, status in machine_rows:
+            workshop_by_id[int(workshop_id)]["dye_lines"].append({
+                "code": machine_code,
+                "name": machine_name,
+                "status": status,
+            })
+        by_code = {row["code"]: row for row in workshop_by_id.values()}
+        dye_workshops = [
+            by_code.get(code, {"code": code, "name": name, "dye_lines": []})
+            for code, name in SHIFT_TEMPLATE_DYE_WORKSHOPS
+        ]
+        loom_rows = (await session.execute(
+            select(MachineModel.machine_model, func.count(MachineModel.id))
+            .where(
+                MachineModel.tenant_id == tenant_id,
+                MachineModel.machine_type == "WEAVING",
+                MachineModel.status == "AVAILABLE",
+                MachineModel.machine_model.is_not(None),
+                func.btrim(MachineModel.machine_model) != "",
+            )
+            .group_by(MachineModel.machine_model)
+            .order_by(MachineModel.machine_model)
+        )).all()
+        return {
+            "scope_options": [
+                {"code": code, "name": name, "kind": "DYEING"}
+                for code, name in SHIFT_TEMPLATE_DYE_WORKSHOPS
+            ] + [
+                {"code": "WEAVING", "name": "织造车间", "kind": "WEAVING"},
+                {"code": "ALL", "name": "全部车间", "kind": "ALL"},
+            ],
+            "dye_workshops": dye_workshops,
+            "loom_types": [
+                {"type": row[0], "name": row[0], "available_count": int(row[1] or 0)}
+                for row in loom_rows
+            ],
+        }
+
+    @staticmethod
+    def _validate_shift_rows(shifts: list[dict]) -> list[dict]:
+        if not shifts:
+            raise CustomException(msg="请至少添加一个班次", status_code=400)
+        normalized: list[dict] = []
+        names: set[str] = set()
+        occupied: list[tuple[int, int, str]] = []
+
+        def minutes(value: str) -> int:
+            hour, minute = value.split(":", 1)
+            return int(hour) * 60 + int(minute)
+
+        for index, item in enumerate(shifts):
+            name = str(item.get("name") or "").strip()
+            start = str(item.get("start") or "").strip()
+            end = str(item.get("end") or "").strip()
+            if not name:
+                raise CustomException(msg=f"第 {index + 1} 个班次名称不能为空", status_code=400)
+            name_key = name.casefold()
+            if name_key in names:
+                raise CustomException(msg=f"班次名称“{name}”重复", status_code=400)
+            names.add(name_key)
+            if not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", start) or not re.fullmatch(
+                r"(?:[01]\d|2[0-3]):[0-5]\d", end
+            ):
+                raise CustomException(msg=f"班次“{name}”的时间格式无效", status_code=400)
+            start_minute, end_minute = minutes(start), minutes(end)
+            duration = (end_minute - start_minute) % (24 * 60) or 24 * 60
+            break_minutes = int(item.get("breakMinutes") or 0)
+            if break_minutes < 0 or break_minutes >= duration:
+                raise CustomException(msg=f"班次“{name}”的休息时间无效", status_code=400)
+            segments = (
+                [(0, 24 * 60)]
+                if duration == 24 * 60
+                else [(start_minute, end_minute)]
+                if start_minute < end_minute
+                else [(start_minute, 24 * 60), (0, end_minute)]
+            )
+            for left, right in segments:
+                for existing_left, existing_right, existing_name in occupied:
+                    if max(left, existing_left) < min(right, existing_right):
+                        raise CustomException(
+                            msg=f"班次“{name}”与“{existing_name}”时间重叠", status_code=400
+                        )
+                occupied.append((left, right, name))
+            normalized.append({
+                "name": name,
+                "start": start,
+                "end": end,
+                "breakMinutes": break_minutes,
+            })
+        return normalized
 
     @classmethod
     async def _validate_shift_template_resources(
         cls, session: AsyncSession, tenant_id: str, values: dict
     ) -> None:
-        if "dye_workshop_codes" in values:
-            codes = list(dict.fromkeys(
-                str(code).strip()
-                for code in (values["dye_workshop_codes"] or [])
-                if str(code).strip()
-            ))
-            if not codes:
-                raise CustomException(msg="请至少选择一条染色线", status_code=400)
-            valid_codes = set((await session.scalars(
-                select(WorkshopModel.workshop_code).where(
-                    WorkshopModel.tenant_id == tenant_id,
-                    WorkshopModel.workshop_name.in_(SHIFT_TEMPLATE_DYE_WORKSHOP_NAMES),
-                    WorkshopModel.workshop_code.in_(codes),
-                )
-            )).all())
-            if valid_codes != set(codes):
-                raise CustomException(msg="染色线不存在或不属于当前租户", status_code=400)
-            values["dye_workshop_codes"] = codes
+        if "shifts" in values:
+            values["shifts"] = cls._validate_shift_rows(values["shifts"] or [])
 
-        if "loom_type_quantities" in values:
-            quantities = values["loom_type_quantities"] or []
-            configured = set(SHIFT_TEMPLATE_LOOM_TYPES)
-            if any(item.get("loom_type") not in configured for item in quantities):
-                raise CustomException(msg="织机类型选项尚未配置", status_code=400)
+        scope_code = str(values.get("scope_code") or "").strip()
+        if not scope_code:
+            # 仅允许升级前旧模板继续存在；新版新增/编辑页面会要求补充适用范围。
+            return
+        if scope_code not in SHIFT_TEMPLATE_SCOPE_LABELS:
+            raise CustomException(msg="班次模板适用范围无效", status_code=400)
+
+        selected_dye_codes = list(dict.fromkeys(
+            str(code).strip()
+            for code in (values.get("dye_machine_codes") or [])
+            if str(code).strip()
+        ))
+        machine_rows = (await session.execute(
+            select(MachineModel.machine_code, WorkshopModel.workshop_code)
+            .join(
+                WorkshopModel,
+                and_(
+                    WorkshopModel.tenant_id == MachineModel.tenant_id,
+                    WorkshopModel.id == MachineModel.workshop_id,
+                ),
+            )
+            .where(
+                MachineModel.tenant_id == tenant_id,
+                MachineModel.machine_type == "DYEING",
+                MachineModel.status == "AVAILABLE",
+                WorkshopModel.workshop_code.in_([row[0] for row in SHIFT_TEMPLATE_DYE_WORKSHOPS]),
+            )
+        )).all()
+        machine_workshops = {str(row[0]): str(row[1]) for row in machine_rows}
+        dye_scope_codes = {row[0] for row in SHIFT_TEMPLATE_DYE_WORKSHOPS}
+
+        if scope_code in dye_scope_codes:
+            invalid = [
+                code for code in selected_dye_codes
+                if machine_workshops.get(code) != scope_code
+            ]
+            if invalid:
+                raise CustomException(msg="染色线不存在或不属于所选车间", status_code=400)
+            if scope_code != "WS-DY-02" and not selected_dye_codes:
+                raise CustomException(msg="请至少选择一条染色线", status_code=400)
+            values["loom_type_quantities"] = []
+            values["dye_workshop_codes"] = [scope_code]
+        elif scope_code == "WEAVING":
+            selected_dye_codes = []
+            values["dye_workshop_codes"] = []
+        else:
+            invalid = [code for code in selected_dye_codes if code not in machine_workshops]
+            if invalid:
+                raise CustomException(msg="染色线不存在或不属于当前租户", status_code=400)
+            values["dye_workshop_codes"] = list(dict.fromkeys(
+                machine_workshops[code] for code in selected_dye_codes
+            ))
+
+        loom_counts = dict((await session.execute(
+            select(MachineModel.machine_model, func.count(MachineModel.id))
+            .where(
+                MachineModel.tenant_id == tenant_id,
+                MachineModel.machine_type == "WEAVING",
+                MachineModel.status == "AVAILABLE",
+                MachineModel.machine_model.is_not(None),
+                func.btrim(MachineModel.machine_model) != "",
+            )
+            .group_by(MachineModel.machine_model)
+        )).all())
+        normalized_quantities: list[dict] = []
+        for item in values.get("loom_type_quantities") or []:
+            loom_type = str(item.get("loom_type") or "").strip()
+            quantity = int(item.get("quantity") or 0)
+            available = int(loom_counts.get(loom_type) or 0)
+            if available <= 0:
+                raise CustomException(msg=f"织机类型“{loom_type}”不存在或当前不可用", status_code=400)
+            if quantity < 1 or quantity > available:
+                raise CustomException(
+                    msg=f"织机类型“{loom_type}”数量应为 1～{available}", status_code=400
+                )
+            normalized_quantities.append({"loom_type": loom_type, "quantity": quantity})
+
+        if scope_code in dye_scope_codes:
+            normalized_quantities = []
+        elif scope_code == "WEAVING" and not normalized_quantities:
+            raise CustomException(msg="请至少选择一个织机类型", status_code=400)
+        elif scope_code == "ALL" and not selected_dye_codes and not normalized_quantities:
+            raise CustomException(msg="请至少选择一项染色线或织机类型", status_code=400)
+
+        values["scope_code"] = scope_code
+        values["dye_machine_codes"] = selected_dye_codes
+        values["loom_type_quantities"] = normalized_quantities
 
     @classmethod
     async def save_shift_template(
@@ -213,8 +386,13 @@ class ResourceService:
             if row is None:
                 return None
         values = data.model_dump(exclude_unset=True)
-        if row is not None and "dye_workshop_codes" not in values:
-            values["dye_workshop_codes"] = row.dye_workshop_codes or []
+        if row is not None:
+            for field in (
+                "scope_code", "dye_machine_codes", "dye_workshop_codes",
+                "loom_type_quantities", "shifts",
+            ):
+                if field not in values:
+                    values[field] = getattr(row, field) or ([] if field != "scope_code" else None)
         await cls._validate_shift_template_resources(session, tenant_id, values)
         if row is None:
             now = datetime.now(timezone.utc)

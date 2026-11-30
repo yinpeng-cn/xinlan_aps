@@ -5219,11 +5219,11 @@ class ScheduleService:
                 select(WorkshopModel).where(
                     WorkshopModel.tenant_id == tenant_id,
                     WorkshopModel.workshop_code == data.dye_workshop_code,
-                    WorkshopModel.workshop_name.in_(("片染车间", "片染二车间")),
+                    WorkshopModel.workshop_name.in_(("片染车间", "片染二车间", "束染车间")),
                 )
             )
             if selected_dye_workshop is None:
-                raise CustomException(msg="片染适配车间不存在或不属于当前租户", status_code=400)
+                raise CustomException(msg="染色适配车间不存在或不属于当前租户", status_code=400)
         # 在回收旧试排、固定原纱等写入之前校验日期，错误请求不能影响原方案。
         cls._requested_start_floor(requested_date, datetime.now(timezone.utc))
         # 拆合缸组合入口可能已持有批次行锁，避免等待正式排产锁形成反向等待。

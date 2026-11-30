@@ -13,10 +13,24 @@
     { code: "WS-DY-01", name: "片染车间" },
     { code: "WS-DY-02", name: "片染二车间" },
   ]);
+  const XINLAN_BEAM_DYE_WORKSHOPS = Object.freeze([
+    { code: "WS-DY-03", name: "束染车间" },
+  ]);
   const xinlanDyeWorkshopDrafts = new Map();
-  const xinlanIsPieceDyeCard = (card) => {
+  const xinlanDyeCardText = (card) => {
     const routeText = Array.isArray(card?.route) ? card.route.join(" ") : "";
-    return `${card?.dyeMode || ""} ${routeText}`.includes("片染");
+    return `${card?.dyeMode || ""} ${routeText}`;
+  };
+  const xinlanIsPieceDyeCard = (card) => {
+    return xinlanDyeCardText(card).includes("片染");
+  };
+  const xinlanIsBeamDyeCard = (card) => {
+    return xinlanDyeCardText(card).includes("束染");
+  };
+  const xinlanDyeWorkshopOptionsForCard = (card) => {
+    if (xinlanIsPieceDyeCard(card)) return XINLAN_PIECE_DYE_WORKSHOPS;
+    if (xinlanIsBeamDyeCard(card)) return XINLAN_BEAM_DYE_WORKSHOPS;
+    return [];
   };
   let s = new Date(a),
     i = 14,
@@ -832,7 +846,10 @@
           warpDensity: String(scheduling.warp_density || "待维护"),
           weftDensity: String(scheduling.weft_density || "待维护"),
           dyeMode: String(scheduling.dye_mode || (hasDyeOperation ? "待维护" : "不涉及染色")),
-          dyeWorkshopOptions: XINLAN_PIECE_DYE_WORKSHOPS.map((row) => ({ ...row })),
+          dyeWorkshopOptions: xinlanDyeWorkshopOptionsForCard({
+            dyeMode: scheduling.dye_mode,
+            route: routeNames,
+          }).map((row) => ({ ...row })),
           selectedDyeWorkshopCode:
             xinlanDyeWorkshopDrafts.get(productionOrderNo)
             || String(latestScheme?.dyeWorkshopCode || ""),
@@ -6118,11 +6135,11 @@
   function vt(e, t) {
     const a = !!t.isFixedProcess,
       s = `经纱：${F(t.warpYarn)}<br/>纬纱：${F(t.weftYarn)}`,
-      pieceDyeSelectable = !a && xinlanIsPieceDyeCard(t),
+      dyeWorkshopSelectable = !a && xinlanDyeWorkshopOptionsForCard(t).length > 0,
       dyeWorkshopOptions = Array.isArray(t.dyeWorkshopOptions) && t.dyeWorkshopOptions.length
         ? t.dyeWorkshopOptions
-        : XINLAN_PIECE_DYE_WORKSHOPS,
-      dyeWorkshopSelect = pieceDyeSelectable
+        : xinlanDyeWorkshopOptionsForCard(t),
+      dyeWorkshopSelect = dyeWorkshopSelectable
         ? `<label class="piece-dye-workshop-field"><span>适配车间</span><select data-piece-dye-workshop="${F(e)}"><option value="">请选择</option>${dyeWorkshopOptions.map((row) => `<option value="${F(row.code)}" ${row.code === t.selectedDyeWorkshopCode ? "selected" : ""}>${F(row.name)}</option>`).join("")}</select></label>`
         : `适配车间：${F(t.fixedDyeWorkshop)}`,
       i = a
@@ -6364,11 +6381,11 @@
       C = g.length > 0 && !w,
       S = !!n.relatedPreconfirm,
       missingDyeWorkshop = !r.isFixedProcess
-        && xinlanIsPieceDyeCard(r)
+        && xinlanDyeWorkshopOptionsForCard(r).length > 0
         && !String(r.selectedDyeWorkshopCode || "").trim(),
       x = missingDyeWorkshop || p || v || h || m || b || $,
       confirmDisabledReason = missingDyeWorkshop
-        ? "请选择片染适配车间"
+        ? `请选择${xinlanIsBeamDyeCard(r) ? "束染" : "片染"}适配车间`
         : p
         ? "无可确认数量"
         : v
@@ -7013,11 +7030,11 @@
             u = H(W(j(l), -4)),
             p = !!e.techCard.isFixedProcess,
             v = e.workshopHint.includes("织造二") ? "织造二车间" : "织造一车间",
-            selectedDyeWorkshop = XINLAN_PIECE_DYE_WORKSHOPS.find(
+            selectedDyeWorkshop = xinlanDyeWorkshopOptionsForCard(e.techCard).find(
               (row) => row.code === e.techCard?.selectedDyeWorkshopCode,
             )?.name,
-            m = xinlanIsPieceDyeCard(e.techCard)
-              ? selectedDyeWorkshop || "片染车间"
+            m = xinlanDyeWorkshopOptionsForCard(e.techCard).length > 0
+              ? selectedDyeWorkshop || (xinlanIsBeamDyeCard(e.techCard) ? "束染车间" : "片染车间")
               : "束染" === e.route[0]
                 ? "束染车间"
                 : e.workshopHint.includes("片染二")
