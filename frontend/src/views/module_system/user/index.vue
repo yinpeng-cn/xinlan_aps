@@ -3,12 +3,12 @@
   <div class="app-container">
     <el-row :gutter="12" justify="space-around">
       <!-- 部门树 -->
-      <el-col :span="4">
-        <DeptTree v-model="queryFormData.dept_id" class="h-820px" @node-click="handleQuery" />
+      <el-col :xs="24" :sm="6" :lg="4">
+        <DeptTree v-model="queryFormData.dept_id" class="dept-tree" @node-click="handleQuery" />
       </el-col>
 
       <!-- 用户列表 -->
-      <el-col :span="20">
+      <el-col :xs="24" :sm="18" :lg="20">
         <!-- 搜索区域 -->
         <div class="search-container">
           <el-form
@@ -1218,4 +1218,16 @@ onMounted(() => {
 });
 </script>
 
-<style lang="scss" scoped></style>
+<style lang="scss" scoped>
+.dept-tree {
+  height: 820px;
+}
+
+@media (max-width: 767px) {
+  .dept-tree {
+    height: 240px;
+    margin-bottom: 12px;
+    overflow-y: auto;
+  }
+}
+</style>

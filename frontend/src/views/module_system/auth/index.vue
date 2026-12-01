@@ -90,6 +90,10 @@ configStore.getConfig();
 }
 
 @media (max-width: 768px) {
+  .auth-view {
+    overflow-y: auto;
+  }
+
   .auth-view__wrapper {
     display: block;
     padding: 1.25rem 0.75rem 1.75rem;

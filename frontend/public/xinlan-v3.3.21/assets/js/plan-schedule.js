@@ -363,14 +363,15 @@
   let C = (() => { const mode = k("xinlanPlanPoolMode", "standard"); return mode === "wide" ? "standard" : mode; })(),
     S = Number(k("xinlanPlanPoolWidth", "400")),
     x = null;
+  let compactPoolOpen = false;
   function L(t = !0) {
     const a = e("scheduleWorkspace");
     if (!a) return;
-    window.innerWidth <= 1080 && (C = "collapsed");
+    const compact = window.innerWidth <= 1080;
     const s = Math.max(360, Math.min(620, 0.48 * a.clientWidth));
     ((S = Math.max(330, Math.min(s, S || 400))),
       a.style.setProperty("--pool-w", S + "px"),
-      a.classList.toggle("pool-collapsed", "collapsed" === C),
+      a.classList.toggle("pool-collapsed", compact ? !compactPoolOpen : "collapsed" === C),
       a.classList.remove("pool-wide"),
       e("poolLayoutHint") && (e("poolLayoutHint").textContent = ""),
       t &&
@@ -3871,9 +3872,6 @@
       const row = { code: beam.beam_code, type: beam.beam_type, specification: beam.specification, workshop: beam.workshop_name };
       ledgerByCode.set(row.code, row);
       ledgerById.set(Number(beam.id), row.code);
-      if (!workshop || row.workshop === workshop) {
-        rows.set(row.code, { id: row.code, name: row.code, ledger: row, boundWorkshop: row.workshop, plans: [] });
-      }
     }
     for (const plan of plans) {
       const start = xinlanGanttStartDate(plan), end = xinlanGanttEndDate(plan);
@@ -18062,10 +18060,12 @@
     })(),
     (function () {
       (e("poolCollapseBtn").addEventListener("click", () => {
-        ((C = "collapsed"), L());
+        if (window.innerWidth <= 1080) { compactPoolOpen = false; L(false); }
+        else { C = "collapsed"; L(); }
       }),
         e("poolExpandBtn").addEventListener("click", () => {
-          ((C = "standard"), L());
+          if (window.innerWidth <= 1080) { compactPoolOpen = true; L(false); }
+          else { C = "standard"; L(); }
         }));
       const t = e("poolResizer"),
         a = e("scheduleWorkspace");

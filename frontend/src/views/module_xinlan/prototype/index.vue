@@ -546,6 +546,7 @@ onBeforeUnmount(() => {
   position: relative;
   width: 100%;
   height: 100vh;
+  height: 100dvh;
   overflow: hidden;
   // 原型注入在本组件同一 document 内，宿主 html.dark 的 color-scheme 会让未声明背景的原生控件变黑
   color-scheme: light;

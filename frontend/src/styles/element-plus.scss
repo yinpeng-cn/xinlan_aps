@@ -43,3 +43,19 @@ $border: 1px solid var(--el-border-color-light);
   gap: 8px;
   justify-content: flex-end;
 }
+
+@media (max-width: 767px) {
+  .el-dialog:not(.is-fullscreen) {
+    width: calc(100% - 24px) !important;
+    max-width: 100%;
+  }
+
+  .el-drawer.ltr,
+  .el-drawer.rtl {
+    max-width: calc(100% - 24px);
+  }
+
+  .dialog-footer {
+    flex-wrap: wrap;
+  }
+}

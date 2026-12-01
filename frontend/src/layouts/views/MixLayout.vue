@@ -3,6 +3,7 @@
     <!-- 顶部菜单栏 -->
     <div class="layout__header">
       <div class="layout__header-content">
+        <Hamburger v-if="isMobile" :is-active="isSidebarOpen" @toggle-click="toggleSidebar" />
         <!-- Logo区域 -->
         <div v-if="isShowLogo" class="layout__header-logo">
           <AppLogo :collapse="isLogoCollapsed" />
@@ -82,7 +83,7 @@ const appStore = useAppStore();
 const permissionStore = usePermissionStore();
 
 // 布局相关参数
-const { isShowTagsView, isShowLogo, isSidebarOpen, toggleSidebar } = useLayout();
+const { isShowTagsView, isShowLogo, isSidebarOpen, isMobile, toggleSidebar } = useLayout();
 
 // 菜单相关
 const { sideMenuRoutes, activeTopMenuPath } = useLayoutMenu();
@@ -272,7 +273,7 @@ watch(
 }
 
 /* 移动端样式 */
-:deep(.mobile) {
+.mobile {
   .layout__container {
     .layout__sidebar--left {
       position: fixed;

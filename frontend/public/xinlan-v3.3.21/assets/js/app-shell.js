@@ -18,7 +18,7 @@
     if(!host||!template)return;
     const root=host.attachShadow({mode:"open"});
     // 静态原型被挂载到 Vue 路由后，动态样式仍从原 V3.3.21 目录加载。
-    def.styles.forEach(href=>{const link=document.createElement("link");link.rel="stylesheet";link.href=href.startsWith("assets/")?`/xinlan-v3.3.21/${href}`:href;root.appendChild(link)});
+    [...def.styles,"assets/css/module-responsive.css"].forEach(href=>{const link=document.createElement("link");link.rel="stylesheet";link.href=href.startsWith("assets/")?`/xinlan-v3.3.21/${href}`:href;root.appendChild(link)});
     root.appendChild(template.content.cloneNode(true));
     registry[name]=host;
   }

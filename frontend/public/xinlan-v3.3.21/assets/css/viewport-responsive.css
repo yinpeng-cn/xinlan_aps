@@ -1,0 +1,42 @@
+/* Keep navigation and controls usable when the embedded viewport is narrow. */
+@media (max-width: 1080px) {
+  #scheduleWorkspace { position: relative; }
+  #scheduleWorkspace:not(.pool-collapsed) .pool-panel {
+    position: absolute;
+    inset: 0 auto 0 0;
+    width: min(100%, 430px);
+    z-index: 10;
+  }
+  #scheduleWorkspace:not(.pool-collapsed) .pool-content { display: flex; }
+  #scheduleWorkspace:not(.pool-collapsed) .pool-collapsed-rail { display: none; }
+  #scheduleWorkspace .schedule-panel { grid-column: 3; }
+  .schedule-toolbar .toolbar-group, .schedule-toolbar .legend { min-width: 0; flex-wrap: wrap; }
+}
+@media (max-width: 760px) {
+  .app { flex-direction: column; height: 100dvh; }
+  .sidebar { display: flex; flex-direction: row; width: 100%; height: auto; flex: 0 0 auto; overflow: hidden; }
+  .sidebar .logo, .sidebar .menu-title { display: none; }
+  .sidebar .menu { display: flex; align-items: center; flex: 1 1 auto; overflow-x: auto; overflow-y: hidden; padding: 4px 8px; }
+  .sidebar .menu-item, .sidebar .plan-submenu-item, .sidebar .yarn-submenu-item { flex: 0 0 auto; white-space: nowrap; }
+  .sidebar .plan-menu-root, .sidebar .yarn-menu-root, .sidebar .plan-submenu, .sidebar .yarn-submenu { display: flex; align-items: center; flex: 0 0 auto; }
+  .sidebar .plan-menu-root.collapsed .plan-submenu, .sidebar .yarn-menu-root.collapsed .yarn-submenu { display: none; }
+  .sidebar .plan-submenu, .sidebar .yarn-submenu { flex-direction: row; padding: 0; margin: 0; border-left: 0; }
+  .sidebar .plan-submenu-item, .sidebar .yarn-submenu-item { width: auto; }
+  .sidebar .sidebar-foot { flex: 0 0 auto; margin: 4px; padding: 6px; white-space: nowrap; }
+  .main { height: auto; flex: 1 1 0; min-height: 0; }
+  .topbar { height: auto; min-height: 56px; flex: 0 0 auto; padding: 8px 12px; flex-wrap: wrap; gap: 6px; }
+  .topbar .greet { min-width: 0; }
+  .topbar .top-right { flex-wrap: wrap; }
+  .top-breadcrumb { display: none; }
+  .module-head, .module-head.compact { height: auto; min-height: 0; flex: none; flex-wrap: wrap; gap: 8px; padding: 8px 12px; }
+  .workshop-head-summary, .workshop-head-metrics { flex-wrap: wrap; gap: 6px; }
+  .schedule-toolbar .date-label { min-width: 0; }
+  #ganttView { --resource-w: clamp(104px, 32vw, 175px); min-height: 180px; }
+  .schedule-panel { overflow-y: auto; }
+  .linkage-panel.readable .overview-query-search { min-width: 0; }
+  .overview-filter-grid.base-grid, .overview-filter-grid.resource-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .head-actions, .aps-execution-actions { flex-wrap: wrap; }
+  .modal, .modal.review-wide, .modal.schedule-result-wide { max-width: calc(100vw - 24px); max-height: calc(100dvh - 24px); }
+  .modal-body { min-height: 0; }
+  .overview-filter-popover { max-width: calc(100vw - 24px); max-height: calc(100dvh - 24px); overflow-y: auto; }
+}
