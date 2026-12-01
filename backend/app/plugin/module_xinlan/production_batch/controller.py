@@ -1,6 +1,8 @@
+from decimal import Decimal
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.module_system.auth.schema import AuthSchema
@@ -8,6 +10,11 @@ from app.common.response import ResponseSchema
 from app.core.dependencies import AuthPermission, db_getter
 from app.core.router_class import OperationLogRoute
 
+from .dye_capacity import (
+    DyeEfficiencyMigrationRequired,
+    list_dye_capacity,
+    save_dye_efficiency,
+)
 from .schema import (
     ProductionBatchConfirmSchema,
     ProductionBatchPlanSchema,
@@ -17,12 +24,96 @@ from .schema import (
 )
 from .service import ProductionBatchService
 from .summary import list_order_summaries
+from .weaving_cards import (
+    WeavingCardMigrationRequired,
+    list_weaving_cards,
+    save_weaving_card_efficiency,
+)
 
 ProductionBatchRouter = APIRouter(
     route_class=OperationLogRoute,
     prefix="/production-batches",
     tags=["Xinlan 生产批次确认"],
 )
+
+
+class WeavingCardEfficiencySchema(BaseModel):
+    efficiency_percent: Decimal = Field(ge=1, le=120, max_digits=5, decimal_places=2)
+
+
+class DyeEfficiencySchema(BaseModel):
+    dye_type: str
+    product: str = Field(min_length=1, max_length=128)
+    machine: str = Field(min_length=1, max_length=128)
+    efficiency_percent: Decimal = Field(ge=1, le=120, max_digits=5, decimal_places=2)
+
+
+@ProductionBatchRouter.get("/weaving-cards", summary="分页读取织轴工艺卡")
+async def list_weaving_cards_controller(
+    db: Annotated[AsyncSession, Depends(db_getter)],
+    auth: Annotated[AuthSchema, Depends(AuthPermission(["module_xinlan:resource_mapping:query"]))],
+    page: Annotated[int, Query(ge=1)] = 1,
+    page_size: Annotated[int, Query(ge=1, le=200)] = 50,
+) -> ResponseSchema[dict]:
+    try:
+        data = await list_weaving_cards(db, auth.tenant_id, page, page_size)
+    except WeavingCardMigrationRequired as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    return ResponseSchema(data=data, msg="织轴工艺卡查询成功")
+
+
+@ProductionBatchRouter.put("/weaving-cards/{source_id}/efficiency", summary="维护织轴工艺卡效率")
+async def save_weaving_card_efficiency_controller(
+    source_id: str,
+    data: WeavingCardEfficiencySchema,
+    db: Annotated[AsyncSession, Depends(db_getter)],
+    auth: Annotated[AuthSchema, Depends(AuthPermission(["module_xinlan:resource_mapping:update"]))],
+) -> ResponseSchema[dict]:
+    try:
+        result = await save_weaving_card_efficiency(
+            db, auth.tenant_id, source_id, data.efficiency_percent
+        )
+    except WeavingCardMigrationRequired as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    if result is None:
+        raise HTTPException(status_code=404, detail="织轴工艺卡不存在")
+    return ResponseSchema(data=result, msg="效率值保存成功")
+
+
+@ProductionBatchRouter.get("/dye-capacity", summary="分页读取染色产能源数据")
+async def list_dye_capacity_controller(
+    db: Annotated[AsyncSession, Depends(db_getter)],
+    auth: Annotated[AuthSchema, Depends(AuthPermission(["module_xinlan:resource_mapping:query"]))],
+    page: Annotated[int, Query(ge=1)] = 1,
+    page_size: Annotated[int, Query(ge=1, le=200)] = 50,
+) -> ResponseSchema[dict]:
+    try:
+        data = await list_dye_capacity(db, auth.tenant_id, page, page_size)
+    except DyeEfficiencyMigrationRequired as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    return ResponseSchema(data=data, msg="染色产能查询成功")
+
+
+@ProductionBatchRouter.put("/dye-capacity/efficiency", summary="维护染色效率")
+async def save_dye_efficiency_controller(
+    data: DyeEfficiencySchema,
+    db: Annotated[AsyncSession, Depends(db_getter)],
+    auth: Annotated[AuthSchema, Depends(AuthPermission(["module_xinlan:resource_mapping:update"]))],
+) -> ResponseSchema[dict]:
+    try:
+        result = await save_dye_efficiency(
+            db,
+            auth.tenant_id,
+            data.dye_type,
+            data.product,
+            data.machine,
+            data.efficiency_percent,
+        )
+    except DyeEfficiencyMigrationRequired as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return ResponseSchema(data=result, msg="效率值保存成功")
 
 
 @ProductionBatchRouter.get("", summary="查询生产批次")

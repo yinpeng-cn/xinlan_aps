@@ -928,7 +928,7 @@
 <div class="setting-nav-item" data-panel="lock"><span class="setting-nav-icon">▣</span><span>计划锁定</span></div>
 <div class="setting-nav-item" data-panel="resource"><span class="setting-nav-icon">◎</span><span>资源与预警</span></div>
 <div class="setting-group-title">业务规则</div>
-<div class="setting-nav-item" data-panel="capacity"><span class="setting-nav-icon">▥</span><span>产能矩阵</span><span class="setting-badge" id="capacityMatrixBadge">0</span></div>
+<div class="setting-nav-item" data-panel="capacity"><span class="setting-nav-icon">▥</span><span>产能配置</span></div>
 <div class="setting-nav-item" data-panel="mapping"><span class="setting-nav-icon">⇄</span><span>固定工艺映射</span><span class="setting-badge" id="mappingBadge">4</span></div>
 <div class="setting-nav-item" data-panel="customer"><span class="setting-nav-icon">♙</span><span>客户等级</span></div>
 <div class="setting-group-title">平台管理</div>
@@ -1064,10 +1064,10 @@
 </div>
 
 
-<div class="setting-panel p0-panel" data-search="产品 设备 产能矩阵 标准产能 实际产能 效率 最小连续生产量" id="panel-capacity">
-<div class="panel-heading"><div class="panel-icon">▥</div><div><div class="panel-title">产品 × 设备产能矩阵</div><div class="panel-sub">按产品、工序和设备维护实际产能。高产能设备优先与候选设备排序读取本矩阵；工期仍按工艺路线节拍折算，不按本矩阵产能缩放。</div></div><div class="p0-head-actions"><button class="btn" id="p0CapacityCheck">矩阵检查</button><button class="btn primary" id="p0AddCapacity">＋ 新增产能</button></div></div>
-<div class="p0-summary-grid"><div class="p0-summary"><span>矩阵记录</span><b id="p0CapacityRows">0</b></div><div class="p0-summary"><span>覆盖设备</span><b id="p0CapacityMachines">0</b></div><div class="p0-summary"><span>覆盖产品分类</span><b id="p0CapacityProducts">0</b></div><div class="p0-summary"><span>平均效率</span><b id="p0CapacityEfficiency">0%</b></div></div>
-<div class="section-card"><div class="section-head"><div class="section-title">产能矩阵</div><div class="section-tip">有效产能 = 实际产能 × 效率系数</div></div><div class="table-wrap"><table class="p0-data-table"><thead><tr><th>产品</th><th>工序</th><th>设备</th><th>标准产能</th><th>实际产能</th><th>效率</th><th>有效产能</th><th title="单位米/批：这是批量约束，不是日产能">最小连续量</th><th>来源</th><th>操作</th></tr></thead><tbody id="p0CapacityBody"></tbody></table></div></div><div class="p0-check-result" id="p0CapacityCheckResult"></div>
+<div class="setting-panel p0-panel" data-search="染色 织造 产能配置 车速 效率" id="panel-capacity">
+<div class="panel-heading"><div class="panel-icon">▥</div><div><div class="panel-title">产能配置</div><div class="panel-sub">查看染色和织造产能相关数据。</div></div></div>
+<div class="section-card"><div class="section-head"><div class="section-title">染色产能</div><div class="section-tip">有实际上机时间时按最近一条展示；时间待补齐时展示原始记录。效率默认 100%，可按记录维护</div></div><div class="table-wrap"><table class="p0-data-table"><thead><tr><th>染色类型</th><th>产品 / 工艺</th><th>机台</th><th>车速</th><th>车速时间</th><th>理论产能</th><th>效率</th><th>有效产能</th><th>来源</th></tr></thead><tbody id="p0DyeCapacityBody"><tr><td colspan="9" class="empty-cell">正在加载染色产能…</td></tr></tbody></table></div><div class="p0-inline-note" id="p0DyeCapacityStatus" role="status" aria-live="polite"></div><div class="p0-head-actions" style="justify-content:flex-end;padding:8px 12px"><button class="btn small" id="p0DyeCapacityPrev" type="button">上一页</button><span id="p0DyeCapacityPage" class="p0-inline-note">第 1 页</span><button class="btn small" id="p0DyeCapacityNext" type="button">下一页</button></div></div>
+<div class="section-card"><div class="section-head"><div class="section-title">织造产能配置</div><div class="section-tip">织轴工艺卡车速来自 ERP，效率默认 100%</div></div><div class="table-wrap"><table class="p0-data-table"><thead><tr><th>织轴号</th><th>织机号</th><th>产品号</th><th>车速</th><th>效率</th><th>操作</th></tr></thead><tbody id="p0WeavingCapacityBody"><tr><td colspan="6" class="empty-cell">正在加载织造配置…</td></tr></tbody></table></div><div class="p0-inline-note" id="p0WeavingCapacityStatus" role="status" aria-live="polite"></div><div class="p0-head-actions" style="justify-content:flex-end;padding:8px 12px"><button class="btn small" id="p0WeavingCapacityPrev" type="button">上一页</button><span id="p0WeavingCapacityPage" class="p0-inline-note">第 1 页</span><button class="btn small" id="p0WeavingCapacityNext" type="button">下一页</button></div></div>
 </div>
 <div class="setting-panel p0-panel" data-search="统一资源日历 班次 工厂 车间 产线 设备 日历继承 工作时间" id="panel-shiftcalendar">
 <div class="panel-heading"><div class="panel-icon">◴</div><div><div class="panel-title">统一资源日历与班次</div><div class="panel-sub">按工厂→车间→工作中心→设备分层继承班次，并叠加节假日、保养和故障例外；排产仅在有效生产日搜索时窗。</div></div><div class="p0-head-actions"><button class="btn" id="p0SyncCalendar">同步至车间日历</button><button class="btn primary" id="p0AddCalendar">＋ 新增资源日历</button></div></div>
@@ -1534,7 +1534,7 @@
 <script src="assets/js/warp-beam.js?v=20261105-joint-beam-v1"></script>
 <script src="assets/js/workshop-calendar.js?v=20261130-shift-initial"></script>
 <script src="assets/js/system-settings.js?v=20261130-dye-changeover"></script>
-<script src="assets/js/p0-foundation.js?v=20261116-acceptance"></script>
+<script src="assets/js/p0-foundation.js?v=20261201-dye-capacity"></script>
 <script src="assets/js/p0-governance.js?v=20261113-rule-publish"></script>
 <script src="assets/js/yarn-inventory.js"></script>
 <script src="assets/js/purchase-plan.js"></script>
