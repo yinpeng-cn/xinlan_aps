@@ -1,4 +1,5 @@
 import json
+from collections import defaultdict, deque
 from datetime import datetime, timezone
 from decimal import Decimal
 import re
@@ -84,12 +85,31 @@ _BATCH_SELECT = text(
 )
 
 
+def _withdraw_task_scope(task_rows, linked_batch_ids):
+    """Collect all tasks for linked batches, including the other legs of a shared dye run."""
+    tasks_by_batch = defaultdict(set)
+    batches_by_task = defaultdict(set)
+    for row in task_rows:
+        if row["batch_id"] is not None:
+            tasks_by_batch[row["batch_id"]].add(row["task_id"])
+            batches_by_task[row["task_id"]].add(row["batch_id"])
+    batches = set(linked_batch_ids)
+    tasks = set()
+    pending = deque(batches)
+    while pending:
+        for task_id in tasks_by_batch[pending.popleft()] - tasks:
+            tasks.add(task_id)
+            new_batches = batches_by_task[task_id] - batches
+            batches.update(new_batches)
+            pending.extend(new_batches)
+    return sorted(tasks), batches
+
+
 def _withdraw_block_reason(
     *,
     plan_status: str,
     active_plan_ids: set[int],
     plan_id: int,
-    order_id: int,
     task_rows: list[dict],
     report_count: int,
     dispatch_count: int,
@@ -97,15 +117,15 @@ def _withdraw_block_reason(
     required_batch_ids: set[int],
     latest_audit_is_selected: bool,
 ) -> str | None:
-    """Fail closed when a plan is shared, superseded, executed, or externally sent."""
+    """Validate every task and member in the selected chain before restoring batches."""
     if not latest_audit_is_selected:
         return "该链路已有后续确认/撤回记录，不能撤回历史轮次"
     if plan_status not in {"TRIAL", "DRAFT", "CONFIRMED"}:
         return "当前方案状态不支持撤回"
-    if active_plan_ids != {plan_id}:
+    if active_plan_ids - {plan_id}:
         return "本轮批次在其他有效排产方案中仍有任务，不能撤回"
     active_tasks = task_rows
-    if not active_tasks:
+    if not active_tasks and required_batch_ids:
         return "指定方案没有可撤回的有效排产任务"
     covered_batch_ids: set[int] = set()
     for row in active_tasks:
@@ -118,14 +138,10 @@ def _withdraw_block_reason(
             return "方案包含未关联生产批次的任务，不能安全撤回"
         if row.get("production_order_id") is None:
             return "方案包含无法确认所属订单的任务，不能安全撤回"
-        if int(row["production_order_id"]) != order_id:
-            return "方案包含其他生产订单的任务，不能跨订单撤回"
         if row.get("actual_started_at") is not None or row.get("actual_finished_at") is not None:
             return "批次已有实际开工/完工记录，不能撤回"
         if str(row.get("batch_status") or "").upper() not in {"READY", "MATERIAL_WAIT", "SCHEDULED"}:
             return "批次状态已变化或已完成，不能撤回"
-        if int(row.get("member_count") or 0) > 1:
-            return "方案包含共享合缸任务，必须先处理全部合缸成员"
         if int(row["batch_id"]) not in expected_batch_ids:
             return "方案任务批次不属于指定确认快照，不能撤回"
         covered_batch_ids.add(int(row["batch_id"]))
@@ -1701,13 +1717,36 @@ class ProductionBatchService:
         data: ProductionBatchWithdrawSchema,
         user_id: int | None,
     ) -> dict:
-        """Cancel one explicitly selected safe plan and restore its confirmation state.
-
-        Schedule entities and confirmation snapshots are retained as history. Plans
-        which include another order, a shared merge task, a later round, execution,
-        reports, or an active MES dispatch are rejected before any write occurs.
-        """
+        """Withdraw one confirmation round together with its shared production tasks."""
         plan_id = int(data.plan_id)
+        requested_order_no = production_order_no
+        requested_ids = set(data.batch_ids or [])
+        # A pool member can open the shared chain from its own order card. The
+        # confirmation audit belongs to the order that accepted the merge.
+        if requested_ids:
+            owners = (await session.execute(text("""
+                SELECT a.after_json->>'productionOrderNo' AS owner,
+                       array_agg(DISTINCT owner_batch.id) AS owner_batches
+                FROM public.xinlan_schedule_change_audit a
+                CROSS JOIN LATERAL jsonb_array_elements(a.after_json->'batches') item
+                CROSS JOIN LATERAL jsonb_array_elements(item->'mergedWith') peer
+                JOIN public.xinlan_production_batch b ON b.batch_no=peer->>'batch'
+                    OR b.source_plan_no=peer->>'batch'
+                JOIN public.xinlan_production_order po ON po.tenant_id=b.tenant_id
+                    AND po.id=b.production_order_id
+                JOIN public.xinlan_production_batch owner_batch ON owner_batch.tenant_id=b.tenant_id
+                    AND (owner_batch.batch_no=item->>'no' OR owner_batch.source_plan_no=item->>'no')
+                WHERE a.tenant_id=:tenant_id AND b.tenant_id=a.tenant_id AND a.plan_id=:plan_id
+                  AND a.change_type='BATCH_SCHEME_CONFIRMED'
+                  AND po.production_order_no=:order_no AND peer->>'order'=:order_no
+                  AND a.after_json->>'productionOrderNo'<>:order_no AND b.id=ANY(:batch_ids)
+                GROUP BY a.id, a.after_json->>'productionOrderNo'
+                HAVING count(DISTINCT b.id)=:batch_count
+            """), {"tenant_id": tenant_id, "plan_id": plan_id, "order_no": production_order_no,
+                   "batch_ids": sorted(requested_ids), "batch_count": len(requested_ids)})).mappings().all()
+            if len(owners) == 1:
+                production_order_no = owners[0]["owner"]
+                requested_ids = set(owners[0]["owner_batches"])
         # Match chain generation and formal scheduling locks so a concurrent plan,
         # confirmation, adjustment, or unlock cannot race the preflight.
         await session.execute(
@@ -1769,9 +1808,8 @@ class ProductionBatchService:
             if scope is None:
                 continue
             candidate_all_ids, candidate_linked_ids = scope
-            requested_ids = set(data.batch_ids or [])
             if requested_ids:
-                if requested_ids.issubset(candidate_linked_ids):
+                if requested_ids.issubset(candidate_linked_ids or candidate_all_ids):
                     candidates.append((candidate, candidate_snapshot, candidate_all_ids, candidate_linked_ids))
             elif len(audit_rows) == 1:
                 candidates.append((candidate, candidate_snapshot, candidate_all_ids, candidate_linked_ids))
@@ -1786,7 +1824,7 @@ class ProductionBatchService:
                 status_code=409,
             )
         audit, after_snapshot, expected_batch_ids, required_batch_ids = candidates[0]
-        if not required_batch_ids:
+        if not required_batch_ids and after_snapshot.get("selection") not in {"pool", "unplanned"}:
             raise CustomException(msg="确认快照没有有效链路批次，不能撤回", status_code=409)
 
         latest_event = (
@@ -1810,6 +1848,9 @@ class ProductionBatchService:
                 },
             )
         ).mappings().first()
+        if (latest_event and latest_event["plan_id"] == plan_id
+                and latest_event["change_type"] == "BATCH_SCHEME_ROLLED_BACK"):
+            return await cls.get_order_context(session, tenant_id, requested_order_no)
         latest_audit_is_selected = bool(
             latest_event
             and int(latest_event["id"]) == int(audit["id"])
@@ -1822,32 +1863,29 @@ class ProductionBatchService:
                 text(
                     """
                     WITH active_tasks AS (
-                        SELECT t.id, t.status AS task_status, t.lock_state
+                        SELECT t.id, t.status AS task_status, t.lock_state, t.batch_id,
+                               t.task_no, m.machine_type
                         FROM public.xinlan_schedule_task t
+                        LEFT JOIN public.xinlan_machine m
+                          ON m.tenant_id=t.tenant_id AND m.id=t.machine_id
                         WHERE t.tenant_id = :tenant_id AND t.plan_id = :plan_id
                           AND t.status NOT IN ('CANCELLED', 'CANCELED')
+                        FOR UPDATE OF t
                     ), task_batches AS (
-                        SELECT t.id AS task_id, t.task_status, t.lock_state, original.batch_id
-                        FROM active_tasks t
-                        JOIN public.xinlan_schedule_task original ON original.id = t.id
-                        WHERE original.batch_id IS NOT NULL
+                        SELECT id AS task_id, batch_id FROM active_tasks WHERE batch_id IS NOT NULL
                         UNION
-                        SELECT t.id, t.task_status, t.lock_state, tb.batch_id
+                        SELECT t.id, tb.batch_id
                         FROM active_tasks t
                         JOIN public.xinlan_schedule_task_batch tb
                           ON tb.tenant_id = :tenant_id AND tb.task_id = t.id
-                    ), member_counts AS (
-                        SELECT task_id, COUNT(DISTINCT batch_id) AS member_count
-                        FROM task_batches GROUP BY task_id
+                        WHERE t.batch_id IS NULL OR upper(t.machine_type) LIKE '%DYE%'
+                           OR t.machine_type LIKE '%染%'
                     )
-                    SELECT t.id AS task_id, t.task_status, t.lock_state,
+                    SELECT t.id AS task_id, t.task_no, t.task_status, t.lock_state,
                            tb.batch_id, b.production_order_id, b.status AS batch_status,
-                           b.actual_started_at, b.actual_finished_at,
-                           COALESCE(mc.member_count, 0) AS member_count,
-                           (tb.task_id IS NULL) AS missing_task
+                           b.actual_started_at, b.actual_finished_at
                     FROM active_tasks t
                     LEFT JOIN task_batches tb ON tb.task_id = t.id
-                    LEFT JOIN member_counts mc ON mc.task_id = t.id
                     LEFT JOIN public.xinlan_production_batch b
                       ON b.tenant_id = :tenant_id AND b.id = tb.batch_id
                     ORDER BY t.id, tb.batch_id
@@ -1856,60 +1894,35 @@ class ProductionBatchService:
                 {"tenant_id": tenant_id, "plan_id": plan_id},
             )
         ).mappings().all()
-        # Build task membership once, then select only tasks attached to this
-        # order/confirmation round. Other independent orders and rounds may share
-        # the same schedule plan and must remain untouched.
-        by_task: dict[int, dict] = {}
-        for row in task_rows:
-            task_id = int(row["task_id"])
-            task = by_task.setdefault(task_id, {
-                "task_id": task_id,
-                "task_status": row["task_status"],
-                "lock_state": row["lock_state"],
-                "member_count": row["member_count"],
-                "members": [],
-            })
-            if row["batch_id"] is not None:
-                task["members"].append({
-                    "batch_id": int(row["batch_id"]),
-                    "production_order_id": row["production_order_id"],
-                    "batch_status": row["batch_status"],
-                    "actual_started_at": row["actual_started_at"],
-                    "actual_finished_at": row["actual_finished_at"],
-                })
-        selected_task_ids: list[int] = []
-        normalized_task_rows: list[dict] = []
-        for task_id, task in by_task.items():
-            members = task["members"]
-            target_members = [member for member in members if member["batch_id"] in required_batch_ids]
-            if not target_members:
-                continue
-            selected_task_ids.append(task_id)
-            member = target_members[0]
-            normalized_task_rows.append({
-                "task_id": task_id,
-                "task_status": task["task_status"],
-                "lock_state": task["lock_state"],
-                "batch_id": member["batch_id"],
-                "production_order_id": member["production_order_id"],
-                "batch_status": member["batch_status"],
-                "actual_started_at": member["actual_started_at"],
-                "actual_finished_at": member["actual_finished_at"],
-                "member_count": len({item["batch_id"] for item in members}),
-                "missing_task": False,
-            })
+        selected_task_ids, linked_ids = _withdraw_task_scope(task_rows, required_batch_ids)
+        selected_ids = set(selected_task_ids)
+        normalized_task_rows = [row for row in task_rows if row["task_id"] in selected_ids]
+        peer_ids = linked_ids - expected_batch_ids
+        if requested_order_no != production_order_no and not set(data.batch_ids).issubset(peer_ids):
+            raise CustomException(msg="所选批次的合缸成员关系已变化，请刷新后重试", status_code=409)
 
-        if not selected_task_ids:
-            raise CustomException(msg="该确认轮次没有可撤回的有效任务", status_code=409)
-        # Lock only this round's tasks; unrelated tasks in the same plan stay live.
-        await session.execute(
-            text("""
-                SELECT id FROM public.xinlan_schedule_task
-                WHERE tenant_id = :tenant_id AND id = ANY(:task_ids)
-                ORDER BY id FOR UPDATE
-            """),
-            {"tenant_id": tenant_id, "task_ids": selected_task_ids},
-        )
+        scope_params = {"tenant_id": tenant_id, "batch_ids": sorted(expected_batch_ids | peer_ids)}
+        scope_batches = (await session.execute(text("""
+            SELECT id, batch_no, quantity, production_order_id, status, actual_started_at, actual_finished_at
+            FROM public.xinlan_production_batch
+            WHERE tenant_id=:tenant_id AND id=ANY(:batch_ids) ORDER BY id FOR UPDATE
+        """), scope_params)).mappings().all()
+        if len(scope_batches) != len(scope_params["batch_ids"]):
+            raise CustomException(msg="本轮批次或合缸成员已变化，请刷新后重试", status_code=409)
+        if any(row["actual_started_at"] or row["actual_finished_at"]
+               or row["status"] in {"RUNNING", "COMPLETED", "CLOSED"} for row in scope_batches):
+            raise CustomException(msg="本轮批次或合缸成员已执行，不能撤回", status_code=409)
+        batch_nos = [row["batch_no"] for row in scope_batches]
+        mes_params = {"tenant_id": tenant_id, "batch_nos": batch_nos}
+        has_dispatch, has_erp = (await session.execute(text("""
+            SELECT to_regclass('public.xinlan_mes_csv_dispatch') IS NOT NULL,
+                   to_regclass('public.xinlan_mes_erp_sequence') IS NOT NULL
+        """))).one()
+        if has_erp and await session.scalar(text("""
+            SELECT EXISTS (SELECT 1 FROM public.xinlan_mes_erp_sequence
+                           WHERE tenant_id=:tenant_id AND batch_no=ANY(:batch_nos))
+        """), mes_params):
+            raise CustomException(msg="本轮批次或合缸成员已下发 MES，不能撤回", status_code=409)
 
         active_plan_ids = {
             int(row[0])
@@ -1935,7 +1948,7 @@ class ProductionBatchService:
                           ON p.tenant_id=t.tenant_id AND p.id=t.plan_id
                         WHERE p.status NOT IN ('CANCELLED','CANCELED')
                     """),
-                    {"tenant_id": tenant_id, "batch_ids": sorted(expected_batch_ids)},
+                    {"tenant_id": tenant_id, "batch_ids": sorted(expected_batch_ids | peer_ids)},
                 )
             ).all()
         }
@@ -1943,20 +1956,21 @@ class ProductionBatchService:
         task_ids = sorted(selected_task_ids)
         report_count = 0
         dispatch_count = 0
-        if task_ids:
+        if scope_batches:
             report_count = int(
                 await session.scalar(
                     text(
                         """
                         SELECT COUNT(*) FROM public.xinlan_production_report
-                        WHERE tenant_id = :tenant_id AND task_id = ANY(:task_ids)
+                        WHERE tenant_id = :tenant_id AND (task_id = ANY(:task_ids) OR batch_id = ANY(:batch_ids))
                           AND is_valid = TRUE
                         """
                     ),
-                    {"tenant_id": tenant_id, "task_ids": task_ids},
+                    {**scope_params, "task_ids": task_ids},
                 )
                 or 0
             )
+        if has_dispatch:
             dispatch_count = int(
                 await session.scalar(
                     text(
@@ -1964,15 +1978,15 @@ class ProductionBatchService:
                         SELECT COUNT(*) FROM public.xinlan_mes_csv_dispatch d
                         WHERE d.tenant_id = :tenant_id
                           AND d.status NOT IN ('INVALIDATED', 'EXPORTED')
-                          AND EXISTS (
+                          AND (d.batch_no = ANY(:batch_nos) OR EXISTS (
                               SELECT 1
                               FROM jsonb_array_elements(d.payload) item,
                                    jsonb_array_elements_text(item -> 'task_ids') task_id
                               WHERE task_id::BIGINT = ANY(:task_ids)
-                          )
+                          ))
                         """
                     ),
-                    {"tenant_id": tenant_id, "task_ids": task_ids},
+                    {**mes_params, "task_ids": task_ids},
                 )
                 or 0
             )
@@ -1981,29 +1995,20 @@ class ProductionBatchService:
             plan_status=str(audit["plan_status"] or "").upper(),
             active_plan_ids=active_plan_ids,
             plan_id=plan_id,
-            order_id=order_id,
             task_rows=normalized_task_rows,
             report_count=report_count,
             dispatch_count=dispatch_count,
-            expected_batch_ids=expected_batch_ids,
+            expected_batch_ids=expected_batch_ids | peer_ids,
             required_batch_ids=required_batch_ids,
             latest_audit_is_selected=latest_audit_is_selected,
         )
         if reason:
             raise CustomException(msg=reason, status_code=409)
-        if any(
-            item.get("mergedWith")
-            for key in ("batches", "tailBatches")
-            for item in (after_snapshot.get(key) or [])
-            if isinstance(item, dict)
-        ):
-            raise CustomException(msg="确认快照包含合缸成员，必须先处理整个共享链路", status_code=409)
-
         before_payload = audit["before_json"] if isinstance(audit["before_json"], dict) else {}
         # A chain may split one pre-confirmation batch into new batch rows. Match
         # by immutable IDs and restore only pre-round READY/MATERIAL_WAIT rows;
-        # newly-created child rows remain as CANCELLED history. Require quantity
-        # conservation before making this inference, otherwise fail closed.
+        # newly-created child rows remain as CANCELLED history when the original
+        # quantities can be restored without overwriting another round.
         try:
             current_round = int(after_snapshot["round"])
         except (KeyError, TypeError, ValueError):
@@ -2020,18 +2025,8 @@ class ProductionBatchService:
             raise CustomException(msg="确认快照批次不完整，不能安全撤回", status_code=409)
         # Deferred tails belong to this confirmation even though they have no
         # schedule task. Lock and verify every round batch before restoring it.
-        locked_batches = (
-            await session.execute(
-                text("""
-                    SELECT id, quantity, status, actual_started_at, actual_finished_at
-                    FROM public.xinlan_production_batch
-                    WHERE tenant_id = :tenant_id AND production_order_id = :order_id
-                      AND id = ANY(:batch_ids)
-                    ORDER BY id FOR UPDATE
-                """),
-                {"tenant_id": tenant_id, "order_id": order_id, "batch_ids": sorted(expected_batch_ids)},
-            )
-        ).mappings().all()
+        locked_batches = [row for row in scope_batches
+                          if row["id"] in expected_batch_ids and row["production_order_id"] == order_id]
         if len(locked_batches) != len(expected_batch_ids):
             raise CustomException(msg="确认批次已变化或不存在，不能安全撤回", status_code=409)
         deferred_ids = expected_batch_ids - required_batch_ids
@@ -2070,13 +2065,6 @@ class ProductionBatchService:
             """), {"tenant_id": tenant_id, "batch_ids": sorted(deferred_ids)}) or 0)
             if active_deferred_tasks:
                 raise CustomException(msg="本轮尾批已用于其他有效任务，不能安全撤回", status_code=409)
-            accepted_merge = int(await session.scalar(text("""
-                SELECT COUNT(*) FROM public.xinlan_merge_proposal p
-                JOIN public.xinlan_merge_proposal_item i ON i.tenant_id=p.tenant_id AND i.merge_proposal_id=p.id
-                WHERE p.tenant_id=:tenant_id AND i.production_order_id=:order_id AND p.status='ACCEPTED'
-            """), {"tenant_id": tenant_id, "order_id": order_id}) or 0)
-            if accepted_merge:
-                raise CustomException(msg="订单存在已接受的合缸方案，请先处理后再撤回", status_code=409)
         snapshot_quantity = sum(round_quantities.values(), Decimal("0"))
         # Prefer exact pre/post batch IDs. The before snapshot can include prior
         # rounds that remain READY, so treating every READY row as this round's
@@ -2138,10 +2126,13 @@ class ProductionBatchService:
                 Decimal("0"),
             )
         if not source_batches or source_quantity != snapshot_quantity:
-            raise CustomException(
-                msg="确认前后批次数量无法证明守恒，不能安全恢复",
-                status_code=409,
-            )
+            # Partial confirmations can allocate less than the pre-round open quantity.
+            # Reopen the verified allocated quantities; the balance stays unallocated.
+            source_batches = [
+                {"id": row["id"], "quantity": row["quantity"],
+                 "status": "MATERIAL_WAIT" if current_batches_by_id[row["id"]].get("material_shortage_qty") else "READY"}
+                for row in locked_batches
+            ]
         source_batch_ids = {int(item["id"]) for item in source_batches}
         if not source_batch_ids.issubset(current_batches_by_id):
             raise CustomException(msg="确认前源批次已不存在，不能安全恢复", status_code=409)
@@ -2179,41 +2170,34 @@ class ProductionBatchService:
             ) or 0
         )
         restore_order_state = other_order_task_count == 0 and not has_later_live_round
-        cancel_plan = len(by_task) == len(selected_task_ids)
+        cancel_plan = all(row["task_id"] in selected_ids for row in task_rows)
 
         proposal_restores: list[tuple[str, int, str]] = []
         for proposal in (before_payload.get("split_proposals") or []) if restore_order_state else []:
             if proposal.get("id") is not None and proposal.get("status") is not None:
                 proposal_restores.append(("xinlan_split_proposal", int(proposal["id"]), proposal["status"]))
-        for proposal in (before_payload.get("merge_proposals") or []) if restore_order_state else []:
-            if proposal.get("id") is None or proposal.get("status") is None:
-                continue
-            current = (
-                await session.execute(
-                    text(
-                        """
-                        SELECT p.status,
-                               COALESCE(array_agg(DISTINCT i.production_order_id)
-                                   FILTER (WHERE i.production_order_id IS NOT NULL), '{}') AS order_ids
-                        FROM public.xinlan_merge_proposal p
-                        LEFT JOIN public.xinlan_merge_proposal_item i
-                          ON i.tenant_id = p.tenant_id AND i.merge_proposal_id = p.id
-                        WHERE p.tenant_id = :tenant_id AND p.id = :proposal_id
-                        GROUP BY p.status
-                        """
-                    ),
-                    {"tenant_id": tenant_id, "proposal_id": int(proposal["id"])},
-                )
-            ).mappings().first()
-            if current is None or current["status"] == proposal["status"]:
-                continue
-            member_order_ids = {int(value) for value in (current["order_ids"] or [])}
-            if member_order_ids != {order_id}:
-                raise CustomException(
-                    msg="撤回会改动其他订单共享的合缸建议状态，不能安全撤回",
-                    status_code=409,
-                )
-            proposal_restores.append(("xinlan_merge_proposal", int(proposal["id"]), proposal["status"]))
+        # Only the proposal used by a withdrawn shared task belongs to this operation.
+        merge_nos = {
+            item["mergeId"] for item in after_snapshot.get("batches") or []
+            if item.get("mergeId")
+        }
+        selected_task_nos = sorted({row["task_no"] for row in normalized_task_rows})
+        used_proposals = (await session.execute(text("""
+            SELECT p.id FROM public.xinlan_merge_proposal p
+            WHERE p.tenant_id=:tenant_id AND p.status='ACCEPTED' AND (
+                p.proposal_no=ANY(CAST(:merge_nos AS varchar[])) OR EXISTS (
+                    SELECT 1 FROM public.xinlan_schedule_plan pl,
+                         jsonb_array_elements(pl.summary->'merge_groups') g
+                    WHERE pl.tenant_id=p.tenant_id AND pl.id=:plan_id
+                      AND g->>'proposal_no'=p.proposal_no
+                      AND g->>'task_no'=ANY(CAST(:task_nos AS varchar[]))))
+            FOR UPDATE
+        """), {"tenant_id": tenant_id, "plan_id": plan_id, "merge_nos": sorted(merge_nos),
+               "task_nos": selected_task_nos})).scalars().all()
+        prior_proposals = {p["id"]: p["status"] for p in before_payload.get("merge_proposals") or []}
+        for proposal_id in used_proposals:
+            proposal_restores.append(("xinlan_merge_proposal", proposal_id,
+                                      prior_proposals.get(proposal_id, "PROPOSED")))
 
         now = datetime.now(timezone.utc)
         async with session.begin_nested():
@@ -2256,6 +2240,19 @@ class ProductionBatchService:
             # Restore only the batch numbers recorded by this round. Older rounds
             # can share a production order, so restoring every before_json batch
             # would overwrite their later status changes.
+            if peer_ids:
+                # Source-order tails came from the candidate pool. Keep quantities and
+                # return each to its current material state after releasing its tasks.
+                await session.execute(text("""
+                    UPDATE public.xinlan_production_batch b
+                    SET status = CASE WHEN EXISTS (
+                        SELECT 1 FROM public.xinlan_purchase_requirement r
+                        WHERE r.tenant_id=b.tenant_id AND r.batch_id=b.id
+                          AND r.shortage_qty > r.received_qty
+                    ) THEN 'MATERIAL_WAIT' ELSE 'READY' END,
+                        updated_time=:now, updated_id=:user_id, version=COALESCE(b.version,0)+1
+                    WHERE b.tenant_id=:tenant_id AND b.id=ANY(:peer_ids)
+                """), {"tenant_id": tenant_id, "peer_ids": sorted(peer_ids), "now": now, "user_id": user_id})
             for before in source_batches:
                 await session.execute(
                     text(
@@ -2336,8 +2333,8 @@ class ProductionBatchService:
                 )
 
             # Keep original CHAIN events and append explicit withdrawal events.
-            for batch_id in sorted(affected_batch_ids):
-                batch = current_batches_by_id[batch_id]
+            for batch_id in sorted(affected_batch_ids | peer_ids):
+                batch = current_batches_by_id.get(batch_id, {})
                 await session.execute(
                     text(
                         """
@@ -2395,9 +2392,10 @@ class ProductionBatchService:
                     "now": now,
                 },
             )
+            await assert_order_budget(session, tenant_id, {order_id} | {row["production_order_id"] for row in normalized_task_rows})
             await session.flush()
 
-        return await cls.get_order_context(session, tenant_id, production_order_no)
+        return await cls.get_order_context(session, tenant_id, requested_order_no)
 
     @staticmethod
     async def get_order_context(

@@ -36,3 +36,40 @@ ctx.bars.length=0;ctx.ganttFocusedTaskId='';ctx.viewDays=0.5;vm.runInContext(ren
 assert.match(ctx.bars.join(''),/task-bar locked/,'the short task remains visible at the right edge');
 assert.doesNotMatch(ctx.bars.join(''),/task-short-label/,'unfocused tiny tasks use their tooltip when there is no room for a label');
 console.log('PASS: one-hour Gantt geometry, production segment, focused full label and right-edge tooltip');
+
+for (const workshop of ['weaving', 'dye']) {
+  const other = workshop === 'weaving' ? 'dye' : 'weaving';
+  const scope = vm.createContext({d: workshop, plan: {
+    source:'backend', backendTaskId:1, workshopKind:workshop, status:'scheduled',
+    start:'2026-11-26', ganttStartAt:start.toISOString(), ganttEndAt:end.toISOString(),
+  }});
+  for (const [from, to] of [
+    ['function $e(', 'function fe('],
+    ['function xinlanWorkshopVisiblePlan(', 'function ke('],
+    ['function xinlanOverviewCalculatedWindow(', 'function xinlanOverviewScheduleGroup('],
+    ['function xinlanGanttVisiblePlan(', 'function xinlanClearGanttFocus('],
+  ]) vm.runInContext(pick(from, to), scope);
+  const visible = () => vm.runInContext('$e(plan) && xinlanGanttVisiblePlan(plan)',scope);
+  for (const status of ['TRIAL','CONFIRMED']) {
+    scope.plan.backendPlanStatus = status;
+    assert.equal(visible(),true);
+  }
+  scope.plan.workshopKind = other;
+  assert.equal(visible(),false);
+  scope.plan.workshopKind = workshop;
+  scope.plan.status = 'cancelled';
+  assert.equal(visible(),false);
+  scope.plan.status = 'scheduled';
+  scope.plan.ganttEndAt = '';
+  assert.equal(visible(),false);
+  scope.plan.ganttEndAt = end.toISOString();
+  scope.plan.backendPlanStatus = 'TRIAL';
+  scope.plan.id = 'TASK-1';
+  scope.A = [scope.plan];
+  scope.d = 'overview';
+  scope.scheme = {chains:[{dyeIds:workshop === 'dye' ? ['TASK-1'] : []}]};
+  scope.xinlanChainWeaves = () => workshop === 'weaving' ? [scope.plan] : [];
+  vm.runInContext(pick('function xinlanSchemeGanttPlans(', 'function xinlanOpenSchemeGantt('), scope);
+  assert.equal(vm.runInContext(`xinlanSchemeGanttPlans(scheme, '${workshop}')[0].id`,scope),'TASK-1');
+  assert.equal(vm.runInContext(`xinlanSchemeGanttPlans(scheme, '${other}').length`,scope),0);
+}

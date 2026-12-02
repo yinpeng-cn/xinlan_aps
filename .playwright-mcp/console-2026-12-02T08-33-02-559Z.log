@@ -25,3 +25,31 @@ For more detail, please visit: https://element-plus.org/en-US/component/link.htm
 [   56586ms] [LOG] 🔍 [LeftLayout] isRouteGenerated: true @ http://localhost:5182/src/layouts/views/LeftLayout.vue:19
 [   56586ms] [LOG] 🔍 [LeftLayout] routes count: 11 @ http://localhost:5182/src/layouts/views/LeftLayout.vue:20
 [   56587ms] [LOG] 🔍 [LeftLayout] routes paths: [/redirect, /login, /sso, /oauth/authorize, /sso-callback, /401, /404, /500, /:pathMatch(.*)*, /, /system] @ http://localhost:5182/src/layouts/views/LeftLayout.vue:21
+[ 3387874ms] [LOG] 🔍 [guard] isRouteGenerated=false, calling generateRoutes... @ http://localhost:5182/src/plugins/permission.ts:69
+[ 3388282ms] [LOG] 🔍 [generateRoutes] menu data count: 1 @ http://localhost:5182/src/store/modules/permission.store.ts:43
+[ 3388282ms] [LOG] 🔍 [generateRoutes] menu data titles: [系统管理] @ http://localhost:5182/src/store/modules/permission.store.ts:44
+[ 3388283ms] [LOG] 🔍 [generateRoutes] dynamic routes count: 1 @ http://localhost:5182/src/store/modules/permission.store.ts:46
+[ 3388283ms] [LOG] 🔍 [generateRoutes] dynamic routes paths: [/system] @ http://localhost:5182/src/store/modules/permission.store.ts:47
+[ 3388284ms] [LOG] 🔍 [generateRoutes] total routes count: 11 @ http://localhost:5182/src/store/modules/permission.store.ts:49
+[ 3388284ms] [LOG] 🔍 [generateRoutes] total routes paths: [/redirect, /login, /sso, /oauth/authorize, /sso-callback, /401, /404, /500, /:pathMatch(.*)*, /, /system] @ http://localhost:5182/src/store/modules/permission.store.ts:50
+[ 3388284ms] [LOG] 🔍 [guard] generateRoutes returned, count: 1 @ http://localhost:5182/src/plugins/permission.ts:71
+[ 3388285ms] [LOG] 🔍 [guard] isRouteGenerated after: true @ http://localhost:5182/src/plugins/permission.ts:72
+[ 3388285ms] [LOG] 🔍 [guard] permissionStore.routes count: 11 @ http://localhost:5182/src/plugins/permission.ts:73
+[ 3388289ms] [LOG] 🔍 [guard] isRouteGenerated=true, proceeding directly @ http://localhost:5182/src/plugins/permission.ts:81
+[ 3388506ms] [LOG] 🔍 [LeftLayout] isRouteGenerated: true @ http://localhost:5182/src/layouts/views/LeftLayout.vue:19
+[ 3388506ms] [LOG] 🔍 [LeftLayout] routes count: 11 @ http://localhost:5182/src/layouts/views/LeftLayout.vue:20
+[ 3388506ms] [LOG] 🔍 [LeftLayout] routes paths: [/redirect, /login, /sso, /oauth/authorize, /sso-callback, /401, /404, /500, /:pathMatch(.*)*, /, /system] @ http://localhost:5182/src/layouts/views/LeftLayout.vue:21
+[ 4177630ms] [LOG] 🔍 [guard] isRouteGenerated=false, calling generateRoutes... @ http://localhost:5182/src/plugins/permission.ts:69
+[ 4177874ms] [LOG] 🔍 [generateRoutes] menu data count: 1 @ http://localhost:5182/src/store/modules/permission.store.ts:43
+[ 4177874ms] [LOG] 🔍 [generateRoutes] menu data titles: [系统管理] @ http://localhost:5182/src/store/modules/permission.store.ts:44
+[ 4177874ms] [LOG] 🔍 [generateRoutes] dynamic routes count: 1 @ http://localhost:5182/src/store/modules/permission.store.ts:46
+[ 4177874ms] [LOG] 🔍 [generateRoutes] dynamic routes paths: [/system] @ http://localhost:5182/src/store/modules/permission.store.ts:47
+[ 4177874ms] [LOG] 🔍 [generateRoutes] total routes count: 11 @ http://localhost:5182/src/store/modules/permission.store.ts:49
+[ 4177874ms] [LOG] 🔍 [generateRoutes] total routes paths: [/redirect, /login, /sso, /oauth/authorize, /sso-callback, /401, /404, /500, /:pathMatch(.*)*, /, /system] @ http://localhost:5182/src/store/modules/permission.store.ts:50
+[ 4177875ms] [LOG] 🔍 [guard] generateRoutes returned, count: 1 @ http://localhost:5182/src/plugins/permission.ts:71
+[ 4177875ms] [LOG] 🔍 [guard] isRouteGenerated after: true @ http://localhost:5182/src/plugins/permission.ts:72
+[ 4177875ms] [LOG] 🔍 [guard] permissionStore.routes count: 11 @ http://localhost:5182/src/plugins/permission.ts:73
+[ 4177875ms] [LOG] 🔍 [guard] isRouteGenerated=true, proceeding directly @ http://localhost:5182/src/plugins/permission.ts:81
+[ 4178033ms] [LOG] 🔍 [LeftLayout] isRouteGenerated: true @ http://localhost:5182/src/layouts/views/LeftLayout.vue:19
+[ 4178033ms] [LOG] 🔍 [LeftLayout] routes count: 11 @ http://localhost:5182/src/layouts/views/LeftLayout.vue:20
+[ 4178033ms] [LOG] 🔍 [LeftLayout] routes paths: [/redirect, /login, /sso, /oauth/authorize, /sso-callback, /401, /404, /500, /:pathMatch(.*)*, /, /system] @ http://localhost:5182/src/layouts/views/LeftLayout.vue:21

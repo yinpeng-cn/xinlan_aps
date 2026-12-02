@@ -62,6 +62,10 @@ SELECT s.id AS production_order_id,s.quantity AS order_quantity,
        coalesce(t.execution_count,0) AS execution_count,
        coalesce(t.formal_task_count,0) AS formal_task_count,
        coalesce(t.trial_task_count,0) AS trial_task_count,
+       EXISTS (SELECT 1 FROM public.xinlan_schedule_lock_event e
+               JOIN public.xinlan_production_batch b ON b.tenant_id=e.tenant_id AND b.id=e.batch_id
+               WHERE e.tenant_id=:tenant_id AND b.production_order_id=s.id
+                 AND e.reason_code='CHAIN_WITHDRAWN') AS has_withdrawal,
        (SELECT count(*) FROM public.xinlan_production_batch b
         WHERE b.tenant_id=:tenant_id AND b.production_order_id=s.id
           AND upper(b.status)='SCHEDULED') AS scheduled_batch_count
@@ -81,7 +85,7 @@ def production_stage_from_facts(facts: dict) -> str:
         return "排程中"
     if facts.get("scheduled_batch_count"):
         return "排产中"
-    return "待确认"
+    return "待排产" if facts.get("has_withdrawal") else "待确认"
 
 
 async def _orders_protected_by_mes(session, params: dict) -> set[int]:
