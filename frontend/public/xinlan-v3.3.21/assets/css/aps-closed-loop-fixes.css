@@ -5983,12 +5983,13 @@ body[data-plan-mode="weaving"] .pool-panel .panel-head .pool-status-pills{
       minmax(170px,1fr)
       minmax(165px,1fr)
       106px !important;
-  min-width:1440px !important;
+  /* 1440px 列宽合计，另留出行边框。 */
+  min-width:1446px !important;
   grid-auto-flow:row;
 }
 /* 表头自身左右各 12px 内边距（列表容器也是 12px），min-width 需补上这 24px 才能与行内容等宽、列不串位 */
 .linkage-panel.readable .linkage-table-head{
-  min-width:1464px !important;
+  min-width:1470px !important;
   height:42px;
   padding:0 12px;
   font-size:12px;
@@ -6009,9 +6010,9 @@ body[data-plan-mode="weaving"] .pool-panel .panel-head .pool-status-pills{
   padding:10px 12px 16px !important;
 }
 .linkage-panel.readable .linkage-row:not(.has-dye-expanded):not(.has-weave-expanded):not(.has-stage-expanded){
-  height:154px !important;
+  height:auto !important;
   min-height:154px !important;
-  max-height:154px !important;
+  max-height:none !important;
   overflow:hidden !important;
 }
 .linkage-panel.readable .linkage-row > .linkage-actions{
@@ -6452,7 +6453,7 @@ body[data-plan-mode="weaving"] .pool-panel .panel-head .pool-status-pills{
 .linkage-panel.readable .linkage-row.has-weave-expanded,
 .linkage-panel.readable .linkage-row.has-stage-expanded:hover,
 .linkage-panel.readable .linkage-row.has-weave-expanded:hover{
-  height:154px !important;
+  height:auto !important;
   min-height:154px !important;
   max-height:none !important;
   transform:none !important;
@@ -6592,20 +6593,44 @@ body[data-plan-mode="weaving"] .pool-panel .panel-head .pool-status-pills{
 .conclusion-check-row.cascade td:nth-child(2) b{color:#606266;font-weight:600;}
 .constraint-kind.cascade{background:#f4f4f5;color:#909399;}
 
-/* ===== 联动排产总览 · 高保真操作列（三入口） =====
-   方案级链路包含：调整链路、织造、染色三个入口。
-   仅对含 data-scheme-adjust 的方案行启用三等分卡片；不改变入口行为。 */
-.linkage-panel.readable .linkage-row > .linkage-actions:has(> .linkage-action[data-scheme-adjust]){
-  align-self:center !important;
+/* 方案行由资源摘要和操作内容共同撑高，四个入口随列宽排列。 */
+.linkage-panel.readable .linkage-row[data-scheme-row] {
+  flex: 0 0 auto !important;
+}
+.linkage-panel.readable .linkage-row[data-scheme-row] > .resource-summary-stage {
+  height: auto !important;
+  max-height: none !important;
+}
+.linkage-panel.readable .resource-summary-stage .single-resource-card,
+.linkage-panel.readable .resource-summary-stage .weaving-resource-compact-list {
+  flex: none;
+  max-height: none;
+}
+.linkage-panel.readable .resource-summary-stage .single-resource-primary,
+.linkage-panel.readable .resource-summary-stage .single-resource-backup,
+.linkage-panel.readable .resource-summary-stage .single-resource-handover,
+.linkage-panel.readable .resource-summary-stage .weaving-resource-item {
+  height: auto;
+}
+.linkage-panel.readable .resource-summary-stage .resource-code-text,
+.linkage-panel.readable .resource-summary-stage .resource-spec-text,
+.linkage-panel.readable .resource-summary-stage .single-resource-backup > span,
+.linkage-panel.readable .resource-summary-stage .single-resource-handover > span,
+.linkage-panel.readable .resource-summary-stage .weaving-resource-compact-row > small {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.linkage-panel.readable .linkage-row[data-scheme-row] > .linkage-actions{
+  align-self:stretch !important;
   display:grid !important;
-  grid-template-rows:50px 50px 50px !important;
+  grid-auto-rows:minmax(34px, 1fr);
   gap:0 !important;
-  width:110px !important;
-  min-width:110px !important;
-  max-width:110px !important;
-  height:150px !important;
-  min-height:150px !important;
-  max-height:150px !important;
+  width:auto !important;
+  min-width:0 !important;
+  max-width:none !important;
+  height:auto !important;
+  min-height:0 !important;
+  max-height:none !important;
   margin:0 !important;
   padding:0 !important;
   overflow:hidden !important;
@@ -6614,14 +6639,14 @@ body[data-plan-mode="weaving"] .pool-panel .panel-head .pool-status-pills{
   background:#fff !important;
   box-shadow:0 2px 7px rgba(35,52,82,.08) !important;
 }
-.linkage-panel.readable .linkage-row > .linkage-actions:has(> .linkage-action[data-scheme-adjust]) > .linkage-action{
+.linkage-panel.readable .linkage-row[data-scheme-row] > .linkage-actions > .linkage-action{
   display:flex !important;
   align-items:center !important;
   justify-content:center !important;
   width:100% !important;
-  height:50px !important;
-  min-height:50px !important;
-  max-height:50px !important;
+  height:auto !important;
+  min-height:34px !important;
+  max-height:none !important;
   box-sizing:border-box !important;
   margin:0 !important;
   padding:0 8px !important;
@@ -6640,59 +6665,59 @@ body[data-plan-mode="weaving"] .pool-panel .panel-head .pool-status-pills{
   text-align:center !important;
   transition:background-color .16s ease,color .16s ease !important;
 }
-.linkage-panel.readable .linkage-row > .linkage-actions:has(> .linkage-action[data-scheme-adjust]) > .linkage-action::before,
-.linkage-panel.readable .linkage-row > .linkage-actions:has(> .linkage-action[data-scheme-adjust]) > .linkage-action::after{
+.linkage-panel.readable .linkage-row[data-scheme-row] > .linkage-actions > .linkage-action::before,
+.linkage-panel.readable .linkage-row[data-scheme-row] > .linkage-actions > .linkage-action::after{
   content:none !important;
   display:none !important;
 }
-.linkage-panel.readable .linkage-row > .linkage-actions:has(> .linkage-action[data-scheme-adjust]) > .linkage-action[data-scheme-adjust]{
+.linkage-panel.readable .linkage-row[data-scheme-row] > .linkage-actions > .linkage-action[data-scheme-adjust]{
   background:#f2f3ff !important;
   color:#5067a8 !important;
 }
-.linkage-panel.readable .linkage-row > .linkage-actions:has(> .linkage-action[data-scheme-adjust]) > .linkage-action[data-scheme-go="weaving"],
-.linkage-panel.readable .linkage-row > .linkage-actions:has(> .linkage-action[data-scheme-adjust]) > .linkage-action[data-scheme-go="dye"]{
+.linkage-panel.readable .linkage-row[data-scheme-row] > .linkage-actions > .linkage-action[data-scheme-go="weaving"],
+.linkage-panel.readable .linkage-row[data-scheme-row] > .linkage-actions > .linkage-action[data-scheme-go="dye"]{
   border-top:1px solid #edf0f5 !important;
 }
-.linkage-panel.readable .linkage-row > .linkage-actions:has(> .linkage-action[data-scheme-adjust]) > .linkage-action[data-scheme-adjust]:hover{
+.linkage-panel.readable .linkage-row[data-scheme-row] > .linkage-actions > .linkage-action[data-scheme-adjust]:hover{
   background:#e9ebff !important;
   color:#405995 !important;
 }
-.linkage-panel.readable .linkage-row > .linkage-actions:has(> .linkage-action[data-scheme-adjust]) > .linkage-action[data-scheme-go="weaving"]:hover,
-.linkage-panel.readable .linkage-row > .linkage-actions:has(> .linkage-action[data-scheme-adjust]) > .linkage-action[data-scheme-go="dye"]:hover{
+.linkage-panel.readable .linkage-row[data-scheme-row] > .linkage-actions > .linkage-action[data-scheme-go="weaving"]:hover,
+.linkage-panel.readable .linkage-row[data-scheme-row] > .linkage-actions > .linkage-action[data-scheme-go="dye"]:hover{
   background:#f7f8fb !important;
   color:#8994a4 !important;
 }
-.linkage-panel.readable .linkage-row > .linkage-actions:has(> .linkage-action[data-scheme-adjust]) > .linkage-action:focus-visible{
+.linkage-panel.readable .linkage-row[data-scheme-row] > .linkage-actions > .linkage-action:focus-visible{
   outline:2px solid rgba(80,103,168,.3) !important;
   outline-offset:-3px !important;
 }
-.linkage-panel.readable .linkage-row > .linkage-actions:has(> .linkage-action[data-scheme-adjust]) > .linkage-action:disabled,
-.linkage-panel.readable .linkage-row > .linkage-actions:has(> .linkage-action[data-scheme-adjust]) > .linkage-action:disabled:hover{
+.linkage-panel.readable .linkage-row[data-scheme-row] > .linkage-actions > .linkage-action:disabled,
+.linkage-panel.readable .linkage-row[data-scheme-row] > .linkage-actions > .linkage-action:disabled:hover{
   background:#f7f8fa !important;
   color:#aeb6c2 !important;
   opacity:1 !important;
   cursor:not-allowed !important;
 }
-.linkage-panel.readable .linkage-row > .linkage-actions:has(> .linkage-action[data-scheme-adjust]) > .linkage-action[data-scheme-adjust]:disabled{
+.linkage-panel.readable .linkage-row[data-scheme-row] > .linkage-actions > .linkage-action[data-scheme-adjust]:disabled{
   background:#f2f3ff !important;
   color:#9da8c3 !important;
 }
 
 /* 高保真口径：未排链路的织造/染色入口为禁用灰色；已排产链路按入口保留颜色。 */
-.linkage-panel.readable .linkage-row > .linkage-actions:has(> .linkage-action[data-scheme-adjust]) > .linkage-action[data-scheme-adjust]:disabled{
+.linkage-panel.readable .linkage-row[data-scheme-row] > .linkage-actions > .linkage-action[data-scheme-adjust]:disabled{
   background:#fff !important;
   color:#aeb6c2 !important;
 }
-.linkage-panel.readable .linkage-row > .linkage-actions:has(> .linkage-action[data-scheme-adjust]) > .linkage-action[data-scheme-go="weaving"]:disabled,
-.linkage-panel.readable .linkage-row > .linkage-actions:has(> .linkage-action[data-scheme-adjust]) > .linkage-action[data-scheme-go="dye"]:disabled{
+.linkage-panel.readable .linkage-row[data-scheme-row] > .linkage-actions > .linkage-action[data-scheme-go="weaving"]:disabled,
+.linkage-panel.readable .linkage-row[data-scheme-row] > .linkage-actions > .linkage-action[data-scheme-go="dye"]:disabled{
   background:#f7f8fa !important;
   color:#aeb6c2 !important;
 }
-.linkage-panel.readable .linkage-row > .linkage-actions:has(> .linkage-action[data-scheme-adjust]) > .linkage-action[data-scheme-go="weaving"]:not(:disabled){
+.linkage-panel.readable .linkage-row[data-scheme-row] > .linkage-actions > .linkage-action[data-scheme-go="weaving"]:not(:disabled){
   background:#fff !important;
   color:#2f5f88 !important;
 }
-.linkage-panel.readable .linkage-row > .linkage-actions:has(> .linkage-action[data-scheme-adjust]) > .linkage-action[data-scheme-go="dye"]:not(:disabled){
+.linkage-panel.readable .linkage-row[data-scheme-row] > .linkage-actions > .linkage-action[data-scheme-go="dye"]:not(:disabled){
   background:#fff !important;
   color:#95583b !important;
 }
@@ -6729,13 +6754,6 @@ body[data-plan-mode="weaving"] .pool-panel .panel-head .pool-status-pills{
 }
 
 /* 方案操作列：撤回、调整及两个车间入口。 */
-.linkage-panel.readable .linkage-row > .linkage-actions:has(> .linkage-action[data-scheme-withdraw]) {
-  grid-template-rows:repeat(4, 40px) !important;
-  height:160px !important; min-height:160px !important; max-height:160px !important;
-}
-.linkage-panel.readable .linkage-row > .linkage-actions:has(> .linkage-action[data-scheme-withdraw]) > .linkage-action {
-  height:40px !important; min-height:40px !important; max-height:40px !important;
-}
 .linkage-panel.readable .linkage-row > .linkage-actions > .linkage-action[data-scheme-withdraw] {
   color:#b75c50 !important;
 }

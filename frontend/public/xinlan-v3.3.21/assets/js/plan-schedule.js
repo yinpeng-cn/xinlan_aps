@@ -407,6 +407,10 @@
     D = [];
   let A = [];
   const E = [];
+  const xinlanMesWrittenOrders = new Set();
+  const xinlanMesWithdrawBlockedStates = new Set([
+    "SENDING", "SENT", "WAITING_RECEIPT", "PARTIAL", "RECEIVED", "RUNNING", "COMPLETED",
+  ]);
   const O = [];
   let P = "";
   let B = [], T = [], N = [];
@@ -801,6 +805,7 @@
         id: `DB-${order.id || context.production_order_id || index + 1}`,
         backendDetailLoaded: context.detail_loaded !== false,
         productionStage: xinlanProductionStage(context),
+        mesWithdrawBlocked: context.production_stage_facts?.mes_withdraw_blocked === true,
         order: productionOrderNo,
         sales: String(sales.sales_order_no || ""),
         contractNo: String(sales.contract_no || ""),
@@ -14754,24 +14759,16 @@
     return `<div class="single-resource-section beam"><div class="single-resource-head"><b>${label}</b><i class="resource-source-tag ${sourceClass}">${F(sourceLabel)}</i></div><div class="single-resource-primary"><em>编号</em><span class="resource-code-text" title="${F(codeText)}">${F(codeText)}</span><span class="resource-spec-text">${F(group.allocatedSpec || primary?.spec || group.beamType)}</span><strong>需求${qty}轴</strong></div><div class="single-resource-backup"><em>时窗</em><span>${F(windowText)}</span></div>${sourceText === "系统推荐" && !allocatedQty ? `<div class="single-resource-backup"><em>参考</em><span title="${F(backupText)}">${F(backupText)}</span></div>` : ""}</div>`;
   }
 
-  function xinlanOverviewResourceGroupsHtml(groups, limit = 3) {
+  function xinlanOverviewResourceGroupsHtml(groups) {
     const rows = Array.isArray(groups) ? groups : [],
       displaySource = (value) => value === "系统推荐" ? "推荐" : value;
-    if (!rows.length) return { html: '<div class="weaving-resource-empty">织造任务待生成，工艺资源待匹配</div>', detailHtml: "" };
+    if (!rows.length) return '<div class="weaving-resource-empty">织造任务待生成，工艺资源待匹配</div>';
     if (rows.length === 1 && !rows[0].isMergedOrder) {
       const group = rows[0];
-      return {
-        html: `<div class="single-resource-card ${group.className}" title="${F(`${group.batchText}｜织轴 ${group.beamCodeText} ${group.allocatedSpec || group.beamPrimary?.spec || group.beamType}｜钢筘 ${group.reedSpecText || group.reedSpec} 需求${group.reedQty}把 / 时窗可用${group.reedWindowAvailable}把｜${group.handoverText}｜${group.statusText}`)}">${xinlanSingleResourceSectionHtml("beam", group, true)}${xinlanSingleResourceSectionHtml("reed", group, true)}<div class="single-resource-handover ${group.className}"><span>${F(group.handoverText)}</span><b>${F(group.statusText)}</b></div></div>`,
-        detailHtml: "",
-      };
+      return `<div class="single-resource-card ${group.className}" title="${F(`${group.batchText}｜织轴 ${group.beamCodeText} ${group.allocatedSpec || group.beamPrimary?.spec || group.beamType}｜钢筘 ${group.reedSpecText || group.reedSpec} 需求${group.reedQty}把 / 时窗可用${group.reedWindowAvailable}把｜${group.handoverText}｜${group.statusText}`)}">${xinlanSingleResourceSectionHtml("beam", group, true)}${xinlanSingleResourceSectionHtml("reed", group, true)}<div class="single-resource-handover ${group.className}"><span>${F(group.handoverText)}</span><b>${F(group.statusText)}</b></div></div>`;
     }
-    const compactRow = (group, tail = "") => `<div class="weaving-resource-compact-row ${group.className}" title="${F(`${group.batchText}｜织轴 ${group.beamCodeText} ${group.beamType} ×${group.batches.length}｜${displaySource(group.beamSourceText)}｜钢筘 ${group.reedSpecText || group.reedSpec} · ${group.batches.length}项任务｜${displaySource(group.reedSourceText)}｜${group.handoverText}｜${group.statusText}`)}"><div class="weaving-resource-item"><b>织轴</b><span class="resource-code-text">${F(group.beamCodeText)}</span><span class="resource-spec-text">${F(group.beamType)}</span><em>×${group.batches.length}</em><i class="resource-source-tag ${group.beamSourceText === "固定工艺" ? "fixed" : "recommended"}">${F(displaySource(group.beamSourceText))}</i></div><div class="weaving-resource-item"><b>钢筘</b><span class="resource-spec-text">${F(group.reedSpecText || group.reedSpec)}</span><em>需求${Number(group.reedQty || group.batches.length)}把 · 可用${Number(group.reedWindowAvailable || 0)}把${Number(group.reedShortage || 0) ? ` · 缺${Number(group.reedShortage)}把` : ""}</em><i class="resource-source-tag ${group.reedSourceText === "固定工艺" ? "fixed" : "recommended"}">${F(displaySource(group.reedSourceText))}</i></div><small class="${group.className}">${F(group.handoverText)} · ${F(group.statusText)}</small>${tail}</div>`;
-    const visible = rows.slice(0, limit), rest = rows.slice(limit);
-    return {
-      html: `<div class="weaving-resource-compact-list">${visible.map((group, index) => compactRow(group, rest.length && index === visible.length - 1 ? `<i>另${rest.length}组</i>` : "")).join("")}</div>`,
-      // 折叠时只列前 limit 组，其余组随展开一起看，避免卡片在行内被撑爆或悄悄截断。
-      detailHtml: rest.length ? `<div class="weaving-resource-compact-list overview-resource-rest-list">${rest.map((group) => compactRow(group)).join("")}</div>` : "",
-    };
+    const compactRow = (group) => `<div class="weaving-resource-compact-row ${group.className}" title="${F(`${group.batchText}｜织轴 ${group.beamCodeText} ${group.beamType} ×${group.batches.length}｜${displaySource(group.beamSourceText)}｜钢筘 ${group.reedSpecText || group.reedSpec} · ${group.batches.length}项任务｜${displaySource(group.reedSourceText)}｜${group.handoverText}｜${group.statusText}`)}"><div class="weaving-resource-item"><b>织轴</b><span class="resource-code-text">${F(group.beamCodeText)}</span><span class="resource-spec-text">${F(group.beamType)}</span><em>×${group.batches.length}</em><i class="resource-source-tag ${group.beamSourceText === "固定工艺" ? "fixed" : "recommended"}">${F(displaySource(group.beamSourceText))}</i></div><div class="weaving-resource-item"><b>钢筘</b><span class="resource-spec-text">${F(group.reedSpecText || group.reedSpec)}</span><em>需求${Number(group.reedQty || group.batches.length)}把 · 可用${Number(group.reedWindowAvailable || 0)}把${Number(group.reedShortage || 0) ? ` · 缺${Number(group.reedShortage)}把` : ""}</em><i class="resource-source-tag ${group.reedSourceText === "固定工艺" ? "fixed" : "recommended"}">${F(displaySource(group.reedSourceText))}</i></div><small class="${group.className}">${F(group.handoverText)} · ${F(group.statusText)}</small></div>`;
+    return `<div class="weaving-resource-compact-list">${rows.map(compactRow).join("")}</div>`;
   }
   function xinlanConclusionResourceGroupsHtml(groups) {
     const rows = Array.isArray(groups) ? groups : [],
@@ -15345,6 +15342,8 @@
             const t = Xt(e),
               a = zt(e),
               productionStatus = xinlanSchemeProductionStatus(e),
+              showWithdraw = (e.source !== "backend" || O.some((order) => order.order === e.order))
+                && !xinlanOverviewMesBlocksWithdraw(e),
               canAdjustLink =
                 xinlanOverviewCanDirectAdjust(e) &&
                 e.chains.every((chain) => xinlanHasProductionQuantity(chain.qty)) &&
@@ -15486,7 +15485,7 @@
                 .map((e) => e.handover)
                 .filter((e) => e && !e.startsWith("待")),
               resourceGroups = xinlanWeavingResourceGroups(e, e),
-              resourceGroupCard = xinlanOverviewResourceGroupsHtml(resourceGroups, 2),
+              resourceGroupHtml = xinlanOverviewResourceGroupsHtml(resourceGroups),
               batchPreview = e.chains.slice(0, 2)
                 .map((chain) => F(xinlanChainBatchNo(chain)))
                 .join("、"),
@@ -15601,10 +15600,10 @@
       <div class="linkage-stage yarn-stage clickable ${yarnCompactReady ? "yarn-ready-compact" : ""}" data-scheme-node="yarn" data-scheme-id="${e.id}"><div class="linkage-stage-head"><span class="linkage-stage-title">方案原纱齐套</span><span class="linkage-status ${yarnDisplayClass}" title="领纱状态由后台数据回传，本页面仅展示">${F(yarnDisplayStatus)}</span></div><div class="overview-yarn-grid">${yarnGridHtml}</div><div class="overview-yarn-conclusion ${yarnDisplayClass}" title="${F(yarnInfo.conclusion)}">结论：${F(yarnInfo.conclusion)}</div><button class="overview-yarn-bridge" type="button" data-scheme-yarn-warning="${e.id}" title="进入纱线库存预警并定位当前方案最紧急的原纱需求"><span>${F(yarnInfo.footer)}</span><b class="${yarnInfo.action === "查看预占明细" ? "normal-weight" : ""}">${F(yarnInfo.action)} →</b></button></div>
       <div class="linkage-stage preparation-task-stage" data-stage-expand="${e.id}" aria-expanded="false" title="点击展开完整任务清单；任务状态仅在第三方系统实时回传时显示，未接入回传时仅展示逻辑倒算时间窗"><div class="linkage-stage-head"><span class="linkage-stage-title">任务清单</span><span class="linkage-status generated">${e.chains.length}批</span></div><div class="overview-preparation-task-list">${preparationTaskHtml || '<div class="overview-preparation-empty">任务待生成</div>'}</div></div>
       <div class="linkage-stage dye-overview-stage" data-stage-expand="${e.id}" aria-expanded="false" title="点击展开完整染色任务"><div class="linkage-stage-head"><span class="linkage-stage-title">染色任务</span><span class="linkage-status ${F(dyeCard.timing?.statusClass || "scheduled")}">${F(dyeCard.timing?.statusText || "待排")}</span></div><div class="dye-overview-main">${dyeCard.html}</div><div class="overview-dye-inline-detail">${dyeCard.detailHtml}</div></div>
-      <div class="linkage-stage resource-summary-stage" data-stage-expand="${e.id}" aria-expanded="false" title="点击展开完整织造资源需求与交接"><div class="linkage-stage-head"><span class="linkage-stage-title">织造资源需求与交接</span><span class="linkage-status ${toolClass}">${toolStatus}</span></div>${resourceGroupCard.html}${resourceGroupCard.detailHtml ? `<div class="overview-resource-inline-detail">${resourceGroupCard.detailHtml}</div>` : ""}</div>
+      <div class="linkage-stage resource-summary-stage" data-stage-expand="${e.id}" aria-expanded="false" title="点击展开完整织造资源需求与交接"><div class="linkage-stage-head"><span class="linkage-stage-title">织造资源需求与交接</span><span class="linkage-status ${toolClass}">${toolStatus}</span></div>${resourceGroupHtml}</div>
       <div class="linkage-stage weave-overview-stage" data-weave-overview-expand="${e.id}" aria-expanded="false" title="点击向下并向右展开完整织造任务信息"><div class="linkage-stage-head"><span class="linkage-stage-title">织造任务</span><span class="linkage-status ${n.all ? "locked" : weaveOverviewCard.trialLabel ? "warn" : "generated"}">${F(n.all ? xinlanChainLifecycleText(e.chains[0]).title : weaveOverviewCard.trialLabel || "时窗待同步")}</span></div><div class="linkage-stage-main weave-overview-main">${weaveOverviewCard.html}</div><div class="overview-weave-inline-detail">${weaveOverviewCard.detailHtml}</div></div>
       <div class="linkage-due clickable" data-scheme-node="conclusion" data-scheme-id="${e.id}"><div class="linkage-step-badge" title="当前链路节点"><span>STEP ${step.no}</span><b>${F(step.label)}</b></div><div class="readiness-conclusion ${d.className}">${F(d.text)}</div><div class="linkage-due-sub ${d.className === "bad" ? "bad" : d.className === "warn" ? "warn" : ""}">${F(d.sub)}</div>${d.nextLabel ? `<div class="conclusion-next-step ${d.className}"><span>下一步</span><b>${F(d.nextLabel)}</b></div>` : ""}${e.chains.some((chain) => chain.ganttAdjustedAt) ? `<div class="linkage-due-sub gantt-writeback-note">已从甘特图回写 · ${F(e.chains.map((chain) => chain.ganttAdjustedAt).filter(Boolean).sort().slice(-1)[0])}</div>` : ""}<div class="linkage-due-sub conclusion-due-footer">客户交期 ${e.customerDue ? e.customerDue.replaceAll("-", "/") : "未设置"} · 承诺交期 ${e.commitmentDue ? e.commitmentDue.replaceAll("-", "/") : "未设置"} · 排产交期 ${e.due.replaceAll("-", "/")}</div></div>
-       <div class="linkage-actions"><button class="linkage-action chain-withdraw-action" data-scheme-withdraw="${e.id}" ${["running", "completed"].includes(productionStatus) || overviewOrderSaving ? 'disabled aria-disabled="true" title="执行中或已完成的链路不可撤回"' : 'title="撤回本轮排产，返回生产批次确认"'}>撤回链路</button><button class="linkage-action chain-adjust-action" data-scheme-adjust="${e.id}" ${canAdjustLink ? 'title="调整染色线、车间、织机和开始时间"' : 'disabled aria-disabled="true" title="生产中或已完成的链路不可调整"'}>调整链路</button><button class="linkage-action" data-scheme-go="weaving" data-scheme-id="${e.id}" ${o ? 'disabled aria-disabled="true" title="待排产方案尚未生成织造任务"' : 'title="定位本方案织造甘特图"'}>织造</button><button class="linkage-action" data-scheme-go="dye" data-scheme-id="${e.id}" ${o ? 'disabled aria-disabled="true" title="待排产方案尚未生成染色任务"' : 'title="定位本方案染色甘特图"'}>染色</button></div>
+       <div class="linkage-actions">${showWithdraw ? `<button class="linkage-action chain-withdraw-action" data-scheme-withdraw="${e.id}" ${["running", "completed"].includes(productionStatus) || overviewOrderSaving ? 'disabled aria-disabled="true" title="执行中或已完成的链路不可撤回"' : 'title="撤回本轮排产，返回生产批次确认"'}>撤回链路</button>` : ""}<button class="linkage-action chain-adjust-action" data-scheme-adjust="${e.id}" ${canAdjustLink ? 'title="调整染色线、车间、织机和开始时间"' : 'disabled aria-disabled="true" title="生产中或已完成的链路不可调整"'}>调整链路</button><button class="linkage-action" data-scheme-go="weaving" data-scheme-id="${e.id}" ${o ? 'disabled aria-disabled="true" title="待排产方案尚未生成织造任务"' : 'title="定位本方案织造甘特图"'}>织造</button><button class="linkage-action" data-scheme-go="dye" data-scheme-id="${e.id}" ${o ? 'disabled aria-disabled="true" title="待排产方案尚未生成染色任务"' : 'title="定位本方案染色甘特图"'}>染色</button></div>
     </article>`;
           })
           .join("")
@@ -15705,9 +15704,33 @@
         }, 3e3),
       se(r));
   }
+  function xinlanOverviewMesBlocksWithdraw(scheme) {
+    const chains = scheme?.chains || [];
+    const orderNos = new Set([scheme?.order, ...chains.map((chain) => chain.order)]);
+    return [...orderNos].some((orderNo) => xinlanMesWrittenOrders.has(orderNo))
+      || O.some((order) => orderNos.has(order.order) && order.mesWithdrawBlocked)
+      || chains.some((chain) => chain.mesDispatched
+        || xinlanMesWithdrawBlockedStates.has(chain.dispatchStatus)
+        || xinlanMesWithdrawBlockedStates.has(window.XinlanP1Execution?.dispatchStatusFor?.(chain.batchNo)));
+  }
+  window.addEventListener("xinlan:mes-erp-written", (event) => {
+    const batches = new Set(event.detail?.batchNos || []);
+    for (const chain of E) {
+      if (batches.has(chain.batchNo)) xinlanMesWrittenOrders.add(chain.order);
+    }
+    for (const order of O) {
+      if (order.dbBatches?.some((batch) => batches.has(batch.batch_no))) {
+        xinlanMesWrittenOrders.add(order.order);
+      }
+    }
+    ce();
+  });
   function xinlanOpenOverviewChainWithdraw(schemeId) {
     const scheme = Vt(schemeId);
     if (!scheme) return;
+    if (xinlanOverviewMesBlocksWithdraw(scheme)) {
+      return void he("订单已下发或正在下发，请在 MES 下发与回执中查看状态", "danger");
+    }
     const tasks = (scheme.chains || []).flatMap((chain) => Ct(chain)).filter(Boolean);
     const planIds = [...new Set(tasks.map((plan) => Number(plan.backendPlanId)).filter((id) => Number.isInteger(id) && id > 0))];
     if (!tasks.length || tasks.some((plan) => !Number.isInteger(Number(plan.backendPlanId)) || Number(plan.backendPlanId) <= 0) || planIds.length !== 1) {
@@ -15724,6 +15747,10 @@
       batchIds.add([...ids][0]);
     }
     Je(`撤回链路 · ${F(scheme.order)}`, `<div class="modal-tip">撤回此批次所属的整轮确认后，可重新确认生产批次。本轮批次和链路保留在订单链路历史中。已下发或已执行的任务需先处理后才能撤回。</div><label>撤回原因 <input id="overviewWithdrawReason" maxlength="512" placeholder="请填写撤回原因"/></label>`, async () => {
+      if (xinlanOverviewMesBlocksWithdraw(Vt(schemeId) || scheme)) {
+        he("订单已下发或正在下发，请在 MES 下发与回执中查看状态", "danger");
+        return false;
+      }
       const reason = String(e("overviewWithdrawReason")?.value || "").trim();
       if (!reason) { he("请填写撤回原因", "danger"); return false; }
       try {

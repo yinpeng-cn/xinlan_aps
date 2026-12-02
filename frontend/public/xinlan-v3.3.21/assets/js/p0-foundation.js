@@ -41,7 +41,13 @@
   let backendCapacityReady=false,capacityRefreshAt=0,backendCapacityRequested=false;
   const dyeCapacity={page:1,pageSize:50,total:0,hasMore:false,request:0};
   const dyeDisplay=value=>value==null||value===""?"—":escapeHtml(value);
-  const dyeMetric=()=>"单位待确认";
+  function dyeMetric(value,unit){
+    if(value==null||value==="")return "—";
+    const number=Number(value);
+    return Number.isFinite(number)
+      ? `${number.toLocaleString("zh-CN",{maximumFractionDigits:2})} ${dyeDisplay(unit)}`
+      : "—";
+  }
   async function loadDyeCapacity(page=dyeCapacity.page){
     const body=$("#p0DyeCapacityBody"),status=$("#p0DyeCapacityStatus");
     if(!body)return;
@@ -56,7 +62,7 @@
       dyeCapacity.page=Number(result.page||page);dyeCapacity.total=Number(result.total||0);dyeCapacity.hasMore=result.has_more===true;
       body.innerHTML=rows.length?rows.map(row=>{
         const speedTime=row.speed_at==null||row.speed_at===""?"待补齐":dyeDisplay(row.speed_at);
-        return `<tr data-dye-type="${escapeHtml(row.dye_type??"")}" data-dye-product="${escapeHtml(row.product??"")}" data-dye-machine="${escapeHtml(row.machine??"")}"><td>${dyeDisplay(row.dye_type)}</td><td>${dyeDisplay(row.product)}</td><td>${dyeDisplay(row.machine)}</td><td>${dyeDisplay(row.speed)}</td><td>${speedTime}</td><td>${dyeMetric(row.theoretical_capacity)}</td><td><label><input type="number" min="1" max="120" step="0.01" value="${escapeHtml(row.efficiency_percent??100)}" data-dye-efficiency aria-label="${dyeDisplay(row.product)}效率" style="width:82px"> %</label> <button class="btn small primary" type="button" data-dye-save>保存</button></td><td>${dyeMetric(row.effective_capacity)}</td><td>${dyeDisplay(row.source)}</td></tr>`;
+        return `<tr data-dye-type="${escapeHtml(row.dye_type??"")}" data-dye-product="${escapeHtml(row.product??"")}" data-dye-machine="${escapeHtml(row.machine??"")}"><td>${dyeDisplay(row.dye_type)}</td><td>${dyeDisplay(row.product)}</td><td>${dyeDisplay(row.machine)}</td><td>${dyeMetric(row.speed,row.speed_unit||"米/分钟")}</td><td>${speedTime}</td><td>${dyeMetric(row.theoretical_capacity,row.capacity_unit||"米/日")}</td><td><label><input type="number" min="1" max="120" step="0.01" value="${escapeHtml(row.efficiency_percent??100)}" data-dye-efficiency aria-label="${dyeDisplay(row.product)}效率" style="width:82px"> %</label> <button class="btn small primary" type="button" data-dye-save>保存</button></td><td>${dyeMetric(row.effective_capacity,row.capacity_unit||"米/日")}</td><td>${dyeDisplay(row.source)}</td></tr>`;
       }).join(""):'<tr><td colspan="9" class="empty-cell">暂无染色产能记录</td></tr>';
       $("#p0DyeCapacityPage").textContent=`第 ${dyeCapacity.page} 页 · 共 ${dyeCapacity.total} 条`;
       $("#p0DyeCapacityPrev").disabled=dyeCapacity.page<=1;

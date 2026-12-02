@@ -273,6 +273,13 @@
     if(!batchNos.length)return {ok:false,message:'没有可下发的批次'};
     try{
       const result=await window.XinlanScheduleApi.sendMes(batchNos);
+      const writtenBatchNos=[...new Set(
+        [...(result?.batches||[]),...(result?.already_in_erp||[])]
+          .map(row=>row.batch_no).filter(Boolean),
+      )];
+      if(writtenBatchNos.length)window.dispatchEvent(new CustomEvent("xinlan:mes-erp-written",{
+        detail:{batchNos:writtenBatchNos},
+      }));
       await refreshDispatchData();
       if(result?.ok){
         // 下发成功只到 SENT（已写ERP排产表、尚无MES回执），必须回写版本与链路状态，

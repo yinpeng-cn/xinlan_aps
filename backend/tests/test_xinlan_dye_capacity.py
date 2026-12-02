@@ -11,6 +11,7 @@ from app.core.dependencies import db_getter
 from app.plugin.module_xinlan.production_batch.controller import ProductionBatchRouter
 from app.plugin.module_xinlan.production_batch.dye_capacity import (
     list_dye_capacity,
+    load_dye_rates,
     save_dye_efficiency,
 )
 
@@ -39,9 +40,11 @@ def test_dye_capacity_paging_keeps_missing_piece_time_explicit():
         "speed": "35",
         "speed_at": None,
         "speed_time_status": "missing",
-        "theoretical_capacity": None,
-        "effective_capacity": None,
-        "capacity_status": "unit_unconfirmed",
+        "theoretical_capacity": 50400,
+        "effective_capacity": 50400,
+        "capacity_status": "available",
+        "capacity_unit": "米/日",
+        "speed_unit": "米/分钟",
         "efficiency_percent": 100,
         "source_id": "PLAN-01",
         "source": "片染计划（实际上机时间列未同步）",
@@ -71,6 +74,31 @@ def test_dye_capacity_uses_piece_actual_time_only_when_source_column_exists():
     assert "false AS has_actual_time_source" not in sql
     assert "count(s.speed_at) OVER" in sql
     assert "WHERE timed_count = 0 OR scope_rank = 1" in sql
+
+
+def test_dye_rate_uses_actual_time_and_rejects_ambiguous_untimed_records():
+    def source(machine, speed, efficiency, time=None):
+        return {
+            "dye_type": "片染", "product_id": 3, "machine_code": machine,
+            "speed_m_per_min": Decimal(speed), "efficiency_percent": Decimal(efficiency),
+            "speed_at": time,
+        }
+
+    schema, data = Mock(), Mock()
+    schema.scalar_one.return_value = True
+    data.mappings.return_value.all.return_value = [
+        source("P1", "28", "80", "2026-12-02"),
+        source("P1", "32", "100", "2026-12-01"),
+        source("P1", "99", "100"),
+        source("P2", "30", "100"),
+        source("P2", "30", "100"),
+        source("P3", "25", "100"),
+        source("P3", "30", "100"),
+    ]
+    session = SimpleNamespace(execute=AsyncMock(side_effect=[schema, data]))
+    assert asyncio.run(load_dye_rates(session, "tenant-A", {3}, {"片染"})) == {
+        "片染": {(3, "P1"): Decimal("22.4"), (3, "P2"): Decimal("30")}
+    }
 
 
 @pytest.mark.parametrize("page,page_size", [(0, 50), (1, 0), (1, 201)])

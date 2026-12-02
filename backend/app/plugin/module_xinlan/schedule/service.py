@@ -34,6 +34,10 @@ from app.plugin.module_xinlan.process_route.model import (
     ProcessOperationPrecedenceModel,
     ProductResourceMappingModel,
 )
+from app.plugin.module_xinlan.production_batch.dye_capacity import (
+    DyeEfficiencyMigrationRequired,
+    load_dye_rates,
+)
 from app.plugin.module_xinlan.production_batch.order_card import ORDER_CARD_SELECT
 from app.plugin.module_xinlan.resource.beam_history import (
     beam_demand_quantity,
@@ -66,6 +70,8 @@ from .model import (
 from .policy import device_cost_penalties, solve_policy_stages
 from .preparation_windows import dye_changeover_minutes, preparation_rules, preparation_windows, schedule_timing_rules
 from .quantity_validation import assert_plan_quantities
+from .production_rates import ProductionRates
+from .weaving_rates import load_weaving_rates
 from .schema import (
     ScheduleAdjustSchema,
     ScheduleConfirmSchema,
@@ -532,6 +538,33 @@ class ScheduleService:
         return max(1, overhead + work_count * (getattr(operation, "standard_minutes", 0) or 0))
 
     @classmethod
+    async def _load_production_rates(cls, session, tenant_id, operation_names, product_ids):
+        operation_labels = {}
+        for operation_id, (code, name) in operation_names.items():
+            code = (code or "").strip().upper()
+            name = name or ""
+            if code == "OP-101" or "片染" in name:
+                operation_labels[operation_id] = "片染"
+            elif code == "OP-102" or "束染" in name:
+                operation_labels[operation_id] = "束染"
+            elif cls._operation_role(code, name) == "WEAVE":
+                operation_labels[operation_id] = "织造"
+        if not operation_labels:
+            return None
+        product_ids = set(product_ids)
+        labels = set(operation_labels.values())
+        try:
+            rates_by_label = await load_dye_rates(session, tenant_id, product_ids, labels - {"织造"})
+        except DyeEfficiencyMigrationRequired as exc:
+            raise CustomException(msg=str(exc), status_code=503) from exc
+        if "织造" in labels:
+            rates_by_label["织造"] = await load_weaving_rates(session, tenant_id, product_ids)
+        return ProductionRates(
+            operation_labels,
+            {operation_id: rates_by_label.get(label, {}) for operation_id, label in operation_labels.items()},
+        )
+
+    @classmethod
     def _machine_minutes(
         cls,
         operation: ProcessOperationModel,
@@ -540,8 +573,9 @@ class ScheduleService:
         operation_mappings: list[ProductResourceMappingModel],
         capacity_basis: str,
         owner_product_id: int | None = None,
+        production_rates: ProductionRates | None = None,
     ) -> int:
-        """米制设备任务按产品-设备映射的最小连续量换算工时。
+        """片染、束染和织造按有效速度计时，其他米制任务按最小连续量换算工时。
 
         业务口径中最小连续量虽然在页面以米/批维护，但它代表设备连续运行
         24 小时可完成的米数，因此按「数量 ÷ 最小连续量 × 1440」折算分钟。
@@ -552,6 +586,20 @@ class ScheduleService:
         非米制的明确计量工序仍使用其工艺周期。
         """
         quantity_unit = (getattr(operation, "quantity_unit", "") or "").strip().upper()
+        if production_rates is not None and operation.operation_id in production_rates.operation_labels:
+            if quantity_unit not in ("M", "米"):
+                label = production_rates.operation_labels[operation.operation_id]
+                raise CustomException(msg=f"{label}工序的加工计量单位必须为米", status_code=400)
+            rate = production_rates.for_machine(operation.operation_id, owner_product_id, machine.machine_code)
+            if rate is None:
+                raise CustomException(
+                    msg=f"设备 {machine.machine_code} {production_rates.missing_reason(operation.operation_id)}",
+                    status_code=400,
+                )
+            overhead = (getattr(operation, "setup_minutes", 0) or 0) + (
+                getattr(operation, "changeover_minutes", 0) or 0
+            )
+            return max(1, overhead + ceil(quantity / rate))
         if not quantity_unit:
             raise CustomException(msg=f"工序 {getattr(operation, 'id', '')} 缺少加工计量单位，不能计算设备工时", status_code=400)
         if quantity_unit in ("M", "米"):
@@ -2388,6 +2436,7 @@ class ScheduleService:
         initial_solution: dict[tuple[int, int], tuple[MachineModel, datetime, datetime, list[tuple[datetime, datetime]] | None]] | None = None,
         mapping_scope: dict[int, set[int]] | None = None,
         start_floor: datetime | None = None,
+        production_rates: ProductionRates | None = None,
     ) -> dict[tuple[int, int], tuple[MachineModel, datetime, datetime, list[tuple[datetime, datetime]] | None]] | None:
         """用 CP-SAT 做全局设备分配；返回 None 时由调用方使用顺序启发式。
 
@@ -2506,8 +2555,13 @@ class ScheduleService:
                         machine, operation, operation_mappings,
                         owner_product_id=batch["product_id"],
                     )
+                    and (production_rates is None or production_rates.allows(
+                        operation.operation_id, batch["product_id"], machine.machine_code
+                    ))
                 ]
                 if not eligible:
+                    if production_rates is not None and operation.operation_id in production_rates.operation_labels:
+                        return None
                     if not cls._has_machine_capability(
                         operation, batch["product_id"], mappings, scope_product_ids,
                     ):
@@ -2539,6 +2593,7 @@ class ScheduleService:
                     machine.id: cls._machine_minutes(
                         operation, machine, quantity, operation_mappings, capacity_basis,
                         owner_product_id=batch["product_id"],
+                        production_rates=production_rates,
                     )
                     for machine in eligible
                 }
@@ -5783,6 +5838,11 @@ class ScheduleService:
             if "染" in f"{operation.operation_name or ''} {operation.operation_category or ''}"
             or "DYE" in f"{operation.operation_code or ''} {operation.operation_category or ''}".upper()
         }
+        production_rates = await cls._load_production_rates(
+            session, tenant_id,
+            {op_id: (op.operation_code, op.operation_name) for op_id, op in operation_definitions.items()},
+            [batch["product_id"] for batch in batch_rows],
+        )
         # 设备能力按面料类别维护：订单产品自身没有历史映射时，同类产品的映射就是
         # 它的候选设备来源，因此这里按类别展开产品范围再读映射。
         mapping_scope = await cls._load_mapping_scope(
@@ -5818,7 +5878,7 @@ class ScheduleService:
             )
         ).all()
         now = datetime.now(timezone.utc)
-        # 顺序回退与合缸排产也要按产能矩阵折算时长，口径必须与 CP-SAT 完全一致。
+        # 顺序回退与合缸排产和 CP-SAT 共用设备工时口径。
         planning_params = cls._planning_objective_params(operational_rules.get("policy") or {})
         placement_anchor = planning_params["placement_anchor"]
         if requested_date is not None:
@@ -5829,22 +5889,16 @@ class ScheduleService:
             batch_rows, start_floor, anchor=placement_anchor, allow_past=False,
         )
 
-        def _has_real_capacity_and_calendar(machine, operation_mappings=None, owner_product_id=None) -> bool:
-            """正式候选须有最小连续量（米/日）或旧数据的产能回退，并有工作日历。"""
-            if operation_mappings is not None:
+        def _has_real_capacity_and_calendar(machine, operation, operation_mappings, owner_product_id) -> bool:
+            """正式候选须有对应工序的产能依据和工作日历。"""
+            if production_rates is not None and operation.operation_id in production_rates.operation_labels:
+                has_capacity = production_rates.allows(
+                    operation.operation_id, owner_product_id, machine.machine_code,
+                )
+            else:
                 has_capacity = cls._minimum_continuous_capacity(
                     machine, operation_mappings, owner_product_id,
                 ) > 0
-            else:
-                has_capacity = False
-            try:
-                if not has_capacity:
-                    has_capacity = any(float(value or 0) > 0 for value in (
-                        getattr(machine, "actual_capacity", None),
-                        getattr(machine, "batch_capacity", None),
-                    ))
-            except (TypeError, ValueError):
-                pass
             if not has_capacity:
                 return False
             return any(
@@ -5885,7 +5939,7 @@ class ScheduleService:
                     )
                     and _matches_selected_dye_workshop(machine, operation)
                     and _has_real_capacity_and_calendar(
-                        machine, operation_mappings, batch["product_id"]
+                        machine, operation, operation_mappings, batch["product_id"]
                     )
                 ]
                 if (
@@ -5893,8 +5947,15 @@ class ScheduleService:
                     and int(operation.operation_id) in dye_operation_ids
                     and not operation_candidates
                 ):
+                    reason = (
+                        f"：{production_rates.missing_reason(operation.operation_id)}，"
+                        "或未配置可用班次"
+                        if production_rates is not None
+                        and operation.operation_id in production_rates.operation_labels
+                        else ""
+                    )
                     raise CustomException(
-                        msg=f"所选{selected_dye_workshop.workshop_name}没有符合工艺且可排产的染色设备",
+                        msg=f"所选{selected_dye_workshop.workshop_name}没有符合工艺且可排产的染色设备{reason}",
                         status_code=400,
                     )
                 selected_machine_ids.update(machine.id for machine in operation_candidates)
@@ -6017,19 +6078,20 @@ class ScheduleService:
                 )
                 and _matches_selected_dye_workshop(machine, operation)
                 and _has_real_capacity_and_calendar(
-                    machine, operation_mappings, batch["product_id"]
+                    machine, operation, operation_mappings, batch["product_id"]
                 )
             ]
 
         def _durations_for(batch: dict, operation: ProcessOperationModel, eligible: list,
                            quantity: Decimal | None = None) -> dict[int, int]:
-            """每台候选设备各自的工序时长（按产能矩阵折算，缺数据回落工艺卡节拍）。"""
+            """每台候选设备各自的工序时长。"""
             operation_mappings = _operation_mappings(batch, operation)
             total = Decimal(str(batch["quantity"])) if quantity is None else quantity
             return {
                 machine.id: cls._machine_minutes(
                     operation, machine, total, operation_mappings, capacity_basis,
                     owner_product_id=batch["product_id"],
+                    production_rates=production_rates,
                 )
                 for machine in eligible
             }
@@ -6264,6 +6326,14 @@ class ScheduleService:
             ]
             eligible_machines = _eligible_machines(batch, operation)
             if not eligible_machines:
+                if production_rates is not None and operation.operation_id in production_rates.operation_labels:
+                    label = production_rates.operation_labels[operation.operation_id]
+                    unscheduled_resource_steps.append(
+                        f"批次 {batch['batch_no']} 的{label}工序无符合条件的设备："
+                        f"{production_rates.missing_reason(operation.operation_id)}，"
+                        "或缺少设备映射、工作日历"
+                    )
+                    return None
                 if not cls._has_machine_capability(
                     operation, batch["product_id"], mappings,
                     mapping_scope.get(batch["product_id"]),
@@ -6380,6 +6450,11 @@ class ScheduleService:
             # 阶段2：唯一共享染色任务，加工量=成员尾量之和，
             # 最早开始时间取所有成员具备染色条件时间的最大值。
             eligible_dye_machines = _eligible_machines(first_batch, dye_process_op)
+            if not eligible_dye_machines:
+                unscheduled_resource_steps.append(
+                    f"合缸方案 {group['proposal_no']} 缺少可用染色设备或有效车速，未生成合缸任务"
+                )
+                return
             dye_durations = _durations_for(
                 first_batch, dye_process_op, eligible_dye_machines, total_qty,
             )
@@ -6510,6 +6585,7 @@ class ScheduleService:
             initial_solution=heuristic_solution,
             start_floor=start_floor,
             mapping_scope=mapping_scope,
+            production_rates=production_rates,
         )
         plan.solver_status = "CP_SAT" if cp_solution else "SEQUENTIAL_HEURISTIC"
 
@@ -7219,7 +7295,7 @@ class ScheduleService:
         # do not compete for numbered machines. Never shorten the route by
         # treating absence of a machine mapping as zero work.
         from .logical_operations import logical_leads
-        logical_route_rows = (await session.execute(text("""SELECT po.*,o.operation_code
+        logical_route_rows = (await session.execute(text("""SELECT po.*,o.operation_code,o.operation_name
             FROM public.xinlan_process_operation po JOIN public.xinlan_operation o
              ON o.tenant_id=po.tenant_id AND o.id=po.operation_id
             WHERE po.tenant_id=:tenant AND po.route_id=ANY(:routes) AND po.status='ACTIVE'"""),
@@ -7249,6 +7325,13 @@ class ScheduleService:
         formal_scope = await cls._load_mapping_scope(
             session, tenant_id, [batch["product_id"] for batch in batches.values()],
         )
+        task_operation_ids = {by_operation[task.process_operation_id].operation_id for task in tasks}
+        production_rates = await cls._load_production_rates(
+            session, tenant_id,
+            {row["operation_id"]: (row["operation_code"], row.get("operation_name"))
+             for row in logical_route_rows if row["operation_id"] in task_operation_ids},
+            [batch["product_id"] for batch in batches.values()],
+        )
         # 试排后维护的产能与批次数量也必须参与正式倒排，不能继续沿用旧时长。
         for task in tasks:
             batch, op = batches[task.batch_id], by_operation[task.process_operation_id]
@@ -7261,7 +7344,7 @@ class ScheduleService:
                     mappings, batch["product_id"], op.operation_id,
                     formal_scope.get(batch["product_id"]),
                 ),
-                basis, owner_product_id=batch["product_id"],
+                basis, owner_product_id=batch["product_id"], production_rates=production_rates,
             )
             task._calendar_segments = [(task.start_at, task.start_at + timedelta(minutes=minutes))]
 
@@ -8663,9 +8746,9 @@ class ScheduleService:
     # 协议 §10.2 要求织轴自染色起持续占用到织造结束，§11.2 要求钢筘只占用织造时窗。
     # 工序主数据没有可用的类别字段（operation_category 全为 PRODUCTION），只能按工序
     # 编码识别，编码缺失时回退到工序名称关键字。
-    _DYE_OPERATION_CODES = frozenset({"OP-002"})
+    _DYE_OPERATION_CODES = frozenset({"OP-002", "OP-101", "OP-102"})
     _WEAVE_OPERATION_CODES = frozenset({"OP-001"})
-    _DYE_NAME_KEYWORDS = ("染色",)
+    _DYE_NAME_KEYWORDS = ("染色", "片染", "束染")
     _WEAVE_NAME_KEYWORDS = ("织造", "织布")
 
     @classmethod
@@ -9450,10 +9533,11 @@ class ScheduleService:
         scope_product_ids: set[int] | None = None,
         high_capacity: bool = True,
         forced_machine: dict[int, int] | None = None,
+        production_rates: ProductionRates | None = None,
     ) -> dict:
         """逐工序在已锁计划之外找连续时窗（纯内存，不落库）。
 
-        时长与优先台当量都沿用正式排产口径：每台候选设备按产能矩阵各自折算，
+        时长与优先台当量都沿用正式排产口径：每台候选设备各自折算工时，
         非优先台按「晚一天开工」当量参与排序。forced_machine 用于备选方案，把指定
         工序钉到某台设备上；该设备在该工序时窗内排不下时整套方案判不可行。
         """
@@ -9477,8 +9561,27 @@ class ScheduleService:
                     machine, operation, operation_mappings,
                     owner_product_id=product_id,
                 )
+                and (production_rates is None or production_rates.allows(
+                    operation.operation_id, product_id, machine.machine_code
+                ))
             ]
             if not eligible_machines:
+                if production_rates is not None and operation.operation_id in production_rates.operation_labels:
+                    steps.append({
+                        "process_operation_id": operation.id,
+                        "seq_no": operation.seq_no,
+                        "operation_name": operation_name,
+                        "operation_role": (
+                            "WEAVE" if production_rates.operation_labels[operation.operation_id] == "织造"
+                            else "DYE"
+                        ),
+                        "status": "INFEASIBLE",
+                        "reason": (
+                            "没有符合产品设备映射且有有效工艺数据的设备。"
+                            + production_rates.missing_reason(operation.operation_id)
+                        ),
+                    })
+                    break
                 if not cls._has_machine_capability(
                     operation, product_id, mappings, scope_product_ids,
                 ):
@@ -9499,11 +9602,12 @@ class ScheduleService:
                     "reason": "映射的设备当前不可用，不能进行插单试算",
                 })
                 break
-            # 与正式排产同一口径：每台候选设备按产能矩阵各自折算时长。
+            # 与正式排产同一口径：每台候选设备各自折算工时。
             durations = {
                 machine.id: cls._machine_minutes(
                     operation, machine, quantity, operation_mappings, capacity_basis,
                     owner_product_id=product_id,
+                    production_rates=production_rates,
                 )
                 for machine in eligible_machines
             }
@@ -9803,7 +9907,7 @@ class ScheduleService:
             )
         ).all()
 
-        # 插单试算的时长口径必须与正式排产一致：按产能矩阵给每台候选设备各自折算。
+        # 插单试算的工时口径与正式排产一致。
         insert_params = cls._planning_objective_params(operational_rules.get("policy") or {})
         capacity_basis = insert_params["capacity_basis"]
         insert_kwargs = {
@@ -9822,6 +9926,9 @@ class ScheduleService:
             "capacity_basis": capacity_basis,
             "scope_product_ids": mapping_scope.get(batch["product_id"]),
             "high_capacity": insert_params["high_capacity"],
+            "production_rates": await cls._load_production_rates(
+                session, tenant_id, operation_names, [batch["product_id"]],
+            ),
         }
         simulation = cls._simulate_insert_steps(**insert_kwargs)
         steps = simulation["steps"]

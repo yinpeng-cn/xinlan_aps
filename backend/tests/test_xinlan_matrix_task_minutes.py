@@ -6,6 +6,8 @@ import pytest
 from app.core.exceptions import CustomException
 from app.plugin.module_xinlan.schedule.service import ScheduleService
 from app.plugin.module_xinlan.schedule.preparation_windows import preparation_rules
+from app.plugin.module_xinlan.schedule.production_rates import ProductionRates
+from app.plugin.module_xinlan.schedule.weaving_rates import weaving_rate_m_per_min
 
 
 def operation(**changes):
@@ -51,6 +53,41 @@ def test_unknown_unit_never_silently_uses_fixed_duration():
     with pytest.raises(CustomException, match='缺少加工计量单位'):
         ScheduleService._machine_minutes(operation(quantity_unit=None), machine(),
             Decimal('2000'), [], '产品 × 设备实际产能')
+
+
+@pytest.mark.parametrize("efficiency,minutes", [("80", 4725), ("100", 3780)])
+def test_weaving_uses_rpm_and_picks_per_inch(efficiency, minutes):
+    rate = weaving_rate_m_per_min("500", "50", efficiency)
+    weaving = ProductionRates({12: "织造"}, {12: {(7, "028"): rate}})
+    result = ScheduleService._machine_minutes(
+        operation(operation_id=12, setup_minutes=5, changeover_minutes=10),
+        machine(machine_code="028"), Decimal("960"), [], "",
+        owner_product_id=7, production_rates=weaving,
+    )
+    assert result == minutes + 15
+
+
+def test_dye_uses_effective_speed_for_the_whole_shared_quantity():
+    dye_rates = ProductionRates({101: "片染"}, {101: {(7, "P6"): Decimal("22.4")}})
+    result = ScheduleService._machine_minutes(
+        operation(operation_id=101, setup_minutes=5, changeover_minutes=10),
+        machine(), Decimal("4800") + Decimal("4800"), [], "",
+        owner_product_id=7, production_rates=dye_rates,
+    )
+    assert result == 429 + 15
+
+
+@pytest.mark.parametrize("rpm,density", [("0", "50"), ("500", ""), ("500", "NaN")])
+def test_invalid_weaving_card_never_falls_back_to_daily_capacity(rpm, density):
+    assert weaving_rate_m_per_min(rpm, density, "100") is None
+    weaving = ProductionRates({12: "织造"}, {12: {}})
+    assert not weaving.allows(12, 7, "028")
+    assert weaving.allows(13, 7, "028")
+    with pytest.raises(CustomException, match="缺少该产品的有效车速或上机纬密"):
+        ScheduleService._machine_minutes(
+            operation(operation_id=12), machine(machine_code="028"), Decimal("960"),
+            [], "", owner_product_id=7, production_rates=weaving,
+        )
 
 
 @pytest.mark.parametrize('document', [{}, {'schedule': {'yarn_prep_lead_days': 1}},

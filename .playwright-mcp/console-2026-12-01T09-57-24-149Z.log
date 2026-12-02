@@ -1,0 +1,130 @@
+[     481ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/xinlan/workshop-calendars:1
+[     506ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/xinlan/workshop-calendars:1
+[     506ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/xinlan/shift-templates:1
+[     506ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/xinlan/workshops:1
+[     507ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/xinlan/shift-templates/resource-options:1
+[     524ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/system/param/list?page_no=1&page_size=100:1
+[     528ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/system/param/list?page_no=1&page_size=100:1
+[     528ms] [WARNING] [XinlanRuleGovernance] 后端策略读取失败 Error: 读取排产规则失败（404）
+    at readBackendRules (http://127.0.0.1:5202/xinlan-v3.3.21/assets/js/p0-governance.js?v=20261113-rule-publish:26:27)
+    at async loadBackendState (http://127.0.0.1:5202/xinlan-v3.3.21/assets/js/p0-governance.js?v=20261113-rule-publish:61:20) @ http://127.0.0.1:5202/xinlan-v3.3.21/assets/js/p0-governance.js?v=20261113-rule-publish:76
+[     542ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/xinlan/reeds:1
+[     565ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/xinlan/integration/sync-overview:1
+[     566ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/xinlan/integration/audit?page_no=1&page_size=20:1
+[     566ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/xinlan/integration/etl?limit=400:1
+[     566ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/system/user/current/info:1
+[     568ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/xinlan/order-progress?view=sales:1
+[     580ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/xinlan/schedules/unlock-requests:1
+[     580ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/system/notice/available?page_no=1&page_size=100:1
+[     581ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/system/notice/read/ids:1
+[     586ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/xinlan/workshops:1
+[     587ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/xinlan/schedules/machine-load:1
+[     589ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/xinlan/process-routes:1
+[     600ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/xinlan/process-routes/operations:1
+[     600ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/xinlan/customers:1
+[     610ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/xinlan/orders:1
+[     610ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/xinlan/integration/backups?limit=100:1
+[     616ms] [ERROR] 加载后端工艺数据失败： Error: 工艺路线查询失败：HTTP 404
+    at loadProcessRoutesFromBackend (http://127.0.0.1:5202/xinlan-v3.3.21/assets/js/process-data.js?v=20261105-current-routes:238:11)
+    at async initProcessDataPage (http://127.0.0.1:5202/xinlan-v3.3.21/assets/js/process-data.js?v=20261105-current-routes:350:5) @ http://127.0.0.1:5202/xinlan-v3.3.21/assets/js/process-data.js?v=20261105-current-routes:352
+[     618ms] [ERROR] 客户主数据加载失败 Error: 客户接口请求失败：404
+    at customerApi (http://127.0.0.1:5202/xinlan-v3.3.21/assets/js/customer-master.js:25:27)
+    at async loadCustomersFromBackend (http://127.0.0.1:5202/xinlan-v3.3.21/assets/js/customer-master.js:90:29) @ http://127.0.0.1:5202/xinlan-v3.3.21/assets/js/customer-master.js:99
+[     631ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/system/param/list?page_no=1&page_size=100:1
+[     631ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/favicon.ico:1
+[     652ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/system/auth/login-security:1
+[     704ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/xinlan/beams/meters-baseline:1
+[     704ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/system/param/list?page_no=1&page_size=100:1
+[     705ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/xinlan/workshop-calendars?definitions_only=true:1
+[     705ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/xinlan/schedules/overview:1
+[     705ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/xinlan/process-routes/capacity-matrix:1
+[     705ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/xinlan/shift-templates:1
+[     705ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/xinlan/workshops:1
+[     713ms] [WARNING] 织轴单轴米数基准加载失败 Error: HTTP 404
+    at http://127.0.0.1:5202/xinlan-v3.3.21/assets/js/plan-schedule.js?v=20261201-overview-rows:1217:33 @ http://127.0.0.1:5202/xinlan-v3.3.21/assets/js/plan-schedule.js?v=20261201-overview-rows:1231
+[   22285ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/xinlan/workshop-calendars:1
+[   22300ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/xinlan/workshop-calendars:1
+[   22312ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/xinlan/shift-templates:1
+[   22329ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/xinlan/workshops:1
+[   22342ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/xinlan/shift-templates/resource-options:1
+[   22343ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/system/param/list?page_no=1&page_size=100:1
+[   22346ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/xinlan/reeds:1
+[   22352ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/xinlan/integration/sync-overview:1
+[   22368ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/xinlan/integration/etl?limit=400:1
+[   22369ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/xinlan/integration/audit?page_no=1&page_size=20:1
+[   22369ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/system/user/current/info:1
+[   22369ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/xinlan/order-progress?view=sales:1
+[   22370ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/xinlan/schedules/unlock-requests:1
+[   22376ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/xinlan/workshops:1
+[   22391ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/xinlan/schedules/machine-load:1
+[   22391ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/system/notice/available?page_no=1&page_size=100:1
+[   22392ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/system/notice/read/ids:1
+[   22392ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/xinlan/process-routes:1
+[   22392ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/xinlan/process-routes/operations:1
+[   22393ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/xinlan/customers:1
+[   22394ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/xinlan/orders:1
+[   22394ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/xinlan/integration/backups?limit=100:1
+[   22396ms] [ERROR] 加载后端工艺数据失败： Error: 工艺路线查询失败：HTTP 404
+    at loadProcessRoutesFromBackend (http://127.0.0.1:5202/xinlan-v3.3.21/assets/js/process-data.js?v=20261105-current-routes:238:11)
+    at async initProcessDataPage (http://127.0.0.1:5202/xinlan-v3.3.21/assets/js/process-data.js?v=20261105-current-routes:350:5) @ http://127.0.0.1:5202/xinlan-v3.3.21/assets/js/process-data.js?v=20261105-current-routes:352
+[   22397ms] [ERROR] 客户主数据加载失败 Error: 客户接口请求失败：404
+    at customerApi (http://127.0.0.1:5202/xinlan-v3.3.21/assets/js/customer-master.js:25:27)
+    at async loadCustomersFromBackend (http://127.0.0.1:5202/xinlan-v3.3.21/assets/js/customer-master.js:90:29) @ http://127.0.0.1:5202/xinlan-v3.3.21/assets/js/customer-master.js:99
+[   22400ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/system/param/list?page_no=1&page_size=100:1
+[   22402ms] [WARNING] [XinlanRuleGovernance] 后端策略读取失败 Error: 读取排产规则失败（404）
+    at readBackendRules (http://127.0.0.1:5202/xinlan-v3.3.21/assets/js/p0-governance.js?v=20261113-rule-publish:26:27)
+    at async loadBackendState (http://127.0.0.1:5202/xinlan-v3.3.21/assets/js/p0-governance.js?v=20261113-rule-publish:61:20) @ http://127.0.0.1:5202/xinlan-v3.3.21/assets/js/p0-governance.js?v=20261113-rule-publish:76
+[   22403ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/system/param/list?page_no=1&page_size=100:1
+[   22410ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/system/auth/login-security:1
+[   22445ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/system/param/list?page_no=1&page_size=100:1
+[   22446ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/xinlan/beams/meters-baseline:1
+[   22446ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/xinlan/schedules/overview:1
+[   22446ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/xinlan/shift-templates:1
+[   22447ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/xinlan/workshops:1
+[   22448ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/xinlan/workshop-calendars?definitions_only=true:1
+[   22450ms] [WARNING] 织轴单轴米数基准加载失败 Error: HTTP 404
+    at http://127.0.0.1:5202/xinlan-v3.3.21/assets/js/plan-schedule.js?v=20261201-overview-rows:1217:33 @ http://127.0.0.1:5202/xinlan-v3.3.21/assets/js/plan-schedule.js?v=20261201-overview-rows:1231
+[   22453ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/xinlan/process-routes/capacity-matrix:1
+[   62397ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/xinlan/workshop-calendars:1
+[   62420ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/xinlan/workshop-calendars:1
+[   62420ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/xinlan/shift-templates:1
+[   62420ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/xinlan/workshops:1
+[   62420ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/xinlan/shift-templates/resource-options:1
+[   62421ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/system/param/list?page_no=1&page_size=100:1
+[   62421ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/system/param/list?page_no=1&page_size=100:1
+[   62421ms] [WARNING] [XinlanRuleGovernance] 后端策略读取失败 Error: 读取排产规则失败（404）
+    at readBackendRules (http://127.0.0.1:5202/xinlan-v3.3.21/assets/js/p0-governance.js?v=20261113-rule-publish:26:27)
+    at async loadBackendState (http://127.0.0.1:5202/xinlan-v3.3.21/assets/js/p0-governance.js?v=20261113-rule-publish:61:20) @ http://127.0.0.1:5202/xinlan-v3.3.21/assets/js/p0-governance.js?v=20261113-rule-publish:76
+[   62447ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/xinlan/reeds:1
+[   62447ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/xinlan/integration/sync-overview:1
+[   62447ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/xinlan/integration/etl?limit=400:1
+[   62447ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/xinlan/integration/audit?page_no=1&page_size=20:1
+[   62447ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/xinlan/order-progress?view=sales:1
+[   62448ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/xinlan/schedules/unlock-requests:1
+[   62448ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/system/user/current/info:1
+[   62448ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/xinlan/workshops:1
+[   62448ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/system/notice/available?page_no=1&page_size=100:1
+[   62449ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/xinlan/schedules/machine-load:1
+[   62449ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/system/notice/read/ids:1
+[   62449ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/xinlan/process-routes:1
+[   62449ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/xinlan/process-routes/operations:1
+[   62449ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/xinlan/customers:1
+[   62449ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/xinlan/orders:1
+[   62449ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/xinlan/integration/backups?limit=100:1
+[   62458ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/system/param/list?page_no=1&page_size=100:1
+[   62469ms] [ERROR] 加载后端工艺数据失败： Error: 工艺路线查询失败：HTTP 404
+    at loadProcessRoutesFromBackend (http://127.0.0.1:5202/xinlan-v3.3.21/assets/js/process-data.js?v=20261105-current-routes:238:11)
+    at async initProcessDataPage (http://127.0.0.1:5202/xinlan-v3.3.21/assets/js/process-data.js?v=20261105-current-routes:350:5) @ http://127.0.0.1:5202/xinlan-v3.3.21/assets/js/process-data.js?v=20261105-current-routes:352
+[   62469ms] [ERROR] 客户主数据加载失败 Error: 客户接口请求失败：404
+    at customerApi (http://127.0.0.1:5202/xinlan-v3.3.21/assets/js/customer-master.js:25:27)
+    at async loadCustomersFromBackend (http://127.0.0.1:5202/xinlan-v3.3.21/assets/js/customer-master.js:90:29) @ http://127.0.0.1:5202/xinlan-v3.3.21/assets/js/customer-master.js:99
+[   62488ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/system/auth/login-security:1
+[   62543ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/system/param/list?page_no=1&page_size=100:1
+[   62543ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/xinlan/beams/meters-baseline:1
+[   62543ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/xinlan/schedules/overview:1
+[   62544ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/xinlan/shift-templates:1
+[   62545ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/xinlan/workshops:1
+[   62545ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/xinlan/workshop-calendars?definitions_only=true:1
+[   62545ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://127.0.0.1:5202/api/v1/xinlan/process-routes/capacity-matrix:1
+[   62549ms] [WARNING] 织轴单轴米数基准加载失败 Error: HTTP 404
+    at http://127.0.0.1:5202/xinlan-v3.3.21/assets/js/plan-schedule.js?v=20261201-overview-rows:1217:33 @ http://127.0.0.1:5202/xinlan-v3.3.21/assets/js/plan-schedule.js?v=20261201-overview-rows:1231

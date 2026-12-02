@@ -37,8 +37,8 @@
   .alert-strip { flex-wrap: wrap; }
   .alert-strip-icon { flex: 0 0 30px; }
   .alert-strip-text { flex: 1 1 180px; overflow-wrap: anywhere; }
-  .alert-strip-actions { flex: 1 1 100%; margin-left: 0; flex-wrap: wrap; }
-  .weight-row { grid-template-columns: 24px minmax(0, 1fr) 64px 20px; gap: 6px; }
+  .yarn-body .alert-strip .alert-strip-actions { flex: 1 1 100%; margin-left: 0; flex-wrap: wrap; }
+  .weight-row { grid-template-columns: 20px minmax(0, 1fr) minmax(24px, .5fr) 48px auto; gap: 5px; }
   .weight-label { overflow-wrap: anywhere; }
   .weight-input { box-sizing: border-box; max-width: 100%; }
 }

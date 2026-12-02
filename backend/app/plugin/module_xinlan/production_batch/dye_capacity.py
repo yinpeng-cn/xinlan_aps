@@ -23,8 +23,7 @@ def _raise_if_migration_missing(exc: DBAPIError) -> None:
         ) from exc
 
 
-_LIST_SQL = text(
-    """
+_DYE_SOURCE = """
 WITH dye_source AS (
     SELECT '片染'::text AS dye_type,
            p.itemno::text AS product,
@@ -55,7 +54,16 @@ WITH dye_source AS (
       AND NULLIF(trim(p.jitai), '') IS NOT NULL
       AND NULLIF(trim(p.srchesu), '') IS NOT NULL
       AND NULLIF(trim(p.planid), '') IS NOT NULL
-), dye_ranked AS (
+), valid_speeds AS (
+    SELECT s.*, CASE WHEN trim(speed) ~ '^[0-9]+([.][0-9]+)?$'
+                     THEN trim(speed)::numeric END AS speed_m_per_min
+    FROM dye_source s
+)
+"""
+
+_LIST_SQL = text(
+    _DYE_SOURCE + """
+, dye_ranked AS (
     SELECT s.*,
            row_number() OVER (
                PARTITION BY s.dye_type, s.product, s.machine
@@ -66,7 +74,8 @@ WITH dye_source AS (
            count(s.speed_at) OVER (
                PARTITION BY s.dye_type, s.product, s.machine
            ) AS timed_count
-    FROM dye_source s
+    FROM valid_speeds s
+    WHERE s.speed_m_per_min > 0
 ), eligible AS MATERIALIZED (
     SELECT * FROM dye_ranked WHERE timed_count = 0 OR scope_rank = 1
 ), selected AS MATERIALIZED (
@@ -87,9 +96,11 @@ SELECT (SELECT COUNT(*) FROM eligible) AS total,
                WHEN s.has_actual_time_source THEN 'missing'
                ELSE 'column_unavailable'
            END,
-           'theoretical_capacity', NULL,
-           'effective_capacity', NULL,
-           'capacity_status', 'unit_unconfirmed',
+           'theoretical_capacity', s.speed_m_per_min * 1440,
+           'effective_capacity', s.speed_m_per_min * 1440 * COALESCE(o.efficiency_percent, 100) / 100,
+           'capacity_status', 'available',
+           'capacity_unit', '米/日',
+           'speed_unit', '米/分钟',
            'efficiency_percent', COALESCE(o.efficiency_percent, 100),
            'source_id', s.source_id,
            'source', CASE
@@ -109,11 +120,33 @@ LEFT JOIN public.xinlan_dye_capacity_efficiency o
 """
 )
 
-_LIST_SQL_WITH_PIECE_TIME = text(
-    str(_LIST_SQL)
-    .replace("NULL::timestamp AS speed_at", "p.shuranshijian AS speed_at", 1)
-    .replace("false AS has_actual_time_source", "true AS has_actual_time_source", 1)
+_RATE_SQL = text(
+    _DYE_SOURCE + """
+SELECT p.id AS product_id, s.dye_type, upper(trim(s.machine)) AS machine_code,
+       s.speed_at, s.speed_m_per_min, COALESCE(o.efficiency_percent, 100) AS efficiency_percent
+FROM valid_speeds s
+JOIN public.xinlan_product p
+  ON p.tenant_id = :tenant_id AND upper(trim(p.product_code)) = upper(trim(s.product))
+LEFT JOIN public.xinlan_dye_capacity_efficiency o
+  ON o.tenant_id = p.tenant_id AND o.dye_type = s.dye_type
+ AND o.product_code = s.product AND o.machine_code = s.machine
+WHERE p.id = ANY(:product_ids) AND s.dye_type = ANY(:dye_types)
+  AND s.speed_m_per_min > 0
+ORDER BY s.speed_at DESC NULLS LAST, s.source_order_at DESC NULLS LAST, s.source_id DESC
+"""
 )
+
+
+def _with_piece_time(query):
+    return text(
+        str(query)
+        .replace("NULL::timestamp AS speed_at", "p.shuranshijian AS speed_at", 1)
+        .replace("false AS has_actual_time_source", "true AS has_actual_time_source", 1)
+    )
+
+
+_LIST_SQL_WITH_PIECE_TIME = _with_piece_time(_LIST_SQL)
+_RATE_SQL_WITH_PIECE_TIME = _with_piece_time(_RATE_SQL)
 
 _PIECE_TIME_COLUMN_SQL = text(
     """
@@ -160,6 +193,41 @@ async def list_dye_capacity(session: AsyncSession, tenant_id: str, page: int, pa
         "page_size": page_size,
         "has_more": page * page_size < total,
     }
+
+
+async def load_dye_rates(
+    session: AsyncSession, tenant_id: str, product_ids: set[int], dye_types: set[str]
+) -> dict[str, dict[tuple[int, str], Decimal]]:
+    """Choose an effective m/min speed per dye type, ERP product and machine."""
+    if not product_ids or not dye_types:
+        return {}
+    try:
+        has_piece_time = "片染" in dye_types and bool(
+            (await session.execute(_PIECE_TIME_COLUMN_SQL)).scalar_one()
+        )
+        result = await session.execute(
+            _RATE_SQL_WITH_PIECE_TIME if has_piece_time else _RATE_SQL,
+            {"tenant_id": tenant_id, "product_ids": sorted(product_ids), "dye_types": sorted(dye_types)},
+        )
+    except DBAPIError as exc:
+        _raise_if_migration_missing(exc)
+        raise
+
+    rates: dict[str, dict[tuple[int, str], Decimal]] = {}
+    untimed: dict[tuple[str, int, str], set[Decimal]] = {}
+    for row in result.mappings().all():
+        dye_type = row["dye_type"]
+        key = (row["product_id"], row["machine_code"])
+        rate = row["speed_m_per_min"] * row["efficiency_percent"] / 100
+        if row["speed_at"] is not None:
+            rates.setdefault(dye_type, {}).setdefault(key, rate)
+        else:
+            untimed.setdefault((dye_type, *key), set()).add(rate)
+    # A missing timestamp does not affect the calculation if all usable speeds agree.
+    for (dye_type, product_id, machine), candidates in untimed.items():
+        if len(candidates) == 1:
+            rates.setdefault(dye_type, {}).setdefault((product_id, machine), next(iter(candidates)))
+    return rates
 
 
 async def save_dye_efficiency(

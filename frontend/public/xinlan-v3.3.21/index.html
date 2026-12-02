@@ -8,7 +8,7 @@
 <link href="assets/css/plan-schedule.css?v=20261105-merged-conclusion-v14" rel="stylesheet"/>
 <link href="assets/css/p0-interaction-safety.css" rel="stylesheet"/>
 <link href="assets/css/mes-dispatch-overview.css?v=20261105-dispatch-readable" rel="stylesheet"/>
-<link href="assets/css/aps-closed-loop-fixes.css?v=20261116-conclusion-layout" rel="stylesheet"/>
+<link href="assets/css/aps-closed-loop-fixes.css?v=20261201-overview-rows" rel="stylesheet"/>
 <link href="assets/css/viewport-responsive.css" rel="stylesheet"/>
 </head>
 <body>
@@ -1067,7 +1067,7 @@
 
 <div class="setting-panel p0-panel" data-search="染色 织造 产能配置 车速 效率" id="panel-capacity">
 <div class="panel-heading"><div class="panel-icon">▥</div><div><div class="panel-title">产能配置</div><div class="panel-sub">查看染色和织造产能相关数据。</div></div></div>
-<div class="section-card"><div class="section-head"><div class="section-title">染色产能</div><div class="section-tip">有实际上机时间时按最近一条展示；时间待补齐时展示原始记录。效率默认 100%，可按记录维护</div></div><div class="table-wrap"><table class="p0-data-table"><thead><tr><th>染色类型</th><th>产品 / 工艺</th><th>机台</th><th>车速</th><th>车速时间</th><th>理论产能</th><th>效率</th><th>有效产能</th><th>来源</th></tr></thead><tbody id="p0DyeCapacityBody"><tr><td colspan="9" class="empty-cell">正在加载染色产能…</td></tr></tbody></table></div><div class="p0-inline-note" id="p0DyeCapacityStatus" role="status" aria-live="polite"></div><div class="p0-head-actions" style="justify-content:flex-end;padding:8px 12px"><button class="btn small" id="p0DyeCapacityPrev" type="button">上一页</button><span id="p0DyeCapacityPage" class="p0-inline-note">第 1 页</span><button class="btn small" id="p0DyeCapacityNext" type="button">下一页</button></div></div>
+<div class="section-card"><div class="section-head"><div class="section-title">染色产能</div><div class="section-tip">按实际上机时间取最近记录；缺时间时展示原始记录。日产能按 24 小时折算，效率默认 100%</div></div><div class="table-wrap"><table class="p0-data-table"><thead><tr><th>染色类型</th><th>产品 / 工艺</th><th>机台</th><th>车速</th><th>车速时间</th><th>理论产能</th><th>效率</th><th>有效产能</th><th>来源</th></tr></thead><tbody id="p0DyeCapacityBody"><tr><td colspan="9" class="empty-cell">正在加载染色产能…</td></tr></tbody></table></div><div class="p0-inline-note" id="p0DyeCapacityStatus" role="status" aria-live="polite"></div><div class="p0-head-actions" style="justify-content:flex-end;padding:8px 12px"><button class="btn small" id="p0DyeCapacityPrev" type="button">上一页</button><span id="p0DyeCapacityPage" class="p0-inline-note">第 1 页</span><button class="btn small" id="p0DyeCapacityNext" type="button">下一页</button></div></div>
 <div class="section-card"><div class="section-head"><div class="section-title">织造产能配置</div><div class="section-tip">织轴工艺卡车速来自 ERP，效率默认 100%</div></div><div class="table-wrap"><table class="p0-data-table"><thead><tr><th>织轴号</th><th>织机号</th><th>产品号</th><th>车速</th><th>效率</th><th>操作</th></tr></thead><tbody id="p0WeavingCapacityBody"><tr><td colspan="6" class="empty-cell">正在加载织造配置…</td></tr></tbody></table></div><div class="p0-inline-note" id="p0WeavingCapacityStatus" role="status" aria-live="polite"></div><div class="p0-head-actions" style="justify-content:flex-end;padding:8px 12px"><button class="btn small" id="p0WeavingCapacityPrev" type="button">上一页</button><span id="p0WeavingCapacityPage" class="p0-inline-note">第 1 页</span><button class="btn small" id="p0WeavingCapacityNext" type="button">下一页</button></div></div>
 </div>
 <div class="setting-panel p0-panel" data-search="统一资源日历 班次 工厂 车间 产线 设备 日历继承 工作时间" id="panel-shiftcalendar">
@@ -1530,18 +1530,18 @@
 <script src="assets/js/aps-policy.js"></script>
 <script src="assets/js/yarn-purchase-shared.js?v=20261107-transit-eta"></script>
 <script src="assets/js/preparation-window-contract.js?v=20261105-before-dye-v3"></script>
-<script charset="utf-8" src="assets/js/plan-schedule.js?v=20261201-responsive"></script>
+<script charset="utf-8" src="assets/js/plan-schedule.js?v=20261202-mes-withdraw"></script>
 <script src="assets/js/warp-beam-export.js?v=20261105-joint-beam-v1"></script>
 <script src="assets/js/warp-beam.js?v=20261105-joint-beam-v1"></script>
-<script src="assets/js/workshop-calendar.js?v=20261130-shift-initial"></script>
+<script src="assets/js/workshop-calendar.js?v=20261202-workshop-options"></script>
 <script src="assets/js/system-settings.js?v=20261130-dye-changeover"></script>
-<script src="assets/js/p0-foundation.js?v=20261201-dye-capacity"></script>
+<script src="assets/js/p0-foundation.js?v=20261202-dye-rates"></script>
 <script src="assets/js/p0-governance.js?v=20261113-rule-publish"></script>
 <script src="assets/js/yarn-inventory.js"></script>
 <script src="assets/js/purchase-plan.js"></script>
 <script src="assets/js/p0-operations.js?v=20261117-reed-forecast"></script>
 <script src="assets/js/xinlan-settings-real.js"></script>
-<script src="assets/js/p1-execution.js?v=20261106-yarn-rename-v1"></script>
+<script src="assets/js/p1-execution.js?v=20261202-mes-withdraw"></script>
 <script src="assets/js/schedule-api.js?v=20261130-overview-counts"></script>
 
 

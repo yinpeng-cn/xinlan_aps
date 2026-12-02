@@ -1,4 +1,4 @@
-"""Production stages derived from active tasks and actual weaving reports."""
+"""Order stage and dispatch facts derived from stored production records."""
 from sqlalchemy import text
 
 _PRODUCTION_STAGE_SQL = text("""
@@ -84,15 +84,52 @@ def production_stage_from_facts(facts: dict) -> str:
     return "待确认"
 
 
+async def _orders_protected_by_mes(session, params: dict) -> set[int]:
+    # The MES tables are installed separately from the base production schema.
+    has_dispatch, has_erp_rows = (await session.execute(text("""
+        SELECT to_regclass('public.xinlan_mes_csv_dispatch') IS NOT NULL,
+               to_regclass('public.xinlan_mes_erp_sequence') IS NOT NULL
+    """))).one()
+    checks = []
+    if has_dispatch:
+        checks.append("""
+            EXISTS (
+                SELECT 1 FROM public.xinlan_mes_csv_dispatch d
+                WHERE d.tenant_id=b.tenant_id AND d.batch_no=b.batch_no
+                  AND d.status IN ('SENDING','SENT','WAITING_RECEIPT','PARTIAL','RECEIVED','RUNNING','COMPLETED')
+            )
+        """)
+    if has_erp_rows:
+        checks.append("""
+            EXISTS (
+                SELECT 1 FROM public.xinlan_mes_erp_sequence e
+                WHERE e.tenant_id=b.tenant_id AND e.batch_no=b.batch_no
+            )
+        """)
+    if not checks:
+        return set()
+    result = await session.execute(text("""
+        SELECT DISTINCT b.production_order_id
+        FROM public.xinlan_production_batch b
+        WHERE b.tenant_id=:tenant_id AND b.production_order_id=ANY(:order_ids)
+          AND (""" + " OR ".join(checks) + ")"), params)
+    return set(result.scalars().all())
+
+
 async def load_production_stage_facts(session, tenant_id: str, order_ids: list[int]) -> dict[int, dict]:
     if not order_ids:
         return {}
-    result = await session.execute(_PRODUCTION_STAGE_SQL, {
+    params = {
         "tenant_id": tenant_id, "order_ids": sorted(set(order_ids)),
-    })
+    }
+    result = await session.execute(_PRODUCTION_STAGE_SQL, params)
     records = {}
     for row in result.mappings().all():
         facts = dict(row)
         facts["production_stage"] = production_stage_from_facts(facts)
         records[int(facts["production_order_id"])] = facts
+    if records:
+        protected = await _orders_protected_by_mes(session, params)
+        for order_id, facts in records.items():
+            facts["mes_withdraw_blocked"] = order_id in protected
     return records

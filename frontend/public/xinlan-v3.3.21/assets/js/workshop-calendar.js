@@ -36,6 +36,9 @@
   // 车间下拉的真实来源是主数据表，页面不再写死车间名：写死的名字（如"织造车间"）
   // 与主数据（"织造一分厂"）对不上时，后端解析不到车间，日历会静默不生效。
   let workshops=[];
+  const excludedWorkshopNames=new Set([
+    '未分类-仕雅达','外协-迪新','未分类-汇明','未分类-祥嘉纺织','未分类-红昇','外协-金振',
+  ]);
   let exceptions={};
   let shutdownPlans=[];
   // 每个车间每一天已存在的车间级日历行（含类型与班次名），批量设置时用来改已有行而不是再插一行。
@@ -102,7 +105,7 @@
         Array.isArray(resourceOptions?.dye_workshops)&&Array.isArray(resourceOptions?.loom_types)
         ?resourceOptions:null;
       if(Array.isArray(workshopRows)&&workshopRows.length){
-        workshops=workshopRows.filter(item=>item.workshop_name!=="外协-金振");
+        workshops=workshopRows.filter(item=>!excludedWorkshopNames.has(String(item.workshop_name||'').trim()));
       }
       renderWorkshopFilter();
       shiftTemplates=(Array.isArray(templates)?templates:[]).map(row=>({
@@ -166,8 +169,9 @@
   }
   function workshopOptionsHtml(selected){
     const names=workshopNames();
+    // 编辑历史停产计划时保留原归属，避免保存其他字段时误换车间。
     if(selected&&!names.includes(selected))names.push(selected);
-    return names.map(name=>`<option value="${esc(name)}"${name===selected?' selected':''}>${esc(name)}</option>`).join('');
+    return names.map(name=>`<option value="${esc(name)}"${name===selected?' selected':''}${excludedWorkshopNames.has(name.trim())?' hidden':''}>${esc(name)}</option>`).join('');
   }
   function renderWorkshopFilter(){
     const el=$('calendarWorkshopFilter');if(!el)return;

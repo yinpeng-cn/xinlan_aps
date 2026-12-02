@@ -138,6 +138,7 @@ def test_real_formal_refresh_rebuilds_or_restores_without_accepting_stale_envelo
         def scalars(self):return self
         def mappings(self):return self
         def all(self):return self.value
+        def scalar_one(self):return self.value[0]
     class Session:
         def __init__(self):
             self.reads=iter([[NS(task_id=t.id,batch_id=1,quantity=2000) for t in tasks],[batch],route])
@@ -147,6 +148,8 @@ def test_real_formal_refresh_rebuilds_or_restores_without_accepting_stale_envelo
         async def execute(self,statement,params=None):
             if str(statement).startswith('DELETE'):
                 self.deleted+=1;return Result([])
+            if 'information_schema.columns' in str(statement):
+                return Result([False])
             if 'SELECT members.task_id, card.warp_color' in str(statement):
                 return Result([(t.id, 'BLUE') for t in tasks])
             return Result(next(self.reads, []))
@@ -201,6 +204,7 @@ def test_formal_refresh_falls_back_to_forward_with_due_risk(monkeypatch):
         def scalars(self):return self
         def mappings(self):return self
         def all(self):return self.value
+        def scalar_one(self):return self.value[0]
     class Session:
         def __init__(self):
             self.reads=iter([[NS(task_id=t.id,batch_id=1,quantity=2000) for t in tasks],[batch],route])
@@ -210,6 +214,8 @@ def test_formal_refresh_falls_back_to_forward_with_due_risk(monkeypatch):
         async def execute(self,statement,params=None):
             if str(statement).startswith('DELETE'):
                 self.deleted+=1;return Result([])
+            if 'information_schema.columns' in str(statement):
+                return Result([False])
             if 'SELECT members.task_id, card.warp_color' in str(statement):
                 return Result([(t.id, 'BLUE') for t in tasks])
             return Result(next(self.reads, []))
@@ -254,6 +260,7 @@ def test_formal_refresh_asap_anchor_never_plans_in_the_past(monkeypatch):
         def scalars(self):return self
         def mappings(self):return self
         def all(self):return self.value
+        def scalar_one(self):return self.value[0]
     class Session:
         def __init__(self):
             self.reads=iter([[NS(task_id=t.id,batch_id=1,quantity=2000) for t in tasks],[batch],route])
@@ -263,6 +270,8 @@ def test_formal_refresh_asap_anchor_never_plans_in_the_past(monkeypatch):
         async def execute(self,statement,params=None):
             if str(statement).startswith('DELETE'):
                 self.deleted+=1;return Result([])
+            if 'information_schema.columns' in str(statement):
+                return Result([False])
             if 'SELECT members.task_id, card.warp_color' in str(statement):
                 return Result([(t.id, 'BLUE') for t in tasks])
             return Result(next(self.reads, []))
