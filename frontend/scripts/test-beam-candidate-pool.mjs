@@ -20,7 +20,9 @@ assert.equal(ctx.xinlanBeamCandidateRows('必佳乐新',['old-held-code'],50,'28
 
 // A single matching occupied beam must remain visible as a reference, not an allocation.
 ctx.F=String;
-vm.runInContext(source.slice(source.indexOf('  function xinlanSingleResourceSectionHtml'),source.indexOf('  function xinlanOverviewResourceGroupsHtml')),ctx);
+vm.runInContext(
+  source.slice(source.indexOf('  function xinlanPlannedMomentText'),source.indexOf('  function xinlanBeamLedgerType'))+
+  source.slice(source.indexOf('  function xinlanSingleResourceSectionHtml'),source.indexOf('  function xinlanConclusionResourceGroupsHtml')),ctx);
 const only=beam('512609215001','281','必佳乐新',{status:'使用中'});
 const group={beamSourceText:'系统推荐',beamPrimary:only,beamBackups:[],beamCandidates:[only],beamQty:1,
   beamDemandReady:true,beamType:'必佳乐新',allocatedCodes:[],rawBeamCodes:[],beamShortage:1};
@@ -29,6 +31,13 @@ assert(single.includes('512609215001（使用中）'),'include the first and onl
 assert(!single.includes('编号待预占'),'occupied reference must not create a placeholder label');
 assert(!single.includes('无其他台账参考'));
 assert(ctx.xinlanSingleResourceSectionHtml('beam',{...group,beamCandidates:[]}).includes('无匹配台账参考'));
+
+for(const isMergedOrder of [false,true]){
+  const card={...group,batches:['PB-01'],isMergedOrder,needs:new Set()};
+  assert.doesNotMatch(ctx.xinlanOverviewResourceGroupsHtml([card]),/最晚到位|single-resource-handover|<small/);
+  card.needs=new Set(['2026/12/06 15:00','2026/12/05 22:00']);
+  assert.match(ctx.xinlanOverviewResourceGroupsHtml([card]),/最晚到位 12\/05 22:00/);
+}
 
 // An empty beam can be used from any workshop in the tenant pool.
 Object.assign(ctx,{master:()=>({getMachine:()=>machine}),parseDateTime:Date.parse,formatDateTime:String});

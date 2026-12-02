@@ -14773,7 +14773,6 @@
       .map((group) => {
         const batches = [...group.batches],
           handovers = [...group.handovers].sort(),
-          needs = [...group.needs].sort(),
           minBuffer = group.buffers.length ? Math.min(...group.buffers) : null,
           late = minBuffer != null && minBuffer < 0,
           beamKnown = Boolean(group.beamAvailabilityKnown),
@@ -14884,7 +14883,7 @@
   function xinlanOverviewResourceGroupsHtml(groups) {
     const rows = Array.isArray(groups) ? groups : [],
       deadlineText = (group) => {
-        const deadline = (group.needs || []).map(xinlanPlannedMomentText)
+        const deadline = Array.from(group.needs || [], xinlanPlannedMomentText)
           .filter((value) => Number.isFinite(Date.parse(value))).sort()[0];
         return deadline ? `最晚到位 ${xinlanCompactResourceDate(deadline)}` : "";
       },
