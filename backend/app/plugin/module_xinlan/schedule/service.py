@@ -3494,6 +3494,8 @@ class ScheduleService:
                         p.default_color AS product_default_color,
                         p.product_code, p.product_name, p.specification,
                         route.route_code, route.route_version,
+                        param.preparation_minutes AS beam_preparation_minutes,
+                        process_operation.min_transfer_minutes AS operation_transfer_minutes,
                         param.beam_id AS parameter_beam_id,
                         beam.beam_code AS parameter_beam_code,
                         COALESCE(NULLIF(trim(tech_beam.beam_type), ''),

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
 const listeners=new Map(),requests=[];
-let failDye=false,withoutDye=false,holdDyeSummary,planId=3,clock=0;
+let failDye=false,withoutDye=false,trial=false,holdDyeSummary,planId=3,clock=0;
 const now=Date.now();
 class TestDate extends Date { static now(){return now+clock;} }
 const window={localStorage:{getItem:()=>null},sessionStorage:{getItem:()=>null},
@@ -21,7 +21,8 @@ const fetch=async url=>{
     tasks:[{batch_id:1,batch_ids:[1,2]},{batch_id:2}],devices:[]}:
     workshop==='染色'&&withoutDye?[]:
     [{id:`${requestedPlanId}:${workshop}`,plan_id:requestedPlanId,process:workshop,order:`PO${requestedPlanId}`,batchNo:'B1',qty:1,
-      status:'locked',backendPlanStatus:'CONFIRMED',backendTaskStatus:'SCHEDULED',backendLockState:'LOCKED',mergeMembers:[],
+      status:trial?'scheduled':'locked',backendPlanStatus:trial?'TRIAL':'CONFIRMED',backendTaskStatus:'SCHEDULED',backendLockState:trial?'UNLOCKED':'LOCKED',mergeMembers:[],
+      beamPreparationMinutes:0,operationTransferMinutes:90,
       start:workshop==='染色'?now-3000:now-1000,end:workshop==='染色'?now-2000:now+600000}];
   return {ok:true,json:async()=>({data})};
 };
@@ -32,11 +33,14 @@ const context=vm.createContext({window,document,fetch,AbortSignal,URLSearchParam
   mapBackendTask:row=>({...row}),rebuildBackendMachines:noop,alignGanttWindowToBackendTasks:noop,
   xinlanGanttStartDate:row=>new Date(row.start),xinlanGanttEndDate:row=>new Date(row.end),
   xinlanChainWeaves:chain=>plans.filter(row=>chain.weaveIds.includes(row.id)),
-  xinlanChainWarpingWindow:()=>({}),xinlanChainBeamOutput:()=>null,xinlanHandoverPolicy:()=>({}),
+  xinlanChainWarpingWindow:()=>({}),xinlanChainBeamOutput:()=>null,
   xinlanParseGanttDateTime:()=>null,xinlanFormatGanttDateTime:date=>date.toISOString(),
   xinlanRecomputePlanConflicts:noop,xinlanLoadBeamLedgerForTasks:noop,
   xinlanBeginOverviewSync:noop,xinlanFinishOverviewSyncIfReady:noop,xinlanSyncBackendReadinessFromTasks:noop});
 const planSource=fs.readFileSync(new URL('../public/xinlan-v3.3.21/assets/js/plan-schedule.js',import.meta.url),'utf8');
+for (const [start,end] of [['xinlanHandoverPolicy','xinlanMinutesText'],['xinlanCalculateChainBeamHandover','xinlanChainWarpingWindow']]) {
+  vm.runInContext(planSource.slice(planSource.indexOf(`  function ${start}(`),planSource.indexOf(`  function ${end}(`)),context);
+}
 const rebuildStart=planSource.indexOf('      function rebuildBackendSchedule(tasks)');
 const workshopListenersEnd=planSource.indexOf('    })(),',rebuildStart);
 assert.ok(rebuildStart>=0&&workshopListenersEnd>rebuildStart);
@@ -110,6 +114,11 @@ assert.equal(requests.filter(url=>url.includes('include=dye_resources')).length,
 withoutDye=true;
 await window.XinlanScheduleApi.sync(true,{workshop:'织造'});
 assert.equal(currentWeaving()?.status,'running','a known empty dye result allows weaving to run');
+trial=true;
+await window.XinlanScheduleApi.sync(true);
+assert.notEqual(chains[0].linkedScheduled,true,'trial remains unlocked');
+assert.equal(chains[0].beamNeedAt,new Date(currentWeaving().start-90*60_000).toISOString(),'trial weaving without dye still has a deadline');
+assert.equal(chains[0].handover,'','missing output is kept separate from the calculated deadline');
 console.log('PASS: scope caching, failed workshop retry, cross-workshop status, and queued refreshes');
 
 const cacheSource = fs.readFileSync(new URL('../public/xinlan-v3.3.21/assets/js/xinlan-fetch-dedupe.js', import.meta.url), 'utf8');

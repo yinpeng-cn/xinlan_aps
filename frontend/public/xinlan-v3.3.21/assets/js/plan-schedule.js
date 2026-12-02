@@ -1801,8 +1801,8 @@
       process = plan?.dyeResources?.process || {},
       defaultPreparationMinutes = 8 * 60,
       defaultTransferMinutes = 4 * 60,
-      rawPreparation = downstream.preparation_minutes ?? process.preparation_effective_minutes ?? process.preparation_minutes,
-      rawTransfer = downstream.handover_buffer_minutes ?? downstream.min_transfer_minutes,
+      rawPreparation = plan?.beamPreparationMinutes ?? downstream.preparation_minutes ?? process.preparation_effective_minutes ?? process.preparation_minutes,
+      rawTransfer = plan?.operationTransferMinutes ?? downstream.handover_buffer_minutes ?? downstream.min_transfer_minutes,
       preparationNumber = Number(rawPreparation),
       transferNumber = Number(rawTransfer),
       preparationConfigured = Number.isFinite(preparationNumber) && preparationNumber >= 0,
@@ -12433,6 +12433,26 @@
           !Number.isFinite(Date.parse(row.end_at)) || Date.parse(row.end_at) < Date.parse(row.start_at))) return null;
     return new Date(Math.max(...outputs.map(row => Date.parse(row.end_at))));
   }
+  function xinlanCalculateChainBeamHandover(chain, weaves, dyes) {
+    const deadlines = weaves.filter((plan) => plan.status !== "cancelled").flatMap((plan) => {
+      const start = xinlanGanttStartDate(plan);
+      if (!start || !Number.isFinite(start.getTime())) return [];
+      // 兼容尚未返回织造缓冲参数的任务接口，仅复用本批次、同一开工时刻的快照。
+      const legacy = dyes.find((dye) => dye.backendBatchId === plan.backendBatchId &&
+        xinlanParseGanttDateTime(dye.dyeResources?.downstream?.weave_start_at, 8)?.getTime() === start.getTime());
+      const policy = xinlanHandoverPolicy({ ...legacy,
+        beamPreparationMinutes: plan.beamPreparationMinutes, operationTransferMinutes: plan.operationTransferMinutes });
+      return [start.getTime() - policy.totalMinutes * 6e4];
+    }).filter(Number.isFinite);
+    const need = deadlines.length ? new Date(Math.min(...deadlines)) : null;
+    const output = xinlanChainBeamOutput(chain);
+    const format = (date) => xinlanFormatGanttDateTime(date).replaceAll("/", "-");
+    return {
+      beamNeedAt: need ? format(need) : "",
+      handover: output ? format(output) : "",
+      buffer: output && need ? Math.floor((need - output) / 36e5) : null,
+    };
+  }
   function xinlanChainWarpingWindow(chain) {
     if (!chain || !xinlanChainPlanned(chain)) return {start:'',end:'',preparationStart:'',weaveFirst:false};
     const dyes = (chain.dyeIds || []).map(id => A.find(plan => plan.id === id))
@@ -14657,6 +14677,7 @@
             reedCodes: new Set(),
             handovers: new Set(),
             needs: new Set(),
+            handoverTargets: new Set(),
             buffers: [],
             allPlanned: true,
             reedReady: true,
@@ -14755,8 +14776,12 @@
         beamCodes.filter(Boolean).forEach((code) => current.beamCodes.add(code));
         if (reedCode && reedCode !== "—") current.reedCodes.add(reedCode);
         current.reedChecks.push(reed);
-        if (chain?.handover && !String(chain.handover).startsWith("待")) current.handovers.add(String(chain.handover));
-        if (chain?.beamNeedAt && !String(chain.beamNeedAt).startsWith("待")) current.needs.add(String(chain.beamNeedAt));
+        const hasHandover = Number.isFinite(xinlanBeamMoment(chain?.handover));
+        if (hasHandover) current.handovers.add(String(chain.handover));
+        if (Number.isFinite(xinlanBeamMoment(chain?.beamNeedAt))) {
+          current.needs.add(String(chain.beamNeedAt));
+          if (!hasHandover) current.handoverTargets.add(String(chain.beamNeedAt));
+        }
         if (buffer != null) current.buffers.push(buffer);
         current.handoverPending = current.handoverPending || (planned && buffer == null);
         current.allPlanned = current.allPlanned && planned;
@@ -14932,8 +14957,10 @@
         handoverValues = group.handovers instanceof Set ? [...group.handovers].sort() : Array.isArray(group.handovers) ? [...group.handovers].sort() : [],
         buffers = Array.isArray(group.buffers) ? group.buffers.filter((value) => Number.isFinite(Number(value))).map(Number) : [],
         minBuffer = buffers.length ? Math.min(...buffers) : null,
-        needText = needValues.length ? needValues[0] : "待正式排产倒算",
-        handoverText = handoverValues.length ? handoverValues[0] : "待染色排产后计算",
+        needText = needValues[0] || "缺少织造开工时窗",
+        handoverTarget = Array.from(group.handoverTargets || []).sort()[0],
+        handoverText = handoverTarget ? `${handoverTarget}（按织造倒算）`
+          : handoverValues[0] || "缺少交接时窗依据",
         bufferText = minBuffer == null ? "待计算" : minBuffer < 0 ? `晚到 ${Math.abs(minBuffer)} 小时` : `缓冲 ${minBuffer} 小时`,
       beamPrimaryCode = group.allocatedCodes?.length
         ? group.allocatedCodes.join("、")
@@ -18418,6 +18445,8 @@
           backendBeamDemandQty: Number(task.beam_demand_qty) || 0,
           backendBatchId: task.batch_id,
           backendOperationCode: task.operation_code || "",
+          beamPreparationMinutes: task.beam_preparation_minutes,
+          operationTransferMinutes: task.operation_transfer_minutes,
           beamReservationWindows: Array.isArray(task.beam_reservation_windows) ? task.beam_reservation_windows : [],
           logicalOperationWindows: Array.isArray(task.logical_operation_windows) ? task.logical_operation_windows : [],
           beamProductionWindows: Array.isArray(task.beam_production_windows) ? task.beam_production_windows : [],
@@ -18698,25 +18727,14 @@
           chain.softReserved = false;
           chain.stage = "linkedScheduled";
         });
-        // 交轴取分经/浆纱计划完工；最晚到位仍取后端 beam_need_at。
+        // 试排和正式任务都已有可用于倒算的织造开工时间。
         groups.forEach((chain) => {
-          if (!chain.linkedScheduled) return;
           const dyes = (chain.dyeIds || []).map((id) => mappedById.get(id)).filter(Boolean),
             weaves = xinlanChainWeaves(chain);
-          if (!dyes.length || !weaves.length) return;
-          chain.yarnLatestAt = xinlanChainWarpingWindow(chain).preparationStart || "";
-          const beamOutput = xinlanChainBeamOutput(chain),
-            earliestWeaveStart = weaves.map(xinlanGanttStartDate).filter(Boolean).sort((left, right) => left - right)[0],
-            backendNeedAt = dyes.map((plan) => plan.dyeResources?.downstream?.beam_need_at).filter(Boolean).sort()[0],
-            handoverMinutes = Math.max(0, ...dyes.map((plan) => xinlanHandoverPolicy(plan).totalMinutes).filter((value) => Number.isFinite(value))),
-            needDate = xinlanParseGanttDateTime(backendNeedAt, 8) || (earliestWeaveStart ? new Date(earliestWeaveStart.getTime() - handoverMinutes * 6e4) : null);
-          chain.handover = beamOutput ? xinlanFormatGanttDateTime(beamOutput).replaceAll("/", "-") : "待确认";
-          chain.buffer = null;
-          if (needDate) chain.beamNeedAt = xinlanFormatGanttDateTime(needDate).replaceAll("/", "-");
-          // 正常加载路径过去只写 handover/beamNeedAt，buffer 恒为 null，
-          // 资源组因此永远算不出「交接晚到」。这里把两者重新对齐：
-          // buffer = 最晚到位 − 预计交轴，负数就是 readiness 判定的风险齐套。
-          if (beamOutput && needDate) {
+          if (!weaves.length) return;
+          Object.assign(chain, xinlanCalculateChainBeamHandover(chain, weaves, dyes));
+          if (chain.linkedScheduled) chain.yarnLatestAt = xinlanChainWarpingWindow(chain).preparationStart || "";
+          if (chain.buffer !== null) {
             chain.buffer = Math.round((needDate.getTime() - beamOutput.getTime()) / 36e5);
             if (chain.buffer < 0) chain.status = "risk";
             else if (chain.status !== "risk") chain.status = "normal";

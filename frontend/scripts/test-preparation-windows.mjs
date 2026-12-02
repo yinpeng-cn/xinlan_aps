@@ -34,6 +34,12 @@ const chain={batchId:1,order:'O',batchNo:'B',dyeIds:['D'],weaveIds:['W']};
 const tasks=[{id:'D',backendBatchId:1,order:'O',batchNo:'B',beamProductionWindows:[]},
  {id:'W',backendBatchId:1,order:'O',batchNo:'B',beamProductionWindows:[]}];
 const beamScope={A:tasks};vm.createContext(beamScope);vm.runInContext(beamFn,beamScope);
+Object.assign(beamScope,{
+  xinlanGanttStartDate:p=>p.start?new Date(p.start):null,
+  xinlanParseGanttDateTime:s=>s?new Date(s):null,
+  xinlanFormatGanttDateTime:d=>d.toISOString(),
+});
+vm.runInContext(source.slice(source.indexOf('  function xinlanHandoverPolicy('),source.indexOf('  function xinlanMinutesText(')),beamScope);
 assert.equal(beamScope.xinlanChainBeamOutput(chain),null,'no output task means unknown, never dye end');
 const output={batch_id:1,operation_code:'OP-107',start_at:'2026-12-09T08:00:00Z',end_at:'2026-12-10T08:00:00Z'};
 tasks[0].beamProductionWindows=[output,{...output,batch_id:2,end_at:'2026-12-15T08:00:00Z'}];
@@ -42,6 +48,16 @@ tasks[0].beamProductionWindows=[{...output,operation_code:'OP-108'}];
 assert.equal(beamScope.xinlanChainBeamOutput(chain).toISOString(),'2026-12-10T08:00:00.000Z','slashing output supported');
 tasks[0].beamProductionWindows=[{...output,end_at:'invalid'}];
 assert.equal(beamScope.xinlanChainBeamOutput(chain),null);
+const calculate=(weaves,dyes=[])=>beamScope.xinlanCalculateChainBeamHandover(chain,weaves,dyes);
+const weaving={start:'2026-12-10T10:00:00Z',beamPreparationMinutes:60,operationTransferMinutes:30,backendBatchId:1};
+assert.equal(calculate([weaving]).beamNeedAt,'2026-12-10T08:30:00.000Z');
+assert.equal(calculate([weaving]).handover,'');
+assert.equal(calculate([{...weaving,operationTransferMinutes:0}]).beamNeedAt,'2026-12-10T09:00:00.000Z');
+assert.equal(calculate([weaving,{...weaving,start:'2026-12-10T11:00:00Z',beamPreparationMinutes:180}]).beamNeedAt,'2026-12-10T07:30:00.000Z');
+assert.equal(calculate([{...weaving,start:''}]).beamNeedAt,'');
+tasks[0].beamProductionWindows=[{...output,end_at:'2026-12-10T08:45:00Z'}];
+assert.equal(calculate([weaving]).handover,'2026-12-10T08:45:00.000Z');
+assert.equal(calculate([weaving]).buffer,-1,'a handover 15 minutes late remains a risk');
 // The dye workshop also contains splitting/sizing tasks. Only actual dyeing
 // operations belong in the preparation-window anchor completeness check.
 const warpScope={A:[{id:'D',backendTaskId:10,backendBatchId:1,backendOperationCode:'OP-102',
