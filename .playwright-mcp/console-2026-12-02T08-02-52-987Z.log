@@ -1,0 +1,9 @@
+[ 1734188ms] [ERROR] Failed to load resource: net::ERR_CONNECTION_REFUSED @ http://127.0.0.1:48752/api/v1/xinlan/beams/meters-baseline:1
+[ 1734188ms] [WARNING] 织轴单轴米数基准加载失败 TypeError: Failed to fetch
+    at http://127.0.0.1:48752/xinlan-v3.3.21/assets/js/xinlan-fetch-dedupe.js?v=20261117-review:76:32
+    at shared (http://127.0.0.1:48752/xinlan-v3.3.21/assets/js/xinlan-fetch-dedupe.js?v=20261117-review:81:9)
+    at window.fetch (http://127.0.0.1:48752/xinlan-v3.3.21/assets/js/xinlan-fetch-dedupe.js?v=20261117-review:107:12)
+    at xinlanLoadBeamMetersBaseline (http://127.0.0.1:48752/xinlan-v3.3.21/assets/js/plan-schedule.js?v=20261202-schedule-diagnostics-v2:1217:39)
+    at le (http://127.0.0.1:48752/xinlan-v3.3.21/assets/js/plan-schedule.js?v=20261202-schedule-diagnostics-v2:2260:31)
+    at HTMLButtonElement.<anonymous> (http://127.0.0.1:48752/xinlan-v3.3.21/assets/js/plan-schedule.js?v=20261202-schedule-diagnostics-v2:10683:43) @ http://127.0.0.1:48752/xinlan-v3.3.21/assets/js/plan-schedule.js?v=20261202-schedule-diagnostics-v2:1236
+[ 1734188ms] [ERROR] Failed to load resource: net::ERR_CONNECTION_REFUSED @ http://127.0.0.1:48752/api/v1/xinlan/schedules/overview:1

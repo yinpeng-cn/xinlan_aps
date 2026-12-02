@@ -140,7 +140,7 @@ def place_backward(tasks, links, batches, operations, relations, now, free_windo
         bids = set().union(*(members[k] for k in component))
         result = {"batch_ids": sorted(bids), "strategy": "BACKWARD", "reason": None}
         if any(not batches[b].get("due_at") for b in bids):
-            result.update(strategy="FAILED", reason="缺少客户交期，无法按交期倒排")
+            result.update(strategy="FAILED", reason="缺少承诺交期，无法按交期倒排")
             results.append(result)
             continue
         pending, order = set(component), []
@@ -194,7 +194,7 @@ def place_backward(tasks, links, batches, operations, relations, now, free_windo
                 # but always satisfies SS/SF even across non-working periods.
                 segments = latest_segments(free, earliest, min(latest, start_limit), seconds, working=grouping_spans, strict=strict)
             if not segments:
-                failure = "倒排视界内客户交期前可生产班次不足，请检查工作日历、资源占用和工序衔接"
+                failure = "倒排视界内承诺交期前可生产班次不足，请检查工作日历、资源占用和工序衔接"
                 break
             proposed[key] = (segments[0][0], segments[-1][1], segments)
             # Copy just scheduling fields for peer blockers; originals stay intact.

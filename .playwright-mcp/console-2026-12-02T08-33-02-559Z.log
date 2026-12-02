@@ -1,0 +1,27 @@
+[    1401ms] [WARNING] ElementPlusError: [el-link] [API] The underline option (boolean) is about to be deprecated in version 3.0.0, please use 'always' | 'hover' | 'never' instead.
+For more detail, please visit: https://element-plus.org/en-US/component/link.html#underline
+
+    at debugWarn (http://localhost:5182/node_modules/.vite/deps/chunk-3NY6J3OL.js?v=d408bf12:10364:37)
+    at watch.immediate (http://localhost:5182/node_modules/.vite/deps/chunk-3NY6J3OL.js?v=d408bf12:10408:14)
+    at callWithErrorHandling (http://localhost:5182/node_modules/.vite/deps/chunk-WUGBGI6O.js?v=d408bf12:2425:19)
+    at callWithAsyncErrorHandling (http://localhost:5182/node_modules/.vite/deps/chunk-WUGBGI6O.js?v=d408bf12:2432:17)
+    at baseWatchOptions.call (http://localhost:5182/node_modules/.vite/deps/chunk-WUGBGI6O.js?v=d408bf12:3123:47)
+    at job (http://localhost:5182/node_modules/.vite/deps/chunk-WUGBGI6O.js?v=d408bf12:2155:18)
+    at watch (http://localhost:5182/node_modules/.vite/deps/chunk-WUGBGI6O.js?v=d408bf12:2190:7)
+    at doWatch (http://localhost:5182/node_modules/.vite/deps/chunk-WUGBGI6O.js?v=d408bf12:3151:23)
+    at watch2 (http://localhost:5182/node_modules/.vite/deps/chunk-WUGBGI6O.js?v=d408bf12:3084:10)
+    at useDeprecated (http://localhost:5182/node_modules/.vite/deps/chunk-3NY6J3OL.js?v=d408bf12:10407:3) @ http://localhost:5182/node_modules/.vite/deps/chunk-3NY6J3OL.js?v=d408bf12:10365
+[   27767ms] [LOG] 🔍 [guard] isRouteGenerated=false, calling generateRoutes... @ http://localhost:5182/src/plugins/permission.ts:69
+[   28603ms] [LOG] 🔍 [generateRoutes] menu data count: 1 @ http://localhost:5182/src/store/modules/permission.store.ts:43
+[   28603ms] [LOG] 🔍 [generateRoutes] menu data titles: [系统管理] @ http://localhost:5182/src/store/modules/permission.store.ts:44
+[   28604ms] [LOG] 🔍 [generateRoutes] dynamic routes count: 1 @ http://localhost:5182/src/store/modules/permission.store.ts:46
+[   28605ms] [LOG] 🔍 [generateRoutes] dynamic routes paths: [/system] @ http://localhost:5182/src/store/modules/permission.store.ts:47
+[   28605ms] [LOG] 🔍 [generateRoutes] total routes count: 11 @ http://localhost:5182/src/store/modules/permission.store.ts:49
+[   28606ms] [LOG] 🔍 [generateRoutes] total routes paths: [/redirect, /login, /sso, /oauth/authorize, /sso-callback, /401, /404, /500, /:pathMatch(.*)*, /, /system] @ http://localhost:5182/src/store/modules/permission.store.ts:50
+[   28606ms] [LOG] 🔍 [guard] generateRoutes returned, count: 1 @ http://localhost:5182/src/plugins/permission.ts:71
+[   28607ms] [LOG] 🔍 [guard] isRouteGenerated after: true @ http://localhost:5182/src/plugins/permission.ts:72
+[   28608ms] [LOG] 🔍 [guard] permissionStore.routes count: 11 @ http://localhost:5182/src/plugins/permission.ts:73
+[   28613ms] [LOG] 🔍 [guard] isRouteGenerated=true, proceeding directly @ http://localhost:5182/src/plugins/permission.ts:81
+[   56586ms] [LOG] 🔍 [LeftLayout] isRouteGenerated: true @ http://localhost:5182/src/layouts/views/LeftLayout.vue:19
+[   56586ms] [LOG] 🔍 [LeftLayout] routes count: 11 @ http://localhost:5182/src/layouts/views/LeftLayout.vue:20
+[   56587ms] [LOG] 🔍 [LeftLayout] routes paths: [/redirect, /login, /sso, /oauth/authorize, /sso-callback, /401, /404, /500, /:pathMatch(.*)*, /, /system] @ http://localhost:5182/src/layouts/views/LeftLayout.vue:21

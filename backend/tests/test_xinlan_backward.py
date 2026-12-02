@@ -1,8 +1,15 @@
+import asyncio
 from datetime import datetime, timedelta, timezone
+from inspect import getsource
 from types import SimpleNamespace as NS
+from unittest.mock import AsyncMock, Mock
 
+from app.plugin.module_xinlan.production_batch.service import _MERGE_SOURCE_SELECT
+from app.plugin.module_xinlan.schedule import service as schedule_service
 from app.plugin.module_xinlan.schedule.backward import due_end, latest_segments, place_backward, planning_calendar_range
 from app.plugin.module_xinlan.schedule.dependency_validation import dependency_issues
+from app.plugin.module_xinlan.schedule.schema import ScheduleInsertAnalysisSchema
+from app.plugin.module_xinlan.schedule.service import ScheduleService
 
 NOW = datetime(2026, 10, 30, tzinfo=timezone.utc)
 
@@ -88,7 +95,89 @@ def test_material_ready_and_missing_due_are_explicit():
     b[1]['material_ready_at'] = NOW+timedelta(days=20)
     assert run(tasks,b,ops)[0]['strategy'] == 'FAILED'
     b[1]['due_at'] = None
-    assert '缺少客户交期' in run(tasks,b,ops)[0]['reason']
+    b[1]['customer_due_at'] = NOW + timedelta(days=14)
+    assert '缺少承诺交期' in run(tasks,b,ops)[0]['reason']
+
+
+def test_schedule_merge_readiness_and_insert_risk_use_planning_due_only():
+    schedule_source = "\n".join((
+        getsource(ScheduleService.generate_plan),
+        getsource(ScheduleService._refresh_formal_candidate),
+        getsource(ScheduleService.analyze_insert),
+    ))
+    merge_source = str(_MERGE_SOURCE_SELECT)
+
+    assert "po.planning_due_date::timestamp AT TIME ZONE 'Asia/Shanghai' AS due_at" in schedule_source
+    assert "po.planning_due_date::timestamp AT TIME ZONE 'Asia/Shanghai' AS promised_due_at" in schedule_source
+    assert "so.promised_date" not in schedule_source
+    assert "so.promised_at" not in schedule_source
+    assert "po.planning_due_date AS promised_date" in merge_source
+    assert "so.promised_date" not in merge_source
+
+
+def test_insert_without_planning_due_returns_due_unset_and_unknown_ontime(monkeypatch):
+    batch = dict(
+        id=1, tenant_name="Test", batch_no="B-1", route_id=10, quantity=1000,
+        material_ready_at=None, product_id=20, product_code="P-20",
+        production_order_no="MO-1", sales_order_no="SO-1", customer_level="A",
+        promised_due_at=None,
+    )
+    query_result = Mock()
+    query_result.mappings.return_value.first.return_value = batch
+
+    def scalar_result(rows):
+        return NS(all=lambda: rows)
+
+    operation = NS(id=1, operation_id=101, seq_no=1)
+    operation_info = NS(id=101, operation_code="WEAVE", operation_name="织造")
+    session = NS(
+        execute=AsyncMock(return_value=query_result),
+        scalars=AsyncMock(side_effect=[
+            scalar_result([operation]), scalar_result([operation_info]),
+            scalar_result([]), scalar_result([]), scalar_result([]),
+            scalar_result([]), scalar_result([]), scalar_result([]), scalar_result([]),
+        ]),
+    )
+    step = dict(
+        operation_role="WEAVE", start_at=NOW, end_at=NOW + timedelta(hours=1),
+        machine_code="M-1", machine_id=1,
+    )
+    monkeypatch.setattr(schedule_service, "get_json_param", AsyncMock(return_value={}))
+    monkeypatch.setattr(ScheduleService, "_planning_objective_params", Mock(return_value={
+        "capacity_basis": "test", "high_capacity": False,
+    }))
+    monkeypatch.setattr(ScheduleService, "_load_mapping_scope", AsyncMock(return_value={20: {20}}))
+    monkeypatch.setattr(ScheduleService, "_load_production_rates", AsyncMock(return_value=None))
+    monkeypatch.setattr(ScheduleService, "_simulate_insert_steps", Mock(return_value={
+        "steps": [step], "insert_windows": [], "feasible": True,
+        "final_end": step["end_at"], "option_pools": [],
+    }))
+    monkeypatch.setattr(ScheduleService, "_check_insert_resources", AsyncMock(return_value={
+        "beam": None, "reed": None, "blocked": False, "turnover_buffer_minutes": 0,
+        "warnings": [], "reasons": [],
+    }))
+    monkeypatch.setattr(ScheduleService, "_check_insert_yarn", AsyncMock(return_value={
+        "items": [], "status": "OK", "blocked": False, "basis": None,
+        "required_qty": 0, "available_qty": 0, "gap_qty": 0,
+        "reasons": [], "warnings": [],
+    }))
+    monkeypatch.setattr(ScheduleService, "_simulate_pushback", Mock(return_value=[]))
+
+    result = asyncio.run(ScheduleService.analyze_insert(
+        session, "tenant-A", ScheduleInsertAnalysisSchema(
+            batch_id=1, earliest_start=NOW, due_at=NOW - timedelta(days=1),
+        ),
+    ))
+
+    assert result["due_at"] is None
+    assert result["due_source"] == "MISSING"
+    assert result["status"] == "DUE_UNSET"
+    assert result["alternatives"][0]["on_time"] is None
+    assert "订单未设置承诺交期" in result["message"]
+    batch_sql = str(session.execute.call_args.args[0])
+    assert "po.planning_due_date" in batch_sql
+    assert "so.promised_date" not in batch_sql
+    assert "so.promised_at" not in batch_sql
 
 
 def test_shared_predecessor_cannot_move_past_unselected_member_weave():

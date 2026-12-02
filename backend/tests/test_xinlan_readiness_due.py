@@ -7,14 +7,18 @@ from contextlib import ExitStack
 from app.plugin.module_xinlan.readiness.service import ReadinessService
 
 
-def verdict(formal, count=2, latest=None, promised=date(2026, 10, 29)):
+def verdict(
+    formal, count=2, latest=None, promised=date(2026, 10, 29),
+    planning_due=date(2026, 10, 29),
+):
     result = MagicMock()
     result.mappings.return_value.one.return_value = dict(
         fully_formal=formal, task_count=count, latest_end_at=latest)
     session = MagicMock()
     session.execute = AsyncMock(return_value=result)
     check = asyncio.run(ReadinessService._check_due(session, '1', dict(
-        plan_id=10, batch_id=20, promised_date=promised)))
+        plan_id=10, batch_id=20, promised_date=promised,
+        planning_due_date=planning_due)))
     return check, session
 
 
@@ -38,7 +42,20 @@ def test_formal_date_uses_customer_timezone():
 def test_formal_within_due_and_missing_due():
     latest = datetime(2026, 10, 28, 15, tzinfo=timezone.utc)
     assert verdict(True, latest=latest)[0]['state'] == 'ok'
-    assert verdict(True, latest=latest, promised=None)[0]['status'] == '订单无承诺交期'
+    missing, _ = verdict(True, latest=latest, promised=date(2026, 12, 1), planning_due=None)
+    assert missing['status'] == '订单无承诺交期'
+    assert missing['level'] == 'soft' and missing['state'] == 'warn'
+
+
+def test_production_order_due_wins_when_customer_due_is_earlier():
+    check, _ = verdict(
+        True,
+        latest=datetime(2026, 10, 29, 20, tzinfo=timezone.utc),
+        promised=date(2026, 10, 29),
+        planning_due=date(2026, 11, 5),
+    )
+    assert check['state'] == 'ok'
+    assert check['status'] == '交期 2026-11-05 内'
 
 
 def test_query_gates_task_facts_and_shared_batch_membership():
@@ -48,6 +65,18 @@ def test_query_gates_task_facts_and_shared_batch_membership():
     assert "st.lock_state = 'LOCKED'" in sql
     assert 'bool_and' in sql and 'xinlan_schedule_task_batch' in sql
     assert 'tb.tenant_id=st.tenant_id' in sql
+
+
+def test_readiness_due_query_uses_production_order_planning_due_only():
+    result = MagicMock()
+    result.mappings.return_value.all.return_value = []
+    session = MagicMock()
+    session.execute = AsyncMock(return_value=result)
+    asyncio.run(ReadinessService._load_batches(session, '1', 10))
+    sql = str(session.execute.call_args.args[0])
+    assert 'po.planning_due_date' in sql
+    assert 'so.promised_date' not in sql
+    assert 'so.promised_at' not in sql
 
 
 def test_readiness_quantity_is_independent_hard_gate():

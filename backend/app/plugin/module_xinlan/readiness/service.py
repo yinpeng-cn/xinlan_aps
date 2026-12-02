@@ -1699,9 +1699,7 @@ class ReadinessService:
             check.update(evaluation_stage='formal', pending_formal_validation=False)
             return check
 
-        # 排产系统的承诺交期来自生产订单的排产交期；销售订单日期只是原始客户交期。
-        planning_due_date = row.get("planning_due_date")
-        promised_date = planning_due_date or row.get("promised_date")
+        commitment_date = row.get("planning_due_date")
         if latest is None:
             return formal_check(
                 "due",
@@ -1712,22 +1710,22 @@ class ReadinessService:
                 "该批次在本方案内没有非取消任务，无法核算最晚完工时间。",
                 with_note=False,
             )
-        if promised_date is None:
+        if commitment_date is None:
             return formal_check(
                 "due",
                 "交期基础",
                 "soft",
                 "warn",
                 "订单无承诺交期",
-                f"批次最晚完工 {latest:%Y-%m-%d %H:%M}，但订单未登记排产/承诺交期，无法比对交期。",
+                f"批次最晚完工 {latest:%Y-%m-%d %H:%M}，订单未登记承诺交期，无法判断是否按期。",
                 with_note=False,
             )
 
-        # PostgreSQL/session timezone must not change the customer's due date.
+        # 承诺交期按北京时间解释，避免随数据库会话时区变化。
         if latest.tzinfo is not None:
             latest = latest.astimezone(ZoneInfo('Asia/Shanghai'))
         from ..schedule.backward import due_end
-        deadline = due_end((planning_due_date or row.get('promised_at') or promised_date)).astimezone(ZoneInfo('Asia/Shanghai'))
+        deadline = due_end(commitment_date).astimezone(ZoneInfo('Asia/Shanghai'))
         overdue_seconds = (latest - deadline).total_seconds()
         overdue_days = math.ceil(max(0, overdue_seconds) / 86400)
         buffer_days = math.floor(max(0, -overdue_seconds) / 86400)
@@ -1739,7 +1737,7 @@ class ReadinessService:
                 "warn",
                 f"超期 {overdue_days} 天",
                 f"本方案最晚完工 {latest:%Y-%m-%d %H:%M} 晚于订单 {row.get('sales_order_no') or ''} "
-                f"交期截止 {deadline:%Y-%m-%d %H:%M}（北京时间），超期 {overdue_days} 天（warn 级，绝不阻断）。",
+                f"承诺交期截止 {deadline:%Y-%m-%d %H:%M}（北京时间），超期 {overdue_days} 天（warn 级，绝不阻断）。",
                 with_note=False,
             )
         return formal_check(
@@ -1747,7 +1745,7 @@ class ReadinessService:
             "交期基础",
             "soft",
             "ok",
-            f"交期 {promised_date:%Y-%m-%d} 内",
+            f"交期 {commitment_date:%Y-%m-%d} 内",
             f"本方案最晚完工 {latest:%Y-%m-%d %H:%M}，不晚于交期截止 {deadline:%Y-%m-%d %H:%M}（北京时间）；"
             f"缓冲 {buffer_days} 天，满足交期基础要求。",
             with_note=False,
@@ -1769,8 +1767,7 @@ class ReadinessService:
                            po.production_order_no,
                            sol.product_id, sol.color_code,
                            p.product_name, p.specification,
-                           so.sales_order_no, so.promised_date, so.promised_at,
-                           po.planning_due_date,
+                           so.sales_order_no, po.planning_due_date,
                            route.route_code, route.route_version, route.status AS route_status
                     FROM public.xinlan_production_batch pb
                     JOIN public.xinlan_production_order po

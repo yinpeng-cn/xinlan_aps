@@ -821,8 +821,8 @@
         displayColor: String(context.order_process_card?.warp_color || "").trim() || "经色待同步",
         qty: logicalUnplannedQty,
         productionOrderQty: productionQty,
-        // 排产交期优先使用云端拆单交期；客户交期单独保留用于页面和MES口径说明。
-        due: commitmentDue || customerDue,
+        // 排产与交期评估只使用生产订单承诺交期；客户交期仅保留作业务对照。
+        due: commitmentDue || "",
         customerDue,
         commitmentDue,
         route: routeNames,
@@ -1168,7 +1168,7 @@
       order: order.order,
       product: order.product,
       qty: order.qty,
-      due: order.due || "交期待同步",
+      due: order.due || "",
       route: order.route.join("→"),
       status: order.status === "pending" ? "待建链" : "已存在",
     }));
@@ -1186,7 +1186,7 @@
     order: order.order,
     product: order.product,
     qty: order.qty,
-    due: order.due || "交期待同步",
+    due: order.due || "",
     route: order.route.join("→"),
     status: order.status === "pending" ? "待建链" : "已存在",
   }));
@@ -1517,7 +1517,9 @@
   })));
   function j(e) {
     if (!e) return null;
-    const text = /^\d{4}-\d{2}-\d{2}$/.test(String(e)) ? String(e) : new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Shanghai",year:"numeric",month:"2-digit",day:"2-digit"}).format(xinlanDeliveryDeadline(e));
+    const deadline = xinlanDeliveryDeadline(e);
+    if (!deadline || !Number.isFinite(deadline.getTime())) return null;
+    const text = /^\d{4}-\d{2}-\d{2}$/.test(String(e)) ? String(e) : new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Shanghai",year:"numeric",month:"2-digit",day:"2-digit"}).format(deadline);
     const [t, a, s] = text.split("-").map(Number);
     return new Date(t, a - 1, s);
   }
@@ -1539,9 +1541,10 @@
   }
   function xinlanDeliveryDeadline(value) {
     const text=String(value||'').trim().replaceAll('/','-').replace(' ','T');
-    if(!text)return new Date(NaN);
-    return new Date(/^\d{4}-\d{2}-\d{2}$/.test(text)?`${text}T00:00:00+08:00`:
+    if(!text)return null;
+    const deadline = new Date(/^\d{4}-\d{2}-\d{2}$/.test(text)?`${text}T00:00:00+08:00`:
       /(?:Z|[+-]\d{2}:?\d{2})$/i.test(text)?text:`${text}+08:00`);
+    return Number.isFinite(deadline.getTime()) ? deadline : null;
   }
   function xinlanDeliveryMarginText(hours) {
     if (hours === null || !Number.isFinite(hours)) return "待计算";
@@ -1557,7 +1560,7 @@
     const deadline=xinlanDeliveryDeadline(due);
     return {
       finishText:finish?new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(finish):'—',
-      buffer:finish&&!Number.isNaN(deadline.getTime())?Math.floor((deadline-finish)/864e5):null
+      buffer:finish&&deadline&&Number.isFinite(deadline.getTime())?Math.floor((deadline-finish)/864e5):null
     };
   }
   function K(e) {
@@ -2654,7 +2657,8 @@
       if (ve(e).risk || !U(e).ready) return !0;
     } else if (e.risk || e.material < 100) return !0;
     if ("unscheduled" === e.status) {
-      return W(j(e.due), -e.duration) <= W(a, 3);
+      const dueDate = e.due ? j(e.due) : null;
+      return Boolean(dueDate && Number.isFinite(dueDate.getTime()) && W(dueDate, -e.duration) <= W(a, 3));
     }
     return e.start && xinlanSchemeDeliveryTiming([e], e.due).buffer < 0;
   }
@@ -2773,7 +2777,7 @@
               const t = be(e),
                 s =
                   100 === e.material ? "ok" : e.material >= 80 ? "warn" : "bad",
-                i = e.start ? Z(e.due, K(e)) : Z(e.due, H(a)),
+                i = e.due ? (e.start ? Z(e.due, K(e)) : Z(e.due, H(a))) : null,
                 n = ne(e),
                 r =
                   "dye" === d
@@ -2781,7 +2785,7 @@
                     : `<span class="resource-tag ${ve(e).resultClass}">织轴${ve(e).resultText}</span><span class="resource-tag ${U(e).resultClass}">${U(e).ready ? "钢筘时窗可用" : U(e).resultText}</span><span class="resource-tag ${e.machine ? "ok" : "warn"}">${e.machine ? "织机已排" : "织机待排"}</span>${e.conflict ? '<span class="resource-tag bad">资源冲突</span>' : ""}`;
               return `<article class="order-card ${M.has(e.id) ? "selected" : ""} ${ganttFocusedTaskId === e.id ? "gantt-focused" : ""} ${t ? "risk" : ""}" data-id="${e.id}" title="点击定位甘特任务">
       <div class="order-top"><input class="order-check" type="checkbox" ${M.has(e.id) ? "checked" : ""}/><div class="order-title-wrap"><div class="order-primary-row"><span class="order-no" data-detail="${e.id}">${e.order}</span><span class="order-split" title="${F(e.split)}">${e.split}</span><span class="priority-pill">P${e.priority}</span></div><div class="order-product">${F(e.product)} · ${F(e.displayColor ?? e.color)}</div></div><div class="order-top-actions">${xinlanStatusPill(e)}${"unscheduled" === e.status ? `<button class="card-top-action" data-quick="${e.id}">排产</button>` : `<button class="card-top-action" data-detail="${e.id}">查看</button>`}</div></div>
-       <div class="order-compact-line"><span><b>${e.qty.toLocaleString()}</b> 米</span><span class="${i < 2 ? "due-risk" : ""}">${"dye" === d && n ? "织轴最晚 " + n.beamNeedAt.replace("2026-", "").replace("-", "/") : "交期 " + (e.customerDue || e.due).replaceAll("-", "/")}</span></div>
+       <div class="order-compact-line"><span><b>${e.qty.toLocaleString()}</b> 米</span><span class="${i !== null && i < 2 ? "due-risk" : ""}">${"dye" === d && n ? "织轴最晚 " + n.beamNeedAt.replace("2026-", "").replace("-", "/") : `承诺交期 ${e.due ? e.due.replaceAll("-", "/") : "未设置"}`}</span></div>
       <div class="order-task-meta">${F(e.operation || e.process)} · ${F(e.backendTaskNo || e.id)}</div>
       <div class="order-resource">${r}</div>
     </article>`;
@@ -5073,13 +5077,13 @@
           ("织造" !== e.process && "待分配" === e.beam) ||
           ("织造" === e.process && !ve(e).lockable) ||
           ("织造" === e.process && !U(e).ready) ||
-          (e.start && j(K(e)) > j(e.due))),
+          (e.start && e.due && j(K(e)) > j(e.due))),
     );
     (e &&
       Je(
         "排程冲突检查",
         t.length
-          ? `<div class="conflict-list">${t.map((e) => `<div class="conflict-item"><div class="conflict-title">${e.id} · ${e.order} · ${e.product}</div><div class="conflict-desc">${e.conflict ? `${F(e.conflictReason || "机台时间与其他任务或动态停机窗口重叠")}；` : ""}${"织造" !== e.process && e.material < 100 ? `纱线齐套率${e.material}%；` : ""}${"织造" !== e.process && "待分配" === e.beam ? "织轴产出空轴未确认；" : ""}${"织造" !== e.process || ve(e).lockable ? "" : `织轴${ve(e).resultText}；`}${"织造" === e.process && !U(e).ready ? `${U(e).resultText}；` : ""}${e.start && j(K(e)) > j(e.due) ? "预计完工晚于订单交期；" : ""}</div></div>`).join("")}</div>`
+          ? `<div class="conflict-list">${t.map((e) => `<div class="conflict-item"><div class="conflict-title">${e.id} · ${e.order} · ${e.product}</div><div class="conflict-desc">${e.conflict ? `${F(e.conflictReason || "机台时间与其他任务或动态停机窗口重叠")}；` : ""}${"织造" !== e.process && e.material < 100 ? `纱线齐套率${e.material}%；` : ""}${"织造" !== e.process && "待分配" === e.beam ? "织轴产出空轴未确认；" : ""}${"织造" !== e.process || ve(e).lockable ? "" : `织轴${ve(e).resultText}；`}${"织造" === e.process && !U(e).ready ? `${U(e).resultText}；` : ""}${e.start && e.due && j(K(e)) > j(e.due) ? "预计完工晚于生产订单承诺交期；" : ""}</div></div>`).join("")}</div>`
           : '<div style="padding:36px;text-align:center;color:#67c23a;font-weight:650">未发现排程冲突</div>',
         () => !0,
         "关闭",
@@ -5089,7 +5093,8 @@
   function ze(e, t) {
     if (!e || !t || e.id === t.id)
       return { spec: !1, color: !1, dyeProcess: !1, due: !1, dueGap: 1 / 0 };
-    const a = Math.abs(Z(e.due, t.due));
+    const hasBothDueDates = Boolean(j(e.due) && j(t.due)),
+      a = hasBothDueDates ? Math.abs(Z(e.due, t.due)) : Number.POSITIVE_INFINITY;
     const dyeProcess = (order) => (order.route || []).filter((name) => String(name).includes("染")).join(" → ");
     // 三条兼容判定全部读系统设置的「并缸推荐规则」，与后端合缸来源查询同口径：
     // 颜色兼容要求 / 工艺一致性校验关闭后对应条件不再参与判定，
@@ -5100,7 +5105,7 @@
       dyeProcess:
         !xinlanMergeProcessCheck() ||
         (Boolean(dyeProcess(e)) && dyeProcess(e) === dyeProcess(t) && e.techCard.dyeMode === t.techCard.dyeMode),
-      due: a <= xinlanMergeDueWindowDays(),
+      due: hasBothDueDates && a <= xinlanMergeDueWindowDays(),
       dueGap: a,
     };
   }
@@ -5109,6 +5114,7 @@
     return a.spec && a.color && a.dyeProcess && a.due;
   }
   function _e(e) {
+    if (!e || !j(e)) return { days: null, rank: 2, cls: "normal", text: "生产订单承诺交期未设置" };
     const t = Z(e, H(a));
     return t < 0
       ? { days: t, rank: 0, cls: "urgent", text: `已逾期 ${Math.abs(t)} 天` }
@@ -7024,6 +7030,21 @@
             confirmButton.textContent = "正在计算排产…";
           }
           const selectedOrderNo = n.order;
+          const snapshot = (order) => JSON.stringify({
+            option: order?.batchDecision?.selectedOption,
+            capacity: order?.batchDecision?.capacity,
+            round: order?.batchDecision?.round,
+            quantity: order?.batchDecision?.scheduleQty,
+            candidate: order?.batchDecision?.candidates?.[order?.batchDecision?.selectedCandidate]?.proposalId,
+            workshop: order?.techCard?.selectedDyeWorkshopCode,
+          });
+          const decisionSnapshot = snapshot(n);
+          const retryContext = () => {
+            const order = O.find((row) => row.order === selectedOrderNo);
+            const button = e("pendingBatchConfirmBtn");
+            return order && e("pendingDetailTabsbar")?.dataset.orderId === String(order.id) &&
+              snapshot(order) === decisionSnapshot && button && !button.disabled ? { order, button } : null;
+          };
           try {
             if (n.batchDecision?.databaseBacked) {
               Je("排产中", `<div class="aps-progress-head" role="status" aria-live="polite"><div class="aps-progress-spinner" aria-hidden="true"></div><div class="aps-progress-copy"><b>${F(selectedOrderNo)}</b><span id="batchScheduleProgressText">正在确认方案并计算排产结果，请稍候。</span></div></div>`, () => false, "排产中…");
@@ -7109,32 +7130,133 @@
           } catch (error) {
             const message = error instanceof Error ? error.message : "生产批次确认失败";
             if (n.batchDecision?.databaseBacked) {
-              xinlanSetFormalProgressLocked(false);
-              Je("排产未能确认", `<div class="modal-tip"><b>${F(selectedOrderNo)}</b><p>${F(message)}</p></div>`, () => true, "知道了");
-              e("modalCancel").style.display = "none";
-            } else he(message, "error");
-            // 确认事务失败会回滚数据库；重新读取上下文后不能把用户本轮
-            // 手工选择的尾量去向丢掉并回退到系统推荐（例如 pool 被改回
-            // independent）。保留本轮选择，待用户修复问题后继续确认。
-            const failedTailOption = n.batchDecision?.selectionSource === "manual"
-              ? n.batchDecision.selectedOption
-              : null;
-            // 后端可能在确认事务中发现真实缺料。重新读取上下文，
-            // 让按钮切换为与当前数据库状态一致的禁用提示，避免
-            // 在旧按钮上继续重复点击。
-            if (n.batchDecision?.databaseBacked) {
-              await xinlanReloadProductionOrdersKeepSelection(selectedOrderNo).catch((reloadError) => {
+              const failedTailOption = n.batchDecision?.selectionSource === "manual" ? n.batchDecision.selectedOption : null;
+              try {
+                const context = await window.XinlanBackend.productionBatches.context(selectedOrderNo);
+                await xinlanReloadProductionOrdersKeepSelection(selectedOrderNo, {context, syncTasks: false});
+                const refreshed = O.find((order) => order.order === selectedOrderNo);
+                if (refreshed && !refreshed.batchDecision?.confirmed) {
+                  if (failedTailOption && !refreshed.batchDecision?.selectionRestoreWarning && ["merge", "independent", "pool", "unplanned"].includes(failedTailOption)) {
+                    refreshed.batchDecision.selectedOption = failedTailOption;
+                    refreshed.batchDecision.selectionSource = "manual";
+                  }
+                  l = refreshed.id;
+                  bt();
+                }
+              } catch (reloadError) {
                 console.warn("确认失败后的生产订单状态刷新失败", reloadError);
-              });
-            }
-            if (failedTailOption && ["merge", "independent", "pool", "unplanned"].includes(failedTailOption)) {
-              const refreshed = O.find((order) => order.order === selectedOrderNo);
-              if (refreshed?.batchDecision && !refreshed.batchDecision.confirmed) {
-                refreshed.batchDecision.selectedOption = failedTailOption;
-                refreshed.batchDecision.selectionSource = "manual";
-                bt();
               }
-            }
+              xinlanSetFormalProgressLocked(false);
+              const grouped = new Map();
+              for (const item of error?.diagnostics || []) {
+                const key = JSON.stringify([item.code, item.operation_name, item.detail, item.entity, item.available_workshops]);
+                if (!grouped.has(key)) grouped.set(key, { ...item, batchNos: new Set() });
+                if (item.batch_no) grouped.get(key).batchNos.add(item.batch_no);
+              }
+              const diagnostics = [...grouped.values()];
+              const actions = {
+                EDIT_PRODUCT_OPERATION_DEVICE_MAPPING: ["查看工艺数据", "process-data"],
+                REVIEW_PRODUCT_OPERATION_DEVICE_MAPPING: ["查看工艺数据", "process-data"],
+                EDIT_PRODUCT_ROUTE_PROCESS_PARAMETERS: ["查看工艺数据", "process-data"],
+                EDIT_WORKSHOP_WEAVING_SPEED: ["调整织造车速", "capacity"],
+                EDIT_MACHINE_WORK_CALENDAR: ["调整工作日历", "workshop-calendar"],
+                EDIT_DYE_WORKSHOP_SPEED: ["查看染色产能", "capacity"],
+              };
+              const entries = diagnostics.map((item, index) => {
+                const actionKey = item.code === "MISSING_WEAVING_SPEED" ? "EDIT_WORKSHOP_WEAVING_SPEED" : item.action;
+                const action = actions[actionKey];
+                const candidates = Array.isArray(item.entity?.speed_candidates) ? item.entity.speed_candidates.filter((row) => row.workshop && row.beam_type) : [];
+                const form = item.code === "MISSING_WEAVING_SPEED" && candidates.length
+                  ? `<div data-speed-form="${index}"><label>分厂 / 轴型 <select data-speed-candidate>${candidates.map((row, i) => `<option value="${i}">${F(row.workshop)} / ${F(row.beam_type)}</option>`).join("")}</select></label> <label>车速（转/分） <input data-speed-value type="number" min="0" step="any" /></label> <button type="button" class="btn small primary" data-speed-save="${index}">保存并重新排产</button><p data-speed-status role="status"></p></div>` : "";
+                const workshops = Array.isArray(item.available_workshops) ? item.available_workshops.filter((row) => row.workshop_code) : [];
+                const switchForm = item.code === "DYE_WORKSHOP_NO_ELIGIBLE_MACHINE" && workshops.length
+                  ? `<div data-workshop-form="${index}"><label>可选染色车间 <select data-workshop-candidate>${workshops.map((row, i) => `<option value="${i}">${F(row.workshop_name || row.workshop_code)}</option>`).join("")}</select></label> <button type="button" class="btn small primary" data-workshop-retry="${index}">调整车间并重新排产</button><p data-workshop-status role="status"></p></div>` : "";
+                const batches = [...item.batchNos];
+                const batchLabel = batches.length > 1 ? `${batches[0]} 等 ${batches.length} 批` : batches[0];
+                const machines = item.entity?.machine_codes || [];
+                const machineLabel = machines.length > 1 ? `${machines[0]} 等 ${machines.length} 台设备` : machines[0];
+                const reason = ({
+                  MISSING_WEAVING_DENSITY: "织造工艺卡缺少上机纬密，请在 ERP 补录并同步。",
+                  MISSING_WEAVING_SPEED: "缺少织造车速。",
+                  MISSING_PRODUCT_OPERATION_DEVICE_MAPPING: `${item.operation_name || "当前工序"}缺少设备映射，请维护产品与机台的对应关系。`,
+                  MISSING_MACHINE_WORK_CALENDAR: `${machineLabel || "候选设备"}在排产期间没有工作日历。`,
+                })[item.code] || item.detail;
+                return `<li>${batchLabel ? `<small>${F(batchLabel)}</small><br>` : ""}${F(reason || "资源条件未满足")}${action && !form ? ` <button class="btn small" type="button" data-schedule-diagnostic-action="${F(actionKey)}">${F(action[0])}</button>` : ""}${form}${switchForm}</li>`;
+              }).join("");
+              Je("排产未能确认", `<div class="modal-tip"><b>${F(selectedOrderNo)}</b>${entries ? `<ul>${entries}</ul>` : `<p>${F(message)}</p>`}</div>`, () => true, "返回");
+              e("modalCancel").style.display = "none";
+              e("modalBody").querySelectorAll("[data-schedule-diagnostic-action]").forEach((button) => {
+                button.addEventListener("click", () => {
+                  const target = actions[button.dataset.scheduleDiagnosticAction]?.[1];
+                  const registry = window.XinlanModuleRegistry;
+                  if (!registry || !target) return;
+                  Fe();
+                  if (target === "capacity") {
+                    registry.show("system-settings");
+                    registry.getHost("system-settings")?.shadowRoot?.querySelector('.setting-nav-item[data-panel="capacity"]')?.click();
+                  } else {
+                    registry.show(target);
+                    if (target === "process-data" && n.productCode) {
+                      const search = registry.getHost(target)?.shadowRoot?.getElementById("processSearch");
+                      if (search) {
+                        search.value = n.productCode;
+                        search.dispatchEvent(new Event("input", { bubbles: true }));
+                      }
+                    }
+                  }
+                });
+              });
+              let speedSaving = false;
+              e("modalBody").querySelectorAll("[data-speed-save]").forEach((button) => {
+                button.addEventListener("click", async () => {
+                  if (speedSaving) return;
+                  const item = diagnostics[Number(button.dataset.speedSave)];
+                  const form = button.closest("[data-speed-form]");
+                  const candidate = (item?.entity?.speed_candidates || []).filter((row) => row.workshop && row.beam_type)[Number(form.querySelector("[data-speed-candidate]").value)];
+                  const input = form.querySelector("[data-speed-value]"), speed = Number(input.value);
+                  const status = form.querySelector("[data-speed-status]");
+                  if (!candidate || !input.value || !Number.isFinite(speed) || speed <= 0 || !input.validity.valid) {
+                    status.textContent = "请选择分厂和轴型，并填写大于 0 的车速。";
+                    return;
+                  }
+                  if (!retryContext()) {
+                    status.textContent = "订单或方案已变化，请核对后重新确认。";
+                    return;
+                  }
+                  speedSaving = true;
+                  button.disabled = true;
+                  try {
+                    await window.XinlanBackend.productionBatches.saveWeavingSpeed(candidate.workshop, candidate.beam_type, speed);
+                    const retry = retryContext();
+                    if (!form.isConnected || !e("modalMask").classList.contains("open") || !retry) {
+                      status.textContent = "车速已保存；订单或方案已变化，请核对后重新确认。";
+                      return;
+                    }
+                    Fe();
+                    retry.button.click();
+                  } catch (saveError) {
+                    status.textContent = `车速保存失败：${saveError?.message || "请检查权限或网络"}`;
+                  } finally { speedSaving = false; button.disabled = false; }
+                });
+              });
+              e("modalBody").querySelectorAll("[data-workshop-retry]").forEach((button) => {
+                button.addEventListener("click", () => {
+                  if (speedSaving) return;
+                  const form = button.closest("[data-workshop-form]"), status = form.querySelector("[data-workshop-status]");
+                  const candidate = (diagnostics[Number(button.dataset.workshopRetry)]?.available_workshops || []).filter((row) => row.workshop_code)[Number(form.querySelector("[data-workshop-candidate]").value)];
+                  const retry = retryContext();
+                  if (!candidate || !retry) {
+                    status.textContent = "订单或方案已变化，请核对后重新确认。";
+                    return;
+                  }
+                  retry.order.techCard.selectedDyeWorkshopCode = candidate.workshop_code;
+                  xinlanDyeWorkshopDrafts.set(selectedOrderNo, candidate.workshop_code);
+                  button.disabled = true;
+                  Fe();
+                  retry.button.click();
+                });
+              });
+            } else he(message, "error");
           } finally {
             if (confirmButton?.isConnected) {
               confirmButton.textContent = "确认方案并自动排产";
@@ -7185,7 +7307,7 @@
             r = `ZXQ-${xinlanLocalDateCode()}-${String(n).padStart(3, "0")}`,
             c = `PC${xinlanLocalDateCode()}-${String(A.length + 1).padStart(2, "0")}`,
             o = `PC${xinlanLocalDateCode()}-${String(A.length + 2).padStart(2, "0")}`,
-            l = H(W(j(e.due), -7 - i)),
+            l = e.due ? H(W(j(e.due), -7 - i)) : H(W(a, 1)),
             u = H(W(j(l), -4)),
             p = !!e.techCard.isFixedProcess,
             v = e.workshopHint.includes("织造二") ? "织造二车间" : "织造一车间",
@@ -7948,13 +8070,14 @@
       dyeFinish = W(start, dyeDays),
       earliestWeave = W(dyeFinish, handoverDays),
       earliestFinish = W(earliestWeave, weaveDays),
-      due = xinlanDeliveryDeadline(chain.due);
+      due = xinlanDeliveryDeadline(chain.commitmentDue || chain.due),
+      hasDue = Boolean(due && Number.isFinite(due.getTime()));
     start.setHours(8, 0, 0, 0);
     dyeFinish.setHours(18, 0, 0, 0);
     earliestWeave.setHours(8, 0, 0, 0);
     earliestFinish.setHours(18, 0, 0, 0);
     if (requestedStart) requestedStart.setHours(8, 0, 0, 0);
-    const feasible = Boolean(due && earliestFinish <= due),
+    const feasible = Boolean(!hasDue || earliestFinish <= due),
       advanceHours = requestedStart && requestedStart > start
         ? Math.round((requestedStart - start) / 36e5)
         : 0;
@@ -7969,8 +8092,8 @@
       earliestWeaveAt: `${R(earliestWeave, true)} 08:00`,
       weaveDays,
       earliestFinishAt: `${R(earliestFinish, true)} 18:00`,
-      dueAt: due ? `${R(due, true)} ${String(due.getHours()).padStart(2,"0")}:${String(due.getMinutes()).padStart(2,"0")}` : "—",
-      gapHours: due ? Math.max(0, Math.round((earliestFinish - due) / 36e5)) : null,
+      dueAt: hasDue ? `${R(due, true)} ${String(due.getHours()).padStart(2,"0")}:${String(due.getMinutes()).padStart(2,"0")}` : "—",
+      gapHours: hasDue ? Math.max(0, Math.round((earliestFinish - due) / 36e5)) : null,
     };
   }
   function xinlanDeviceText(e) {
@@ -9518,7 +9641,7 @@
   }
   function xinlanExceptionImpactText(chain, issue) {
     const category = issue?.category || "联动失败";
-    if (category === "交期风险") return `本批次无法在客户交期${String(chain.due || "—").replaceAll("-", "/")}前完成；本链路不保存设备时窗，也不占用原纱、织轴和钢筘。`;
+    if (category === "交期风险") return `本批次无法在生产订单承诺交期${String(chain.commitmentDue || chain.due || "未设置").replaceAll("-", "/")}前完成；本链路不保存设备时窗，也不占用原纱、织轴和钢筘。`;
     if (category === "织轴交接超时") return "染色完成时间晚于织轴最晚到位时间，织机按当前时窗无法开工；染色与织造任务整链回滚。";
     if (category === "到货时间不满足") return "采购总量可能足够，但分批计划到货晚于最迟实际到仓节点；允许正式排产，但形成红色物料风险并持续跟踪。";
     if (category === "原纱数量不足" || category === "物料不足") return "记录缺口并推送采购与库存预警；允许排产并形成最迟到仓约束，生产开工前必须完成实际齐套。";
@@ -9560,7 +9683,7 @@
         { step: "3", item: "染色完成与交接准备", value: `${advance.latestDyeFinishAt || base.dyeFinishAt} → ${advance.processEarliestWeaveAt || base.earliestWeaveAt}`, explain: `染色后按${base.handoverDays}天计入回轴、质检、转运和上轴准备` },
         { step: "4", item: "最早织造窗口", value: weaveText, explain: "从染色交接完成后搜索全厂兼容、跨车间和备用织机" },
         { step: "5", item: "资源实排最早完工", value: advance.earliestFinishAt || base.earliestFinishAt, explain: "已同时考虑染色前移、染色线占用、织轴交接和织机最早窗口" },
-        { step: "6", item: "客户交期比较", value: base.dueAt, explain: advance.feasible ? "前移染色后可恢复交期" : `前移染色后仍晚约${advance.gapHours ?? base.gapHours}小时，判定交期风险` },
+        { step: "6", item: "生产订单承诺交期比较", value: base.dueAt, explain: base.dueAt === "—" ? "生产订单承诺交期未设置，未评估是否按期" : advance.feasible ? "前移染色后可恢复交期" : `前移染色后仍晚约${advance.gapHours ?? base.gapHours}小时，判定交期风险` },
       ];
     }
     if (base)
@@ -9569,7 +9692,7 @@
         { step: "2", item: "染色标准周期", value: `${base.dyeDays}天 → ${base.dyeFinishAt}`, explain: "采用工艺卡标准周期，结束时刻为计算节点" },
         { step: "3", item: "织轴交接准备", value: `${base.handoverDays}天 → ${base.earliestWeaveAt}`, explain: "包含回轴、质检、转运和上轴准备" },
         { step: "4", item: "织造标准周期", value: `${base.weaveDays}天 → ${base.earliestFinishAt}`, explain: "假设织机立即可用、无排队等待" },
-        { step: "5", item: "客户交期比较", value: base.dueAt, explain: base.feasible ? "基础周期具备交期空间，需继续校验设备排队" : `零等待仍晚约${base.gapHours}小时，判定基础交期不可行` },
+        { step: "5", item: "生产订单承诺交期比较", value: base.dueAt, explain: base.dueAt === "—" ? "生产订单承诺交期未设置，未评估是否按期" : base.feasible ? "基础周期具备交期空间，需继续校验设备排队" : `零等待仍晚约${base.gapHours}小时，判定基础交期不可行` },
       ];
     const dyeText = Array.isArray(trace.dyeAttempts) && trace.dyeAttempts.length
       ? trace.dyeAttempts.map((row) => `${row.taskId} / ${row.device} / ${String(row.start).replaceAll("-", "/")} 至 ${String(row.end).replaceAll("-", "/")}`).join("；")
@@ -9602,6 +9725,12 @@
       const timing = xinlanSchemeDeliveryTiming([weave], chain.due),
         finishValue = timing.finishText,
         diffDays = timing.buffer;
+      if (diffDays === null) return {
+        finish: String(finishValue || "待测算").replaceAll("-", "/"),
+        dueText: "生产订单承诺交期未设置，未评估",
+        dueClass: "warn",
+        measured: true,
+      };
       return {
         finish: String(finishValue || "待测算").replaceAll("-", "/"),
         dueText: diffDays >= 0 ? `交期缓冲 ${diffDays}天` : `预计延期 ${Math.abs(diffDays)}天`,
@@ -9622,17 +9751,11 @@
     if (!measuredFinish)
       return { finish: "待测算", dueText: "尚未形成完整测算结果", dueClass: "warn", measured: false };
     const finishAt = xinlanParseMeasuredDateTime(measuredFinish),
-      dueAt = xinlanDeliveryDeadline(base.dueAt || chain.due);
-    let diffHours = Number.isFinite(Number(advance.gapHours))
-      ? Number(advance.gapHours)
-      : Number.isFinite(Number(base.gapHours))
-        ? Number(base.gapHours)
-        : finishAt && dueAt
-          ? Math.round((finishAt - dueAt) / 36e5)
-          : null;
-    if (finishAt && dueAt) diffHours = Math.round((finishAt - dueAt) / 36e5);
+      dueAt = xinlanDeliveryDeadline(chain.commitmentDue || chain.due),
+      hasDue = Boolean(dueAt && Number.isFinite(dueAt.getTime())),
+      diffHours = finishAt && hasDue ? Math.round((finishAt - dueAt) / 36e5) : null;
     const dueText = diffHours === null
-      ? "已完成交期测算"
+      ? dueAt ? "预计完工时间待确认" : "生产订单承诺交期未设置，未评估"
       : diffHours > 0
         ? `延期${diffHours}小时`
         : diffHours < 0
@@ -9641,7 +9764,7 @@
     return {
       finish: String(measuredFinish).replaceAll("-", "/"),
       dueText,
-      dueClass: diffHours !== null && diffHours > 0 ? "bad" : "ok",
+      dueClass: diffHours === null ? "warn" : diffHours > 0 ? "bad" : "ok",
       measured: true,
     };
   }
@@ -9778,7 +9901,7 @@
         ? Lt(weave, usableWeaves, H(processEarliestWeave), false, ownTaskIds)
         : null,
       weaveEnd = weaveSlot ? W(j(weaveSlot.start), weaveSlot.duration || weave.duration) : null,
-      due = xinlanDeliveryDeadline(chain.due);
+      due = xinlanDeliveryDeadline(chain.commitmentDue || chain.due);
     const selectedDyeStart = dyeAttempts.length
         ? dyeAttempts.map((row) => j(row.start)).sort((left, right) => left - right)[0]
         : earliestDate,
@@ -9787,8 +9910,9 @@
         : 0,
       finishAt = weaveEnd ? new Date(weaveEnd) : null;
     if (finishAt) finishAt.setHours(18, 0, 0, 0);
+    const hasDue = Boolean(due && Number.isFinite(due.getTime()));
     return {
-      feasible: Boolean(weaveSlot && finishAt && due && finishAt <= due),
+      feasible: Boolean(weaveSlot && finishAt && (!hasDue || finishAt <= due)),
       earliestAllowedAt: `${R(earliestDate, true)} 08:00`,
       requestedDyeStartAt: suggestedDate ? `${R(suggestedDate, true)} 08:00` : "未指定",
       advanceHours,
@@ -9810,8 +9934,8 @@
         selected: Boolean(weaveSlot && row.id === weaveSlot.machine),
       })),
       earliestFinishAt: finishAt ? `${R(finishAt, true)} 18:00` : "未找到织造窗口",
-      dueAt: due ? `${R(due, true)} ${String(due.getHours()).padStart(2,"0")}:${String(due.getMinutes()).padStart(2,"0")}` : "—",
-      gapHours: finishAt && due ? Math.max(0, Math.round((finishAt - due) / 36e5)) : null,
+      dueAt: hasDue ? `${R(due, true)} ${String(due.getHours()).padStart(2,"0")}:${String(due.getMinutes()).padStart(2,"0")}` : "—",
+      gapHours: finishAt && hasDue ? Math.max(0, Math.round((finishAt - due) / 36e5)) : null,
       reason: weaveSlot ? "已完成染色前移与全厂织机最早窗口搜索" : "全厂兼容织机中未找到完整连续窗口",
     };
   }
@@ -9903,12 +10027,12 @@
         const advanceText = dyeAdvanceEvaluation.advanceHours
           ? `系统已把染色由${dyeAdvanceEvaluation.requestedDyeStartAt}前移${dyeAdvanceEvaluation.advanceHours}小时至最早可行窗口`
           : `系统已从最早允许开工${dyeAdvanceEvaluation.earliestAllowedAt || baseFeasibility.earliestStart}搜索染色窗口`;
-        trace.timeExplanation = `${advanceText}；资源实排最早完工为${dyeAdvanceEvaluation.earliestFinishAt || baseFeasibility.earliestFinishAt}，客户交期为${baseFeasibility.dueAt}。按标准周期的零等待理论最早完工为${baseFeasibility.earliestFinishAt}。`;
+        trace.timeExplanation = `${advanceText}；资源实排最早完工为${dyeAdvanceEvaluation.earliestFinishAt || baseFeasibility.earliestFinishAt}，生产订单承诺交期为${baseFeasibility.dueAt}。按标准周期的零等待理论最早完工为${baseFeasibility.earliestFinishAt}。`;
         trace.weaveWaitReasons = dyeAdvanceEvaluation.candidateAvailability?.length
           ? dyeAdvanceEvaluation.candidateAvailability.map((row) => `${row.name}（${row.role}）：${row.usable ? `最早${String(row.earliestStart).replaceAll("-", "/")}，等待${Number(row.waitHours || 0)}小时` : row.status}；${row.reason}`).join("；")
           : "已检查全厂工艺兼容织机、同车间设备、跨车间设备及备用待机设备；没有可消除基础周期缺口的更早方案。";
         trace.dueRisk = true;
-        trace.dueRiskReason = `最早完工${dyeAdvanceEvaluation.earliestFinishAt || baseFeasibility.earliestFinishAt}，晚于客户交期${baseFeasibility.dueAt}`;
+        trace.dueRiskReason = `最早完工${dyeAdvanceEvaluation.earliestFinishAt || baseFeasibility.earliestFinishAt}，晚于生产订单承诺交期${baseFeasibility.dueAt}`;
         e.dueRisk = true;
         e.dueRiskReason = trace.dueRiskReason;
       }
@@ -10026,7 +10150,7 @@
             weaveCandidates = weaveCandidates.filter((machine) => "maintain" !== machine.status);
             if (!weaveCandidates.length) throw new Error(`${branch.order}/${branch.id}织造候选设备当前均不可用`);
             const branchDue = j(branch.due || e.due),
-              fallbackStart = H(W(branchDue, -branch.duration - 2)),
+              fallbackStart = branchDue ? H(W(branchDue, -branch.duration - 2)) : H(W(a, 1)),
               branchIgnoreIds = new Set([
                 ...dyes.map((plan) => plan.id),
                 branch.id,
@@ -10106,7 +10230,7 @@
       trace.timeExplanation = `织轴最晚到位时间由织造开工${trace.weaveStartAt}向前倒推${trace.beamReverseHours}小时得到${e.beamNeedAt}；染色页面显示的是占用自然日，实际交接节点为${e.handover}。当前${trace.bufferPolicy}。`;
       if (e.buffer < 0)
         throw new Error(`织轴预计晚到${Math.abs(e.buffer)}小时，无法满足织造开工`);
-      const lateBranches = weaves.filter((plan) => j(K(plan)) > j(plan.due || e.due));
+      const lateBranches = weaves.filter((plan) => (plan.due || e.due) && j(K(plan)) > j(plan.due || e.due));
       if (lateBranches.length) {
         trace.dueRisk = true;
         trace.dueRiskReason = lateBranches.map((plan) => `${plan.order}/${plan.batchNo || plan.id}预计完工${K(plan).replaceAll("-", "/")}晚于交期${String(plan.due || e.due).replaceAll("-", "/")}`).join("；");
@@ -12927,7 +13051,7 @@
     );
   }
   // 交期行只报两种事实：还没正式排产 → 待校验；已经排产 → 用后端任务的真实完工
-  // 时间与客户承诺交期比对。原来这里用标准工时零等待正推冒充"正式排产计算的结果"
+  // 时间与生产订单承诺交期比对。原来这里用标准工时零等待正推冒充"正式排产计算的结果"
   // （xinlanBaseDueFeasibility），那是乐观下界不是结论，只留给插单分析使用。
   function xinlanFormalTaskForDue(plan) {
     // A partially confirmed plan still contains trial tasks. Raw server task
@@ -12956,9 +13080,10 @@
       evaluation_stage: "pending_formal_validation", pending_formal_validation: true,
     };
     const formalResult = (result) => ({...result, evaluation_stage: "formal", pending_formal_validation: false}),
-      due = xinlanDeliveryDeadline(chain?.due);
+      due = xinlanDeliveryDeadline(chain?.commitmentDue || chain?.due);
     if (!due || !Number.isFinite(due.getTime())) return formalResult({
-      state: "warn", status: "交期缺失", detail: "销售订单未登记承诺交期，无法比对交期。",
+      state: "warn", status: "生产订单承诺交期未维护",
+      detail: "生产订单未登记承诺交期，无法比对交期。",
     });
     const finish = windows.reduce((latest, row) => row.end > latest ? row.end : latest, windows[0].end),
       dueText = `${R(due, true)} ${String(due.getHours()).padStart(2,"0")}:${String(due.getMinutes()).padStart(2,"0")}`,
@@ -12967,10 +13092,10 @@
       gapDays = Math.ceil((finish - due) / 864e5);
     return formalResult(gapDays > 0 ? {
       state: "warn", status: `超期 ${gapDays} 天`,
-      detail: `本链路任务实际最晚完工 ${finishText}，晚于客户承诺交期 ${dueText}，超期 ${gapDays} 天。该项为优化风险，不阻断正式排产；需协商交期或调整时窗、拆批错峰。`,
+      detail: `本链路任务实际最晚完工 ${finishText}，晚于生产订单承诺交期 ${dueText}，超期 ${gapDays} 天。该项为优化风险，不阻断正式排产；需协商交期或调整时窗、拆批错峰。`,
     } : {
       state: "ok", status: `完工 ${R(finish, true)}，不晚于交期 ${R(due, true)}`,
-      detail: `本链路任务实际最晚完工 ${finishText}，不晚于客户承诺交期 ${dueText}${gapDays === 0 ? "，当天交付无余量" : `，余 ${Math.abs(gapDays)} 天`}。`,
+      detail: `本链路任务实际最晚完工 ${finishText}，不晚于生产订单承诺交期 ${dueText}${gapDays === 0 ? "，当天交付无余量" : `，余 ${Math.abs(gapDays)} 天`}。`,
     });
   }
   function xinlanChainPreScheduleCheck(chain) {
@@ -16296,7 +16421,7 @@
                   : resourceGroups.length && resourceGroups.every((group) => group.className === "ok")
                     ? "可按时交接"
                     : "待正式排产";
-            return `<section class="batch-result-pane ${index === 0 ? "active" : ""}" data-result-batch-pane="${index}"><div class="batch-result-head"><div><b>${F(chain.conclusionTitle ? `${xinlanChainDisplayId(chain)} · ${chain.conclusionTitle}` : xinlanChainBatchNo(chain))}</b><span>${F(chain.batchType || "生产批次")} · ${qtyText}</span></div><span class="linkage-status ${stateClass}">${F(state)}</span></div><div class="batch-result-flow"><article class="batch-result-stage yarn"><div class="batch-result-stage-head"><span>01</span><b>原纱齐套</b><em class="${yarn.className}">${F(yarn.status)}</em></div><div class="batch-result-stage-body batch-yarn-stage-body"><strong>${F(yarn.spec || "原纱规格待维护")}</strong><div class="batch-yarn-metrics"><span><i>需求原纱</i><b>${yarn.specCount || 1}种 · ${Number(yarn.demandKg || 0).toLocaleString()}kg</b></span><span><i>现货可用</i><b>${yarn.known ? Number(yarn.stockAllocatedKg || 0).toLocaleString() + "kg" : "待同步"}</b></span><span><i>采购保障</i><b>${yarn.known ? Number((yarn.purchaseGuardKg ?? yarn.inTransitKg) || 0).toLocaleString() + "kg" : "待同步"}</b></span><span class="${Number(yarn.shortage || 0) ? "bad" : "ok"}"><i>现货缺口</i><b>${yarn.known ? Number(yarn.shortage || 0).toLocaleString() + "kg" : "—"}</b></span></div><p class="batch-yarn-deadline">最迟到仓：${F(yarnLatestAt)}</p><p class="batch-yarn-conclusion ${yarn.className}" title="${F(yarnInfo.conclusion)}">结论：${F(yarnInfo.conclusion)}</p><button class="batch-yarn-bridge" type="button" data-chain-yarn-warning="${chain.id}" title="进入纱线库存预警并定位当前批次原纱需求"><span>${F(yarnInfo.footer)}</span><b>${F(yarnInfo.action)} →</b></button></div></article>${xinlanConclusionPrerequisiteStageHtml(chain)}<article class="batch-result-stage dye"><div class="batch-result-stage-head"><span>03</span><b>${planned ? "染色任务与时窗" : "染色任务（正式排产后计算时窗）"}</b></div><div class="batch-result-stage-body task-list">${dyeBlocks}</div></article><article class="batch-result-stage beam"><div class="batch-result-stage-head"><span>04</span><b>织造资源需求与交接</b><em class="${resourceHeaderClass}">${resourceHeaderText}</em></div><div class="batch-result-stage-body resource-pair resource-group-pair">${resourceGroupsHtml}</div></article><article class="batch-result-stage weave"><div class="batch-result-stage-head"><span>05</span><b>${planned ? "织造任务与时窗" : "织造任务（正式排产后计算时窗）"}</b></div><div class="batch-result-stage-body task-list">${weaveBlock}</div></article></div><div class="batch-result-outcome"><div><span>预计完工</span><b>${finish}</b></div><div><span>客户交期</span><b>${F(chain.due).replaceAll("-", "/")}</b></div><div><span>交期判断</span><b class="${dueResultClass}">${F(dueBufferText)}</b></div><div class="batch-result-final"><span>批次结论</span><b class="${stateClass}">${F(state)}</b></div></div></section>`;
+            return `<section class="batch-result-pane ${index === 0 ? "active" : ""}" data-result-batch-pane="${index}"><div class="batch-result-head"><div><b>${F(chain.conclusionTitle ? `${xinlanChainDisplayId(chain)} · ${chain.conclusionTitle}` : xinlanChainBatchNo(chain))}</b><span>${F(chain.batchType || "生产批次")} · ${qtyText}</span></div><span class="linkage-status ${stateClass}">${F(state)}</span></div><div class="batch-result-flow"><article class="batch-result-stage yarn"><div class="batch-result-stage-head"><span>01</span><b>原纱齐套</b><em class="${yarn.className}">${F(yarn.status)}</em></div><div class="batch-result-stage-body batch-yarn-stage-body"><strong>${F(yarn.spec || "原纱规格待维护")}</strong><div class="batch-yarn-metrics"><span><i>需求原纱</i><b>${yarn.specCount || 1}种 · ${Number(yarn.demandKg || 0).toLocaleString()}kg</b></span><span><i>现货可用</i><b>${yarn.known ? Number(yarn.stockAllocatedKg || 0).toLocaleString() + "kg" : "待同步"}</b></span><span><i>采购保障</i><b>${yarn.known ? Number((yarn.purchaseGuardKg ?? yarn.inTransitKg) || 0).toLocaleString() + "kg" : "待同步"}</b></span><span class="${Number(yarn.shortage || 0) ? "bad" : "ok"}"><i>现货缺口</i><b>${yarn.known ? Number(yarn.shortage || 0).toLocaleString() + "kg" : "—"}</b></span></div><p class="batch-yarn-deadline">最迟到仓：${F(yarnLatestAt)}</p><p class="batch-yarn-conclusion ${yarn.className}" title="${F(yarnInfo.conclusion)}">结论：${F(yarnInfo.conclusion)}</p><button class="batch-yarn-bridge" type="button" data-chain-yarn-warning="${chain.id}" title="进入纱线库存预警并定位当前批次原纱需求"><span>${F(yarnInfo.footer)}</span><b>${F(yarnInfo.action)} →</b></button></div></article>${xinlanConclusionPrerequisiteStageHtml(chain)}<article class="batch-result-stage dye"><div class="batch-result-stage-head"><span>03</span><b>${planned ? "染色任务与时窗" : "染色任务（正式排产后计算时窗）"}</b></div><div class="batch-result-stage-body task-list">${dyeBlocks}</div></article><article class="batch-result-stage beam"><div class="batch-result-stage-head"><span>04</span><b>织造资源需求与交接</b><em class="${resourceHeaderClass}">${resourceHeaderText}</em></div><div class="batch-result-stage-body resource-pair resource-group-pair">${resourceGroupsHtml}</div></article><article class="batch-result-stage weave"><div class="batch-result-stage-head"><span>05</span><b>${planned ? "织造任务与时窗" : "织造任务（正式排产后计算时窗）"}</b></div><div class="batch-result-stage-body task-list">${weaveBlock}</div></article></div><div class="batch-result-outcome"><div><span>预计完工</span><b>${finish}</b></div><div><span>生产订单承诺交期</span><b>${F(chain.commitmentDue || chain.due || "未设置").replaceAll("-", "/")}</b></div><div><span>交期判断</span><b class="${dueResultClass}">${F(dueBufferText)}</b></div><div class="batch-result-final"><span>批次结论</span><b class="${stateClass}">${F(state)}</b></div></div></section>`;
           })
           .join("");
       const xinlanFormalEvidenceTableHtml = (columns, rows, emptyText = "暂无可追溯占用记录") => {
@@ -16565,7 +16690,7 @@
           { node: "染色完成", time: maxDye ? xinlanFormalPlanEndText(maxDye) : "—", source: maxDye?.machine || "—" },
           { node: "织造开始", time: lastWeave?.start ? String(lastWeave.start).replaceAll("-", "/") : "—", source: lastWeave?.id || "—" },
           { node: "预计完工", time: lastWeave ? xinlanFormalPlanEndText(lastWeave) : "—", source: lastWeave?.machine || "—" },
-          { node: "客户交期", time: String(chain.due || "—").replaceAll("-", "/"), source: "订单交期" },
+          { node: "生产订单承诺交期", time: String(chain.commitmentDue || chain.due || "未设置").replaceAll("-", "/"), source: "生产订单" },
         ];
         return xinlanFormalEvidenceTableHtml([{ key: "node", label: "时间节点" }, { key: "time", label: "日期 / 时窗" }, { key: "source", label: "来源" }], rows, "暂无交期时间链明细");
       };
@@ -17855,7 +17980,7 @@
       weaveWork = targets.reduce((sum, chain) => {
         return sum + xinlanChainWeaves(chain).reduce((total, plan) => total + Math.max(1, Number(plan?.duration) || 1), 0);
       }, 0),
-      startCandidate = W(due, -(dyeWork + weaveWork + 5)),
+      startCandidate = due ? W(due, -(dyeWork + weaveWork + 5)) : W(a, 1),
       maxPriority = Math.max(
         0,
         ...targets.flatMap((chain) => Ct(chain)).map((plan) => Number(plan.priority) || 0),
@@ -18274,8 +18399,8 @@
           spec: task.specification || "规格待维护",
           color: task.color_code || task.product_default_color || "颜色信息待同步",
           qty: xinlanHasProductionQuantity(quantity) ? quantity : 0,
-          // 排产交期优先使用生产订单排产交期；销售订单日期仅作为客户交期展示和兜底。
-          due: task.planning_due_date || task.promised_at || (task.promised_date ? String(task.promised_date).slice(0, 10) : "交期待同步"),
+          // 排产只使用生产订单承诺交期；销售订单日期仅作客户交期展示。
+          due: task.planning_due_date ? String(task.planning_due_date).slice(0, 10) : "",
           customerDue: task.promised_date ? String(task.promised_date).slice(0, 10) : "",
           commitmentDue: task.planning_due_date ? String(task.planning_due_date).slice(0, 10) : "",
           mergeEffectiveDueAt: task.merge_effective_due_at || "",

@@ -53,6 +53,7 @@ interface XinlanWindow extends Window {
       detail: (id: number) => Promise<XinlanProductionBatch | null>;
       confirm: (id: number, reason?: string) => Promise<{ batch: XinlanProductionBatch; next_step: string }>;
       confirmOrder: (productionOrderNo: string, reason?: string) => Promise<Record<string, unknown>>;
+      saveWeavingSpeed: (workshop: string, beamType: string, speed: number) => Promise<void>;
       confirmForOrder: (productionOrderNo: string) => Promise<{ batch: XinlanProductionBatch; next_step: string }>;
       context: (productionOrderNo: string) => Promise<unknown>;
       sync: () => Promise<unknown>;
@@ -259,6 +260,9 @@ function installCustomerBridge() {
       },
     },
     productionBatches: {
+      async saveWeavingSpeed(workshop, beamType, speed) {
+        await XinlanProductionBatchAPI.saveWeavingSpeed(workshop, beamType, speed);
+      },
       async summaries(page = 1, pageSize = 200) {
         const response = await XinlanProductionBatchAPI.summaries(page, pageSize);
         if (!response.data.data) throw new Error("生产订单摘要没有返回结果");

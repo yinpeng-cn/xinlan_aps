@@ -33,7 +33,7 @@ _BATCH_SELECT = text(
         b.production_order_id, b.route_id, b.quantity, b.status,
         b.material_ready_at, b.actual_started_at, b.actual_finished_at,
         b.updated_time, b.version,
-        po.production_order_no, po.quantity_unit,
+        po.production_order_no, po.quantity_unit, po.planning_due_date,
         so.sales_order_no,
         c.customer_name,
         p.product_name,
@@ -272,8 +272,8 @@ _MERGE_SOURCE_SELECT = text(
                      AND op.operation_name LIKE '%染%'
                ) AS dye_process,
                param.dye_mode,
-               -- 合缸的「交期相近」窗口按承诺交期计算，缺失时回落 ERP 客户交期。
-               COALESCE(po.planning_due_date, so.promised_date) AS promised_date
+               -- 合缸的交期差按各生产订单维护的承诺交期计算。
+               po.planning_due_date AS promised_date
         FROM public.xinlan_production_order po
         LEFT JOIN public.xinlan_sales_order_line sol
           ON sol.tenant_id = po.tenant_id AND sol.id = po.sales_order_line_id
@@ -3989,15 +3989,12 @@ class ProductionBatchService:
         tail_hold_ids, tail_decision_scope_ids = cls._pending_tail_hold_and_release(
             before_context or context, context, data.tail_option, data.batch_capacity,
         )
-        # 本轮实际建链批次必须排除进入合缸候选池/进入未排数的尾量。
-        # 该集合同时用于确认覆盖校验和接口返回，避免尾量被误判为缺失批次。
-        resolved_batch_ids = pending_ready_ids - tail_hold_ids
-        # 整单都是暂缓尾量时，确认的业务结果就是入池/转未排，没有本轮生产任务。
-        # 只在明确的这两种处置下保存方案；merge 仍必须交给生成器校验真实合缸关系。
-        deferred_only = (
-            not resolved_batch_ids
-            and str(data.tail_option or "").strip().lower() in ("pool", "unplanned")
-        )
+        option = str(data.tail_option or "").strip().lower()
+        # 合缸尾批也必须送入生成器参与成员匹配。生成器仍会按 tail_hold_ids
+        # 按住未被合缸组认领的尾批，只有入池、转未排的尾批才从输入中排除。
+        deferred_batch_ids = tail_hold_ids if option in ("pool", "unplanned") else set()
+        resolved_batch_ids = pending_ready_ids - deferred_batch_ids
+        deferred_only = not resolved_batch_ids and option in ("pool", "unplanned")
         if deferred_only:
             for history in (context.get("scheme_history") or [])[-1:]:
                 if history.get("selection") != str(data.tail_option).strip().lower():
@@ -4013,7 +4010,7 @@ class ProductionBatchService:
                     "deferred_only": True,
                     "production_order_no": production_order_no,
                     "tail_option": str(data.tail_option).strip().lower(),
-                    "deferred_batch_ids": sorted(tail_hold_ids),
+                    "deferred_batch_ids": sorted(deferred_batch_ids),
                     "task_count": 0,
                 }:
                     return {
@@ -4024,12 +4021,12 @@ class ProductionBatchService:
                 break
         # 进入未排数/候选池的尾量不能继续沿用旧 TRIAL 方案中的任务；否则
         # 旧染色、织轴和织造任务会在确认页与总览中“复活”。清理后再做方案复用。
-        await cls._remove_excluded_trial_tasks(session, tenant_id, tail_hold_ids)
+        await cls._remove_excluded_trial_tasks(session, tenant_id, deferred_batch_ids)
         plan = None if deferred_only or assume_machine_recovery else await cls._latest_plan_for_current_batches(
             session,
             tenant_id,
             context,
-            excluded_batch_ids=tail_hold_ids,
+            excluded_batch_ids=deferred_batch_ids,
         )
         if (
             plan is not None
@@ -4037,13 +4034,26 @@ class ProductionBatchService:
             and (plan.get("summary") or {}).get("dye_workshop_code") != data.dye_workshop_code
         ):
             plan = None
-        # `_latest_plan_for_current_batches` 已按当前未正式排产批次的实际任务关联做
-        # 精确匹配。命中后必须直接复用；此前只要存在尾量待处理就强制作废旧方案，
-        # 导致同一批 1,000 米重复点击不断新增 TRIAL 方案和重复链路。
+        selected_rows = []
+        if option == "merge":
+            proposal_result = await session.execute(text("""
+                SELECT p.proposal_no, po.production_order_no, i.quantity
+                FROM public.xinlan_merge_proposal p
+                JOIN public.xinlan_merge_proposal_item i
+                  ON i.tenant_id = p.tenant_id AND i.merge_proposal_id = p.id
+                JOIN public.xinlan_production_order po
+                  ON po.tenant_id = i.tenant_id AND po.id = i.production_order_id
+                WHERE p.tenant_id = :tenant_id AND p.id = :proposal_id
+            """), {"tenant_id": tenant_id, "proposal_id": data.merge_proposal_id})
+            selected_rows = proposal_result.mappings().all()
+            if plan is not None and not _plan_has_selected_merge(
+                (plan.get("summary") or {}).get("merge_groups") or [], selected_rows,
+            ):
+                plan = None
         reused = plan is not None
         if deferred_only:
             plan = await cls._create_deferred_scheme_plan(
-                session, tenant_id, context, data, tail_hold_ids, user_id,
+                session, tenant_id, context, data, deferred_batch_ids, user_id,
             )
         elif plan is None:
             plan = await ScheduleService.generate_plan(
@@ -4066,20 +4076,15 @@ class ProductionBatchService:
         summary = plan.get("summary") or {}
         missing_steps = summary.get("unscheduled_resource_steps") or []
         if require_complete_resource_steps and missing_steps:
-            raise CustomException(msg="；".join(dict.fromkeys(missing_steps)), status_code=400)
+            raise CustomException(
+                msg="；".join(dict.fromkeys(missing_steps)), status_code=400,
+                data={
+                    "reason_code": "SCHEDULING_RESOURCE_FAILURE",
+                    "diagnostics": summary.get("resource_diagnostics") or [],
+                },
+            )
         groups = summary.get("merge_groups") or []
-        option = str(data.tail_option or "").strip().lower()
         if option == "merge":
-            proposal_result = await session.execute(text("""
-                SELECT p.proposal_no, po.production_order_no, i.quantity
-                FROM public.xinlan_merge_proposal p
-                JOIN public.xinlan_merge_proposal_item i
-                  ON i.tenant_id = p.tenant_id AND i.merge_proposal_id = p.id
-                JOIN public.xinlan_production_order po
-                  ON po.tenant_id = i.tenant_id AND po.id = i.production_order_id
-                WHERE p.tenant_id = :tenant_id AND p.id = :proposal_id
-            """), {"tenant_id": tenant_id, "proposal_id": data.merge_proposal_id})
-            selected_rows = proposal_result.mappings().all()
             if not _plan_has_selected_merge(groups, selected_rows):
                 raise CustomException(msg="选中的合缸方案未能生成共享染色任务，请检查历史方案及成员工艺后重新计算", status_code=409)
         elif any(any(member.get("production_order_no") == production_order_no

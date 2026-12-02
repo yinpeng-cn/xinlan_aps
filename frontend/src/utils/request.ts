@@ -158,6 +158,15 @@ httpRequest.interceptors.response.use(
     }
 
     const data = error.response?.data;
+    // 排产确认的结构化诊断需要交给页面展示和定位配置入口。
+    if (
+      error.config?.url?.endsWith("/confirm-and-generate-schedule-chain") &&
+      data?.data?.reason_code === "SCHEDULING_RESOURCE_FAILURE" &&
+      Array.isArray(data.data.diagnostics)
+    ) {
+      const failure = new Error(data.msg || "排产资源条件未满足");
+      return Promise.reject(Object.assign(failure, { diagnostics: data.data.diagnostics }));
+    }
 
     // 处理blob类型的错误响应
     if (error.response?.config.responseType === "blob" && error.response.data instanceof Blob) {

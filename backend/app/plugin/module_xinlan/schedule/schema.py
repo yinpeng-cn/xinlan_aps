@@ -122,18 +122,12 @@ class ScheduleInsertAnalysisSchema(BaseModel):
     batch_id: int = Field(..., gt=0, description="待插入的生产批次 ID")
     quantity: float | None = Field(default=None, gt=0, description="插单数量，默认使用批次数量")
     earliest_start: datetime | None = Field(default=None, description="最早允许开工时间")
-    due_at: datetime | None = Field(default=None, description="要求完成时间")
+    due_at: datetime | None = Field(default=None, deprecated=True, description="旧版插单参数，交期以生产订单承诺交期为准")
     priority: Literal["GRADE", "HARD_DUE"] = Field(
         default="GRADE",
         description="交期额度档：GRADE 按客户等级允许延期天数放宽，HARD_DUE 硬卡承诺交期不放宽",
     )
     remark: str | None = Field(default=None, max_length=500, description="业务说明，仅用于操作日志留痕")
-
-    @model_validator(mode="after")
-    def validate_due(self) -> "ScheduleInsertAnalysisSchema":
-        if self.earliest_start and self.due_at and self.due_at <= self.earliest_start:
-            raise ValueError("要求完成时间必须晚于最早开工时间")
-        return self
 
 
 class MachineLoadQuery:  # noqa: B903 - FastAPI 通过 Depends 收集查询参数

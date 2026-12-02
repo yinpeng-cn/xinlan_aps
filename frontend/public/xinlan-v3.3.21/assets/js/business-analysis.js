@@ -305,38 +305,35 @@
   }
   function renderRush(){
     setActions(`<button class="btn" id="rushHistory">插单分析记录</button><button class="btn primary" id="rushAnalyzeTop">开始插单分析</button>`);
-    // 销售订单下拉：复用 rushBatches 关联的销售订单号做选项（去重）
-    const orderSet=new Set(rushBatches.map(b=>b.sales_order_no).filter(Boolean));
-    const orderOptions=[...orderSet].map(no=>`<option value="${esc(no)}">${esc(no)}</option>`).join("");
-    const defaultOrder=[...orderSet][0]||"";
+    const batchOptions=rushBatches.map(batch=>`<option value="${esc(batch.id)}">${esc(rushBatchLabel(batch))}${batch.sales_order_no?` · ${esc(batch.sales_order_no)}`:""}</option>`).join("");
     // 优先级、影响范围、委外选项
     // 优先级两档都会送到后端：GRADE 按客户等级允许延期天数放宽交期，HARD_DUE 一分不松。
     const PRIORITY_OPTIONS=`<option value="GRADE" selected>按客户等级放宽（默认）</option><option value="HARD_DUE">硬卡承诺交期（急单）</option>`;
     const OUTSOURCE_OPTIONS=`<option value="允许建议" selected>允许建议</option><option value="不允许">不允许</option>`;
     q("#bizContent").innerHTML=`<section class="panel"><div class="panel-head"><div><div class="panel-title">待分析订单</div><div class="panel-sub">只生成模拟方案，不直接移动已锁任务</div></div></div><div class="form-grid">
-<div class="form-item"><label>销售订单</label><select id="rushSalesOrder"><option value="">${rushBatches.length?"请选择销售订单":"正在加载..."}</option>${orderOptions}</select></div>
+<div class="form-item"><label>生产批次</label><select id="rushBatch"><option value="">${rushBatches.length?"请选择生产批次":"正在加载..."}</option>${batchOptions}</select></div>
 <div class="form-item"><label>客户</label><input id="rushCustomer" readonly value="—"/></div>
 <div class="form-item wide"><label>产品 / 颜色 / 规格</label><input id="rushProduct" readonly value="—"/></div>
 <div class="form-item"><label>数量（米）</label><input id="rushQty" type="number" min="0.001"/></div>
-<div class="form-item"><label>要求交期</label><input id="rushDue" type="date"/></div>
+<div class="form-item"><label>生产订单承诺交期</label><input id="rushCommitmentDue" readonly value="未设置"/></div>
 <div class="form-item"><label>优先级（交期额度）</label><select id="rushPriority">${PRIORITY_OPTIONS}</select></div>
 <div class="form-item"><label>已锁计划</label><input readonly value="全部冻结避让"/></div>
 <div class="form-item"><label>允许委外</label><select id="rushOutsource">${OUTSOURCE_OPTIONS}</select></div>
 <div class="form-item wide"><label>业务说明</label><textarea id="rushRemark" rows="2" placeholder="如：客户活动款，首批 6000 米需提前..."></textarea></div>
 <div class="form-actions"><button class="btn" id="rushClear">清空</button><button class="btn primary" id="rushAnalyze">分析最佳插入方案</button></div>
 </div></section><div id="rushResult"><section class="panel"><div class="empty"><b>尚未执行插单分析</b>系统将冻结已锁计划，并比较多个资源和时窗组合。</div></section></div>`;
-    // 级联填充：选销售订单 → 自动填客户/产品/数量
-    const fillByOrder=()=>{
-      const no=q("#rushSalesOrder")?.value;
-      const batch=rushBatches.find(b=>b.sales_order_no===no);
-      if(!batch){q("#rushCustomer").value="—";q("#rushProduct").value="—";q("#rushQty").value="";return;}
+    const fillByBatch=()=>{
+      const batch=rushBatchById(q("#rushBatch")?.value);
+      if(!batch){q("#rushCustomer").value="—";q("#rushProduct").value="—";q("#rushQty").value="";q("#rushCommitmentDue").value="未设置";return;}
       q("#rushCustomer").value=batch.customer_name||"客户待维护";
       q("#rushProduct").value=batch.product_name||"产品待维护";
       q("#rushQty").value=batch.quantity??"";
+      const commitmentDue=dateOnly(batch.planning_due_date);
+      q("#rushCommitmentDue").value=/^\d{4}-\d{2}-\d{2}$/.test(commitmentDue)?commitmentDue:"未设置";
     };
-    q("#rushSalesOrder").onchange=fillByOrder;fillByOrder();
+    q("#rushBatch").onchange=fillByBatch;fillByBatch();
     q("#rushAnalyze").onclick=backendInsertAnalysis;q("#rushAnalyzeTop").onclick=backendInsertAnalysis;
-    q("#rushClear").onclick=()=>{["rushSalesOrder","rushCustomer","rushProduct","rushQty","rushDue","rushRemark"].forEach(id=>{const el=q("#"+id);if(el)el.value=""});q("#rushPriority").value="GRADE";q("#rushOutsource").value="允许建议"};
+    q("#rushClear").onclick=()=>{q("#rushBatch").value="";fillByBatch();q("#rushRemark").value="";q("#rushPriority").value="GRADE";q("#rushOutsource").value="允许建议"};
     q("#rushHistory").onclick=()=>toast("每次插单试算都会作为写请求记入操作日志，业务说明显示在「审计日志」页详情里，可按订单号或说明文字搜索");
   }
   async function loadRushBatches(){
@@ -391,8 +388,8 @@
   }
   const DUE_SOURCE_LABELS={
     USER_INPUT:"页面填写的要求交期",
-    PROMISED_DATE:"销售订单承诺交期",
-    DEFAULT_14D:"订单未登记承诺交期，按最早开工 +14 天兜底",
+    PROMISED_DATE:"生产订单承诺交期",
+    MISSING:"生产订单承诺交期未维护",
   };
   const EARLIEST_SOURCE_LABELS={
     USER_INPUT:"页面填写的最早开工",
@@ -405,23 +402,22 @@
   function stepName(step){return step?.operation_name||processLabel(step?.seq_no)}
 
   async function backendInsertAnalysis(){
-    const orderNo=q("#rushSalesOrder")?.value, quantity=Number(q("#rushQty")?.value), due=q("#rushDue")?.value;
-    // 从 sales_order_no 反查 production_batch.id
-    const batch=rushBatches.find(b=>b.sales_order_no===orderNo);
+    const quantity=Number(q("#rushQty")?.value);
+    const batch=rushBatchById(q("#rushBatch")?.value);
     const batchId=batch?Number(batch.id):0;
-    if(!Number.isInteger(batchId)||batchId<=0){toast("请先在下拉中选择销售订单");return}
+    if(!Number.isInteger(batchId)||batchId<=0){toast("请先在下拉中选择生产批次");return}
     try{
       // 不再把 earliest_start 写死为当前时间：后端缺省会取批次物料齐套时间，
       // 硬塞当前时间会让齐套时间在未来的批次被误判成可以立即开工。
-      // 交期按北京时间的日界发送：页面填 11/05 就是 11/05 23:59（当地），不能当 UTC 多送 8 小时。
       const result=await window.XinlanScheduleApi.analyzeInsert({
         batch_id:batchId,
         quantity:quantity>0?quantity:undefined,
-        due_at:due?`${due}T23:59:59+08:00`:undefined,
         priority:q("#rushPriority")?.value||"GRADE",
         remark:(q("#rushRemark")?.value||"").trim()||undefined,
       });
-      const tone=result.status==="ON_TIME"?"good":result.status==="AT_RISK"?"warn":"danger";
+      const dueUnset=result.status==="DUE_UNSET";
+      const dueMissing=dueUnset||result.due_source==="MISSING";
+      const tone=result.status==="ON_TIME"?"good":result.status==="AT_RISK"||dueUnset?"warn":"danger";
       const steps=Array.isArray(result.steps)?result.steps:[];
       const impactedTasks=Array.isArray(result.impacted_tasks)?result.impacted_tasks:[];
       const impactedCount=impactedTasks.length;
@@ -430,7 +426,7 @@
       const movableCount=Number(result.movable_task_count||0);
       const warnings=Array.isArray(result.resource_warnings)?result.resource_warnings:[];
       const blockReasons=Array.isArray(result.block_reasons)?result.block_reasons:[];
-      const statusText=result.status==="ON_TIME"?"可以按期完成":result.status==="AT_RISK"?"存在交期风险":"暂不可行";
+      const statusText=dueUnset?"资源可排，未判定按期":result.status==="ON_TIME"?"可以按期完成":result.status==="AT_RISK"?"存在交期风险":"暂不可行";
       // alert 文案：拼设备方案摘要
       const machines=[...new Set(steps.map(s=>s.machine_code).filter(Boolean))].join(" + ")||"未分配设备";
       const summary=result.status==="INFEASIBLE"
@@ -439,8 +435,9 @@
           +(impactedCount?`顺延 ${impactedCount} 条未锁任务，最长后移 ${fmtDuration(maxDelayMinutes)}。`:"未挤动任何未锁任务。");
 
       // 4 个 metric
-      const onTimeDiff=(()=>{try{const d1=new Date(result.final_end_at),d2=new Date(result.due_at);if(Number.isNaN(d1.getTime())||Number.isNaN(d2.getTime()))return"";const days=(d1-d2)/86400000;return days>0?`整体晚于要求${days.toFixed(1)}天`:`整体满足交期`}catch(e){return""}})();
+      const onTimeDiff=(()=>{if(dueMissing||!result.final_end_at||!result.due_at)return"";try{const d1=new Date(result.final_end_at),d2=new Date(result.due_at);if(Number.isNaN(d1.getTime())||Number.isNaN(d2.getTime()))return"";const days=(d1-d2)/86400000;return days>0?`整体晚于要求${days.toFixed(1)}天`:`整体满足交期`}catch(e){return""}})();
       const dueNote=[DUE_SOURCE_LABELS[result.due_source]||"",
+        dueMissing&&!result.due_source?"生产订单承诺交期未维护，无法判断是否按期":"",
         Number(result.due_delay_days)>0?`按客户等级 ${result.customer_level||"未维护"} 放宽 ${result.due_delay_days} 天`
           :result.priority==="HARD_DUE"&&result.due_source==="PROMISED_DATE"?"急单档：不动用客户等级延期额度":"",
       ].filter(Boolean).join(" · ");
@@ -450,12 +447,13 @@
         const isLast=i===steps.length-1;
         const skipped=step.status==="SKIPPED";
         const infeasible=step.status==="INFEASIBLE"||skipped;
+        const dueUnsetStep=step.status==="DUE_UNSET";
         return `<div class="rush-timeline-node">
           <div class="rush-timeline-bar ${isLast?"end":""}"></div>
           <div class="rush-timeline-card">
             <div class="rush-timeline-label">${esc(stepName(step))}</div>
             <div class="rush-timeline-time">${skipped?"不占用设备":infeasible?"未排入":`${dateShort(step.start_at)} ~ ${dateShort(step.end_at)}`}</div>
-            <div class="rush-timeline-note">${infeasible?esc(step.reason||"该工序无法试算"):processNote(step)}</div>
+            <div class="rush-timeline-note">${infeasible?esc(step.reason||"该工序无法试算"):dueUnsetStep?"无生产订单承诺交期，未判断是否按期":processNote(step)}</div>
           </div>
         </div>`;
       }).join(""):`<div class="empty">该批次没有可供试算的工艺步骤。</div>`;
@@ -580,7 +578,7 @@
             `<div class="empty">推荐方案已是唯一可行方案。若需要更多选择，可在设备主数据或产品资源映射里补充可承接该工序的机台。</div>`);
           return;
         }
-        const summary=plans.map(plan=>`<tr><td><b>${esc(plan.label)}</b></td><td>${esc(plan.machine_text||"未分配设备")}</td><td>${dateMD(plan.final_end_at)}</td><td><span class="status ${plan.on_time?"good":"warn"}">${plan.on_time?"满足交期":"晚于交期"}</span></td><td>${plan.impacted_task_count} 条</td><td>${fmtDuration(Number(plan.max_delay_minutes||0))}</td></tr>`).join("");
+        const summary=plans.map(plan=>`<tr><td><b>${esc(plan.label)}</b></td><td>${esc(plan.machine_text||"未分配设备")}</td><td>${dateMD(plan.final_end_at)}</td><td><span class="status ${plan.on_time===null?"gray":plan.on_time?"good":"warn"}">${plan.on_time===null?"未判定交期":plan.on_time?"满足交期":"晚于交期"}</span></td><td>${plan.impacted_task_count} 条</td><td>${fmtDuration(Number(plan.max_delay_minutes||0))}</td></tr>`).join("");
         const details=plans.map(plan=>`<div class="detail-section"><h3>${esc(plan.label)}</h3><ul class="detail-list">${(plan.steps||[]).map(step=>`<li>${esc(step.operation_name||"—")} · ${esc(step.machine_code||"不占设备")} · ${step.start_at?`${dateShort(step.start_at)} ${timeHH(step.start_at)} — ${dateShort(step.end_at)} ${timeHH(step.end_at)}`:esc(step.reason||"未排入")}</li>`).join("")}</ul></div>`).join("");
         openDrawer("备选方案对比","同一插单换设备的代价对比；织轴/钢筘/纱线校验按推荐方案时窗核算，备选方案未重复校验",
           `<div class="table-wrap"><table class="data-table"><thead><tr><th>方案</th><th>设备</th><th>预计完工</th><th>交期</th><th>顺延任务</th><th>最长后移</th></tr></thead><tbody>${summary}</tbody></table></div>${details}`);

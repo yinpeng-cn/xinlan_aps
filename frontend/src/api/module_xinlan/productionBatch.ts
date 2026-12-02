@@ -134,6 +134,14 @@ export const XinlanProductionBatchAPI = {
     });
   },
 
+  saveWeavingSpeed(workshop: string, beam_type: string, speed: number) {
+    return request<ApiResponse>({
+      url: `${API_PATH}/weaving-speeds`,
+      method: "put",
+      data: { workshop, beam_type, speed },
+    });
+  },
+
   withdrawChain(productionOrderNo: string, planId: number, reason: string, batchIds: number[]) {
     return request<ApiResponse<ProductionBatchContext>>({
       url: `${API_PATH}/by-order/${encodeURIComponent(productionOrderNo)}/withdraw-chain`,

@@ -141,6 +141,125 @@ class MissingWeavingRate(CustomException):
     """试排轴型缺少计时依据时，正式确认可用实选织轴重新计算。"""
 
 
+def _resource_failure_diagnostics(
+    *, label: str, product_id: int, route_id: int, operation_id: int,
+    has_mapping: bool, has_mapped_machine: bool, missing_rate: bool,
+    missing_calendar_machine_codes: list[str], rate_code: str, rate_detail: str,
+    rate_machine_codes: list[str],
+) -> list[dict]:
+    """Build actionable, evidence-based configuration diagnostics for a failed step."""
+    if not has_mapping:
+        return [{
+            "code": "MISSING_PRODUCT_OPERATION_DEVICE_MAPPING",
+            "detail": "未找到该产品或同面料类别产品的有效工序设备映射",
+            "entity": {"type": "product_operation_resource_mapping", "product_id": product_id, "operation_id": operation_id},
+            "action": "EDIT_PRODUCT_OPERATION_DEVICE_MAPPING",
+        }]
+    if not has_mapped_machine:
+        return [{
+            "code": "NO_ACTIVE_MAPPED_MACHINE",
+            "detail": "映射设备中没有符合工序资源类型且可用的设备",
+            "entity": {"type": "machine_mapping", "product_id": product_id, "operation_id": operation_id},
+            "action": "REVIEW_PRODUCT_OPERATION_DEVICE_MAPPING",
+        }]
+    reasons = []
+    if missing_rate:
+        is_weaving_speed = rate_code == "MISSING_WEAVING_SPEED"
+        is_dye_speed = label in {"片染", "束染"}
+        entity_type = (
+            "workshop_weaving_speed" if is_weaving_speed
+            else "dye_workshop_speed" if is_dye_speed
+            else "product_route_process_parameters"
+        )
+        reasons.append({
+            "code": rate_code,
+            "detail": rate_detail,
+            "entity": {
+                "type": entity_type,
+                "product_id": product_id, "route_id": route_id,
+                "operation_id": operation_id, "machine_codes": rate_machine_codes,
+            },
+            "action": (
+                "EDIT_WORKSHOP_WEAVING_SPEED" if is_weaving_speed
+                else "EDIT_DYE_WORKSHOP_SPEED" if is_dye_speed
+                else "EDIT_PRODUCT_ROUTE_PROCESS_PARAMETERS"
+            ),
+        })
+    if missing_calendar_machine_codes:
+        reasons.append({
+            "code": "MISSING_MACHINE_WORK_CALENDAR",
+            "detail": "部分映射设备在当前排产视界内没有有效工作日历",
+            "entity": {"type": "machine_work_calendar", "machine_codes": missing_calendar_machine_codes},
+            "action": "EDIT_MACHINE_WORK_CALENDAR",
+        })
+    return reasons or [{
+        "code": "NO_ELIGIBLE_MACHINE",
+        "detail": "映射设备未通过工序能力与排产日历校验",
+        "entity": {"type": "product_operation_resource_mapping", "product_id": product_id, "operation_id": operation_id},
+        "action": "REVIEW_SCHEDULING_CONFIGURATION",
+    }]
+
+
+def _work_calendar_machine_codes(calendars, epoch: datetime, horizon: int) -> set[str]:
+    """Return the machine codes passing the scheduling WORK-calendar window gate."""
+    window_end = epoch + timedelta(minutes=horizon)
+    return {
+        row.resource_code for row in calendars
+        if str(row.calendar_type or "").upper() == "WORK"
+        and (row.end_at is None or row.end_at > epoch)
+        and row.start_at < window_end
+        and str(row.status or "ACTIVE").upper() not in {"INACTIVE", "DISABLED", "CANCELLED"}
+    }
+
+
+def _weaving_rate_edit_options(machines, batch_id, production_rates):
+    """Expose only known workshop/beam dimensions to the speed editor."""
+    by_workshop = {}
+    for machine in machines:
+        workshop_name = production_rates.workshop_names.get(machine.workshop_id)
+        workshop = normalize_workshop_name(workshop_name or "")
+        if workshop:
+            by_workshop.setdefault(workshop, {"workshop": workshop_name, "machine_codes": []})[
+                "machine_codes"
+            ].append(machine.machine_code)
+    required_beam = production_rates.weaving_beam_types.get(batch_id)
+    options = []
+    for workshop, item in sorted(by_workshop.items()):
+        beams = [required_beam] if required_beam else [
+            beam for plant, beam in production_rates.weaving_speeds
+            if plant == workshop
+        ]
+        options.append({
+            "workshop": item["workshop"],
+            "machine_codes": sorted(item["machine_codes"]),
+            "beam_type": required_beam,
+            "beam_types": sorted(set(beams)),
+        })
+    return options
+
+
+async def _dye_workshop_options_for_machines(session, tenant_id, machines, operation_label):
+    workshop_ids = sorted({int(machine.workshop_id) for machine in machines if machine.workshop_id})
+    if not workshop_ids or operation_label not in {"片染", "束染"}:
+        return []
+    allowed_names = ("片染车间", "片染二车间") if operation_label == "片染" else ("束染车间",)
+    rows = (await session.execute(select(
+        WorkshopModel.id, WorkshopModel.workshop_code, WorkshopModel.workshop_name,
+    ).where(
+        WorkshopModel.tenant_id == tenant_id,
+        WorkshopModel.id.in_(workshop_ids),
+        WorkshopModel.workshop_name.in_(allowed_names),
+    ))).all()
+    return [{
+        "workshop_code": code,
+        "workshop_name": name,
+        "machine_codes": sorted(
+            machine.machine_code for machine in machines
+            if int(machine.workshop_id or 0) == int(workshop_id)
+        ),
+    } for workshop_id, code, name in rows]
+
+
 class ScheduleService:
     """计划排产服务：读取已持久化方案，并管理确认、锁定和调整状态。"""
 
@@ -5473,9 +5592,7 @@ class ScheduleService:
                            ), 0) AS material_shortage_qty,
                            sol.product_id,
                            sol.color_code,
-                           COALESCE(po.planning_due_date::timestamp AT TIME ZONE 'Asia/Shanghai',
-                                    so.promised_at,
-                                    so.promised_date::timestamp AT TIME ZONE 'Asia/Shanghai') AS due_at,
+                           po.planning_due_date::timestamp AT TIME ZONE 'Asia/Shanghai' AS due_at,
                            c.customer_level AS customer_level,
                            COALESCE(so.priority_level, 0) AS priority_level
                     FROM public.xinlan_production_batch AS b
@@ -6004,15 +6121,7 @@ class ScheduleService:
                 ) > 0
             if not has_capacity:
                 return False
-            return any(
-                row.resource_code == machine.machine_code
-                and str(row.calendar_type or "").upper() == "WORK"
-                and (row.end_at is None or row.end_at > epoch)
-                and row.start_at < epoch + timedelta(minutes=horizon)
-                and str(row.status or "ACTIVE").upper()
-                    not in {"INACTIVE", "DISABLED", "CANCELLED"}
-                for row in calendars
-            )
+            return machine.machine_code in work_calendar_machine_codes
 
         def _matches_selected_dye_workshop(machine, operation: ProcessOperationModel) -> bool:
             if selected_dye_workshop is None or int(operation.operation_id) not in dye_operation_ids:
@@ -6024,6 +6133,10 @@ class ScheduleService:
         # 设备越多，候选变量和时间区间越多，页面就越容易长时间无响应。
         # 没有任何能力映射时保留全量设备，让后续校验继续返回“缺少能力映射”
         # 的业务原因，不改变原有阻断口径。
+        # Cache the unfiltered resource facts before narrowing the solver's inputs.
+        # Later diagnostics must see mapped machines that lack a rate/calendar too.
+        diagnostic_machines = tuple(machines)
+        work_calendar_machine_codes = _work_calendar_machine_codes(calendars, epoch, horizon)
         selected_machine_ids: set[int] = set()
         for batch in batch_rows:
             for operation in operations_by_route.get(batch["route_id"], []):
@@ -6050,16 +6163,67 @@ class ScheduleService:
                     and int(operation.operation_id) in dye_operation_ids
                     and not operation_candidates
                 ):
-                    reason = (
-                        f"：{production_rates.missing_reason(operation.operation_id)}，"
-                        "或未配置可用班次"
+                    mapped = [
+                        machine for machine in diagnostic_machines
+                        if cls._machine_matches_operation(
+                            machine, operation, operation_mappings,
+                            owner_product_id=batch["product_id"],
+                        )
+                    ]
+                    any_workshop_candidates = [
+                        machine for machine in mapped
+                        if _has_real_capacity_and_calendar(
+                            machine, operation, operation_mappings,
+                            batch["product_id"], batch["id"],
+                        )
+                    ]
+                    label = production_rates.operation_labels.get(operation.operation_id, "染色") if production_rates else "染色"
+                    usable_workshops = await _dye_workshop_options_for_machines(
+                        session, tenant_id, any_workshop_candidates, label,
+                    )
+                    selected_mapped = [
+                        machine for machine in mapped
+                        if int(machine.workshop_id or 0) == int(selected_dye_workshop.id)
+                    ]
+                    missing_rate_machines = [
+                        machine for machine in selected_mapped
                         if production_rates is not None
                         and operation.operation_id in production_rates.operation_labels
-                        else ""
+                        and not production_rates.allows(
+                            operation.operation_id, batch["product_id"], machine.machine_code,
+                            batch_id=batch["id"],
+                            workshop_name=production_rates.workshop_names.get(machine.workshop_id),
+                        )
+                    ]
+                    diagnostics = _resource_failure_diagnostics(
+                        label=label, product_id=batch["product_id"],
+                        route_id=batch["route_id"], operation_id=operation.operation_id,
+                        has_mapping=bool(operation_mappings),
+                        has_mapped_machine=bool(selected_mapped),
+                        missing_rate=bool(missing_rate_machines),
+                        missing_calendar_machine_codes=[
+                            machine.machine_code for machine in selected_mapped
+                            if machine.machine_code not in work_calendar_machine_codes
+                        ],
+                        rate_code="MISSING_OPERATION_RATE",
+                        rate_detail=(production_rates.missing_reason(operation.operation_id)
+                                     if production_rates and operation.operation_id in production_rates.operation_labels
+                                     else "映射设备未通过染色工艺能力筛选"),
+                        rate_machine_codes=[machine.machine_code for machine in missing_rate_machines],
                     )
+                    if usable_workshops:
+                        diagnostics = [{
+                            "code": "DYE_WORKSHOP_NO_ELIGIBLE_MACHINE",
+                            "detail": f"{selected_dye_workshop.workshop_name}没有符合条件的染色设备",
+                            "entity": {"type": "dye_workshop", "selected_workshop_code": selected_dye_workshop.workshop_code},
+                            "action": "SWITCH_DYE_WORKSHOP",
+                            "available_workshops": usable_workshops,
+                        }]
+                    details = "；".join(item["detail"] for item in diagnostics)
                     raise CustomException(
-                        msg=f"所选{selected_dye_workshop.workshop_name}没有符合工艺且可排产的染色设备{reason}",
+                        msg=details,
                         status_code=400,
+                        data={"reason_code": "SCHEDULING_RESOURCE_FAILURE", "diagnostics": diagnostics},
                     )
                 selected_machine_ids.update(machine.id for machine in operation_candidates)
         if selected_machine_ids:
@@ -6416,6 +6580,7 @@ class ScheduleService:
             return f"（{'；'.join(notes)}）"
 
         unscheduled_resource_steps: list[str] = []
+        resource_diagnostics: list[dict] = []
 
         def _schedule_operation(batch: dict, operation: ProcessOperationModel,
                                 operation_tasks: dict, earliest, *, allow_cp: bool = True):
@@ -6432,10 +6597,72 @@ class ScheduleService:
             if not eligible_machines:
                 if production_rates is not None and operation.operation_id in production_rates.operation_labels:
                     label = production_rates.operation_labels[operation.operation_id]
+                    operation_mappings = _operation_mappings(batch, operation)
+                    mapped_machines = [
+                        machine for machine in diagnostic_machines
+                        if cls._machine_matches_operation(
+                            machine, operation, operation_mappings,
+                            owner_product_id=batch["product_id"],
+                        ) and _matches_selected_dye_workshop(machine, operation)
+                    ]
+                    missing_rate = [
+                        machine for machine in mapped_machines
+                        if not production_rates.allows(
+                            operation.operation_id, batch["product_id"], machine.machine_code,
+                            batch_id=batch["id"],
+                            workshop_name=production_rates.workshop_names.get(getattr(machine, "workshop_id", None)),
+                        )
+                    ]
+                    calendar_machine_codes = [
+                        machine.machine_code for machine in mapped_machines
+                        if machine.machine_code not in work_calendar_machine_codes
+                    ]
+                    rate_code = "MISSING_OPERATION_RATE"
+                    if label == "织造":
+                        density = production_rates.weaving_densities.get(batch["id"])
+                        rate_code = (
+                            "MISSING_WEAVING_DENSITY" if density is None
+                            else "MISSING_WEAVING_SPEED"
+                        )
+                        rate_detail = (
+                            "该产品工艺卡缺少有效上机纬密"
+                            if density is None
+                            else "映射织机所属车间缺少适用轴型的有效织造车速"
+                        )
+                    else:
+                        rate_detail = production_rates.missing_reason(operation.operation_id)
+                    reasons = _resource_failure_diagnostics(
+                        label=label, product_id=batch["product_id"],
+                        route_id=batch["route_id"], operation_id=operation.operation_id,
+                        has_mapping=bool(operation_mappings),
+                        has_mapped_machine=bool(mapped_machines),
+                        missing_rate=bool(missing_rate),
+                        missing_calendar_machine_codes=calendar_machine_codes,
+                        rate_code=rate_code,
+                        rate_detail=rate_detail,
+                        rate_machine_codes=[machine.machine_code for machine in missing_rate],
+                    )
+                    if reasons[0]["code"] == "MISSING_WEAVING_SPEED":
+                        workshops = _weaving_rate_edit_options(
+                            missing_rate, batch["id"], production_rates,
+                        )
+                        reasons[0]["entity"]["speed_candidates"] = [
+                            {
+                                "workshop": item["workshop"],
+                                "beam_type": beam_type,
+                                "machine_codes": item["machine_codes"],
+                            }
+                            for item in workshops for beam_type in item["beam_types"]
+                        ]
+                    resource_diagnostics.extend({
+                        "batch_id": batch["id"], "batch_no": batch["batch_no"],
+                        "product_id": batch["product_id"], "route_id": batch["route_id"],
+                        "operation_id": operation.operation_id, "operation_name": label,
+                        **reason,
+                    } for reason in reasons)
                     unscheduled_resource_steps.append(
                         f"批次 {batch['batch_no']} 的{label}工序无符合条件的设备："
-                        f"{production_rates.missing_reason(operation.operation_id)}，"
-                        "或缺少设备映射、工作日历"
+                        + "；".join(item["detail"] for item in reasons)
                     )
                     return None
                 if not cls._has_machine_capability(
@@ -6698,6 +6925,7 @@ class ScheduleService:
         task_batch_links.clear()
         warnings.clear()
         unscheduled_resource_steps.clear()
+        resource_diagnostics.clear()
         merge_meta.clear()
         processed_batch_ids.clear()
         materialize_tasks = True
@@ -6713,7 +6941,11 @@ class ScheduleService:
                 processed_batch_ids.update(member["batch"]["id"] for member in group["members"])
         if not generated_tasks:
             reason = "；".join(dict.fromkeys(unscheduled_resource_steps + warnings))
-            raise CustomException(msg=f"没有生成任务：{reason or '请检查批次工艺和设备数据'}", status_code=400)
+            raise CustomException(
+                msg=f"没有生成任务：{reason or '请检查批次工艺和设备数据'}",
+                status_code=400,
+                data={"reason_code": "SCHEDULING_RESOURCE_FAILURE", "diagnostics": resource_diagnostics},
+            )
         warnings.extend(unscheduled_resource_steps)
         machine_by_id = {machine.id: machine for machine in machines}
         operation_by_id = {op.id: op for ops in operations_by_route.values() for op in ops}
@@ -6986,6 +7218,7 @@ class ScheduleService:
         total_minutes = sum((task.end_at - task.start_at).total_seconds() / 60 for task in generated_tasks)
         plan.summary = {
             "unscheduled_resource_steps": unscheduled_resource_steps,
+            "resource_diagnostics": resource_diagnostics,
             "assumed_machine_recovery": [
                 {
                     "batch_id": int(batch_id),
@@ -7523,9 +7756,7 @@ class ScheduleService:
         rows = (await session.execute(text("""
             SELECT b.id,b.batch_no,b.route_id,b.quantity,b.material_ready_at,sol.product_id,
                    c.customer_level,
-                   COALESCE(po.planning_due_date::timestamp AT TIME ZONE 'Asia/Shanghai',
-                            so.promised_at,
-                            so.promised_date::timestamp AT TIME ZONE 'Asia/Shanghai') AS due_at
+                   po.planning_due_date::timestamp AT TIME ZONE 'Asia/Shanghai' AS due_at
             FROM public.xinlan_production_batch b
             JOIN public.xinlan_production_order po ON po.tenant_id=b.tenant_id AND po.id=b.production_order_id
             JOIN public.xinlan_sales_order_line sol ON sol.tenant_id=po.tenant_id AND sol.id=po.sales_order_line_id
@@ -9878,7 +10109,7 @@ class ScheduleService:
         machine_reservations: list,
         calendars: list,
         earliest: datetime,
-        due_at: datetime,
+        due_at: datetime | None,
         quantity: Decimal,
         product_id: int,
         batch_id: int | None = None,
@@ -10047,7 +10278,7 @@ class ScheduleService:
                 "start_at": start_at,
                 "end_at": end_at,
                 "duration_minutes": duration,
-                "status": "ON_TIME" if end_at <= due_at else "LATE",
+                "status": "DUE_UNSET" if due_at is None else "ON_TIME" if end_at <= due_at else "LATE",
             })
             insert_windows.append((machine.id, start_at, end_at))
             # 仅作为后续工序的内存占用窗口，不会加入 session。
@@ -10078,7 +10309,7 @@ class ScheduleService:
         steps: list[dict],
         final_end: datetime | None,
         impacted: list[dict],
-        due_at: datetime,
+        due_at: datetime | None,
     ) -> dict:
         """把一套工序安排汇总成备选方案对比行。"""
         machine_codes = [step["machine_code"] for step in steps if step.get("machine_code")]
@@ -10087,7 +10318,7 @@ class ScheduleService:
             "label": label,
             "machine_text": " + ".join(dict.fromkeys(machine_codes)) or "未分配设备",
             "final_end_at": final_end,
-            "on_time": final_end is not None and final_end <= due_at,
+            "on_time": None if due_at is None else final_end is not None and final_end <= due_at,
             "impacted_task_count": len(impacted),
             "max_delay_minutes": max(delays, default=0),
             "steps": steps,
@@ -10109,9 +10340,7 @@ class ScheduleService:
                            b.material_ready_at, sol.product_id,
                            pr.product_code, po.production_order_no, so.sales_order_no,
                            c.customer_level AS customer_level,
-                           COALESCE(po.planning_due_date::timestamp AT TIME ZONE 'Asia/Shanghai',
-                                    so.promised_at,
-                                    so.promised_date::timestamp AT TIME ZONE 'Asia/Shanghai') AS promised_due_at
+                           po.planning_due_date::timestamp AT TIME ZONE 'Asia/Shanghai' AS promised_due_at
                     FROM public.xinlan_production_batch AS b
                     JOIN public.xinlan_production_order AS po
                       ON po.tenant_id = b.tenant_id AND po.id = b.production_order_id
@@ -10146,24 +10375,15 @@ class ScheduleService:
         else:
             earliest, earliest_source = now, "NOW"
         quantity = Decimal(str(data.quantity if data.quantity is not None else batch["quantity"]))
-        # 交期基准优先级：用户入参 > 销售订单承诺交期 > 最早开工 + 14 天兜底。
-        # 原来一律用 +14 天，会让 ON_TIME/AT_RISK 的判定建立在虚构交期上。
-        default_due = earliest + timedelta(days=14)
-        if data.due_at is not None:
-            due_at, due_source = cls._as_utc(data.due_at, default_due), "USER_INPUT"
-        elif batch["promised_due_at"] is not None:
-            due_at, due_source = due_end(batch["promised_due_at"]), "PROMISED_DATE"
-        else:
-            due_at, due_source = default_due, "DEFAULT_14D"
-        # 客户等级的「允许延期天数」与正式排产共用同一张表：只有交期取自销售订单承诺交期时才放宽。
-        # 页面手填的交期是计划员已经明确的硬要求，+14 天兜底本身已是放宽，两者都不二次放宽；
-        # 优先级选「硬卡承诺交期」时连承诺交期这一档也不动用额度。
+        commitment = batch["promised_due_at"]
+        due_at = due_end(commitment) if commitment is not None else None
+        due_source = "PROMISED_DATE" if due_at is not None else "MISSING"
+        # 允许延期天数以生产订单承诺交期为起点，硬卡交期时保持原截止时间。
         due_delay_days = 0
-        if due_source == "PROMISED_DATE" and data.priority != "HARD_DUE":
+        if due_at is not None and data.priority != "HARD_DUE":
             due_delay_days = cls._customer_delay_days(operational_rules).get(
                 str(batch["customer_level"] or "").strip().upper(), 0,
             )
-        if due_delay_days:
             due_at = due_at + timedelta(days=due_delay_days)
 
         operations = (
@@ -10429,6 +10649,9 @@ class ScheduleService:
         elif not feasible:
             status = "INFEASIBLE"
             message = "没有找到满足设备映射、已锁计划和停机日历的连续时间窗。"
+        elif due_at is None:
+            status = "DUE_UNSET"
+            message = "设备时窗可以排下。订单未设置承诺交期，无法判断能否按期完成。"
         elif final_end is not None and final_end > due_at:
             status = "AT_RISK"
             message = "设备时窗可以排下，但预计完工晚于交期基准，请确认后再正式排产。"
