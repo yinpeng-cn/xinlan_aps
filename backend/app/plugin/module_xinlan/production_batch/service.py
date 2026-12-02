@@ -2,7 +2,10 @@ import json
 from datetime import datetime, timezone
 from decimal import Decimal
 import re
+from time import perf_counter
 from uuid import uuid4
+
+from loguru import logger
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -252,8 +255,8 @@ def _plan_has_selected_merge(groups: list[dict], rows: list) -> bool:
 # 兼容条件与前端 ze()/Ue() 一致：同规格必选；同颜色、同首道工艺路线与同染色方式
 # 由系统设置的「颜色兼容要求」「工艺一致性校验」控制；交期差窗口取「最大交期差距」，
 # 未配置时才用 _MERGE_DUE_WINDOW_DAYS。
-_MERGE_SOURCE_SELECT = text(
-    """
+def _merge_source_select(target_condition: str):
+    return text("""
     WITH order_profile AS (
         SELECT po.id AS order_id,
                po.production_order_no,
@@ -315,7 +318,8 @@ _MERGE_SOURCE_SELECT = text(
           AND a.after_json IS NOT NULL
         ORDER BY a.after_json ->> 'productionOrderNo', a.operated_at DESC, a.id DESC
     )
-    SELECT member.order_id AS member_order_id,
+    SELECT target.production_order_no AS target_order_no,
+           member.order_id AS member_order_id,
            member.production_order_no AS member_order_no,
            tail ->> 'no' AS member_batch_no,
            (tail ->> 'qty')::numeric AS member_batch_qty,
@@ -336,7 +340,7 @@ _MERGE_SOURCE_SELECT = text(
     JOIN order_profile member
       ON member.production_order_no = scheme.order_no
     JOIN order_profile target
-      ON target.production_order_no = :production_order_no
+      ON """ + target_condition + """
     CROSS JOIN LATERAL jsonb_array_elements(
         COALESCE(scheme.snapshot -> 'tailBatches', '[]'::jsonb)
     ) AS tail
@@ -380,8 +384,11 @@ _MERGE_SOURCE_SELECT = text(
       AND ABS(member.promised_date - target.promised_date) <= :due_window_days
     ORDER BY same_sales_order DESC NULLS LAST,
              member.promised_date, member.order_id
-    """
-)
+    """)
+
+
+_MERGE_SOURCE_SELECT = _merge_source_select("target.production_order_no = :production_order_no")
+_MERGE_SOURCES_BY_ORDERS = _merge_source_select("target.production_order_no = ANY(CAST(:order_nos AS VARCHAR[]))")
 
 
 def _canonical_split_quantities(total_quantity: Decimal, max_batch_qty: Decimal) -> list[Decimal]:
@@ -3040,6 +3047,7 @@ class ProductionBatchService:
         user_id: int | None,
         batch_capacity: Decimal | None = None,
         batch_rules: dict | None = None,
+        source_rows: list | None = None,
     ) -> int:
         """按已入池的相容尾量，为该生产订单重建合缸候选，返回生成的提案数。
 
@@ -3069,17 +3077,19 @@ class ProductionBatchService:
                 if batch_rules is not None
                 else await _read_batch_rules(session, tenant_id)
             )
-            source_result = await session.execute(
-                _MERGE_SOURCE_SELECT,
-                {
-                    "tenant_id": tenant_id,
-                    "production_order_no": production_order_no,
-                    "due_window_days": _merge_due_window_days(rules),
-                    "color_strict": _merge_color_strict(rules),
-                    "process_check": _merge_process_check(rules),
-                },
-            )
-            for row in source_result.mappings().all():
+            if source_rows is None:
+                source_result = await session.execute(
+                    _MERGE_SOURCE_SELECT,
+                    {
+                        "tenant_id": tenant_id,
+                        "production_order_no": production_order_no,
+                        "due_window_days": _merge_due_window_days(rules),
+                        "color_strict": _merge_color_strict(rules),
+                        "process_check": _merge_process_check(rules),
+                    },
+                )
+                source_rows = source_result.mappings().all()
+            for row in source_rows:
                 member_quantity = Decimal(str(row["member_batch_qty"] or 0))
                 if member_quantity <= 0:
                     continue
@@ -3361,7 +3371,14 @@ class ProductionBatchService:
         pending_result = await session.execute(
             text(
                 """
-                SELECT DISTINCT po.production_order_no
+                SELECT DISTINCT po.production_order_no, EXISTS (
+                    SELECT 1 FROM public.xinlan_merge_proposal_item i
+                    JOIN public.xinlan_merge_proposal p
+                      ON p.tenant_id = i.tenant_id AND p.id = i.merge_proposal_id
+                    WHERE i.tenant_id = po.tenant_id AND i.production_order_id = po.id
+                      AND left(p.proposal_no, length('MERGE-' || po.production_order_no || '-'))
+                          = 'MERGE-' || po.production_order_no || '-'
+                ) AS has_existing_proposal
                 FROM public.xinlan_production_order po
                 JOIN public.xinlan_production_batch b
                   ON b.tenant_id = po.tenant_id AND b.production_order_id = po.id
@@ -3375,23 +3392,33 @@ class ProductionBatchService:
             ),
             {"tenant_id": tenant_id, "exclude_order_no": exclude_order_no},
         )
-        pending_order_nos = [
-            row["production_order_no"]
-            for row in pending_result.mappings().all()
-            if row.get("production_order_no")
-        ]
-        # 当前租户没有其他待确认订单时，不必读取拆合缸规则，也不必进入逐订单重算。
-        # 这是正式生成链路的常见路径，避免一次无意义的全局候选刷新。
-        if not pending_order_nos:
+        pending = pending_result.mappings().all()
+        if not pending:
             return 0
-        # 拆并缸规则对所有待确认订单是同一份，读一次传下去，避免逐单重复读参数。
         batch_rules = await _read_batch_rules(session, tenant_id)
         refreshed = 0
-        for production_order_no in pending_order_nos:
-            refreshed += await cls.refresh_merge_proposals(
-                session, tenant_id, production_order_no, user_id,
-                batch_rules=batch_rules,
-            )
+        # 查询只依赖入池快照、批次与任务。刷新提案不会改变这些数据，可以分批共用一次查询。
+        for start in range(0, len(pending), 100):
+            orders = pending[start:start + 100]
+            sources = await session.execute(_MERGE_SOURCES_BY_ORDERS, {
+                "tenant_id": tenant_id,
+                "order_nos": [order["production_order_no"] for order in orders],
+                "due_window_days": _merge_due_window_days(batch_rules),
+                "color_strict": _merge_color_strict(batch_rules),
+                "process_check": _merge_process_check(batch_rules),
+            })
+            by_order = {}
+            for source in sources.mappings():
+                by_order.setdefault(source["target_order_no"], []).append(source)
+            for order in orders:
+                order_no = order["production_order_no"]
+                rows = by_order.get(order_no, [])
+                # 即使已无来源，有旧提案的订单仍需走原逻辑处理失效草案。
+                if rows or order["has_existing_proposal"]:
+                    refreshed += await cls.refresh_merge_proposals(
+                        session, tenant_id, order_no, user_id, batch_rules=batch_rules,
+                        source_rows=rows,
+                    )
         return refreshed
 
     @classmethod
@@ -3792,7 +3819,8 @@ class ProductionBatchService:
         cls, session: AsyncSession, tenant_id: str, production_order_no: str,
         data: ProductionBatchPlanSchema, user_id: int | None,
     ) -> dict:
-        """确认拆合缸并自动排产。正式确认失败时保留已算出的试排时窗。"""
+        """确认拆合缸并自动排产，随正式方案返回资源到位风险。"""
+        started = perf_counter()
         before_context = await cls.get_order_context(session, tenant_id, production_order_no)
         if before_context is None:
             raise CustomException(msg="生产订单不存在", status_code=404)
@@ -3848,7 +3876,7 @@ class ProductionBatchService:
                     )
                 return result
 
-        recovery_reason = ""
+        split_finished = perf_counter()
         try:
             result = await generate_checked()
         except CustomException as exc:
@@ -3861,7 +3889,6 @@ class ProductionBatchService:
             )
             if not (missing_coverage or resource_failure):
                 raise
-            recovery_reason = exc.msg
             result = await generate_checked(assume_recovery=True)
         if result.get("deferred_only"):
             return {**result, "formal_schedule_status": "deferred"}
@@ -3870,41 +3897,23 @@ class ProductionBatchService:
         # 不能继续使用 current_batch_ids，否则候选池尾量会被错误判定为缺失批次。
         plan_id = int(result["plan"]["id"])
         batch_ids = result.get("generated_batch_ids") or current_batch_ids
-        try:
-            if recovery_reason:
-                raise CustomException(
-                    msg="候选时窗按设备恢复后可用试算，实际设备待复核",
-                    status_code=400,
-                    data={"risks": (result["plan"].get("summary") or {}).get("assumed_machine_recovery") or [
-                        {"label": "设备时窗", "detail": recovery_reason},
-                    ]},
-                )
-            plan = await ScheduleService.confirm_plan(
-                session, tenant_id, plan_id,
-                ScheduleConfirmSchema(reason=data.reason, batch_ids=batch_ids), user_id,
-            )
-        except CustomException as exc:
-            if exc.status_code not in (400, 409):
-                raise
-            trial = await ScheduleService._get_plan(session, tenant_id, plan_id)
-            details = exc.data if isinstance(exc.data, dict) else {}
-            risks = details.get("risks") or [{"label": "排产资源复核", "detail": exc.msg}]
-            trial.summary = {
-                **(trial.summary or {}),
-                "automatic_schedule_risks": risks,
-                "automatic_schedule_risk_batch_ids": batch_ids,
-            }
-            await session.flush()
-            return {
-                **result,
-                "plan": (await ScheduleService.list_plans(session, tenant_id, plan_id=plan_id))[0],
-                "formal_schedule_status": "blocked",
-                "failure_reason": exc.msg,
-                "risks": risks,
-            }
+        generation_finished = perf_counter()
+        plan = await ScheduleService.confirm_plan(
+            session, tenant_id, plan_id,
+            ScheduleConfirmSchema(reason=data.reason, batch_ids=batch_ids), user_id,
+        )
+        confirmation_finished = perf_counter()
+        final_context = await cls.get_order_context(session, tenant_id, production_order_no)
+        finished = perf_counter()
+        logger.info(
+            "排产确认耗时 order={} 拆合缸={:.2f}s 生成链路={:.2f}s 正式确认={:.2f}s 返回详情={:.2f}s 总计={:.2f}s",
+            production_order_no, split_finished - started, generation_finished - split_finished,
+            confirmation_finished - generation_finished, finished - confirmation_finished, finished - started,
+        )
         return {
             **result, "plan": plan, "formal_schedule_status": "confirmed",
-            "context": await cls.get_order_context(session, tenant_id, production_order_no),
+            "risks": (plan.get("summary") or {}).get("resource_risks", []),
+            "context": final_context,
         }
 
     @staticmethod
@@ -4028,6 +4037,8 @@ class ProductionBatchService:
             context,
             excluded_batch_ids=deferred_batch_ids,
         )
+        if plan and plan.get("status") == "TRIAL" and not (plan.get("summary") or {}).get("schedule_from_due"):
+            plan = None
         if (
             plan is not None
             and data.dye_workshop_code
@@ -4070,6 +4081,7 @@ class ProductionBatchService:
                 pending_tail_decision_scope_ids=tail_decision_scope_ids,
                 allow_material_wait_batch_ids=allow_material_wait_batch_ids,
                 assume_machine_recovery=assume_machine_recovery,
+                schedule_from_due=True,
             )
         # 排产引擎可能复用旧试排，或因历史已接受提案/工艺不符而采用其他分组。
         # 在写确认快照前核对实际生成的分组；不改写历史提案，失配则回滚本轮。

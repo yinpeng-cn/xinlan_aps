@@ -344,7 +344,6 @@ async def confirm_and_generate_schedule_chain_controller(
     )
     messages = {
         "confirmed": "方案已确认并完成自动排产",
-        "blocked": "试算已完成，排产资源待复核",
         "deferred": "方案已确认，尾量已暂缓生产",
     }
     return ResponseSchema(data=result, msg=messages[result["formal_schedule_status"]])

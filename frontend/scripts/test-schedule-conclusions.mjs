@@ -54,6 +54,8 @@ ctx.xinlanYarnBase=c=>({materialRows:(bridge.get(c.order,c.batchNo)?.yarns||[]).
 ctx.xinlanYarnSupplyPayload=()=>({materials:[{code:'Y4',demandKg:10,stockKg:0}]});
 ctx.xinlanYarnPrepFeedback=()=>({});
 vm.runInContext(cut('  function St(chain)','  function xinlanYarnTrialStatus(row)'),ctx);
+ctx.xinlanYarnRankAllocation=(_chain,yarn)=>yarn;
+ctx.xinlanMergeYarnSupplyRows=()=>[];
 vm.runInContext(cut('  function zt(e)','  function xinlanYarnCardInfo(yarn,'),ctx);
 const pool={material_code:'Y4',requirement_known:true,inventory_data_synced:true,required_qty:10,
   net_available_qty:20,spot_available_qty:20,spot_shortage_qty:0,has_spot_shortage:false,inbound_qty:0,shortage_qty:0,has_shortage:false};
@@ -66,4 +68,20 @@ const prose=run('xinlanCheckProseClean("纱线 0101995（模拟经纱 0101995）
 assert(!/模拟|xinlan_|INACTIVE|ACTIVE/.test(prose));assert(prose.includes('0101995'));assert(prose.includes('已停用'));
 const long='物料 Y1 需求 879.2161kg，缺口 457.2491kg；物料 Y2 需求 488.4kg，缺口 488.4kg；'.repeat(4);
 ctx.long=long;const html=run('xinlanCheckDetailBrief({state:"warn",detail:long})');assert(html.includes('Y1')&&html.includes('Y2'));assert(!html.includes('…'));assert(html.length>96,'full per-material explanation remains visible');
+vm.runInContext(cut('  function xinlanChainHasCalculatedWindow(chain)','  function xinlanChainLifecycleText(chain)'),ctx);
+vm.runInContext(cut('  function aa(scheme,','  // V3.2.91'),ctx);
+ctx.Ct=c=>c.tasks||[];
+ctx.xinlanOverviewCalculatedWindow=p=>p.backendTaskId&&p.ganttStartAt&&p.ganttEndAt&&new Date(p.ganttEndAt)>new Date(p.ganttStartAt);
+ctx.xinlanSchemeRiskProfile=()=>({hasRisk:true});
+ctx.xinlanSchemeFormalConclusion=()=>({stateCode:'BLOCKED',sub:'资源缺口'});
+ctx.xinlanChainPlanned=()=>false;
+ctx.trial={chains:[{tasks:[{backendTaskId:1,ganttStartAt:'2026-12-02T00:00:00Z',ganttEndAt:'2026-12-02T01:00:00Z'}]}]};
+const displayed=run('aa(trial,{})');
+assert.equal(displayed.text,'已排产（有风险）');assert.equal(displayed.stepNo,4);
+assert.equal(displayed.nextAction,undefined,'calculated windows do not create a formal lock or MES action');
+ctx.xinlanGanttStartDate=p=>new Date(p.ganttStartAt);
+ctx.xinlanOperationalRules={schedule:{yarn_prep_lead_days:1,warping_lead_days:0.5}};
+assert.equal(run('xinlanChainResourceDeadlines(trial.chains[0]).find(d=>d.resource_type==="YARN").latest_ready_at.toISOString()'),'2026-11-30T12:00:00.000Z');
+ctx.trial.chains[0].tasks[0].ganttEndAt='';
+assert.equal(run('aa(trial,{}).stateCode'),'BLOCKED','missing window must not be presented as scheduled');
 console.log('PASS: hard/soft consistency, risk labels, persisted formal lifecycle, authoritative multi-yarn quantities, number formatting and complete business explanations');

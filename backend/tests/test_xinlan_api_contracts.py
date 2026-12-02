@@ -32,7 +32,7 @@ from app.plugin.module_xinlan.schedule.service import ScheduleService
 from main import create_app
 
 
-def test_batch_auto_schedule_retries_incomplete_plan_without_locking_assumed_machine(monkeypatch) -> None:
+def test_batch_auto_schedule_confirms_after_assuming_machine_recovery(monkeypatch) -> None:
     service = ProductionBatchService
     context = {"batches": [{"id": 7, "status": "READY"}, {"id": 8, "status": "MATERIAL_WAIT"}]}
     risk = {"batch_id": 8, "label": "设备恢复假设", "detail": "设备 M1 当前停机"}
@@ -40,8 +40,8 @@ def test_batch_auto_schedule_retries_incomplete_plan_without_locking_assumed_mac
     generate = AsyncMock(side_effect=[{"plan": {"id": 20}}, {"plan": plan}])
     missing_batch = CustomException(msg="批次未全部生成链路", status_code=409, data={"missing_batch_ids": [8]})
     check_coverage = AsyncMock(side_effect=[missing_batch, None])
-    confirm_plan = AsyncMock()
-    trial = SimpleNamespace(summary=plan["summary"])
+    confirmed = {"id": 21, "status": "CONFIRMED", "summary": {"resource_risks": [risk]}}
+    confirm_plan = AsyncMock(return_value=confirmed)
     rolled_back = []
 
     @asynccontextmanager
@@ -57,8 +57,6 @@ def test_batch_auto_schedule_retries_incomplete_plan_without_locking_assumed_mac
     monkeypatch.setattr(service, "generate_schedule_chain", generate)
     monkeypatch.setattr(service, "_assert_plan_covers_batches", check_coverage)
     monkeypatch.setattr(ScheduleService, "confirm_plan", confirm_plan)
-    monkeypatch.setattr(ScheduleService, "_get_plan", AsyncMock(return_value=trial))
-    monkeypatch.setattr(ScheduleService, "list_plans", AsyncMock(return_value=[plan]))
 
     result = asyncio.run(service.confirm_and_generate_schedule_chain(
         SimpleNamespace(begin_nested=savepoint, flush=AsyncMock()), "1", "PO1", ProductionBatchPlanSchema(), None,
@@ -67,10 +65,12 @@ def test_batch_auto_schedule_retries_incomplete_plan_without_locking_assumed_mac
     assert rolled_back == [missing_batch]
     assert [call.kwargs["assume_machine_recovery"] for call in generate.await_args_list] == [False, True]
     assert generate.await_args.kwargs["allow_material_wait_batch_ids"] == {8}
-    confirm_plan.assert_not_awaited()
-    assert result["formal_schedule_status"] == "blocked"
-    assert result["risks"] == trial.summary["automatic_schedule_risks"] == [risk]
-    assert trial.summary["automatic_schedule_risk_batch_ids"] == [7, 8]
+    confirm_plan.assert_awaited_once()
+    assert confirm_plan.await_args.args[2] == 21
+    assert confirm_plan.await_args.args[3].batch_ids == [7, 8]
+    assert result["formal_schedule_status"] == "confirmed"
+    assert result["plan"] == confirmed
+    assert result["risks"] == [risk]
 
 
 def test_piece_dye_workshop_choice_is_required_and_tenant_scoped() -> None:

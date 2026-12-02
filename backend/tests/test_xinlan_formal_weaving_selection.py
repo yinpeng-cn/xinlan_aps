@@ -1,9 +1,10 @@
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 from app.plugin.module_xinlan.schedule.service import ScheduleService
+from app.plugin.module_xinlan.schedule.preparation_windows import preparation_windows
 
 
 def test_preview_uses_confirmation_order_and_restores_previous_axes(monkeypatch):
@@ -38,3 +39,29 @@ def test_same_type_number_change_does_not_change_duration_signature():
     signature = ScheduleService._beam_duration_signature
     assert signature([("A", 500, "M"), ("A", 200, "M")]) == signature([("A", None, None)])
     assert signature([("A", 500, "M"), ("B", 300, "M")]) != signature([("A", 400, "M"), ("B", 400, "M")])
+
+
+def test_resource_deadlines_come_from_production_and_late_material_remains_a_risk():
+    dye_start = datetime(2026, 8, 6, 2, tzinfo=timezone.utc)
+    weave_start = dye_start + timedelta(days=2)
+    material_ready = dye_start + timedelta(days=1)
+    steps = [
+        {"batch_id": 10, "task_id": 1, "operation_code": "OP-101", "start_at": dye_start,
+         "end_at": dye_start + timedelta(days=1), "machine_code": "D1", "machine_type": "DYE",
+         "machine_name": "", "machine_status": "AVAILABLE", "material_ready_at": material_ready},
+        {"batch_id": 10, "task_id": 2, "operation_code": "OP-107", "start_at": weave_start,
+         "end_at": weave_start + timedelta(days=1), "machine_code": "W1", "machine_type": "WEAVE",
+         "machine_name": "", "machine_status": "STOPPED", "material_ready_at": material_ready},
+    ]
+    prepared = preparation_windows(steps, {"warping_lead_days": 1, "yarn_prep_lead_days": 2})
+    deadlines = ScheduleService._resource_deadlines(steps, prepared, {"reed_threading_lead_hours": 4})
+    by_resource = {(row["resource_type"], row.get("resource_code")): row["latest_ready_at"] for row in deadlines}
+    assert by_resource == {
+        ("YARN", None): (dye_start - timedelta(days=3)).isoformat(),
+        ("BEAM", None): dye_start.isoformat(),
+        ("COMB", None): (weave_start - timedelta(hours=4)).isoformat(),
+        ("MACHINE", "D1"): dye_start.isoformat(),
+        ("MACHINE", "W1"): weave_start.isoformat(),
+    }
+    risks = ScheduleService._schedule_resource_risks(steps, deadlines)
+    assert {(risk["batch_id"], risk["label"]) for risk in risks} == {(10, "设备恢复假设"), (10, "物料预计晚到")}

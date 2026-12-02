@@ -412,6 +412,7 @@ class ReadinessService:
             )
 
         parts: list[str] = []
+        has_supply_risk = False
         for task in dye_tasks:
             try:
                 task_id = int(task["task_id"])
@@ -497,12 +498,14 @@ class ReadinessService:
                     )
                     continue
                 if yarn.get("purchase_arrival_risk") == "BUFFER_RISK":
+                    has_supply_risk = True
                     parts.append(
                         f"任务 {task['task_no']}：{code} 到货时间落在采购安全缓冲内，"
                         "当前数量可覆盖，但建议跟踪到货"
                     )
                     continue
                 if yarn.get("purchase_arrival_risk") == "LATE":
+                    has_supply_risk = True
                     parts.append(
                         f"任务 {task['task_no']}：{code} 采购到货晚于最迟到仓节点，"
                         "当前数量可覆盖但需立即跟踪"
@@ -516,12 +519,12 @@ class ReadinessService:
                     f"{cls._fmt(yarn.get('reserved_qty'))} = {cls._fmt(yarn.get('net_available_qty'))}{unit}，无缺口"
                 )
 
-        has_shortage_risk = any("最晚备齐风险" in item for item in parts)
+        has_supply_risk = has_supply_risk or any("最晚备齐风险" in item for item in parts)
         return cls._check(
             "yarn",
             "原纱供给",
-            "soft" if has_shortage_risk else "hard",
-            "warn" if has_shortage_risk else "ok",
+            "soft" if has_supply_risk else "hard",
+            "warn" if has_supply_risk else "ok",
             f"{len(dye_tasks)}个染色任务原纱供给已同步"
             + ("，存在最晚备齐风险" if has_shortage_risk else "且无缺口"),
             "；".join(parts) + "。",
@@ -611,12 +614,7 @@ class ReadinessService:
         relations: list[dict],
         mapping_map: dict[tuple[int, int], list[dict]] | None = None,
     ) -> dict:
-        """任务必须已分配机台、机台为 AVAILABLE，且命中产品-工序资源映射。
-
-        三条判定分别照抄 confirm_plan 第 2349-2363 行：
-        设备存在且 status == 'AVAILABLE'、工艺与产品关联存在、
-        _machine_matches_operation 判定设备属于该产品该工序的可用范围。
-        """
+        """校验机台分配和工序映射，记录已分配机台的恢复风险。"""
         if kind == "dye":
             key, label, name = "dye_machine", "染色资源", "染色"
         else:
@@ -663,26 +661,15 @@ class ReadinessService:
         ).mappings().all()
         machine_map = {int(item["id"]): item for item in rows}
 
-        # 1) 设备必须存在且 status == 'AVAILABLE'
+        # 设备台账必须存在。停机状态用于提示设备恢复风险。
         unavailable: list[str] = []
         for machine_id in machine_ids:
             machine = machine_map.get(machine_id)
             if machine is None:
-                unavailable.append(f"machine_id={machine_id}（设备台账缺失）")
-                continue
+                return cls._check(key, label, "hard", "bad", "设备台账缺失",
+                                  f"未找到设备 machine_id={machine_id}。")
             if str(machine["status"] or "").strip() != "AVAILABLE":
                 unavailable.append(f"{machine['machine_code']}（status={machine['status'] or '空'}）")
-        if unavailable:
-            return cls._check(
-                key,
-                label,
-                "hard",
-                "bad",
-                f"{len(unavailable)}台{name}机台不可用",
-                "设备状态必须为 AVAILABLE（与 confirm_plan 一致），当前不可用："
-                + "、".join(unavailable)
-                + "。",
-            )
 
         # 2) 工艺与产品关联必须存在
         for task in tasks:
@@ -743,6 +730,9 @@ class ReadinessService:
                         "_machine_matches_operation 一致判定为阻断。",
                     )
 
+        if unavailable:
+            return cls._check(key, label, "soft", "warn", f"{len(unavailable)}台{name}机台不可用",
+                              "当前不可用：" + "、".join(unavailable) + "。需在计划开工前恢复。")
         codes = [machine_map[mid]["machine_code"] for mid in machine_ids if mid in machine_map]
         task_desc = "、".join(f"{t['task_no']}→{t['machine_code']}" for t in tasks)
         mapping_desc = ""
@@ -2089,6 +2079,10 @@ class ReadinessService:
                 for item in checks:
                     if item["key"] in cascade_keys and item["state"] == "bad":
                         item["cascade"] = True
+            for item in checks:
+                if item["key"] in {"yarn", "beam", "reed", "material_weave"} and not item.get("cascade"):
+                    if item["state"] == "bad":
+                        item.update(level="soft", state="warn")
             blocked_by = [
                 item["key"]
                 for item in checks

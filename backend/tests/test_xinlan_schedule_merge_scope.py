@@ -158,3 +158,28 @@ def test_resolve_merge_with_eight_full_batches_and_two_equal_tails():
     assert len(groups) == 1
     assert groups[0]["total_qty"] == 324
     assert set(by_batch) == {OWN_TAIL_ID, EXTERNAL_TAIL_ID}
+
+def test_batch_refresh_keeps_candidate_order_and_rechecks_stale_drafts(monkeypatch):
+    pending = [
+        {"production_order_no": f"ORDER-{i}", "has_existing_proposal": i == 2}
+        for i in range(101)
+    ]
+    sources = [{"target_order_no": "ORDER-1", "member_order_id": i} for i in (9, 4)]
+    pending_result = Mock()
+    pending_result.mappings.return_value.all.return_value = pending
+    first_page, second_page = Mock(), Mock()
+    first_page.mappings.return_value = iter(sources)
+    last_source = {"target_order_no": "ORDER-100", "member_order_id": 12}
+    second_page.mappings.return_value = iter([last_source])
+    session = SimpleNamespace(execute=AsyncMock(side_effect=[pending_result, first_page, second_page]))
+    refresh = AsyncMock(return_value=1)
+    monkeypatch.setattr(ProductionBatchService, "refresh_merge_proposals", refresh)
+    monkeypatch.setattr(production_batch_service_module, "_read_batch_rules", AsyncMock(return_value={}))
+
+    count = asyncio.run(ProductionBatchService.refresh_merge_proposals_for_pending_orders(session, "1", None))
+
+    assert count == 3
+    assert [(call.args[2], call.kwargs["source_rows"]) for call in refresh.await_args_list] == [
+        ("ORDER-1", sources), ("ORDER-2", []), ("ORDER-100", [last_source]),
+    ]
+    assert [len(call.args[1]["order_nos"]) for call in session.execute.await_args_list[1:]] == [100, 1]
