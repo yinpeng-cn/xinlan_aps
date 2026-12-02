@@ -7,7 +7,11 @@ from app.core.exceptions import CustomException
 from app.plugin.module_xinlan.schedule.service import ScheduleService
 from app.plugin.module_xinlan.schedule.preparation_windows import preparation_rules
 from app.plugin.module_xinlan.schedule.production_rates import ProductionRates
-from app.plugin.module_xinlan.schedule.weaving_rates import weaving_rate_m_per_min
+from app.plugin.module_xinlan.schedule.weaving_rates import (
+    allocate_beam_meters,
+    product_density_picks_per_inch,
+    weaving_rate_m_per_min,
+)
 
 
 def operation(**changes):
@@ -67,14 +71,17 @@ def test_weaving_uses_rpm_and_picks_per_inch(efficiency, minutes):
     assert result == minutes + 15
 
 
-def test_dye_uses_effective_speed_for_the_whole_shared_quantity():
-    dye_rates = ProductionRates({101: "片染"}, {101: {(7, "P6"): Decimal("22.4")}})
+@pytest.mark.parametrize("product_id", [7, 12])
+def test_dye_uses_machine_speed_for_the_whole_shared_quantity(product_id):
+    dye_rates = ProductionRates({101: "片染"}, {}, {101: {"P6": Decimal("28")}})
+    assert dye_rates.allows(101, product_id, "p6")
+    assert not dye_rates.allows(101, product_id, "P7")
     result = ScheduleService._machine_minutes(
         operation(operation_id=101, setup_minutes=5, changeover_minutes=10),
         machine(), Decimal("4800") + Decimal("4800"), [], "",
-        owner_product_id=7, production_rates=dye_rates,
+        owner_product_id=product_id, production_rates=dye_rates,
     )
-    assert result == 429 + 15
+    assert result == 343 + 15
 
 
 @pytest.mark.parametrize("rpm,density", [("0", "50"), ("500", ""), ("500", "NaN")])
@@ -88,6 +95,93 @@ def test_invalid_weaving_card_never_falls_back_to_daily_capacity(rpm, density):
             operation(operation_id=12), machine(machine_code="028"), Decimal("960"),
             [], "", owner_product_id=7, production_rates=weaving,
         )
+
+
+@pytest.mark.parametrize(("raw", "expected"), [
+    ("8", Decimal("20.32")),
+    ("72 根/英寸", Decimal("72")),
+    ("8根/厘米", Decimal("20.32")),
+    ("40纬/10cm", Decimal("10.160")),
+])
+def test_product_density_units_are_normalized_to_picks_per_inch(raw, expected):
+    assert product_density_picks_per_inch(raw) == expected
+
+
+@pytest.mark.parametrize("raw", ["待确认8", "-8", "8根/米", "NaN", ""])
+def test_invalid_product_density_is_not_parsed_from_partial_text(raw):
+    assert product_density_picks_per_inch(raw) is None
+
+
+def test_weaving_speed_uses_actual_workshop_and_assigned_beam_types():
+    rates = ProductionRates(
+        operation_labels={12: "织造"},
+        by_operation={12: {}},
+        weaving_speeds={
+            ("二分厂(未来工厂)", "A"): Decimal("500"),
+            ("二分厂(未来工厂)", "B"): Decimal("250"),
+        },
+        weaving_densities={99: Decimal("20.32")},
+        weaving_beam_types={99: "UNMATCHED-PARAMETER-TYPE"},
+        workshop_names={31: "织造二分厂(未来工厂)"},
+    )
+    result = ScheduleService._machine_minutes(
+        operation(operation_id=12, setup_minutes=5, changeover_minutes=10),
+        machine(machine_code="028", workshop_id=31), Decimal("800"), [], "",
+        owner_product_id=7, owner_batch_id=99, production_rates=rates,
+        beam_allocations=[("A", Decimal("500"), "M"), ("B", Decimal("300"), "M")],
+    )
+    # A: 500m / 0.625m/min = 800m; B: 300m / 0.3125m/min = 960m.
+    assert result == 1775
+
+
+def test_weaving_does_not_fall_back_to_a_different_workshop_speed():
+    rates = ProductionRates(
+        operation_labels={12: "织造"},
+        by_operation={12: {}},
+        weaving_speeds={("三分厂", "A"): Decimal("500")},
+        weaving_densities={99: Decimal("20.32")},
+        weaving_beam_types={99: "A"},
+        workshop_names={31: "织造二分厂"},
+    )
+    with pytest.raises(CustomException, match="缺少该产品的有效车速或上机纬密"):
+        ScheduleService._machine_minutes(
+            operation(operation_id=12), machine(machine_code="028", workshop_id=31),
+            Decimal("800"), [], "", owner_product_id=7, owner_batch_id=99,
+            production_rates=rates,
+        )
+
+
+def test_missing_fixed_beam_type_uses_conservative_speed_from_same_plant():
+    rates = ProductionRates(
+        operation_labels={12: "织造"},
+        by_operation={12: {}},
+        weaving_speeds={
+            ("二分厂", "FAST"): Decimal("500"),
+            ("二分厂", "SLOW"): Decimal("250"),
+            ("三分厂", "OTHER"): Decimal("100"),
+        },
+        weaving_densities={99: Decimal("20.32")},
+        workshop_names={31: "织造二分厂"},
+    )
+    assert rates.allows(
+        12, 7, "028", batch_id=99, workshop_name="织造二分厂",
+    )
+    assert rates.for_machine(
+        12, 7, "028", batch_id=99, workshop_name="织造二分厂",
+    ) == weaving_rate_m_per_min("250", "20.32", "100")
+
+
+def test_beam_meter_allocation_uses_each_capacity_only_when_speed_changes():
+    assert allocate_beam_meters(800, ["A", "A"], [None, None]) == [
+        ("A", Decimal("800")),
+    ]
+    assert allocate_beam_meters(800, ["A", "B"], [500, 300], ["M", "米"]) == [
+        ("A", Decimal("500")), ("B", Decimal("300")),
+    ]
+    with pytest.raises(ValueError, match="容量不足"):
+        allocate_beam_meters(900, ["A", "B"], [500, 300])
+    with pytest.raises(ValueError, match="不是米"):
+        allocate_beam_meters(800, ["A", "B"], [500, 300], ["M", "根"])
 
 
 @pytest.mark.parametrize('document', [{}, {'schedule': {'yarn_prep_lead_days': 1}},

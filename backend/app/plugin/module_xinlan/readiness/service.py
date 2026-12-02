@@ -1078,7 +1078,7 @@ class ReadinessService:
                 text(
                     """
                     SELECT id, beam_code, status, beam_type, compatible_machine_types, current_batch_id,
-                           workshop_id, is_universal,
+                           workshop_id, is_universal, capacity, capacity_unit,
                            expected_off_machine_at, turnover_buffer_minutes,
                            actual_off_machine_at, expected_return_at, actual_return_at,
                            occupancy_is_outsourced, cycle_started_at,

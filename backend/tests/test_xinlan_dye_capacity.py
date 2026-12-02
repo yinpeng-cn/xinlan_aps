@@ -35,17 +35,15 @@ def list_session(has_piece_time, row):
 def test_dye_capacity_paging_keeps_missing_piece_time_explicit():
     item = {
         "dye_type": "片染",
-        "product": "000123",
         "machine": "R-01",
-        "speed": "35",
+        "speed": 35,
         "speed_at": None,
         "speed_time_status": "missing",
         "theoretical_capacity": 50400,
-        "effective_capacity": 50400,
+        "effective_capacity": 40320,
         "capacity_status": "available",
         "capacity_unit": "米/日",
         "speed_unit": "米/分钟",
-        "efficiency_percent": 100,
         "source_id": "PLAN-01",
         "source": "片染计划（实际上机时间列未同步）",
     }
@@ -63,7 +61,11 @@ def test_dye_capacity_paging_keeps_missing_piece_time_explicit():
     assert "p.jihuashijian" not in sql_text
     assert "stg.stg_raw_x_craft_shuranplan" in sql_text
     assert "p.shuranshijian AS speed_at" in sql_text
-    assert "ORDER BY s.speed_at DESC NULLS LAST" in sql_text
+    assert "ORDER BY speed_at DESC NULLS LAST" in sql_text
+    assert "PARTITION BY dye_type, machine" in sql_text
+    assert "xinlan_dye_capacity_efficiency" not in sql_text
+    assert "COALESCE(w.efficiency_percent, 100) / 100" in sql_text
+    assert "w.tenant_id = :tenant_id AND w.id = m.workshop_id" in sql_text
 
 
 def test_dye_capacity_uses_piece_actual_time_only_when_source_column_exists():
@@ -72,33 +74,29 @@ def test_dye_capacity_uses_piece_actual_time_only_when_source_column_exists():
     sql = str(session.execute.call_args_list[1].args[0])
     assert "p.shuranshijian AS speed_at" in sql
     assert "false AS has_actual_time_source" not in sql
-    assert "count(s.speed_at) OVER" in sql
-    assert "WHERE timed_count = 0 OR scope_rank = 1" in sql
+    assert "count(speed_at) OVER machine_history" in sql
+    assert "timed_count > 0 OR min_speed = max_speed" in sql
+    assert "WHERE scope_rank = 1" in sql
 
 
-def test_dye_rate_uses_actual_time_and_rejects_ambiguous_untimed_records():
-    def source(machine, speed, efficiency, time=None):
-        return {
-            "dye_type": "片染", "product_id": 3, "machine_code": machine,
-            "speed_m_per_min": Decimal(speed), "efficiency_percent": Decimal(efficiency),
-            "speed_at": time,
-        }
-
+def test_dye_rates_are_grouped_by_type_and_machine_without_product_or_efficiency():
     schema, data = Mock(), Mock()
     schema.scalar_one.return_value = True
     data.mappings.return_value.all.return_value = [
-        source("P1", "28", "80", "2026-12-02"),
-        source("P1", "32", "100", "2026-12-01"),
-        source("P1", "99", "100"),
-        source("P2", "30", "100"),
-        source("P2", "30", "100"),
-        source("P3", "25", "100"),
-        source("P3", "30", "100"),
+        {"dye_type": "片染", "machine": "P1", "current_speed": Decimal("28")},
+        {"dye_type": "束染", "machine": "P1", "current_speed": Decimal("30")},
     ]
     session = SimpleNamespace(execute=AsyncMock(side_effect=[schema, data]))
-    assert asyncio.run(load_dye_rates(session, "tenant-A", {3}, {"片染"})) == {
-        "片染": {(3, "P1"): Decimal("22.4"), (3, "P2"): Decimal("30")}
+    assert asyncio.run(load_dye_rates(session, {"片染", "束染"})) == {
+        "片染": {"P1": Decimal("28")},
+        "束染": {"P1": Decimal("30")},
     }
+    query, params = session.execute.call_args.args
+    assert "latest_speeds WHERE" in str(query)
+    assert "current_speed > 0" in str(query)
+    assert "product_id" not in str(query)
+    assert "efficiency" not in str(query)
+    assert params == {"dye_types": ["束染", "片染"]}
 
 
 @pytest.mark.parametrize("page,page_size", [(0, 50), (1, 0), (1, 201)])
@@ -186,4 +184,4 @@ def test_dye_capacity_routes_enforce_read_and_write_permissions_and_validation()
     ).status_code == 422
     response = client.get("/production-batches/dye-capacity")
     assert response.status_code == 200
-    assert session.execute.call_args.args[1]["tenant_id"] == "tenant-auth"
+    assert session.execute.call_args.args[1] == {"tenant_id": "tenant-auth", "page_size": 50, "offset": 0}

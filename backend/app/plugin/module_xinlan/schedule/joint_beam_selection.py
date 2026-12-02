@@ -11,15 +11,18 @@ def select_joint_machines(tasks, options, replan, evaluate):
     A failed alternative restores the entire plan, including shared predecessor tasks.
     """
     def snapshot():
-        return [(t, t.machine_id, t.start_at, t.end_at, list(t._calendar_segments)) for t in tasks]
+        return [(t, t.machine_id, t.start_at, t.end_at,
+                 list(getattr(t, "_calendar_segments", None) or [])) for t in tasks]
 
     def restore(rows):
         for t, machine, start, end, segments in rows:
             t.machine_id, t.start_at, t.end_at = machine, start, end
             t._calendar_segments = list(segments)
 
-    initial = snapshot()
     before = evaluate()
+    # evaluate may refine conservative durations from the temporary selected
+    # beam types and re-place the route before machine-choice comparison begins.
+    initial = snapshot()
     score = before
     trials = 0
     # Coordinate search is bounded; committed resource validation is still mandatory.
@@ -54,6 +57,9 @@ def select_joint_machines(tasks, options, replan, evaluate):
             break
     changes = [dict(task_no=t.task_no, from_machine_id=machine, to_machine_id=t.machine_id)
                for t, machine, *_ in initial if machine != t.machine_id]
+    warnings = list(dict.fromkeys(
+        str(check["reason"]) for check in score[2].values() if check.get("reason")
+    ))
     return dict(changes=changes, candidate_checks=trials,
                 missing_before=before[0], missing_after=score[0],
-                blocked_after=score[1])
+                blocked_after=score[1], warnings=warnings)

@@ -1,13 +1,13 @@
 import json
 from copy import deepcopy
 from datetime import date, datetime, timedelta, timezone
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from math import ceil
 from types import SimpleNamespace
 from uuid import uuid4
 
 from fastapi.encoders import jsonable_encoder
-from sqlalchemy import and_, case, delete, or_, select, text, update
+from sqlalchemy import and_, case, delete, func, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 try:
@@ -34,11 +34,9 @@ from app.plugin.module_xinlan.process_route.model import (
     ProcessOperationPrecedenceModel,
     ProductResourceMappingModel,
 )
-from app.plugin.module_xinlan.production_batch.dye_capacity import (
-    DyeEfficiencyMigrationRequired,
-    load_dye_rates,
-)
+from app.plugin.module_xinlan.production_batch.dye_capacity import load_dye_rates
 from app.plugin.module_xinlan.production_batch.order_card import ORDER_CARD_SELECT
+from app.plugin.module_xinlan.production_batch.workshop_efficiency import load_workshop_efficiencies
 from app.plugin.module_xinlan.resource.beam_history import (
     beam_demand_quantity,
     ledger_mean_fallback,
@@ -71,7 +69,12 @@ from .policy import device_cost_penalties, solve_policy_stages
 from .preparation_windows import dye_changeover_minutes, preparation_rules, preparation_windows, schedule_timing_rules
 from .quantity_validation import assert_plan_quantities
 from .production_rates import ProductionRates
-from .weaving_rates import load_weaving_rates
+from .weaving_rates import (
+    allocate_beam_meters,
+    load_weaving_rate_context,
+    normalize_beam_type,
+    normalize_workshop_name,
+)
 from .schema import (
     ScheduleAdjustSchema,
     ScheduleConfirmSchema,
@@ -132,6 +135,10 @@ def _json_default(value):
 
 
 from .machine_execution import load_execution
+
+
+class MissingWeavingRate(CustomException):
+    """试排轴型缺少计时依据时，正式确认可用实选织轴重新计算。"""
 
 
 class ScheduleService:
@@ -538,7 +545,8 @@ class ScheduleService:
         return max(1, overhead + work_count * (getattr(operation, "standard_minutes", 0) or 0))
 
     @classmethod
-    async def _load_production_rates(cls, session, tenant_id, operation_names, product_ids):
+    async def _load_production_rates(cls, session, tenant_id, operation_names, product_ids,
+                                    batch_rows=None):
         operation_labels = {}
         for operation_id, (code, name) in operation_names.items():
             code = (code or "").strip().upper()
@@ -551,17 +559,29 @@ class ScheduleService:
                 operation_labels[operation_id] = "织造"
         if not operation_labels:
             return None
-        product_ids = set(product_ids)
         labels = set(operation_labels.values())
-        try:
-            rates_by_label = await load_dye_rates(session, tenant_id, product_ids, labels - {"织造"})
-        except DyeEfficiencyMigrationRequired as exc:
-            raise CustomException(msg=str(exc), status_code=503) from exc
+        dye_rates = await load_dye_rates(session, labels - {"织造"})
+        weaving_speeds, weaving_densities, weaving_beam_types = ({}, {}, {})
+        workshop_names = {}
         if "织造" in labels:
-            rates_by_label["织造"] = await load_weaving_rates(session, tenant_id, product_ids)
+            weaving_speeds, weaving_densities, weaving_beam_types = await load_weaving_rate_context(
+                session, tenant_id, batch_rows or [],
+            )
+            workshop_rows = await session.execute(select(
+                WorkshopModel.id, WorkshopModel.workshop_name,
+            ).where(WorkshopModel.tenant_id == tenant_id))
+            workshop_names = {
+                int(row.id): str(row.workshop_name or "") for row in workshop_rows.all()
+            }
         return ProductionRates(
             operation_labels,
-            {operation_id: rates_by_label.get(label, {}) for operation_id, label in operation_labels.items()},
+            {operation_id: {} for operation_id, label in operation_labels.items() if label == "织造"},
+            {operation_id: dye_rates.get(label, {}) for operation_id, label in operation_labels.items() if label != "织造"},
+            await load_workshop_efficiencies(session, tenant_id),
+            weaving_speeds=weaving_speeds,
+            weaving_densities=weaving_densities,
+            weaving_beam_types=weaving_beam_types,
+            workshop_names=workshop_names,
         )
 
     @classmethod
@@ -574,10 +594,13 @@ class ScheduleService:
         capacity_basis: str,
         owner_product_id: int | None = None,
         production_rates: ProductionRates | None = None,
+        owner_batch_id: int | None = None,
+        beam_type: str | None = None,
+        beam_allocations: list[tuple[str, Decimal] | tuple[str, Decimal, str | None]] | None = None,
     ) -> int:
-        """片染、束染和织造按有效速度计时，其他米制任务按最小连续量换算工时。
+        """片染、束染和织造按机台速度及其所属车间效率计时。
 
-        业务口径中最小连续量虽然在页面以米/批维护，但它代表设备连续运行
+        其他米制任务的最小连续量在页面以米/批维护，它代表设备连续运行
         24 小时可完成的米数，因此按「数量 ÷ 最小连续量 × 1440」折算分钟。
         产能矩阵的实际/标准产能只用于显示和候选排序，不能把没有实际产能
         的已分配设备排除在外。
@@ -590,16 +613,60 @@ class ScheduleService:
             if quantity_unit not in ("M", "米"):
                 label = production_rates.operation_labels[operation.operation_id]
                 raise CustomException(msg=f"{label}工序的加工计量单位必须为米", status_code=400)
-            rate = production_rates.for_machine(operation.operation_id, owner_product_id, machine.machine_code)
-            if rate is None:
-                raise CustomException(
-                    msg=f"设备 {machine.machine_code} {production_rates.missing_reason(operation.operation_id)}",
-                    status_code=400,
-                )
             overhead = (getattr(operation, "setup_minutes", 0) or 0) + (
                 getattr(operation, "changeover_minutes", 0) or 0
             )
-            return max(1, overhead + ceil(quantity / rate))
+            if production_rates.operation_labels[operation.operation_id] == "织造" and beam_allocations is not None:
+                try:
+                    if beam_allocations and all(len(item) == 3 for item in beam_allocations):
+                        types = [normalize_beam_type(item[0]) for item in beam_allocations]
+                        workshop = normalize_workshop_name(
+                            production_rates.workshop_names.get(getattr(machine, "workshop_id", None))
+                        )
+                        speeds = [production_rates.weaving_speeds.get((workshop, kind)) for kind in types]
+                        if speeds and all(speed is not None and speed == speeds[0] for speed in speeds):
+                            allocations = [(types[0], Decimal(str(quantity)))]
+                        else:
+                            allocations = allocate_beam_meters(
+                                quantity, types, [item[1] for item in beam_allocations],
+                                [item[2] for item in beam_allocations],
+                            )
+                    else:
+                        if any(len(item) != 2 for item in beam_allocations):
+                            raise ValueError("织轴工时分配格式无效")
+                        allocations = [(str(item[0]), Decimal(str(item[1]))) for item in beam_allocations]
+                        if sum((meters for _, meters in allocations), Decimal(0)) != Decimal(str(quantity)):
+                            raise ValueError("逐轴分配米数与任务加工米数不一致")
+                except (ValueError, TypeError, InvalidOperation) as exc:
+                    raise CustomException(msg=str(exc), status_code=400) from exc
+                minutes = production_rates.weaving_minutes_for_allocations(
+                    batch_id=owner_batch_id,
+                    workshop_name=production_rates.workshop_names.get(
+                        getattr(machine, "workshop_id", None),
+                    ) or "",
+                    allocations=allocations,
+                    workshop_id=getattr(machine, "workshop_id", None),
+                ) if owner_batch_id is not None else None
+                if minutes is None:
+                    raise CustomException(
+                        msg=f"设备 {machine.machine_code} 缺少所选织轴类型的有效车速或纬密",
+                        status_code=400,
+                    )
+                return max(1, overhead + ceil(minutes))
+            rate = production_rates.for_machine(
+                operation.operation_id, owner_product_id, machine.machine_code,
+                batch_id=owner_batch_id,
+                workshop_name=production_rates.workshop_names.get(getattr(machine, "workshop_id", None)),
+                beam_type=beam_type,
+            )
+            if rate is None:
+                error = MissingWeavingRate if production_rates.operation_labels[operation.operation_id] == "织造" else CustomException
+                raise error(
+                    msg=f"设备 {machine.machine_code} {production_rates.missing_reason(operation.operation_id)}",
+                    status_code=400,
+                )
+            efficiency = production_rates.efficiency_factor(getattr(machine, "workshop_id", None))
+            return max(1, overhead + ceil(quantity / (rate * efficiency)))
         if not quantity_unit:
             raise CustomException(msg=f"工序 {getattr(operation, 'id', '')} 缺少加工计量单位，不能计算设备工时", status_code=400)
         if quantity_unit in ("M", "米"):
@@ -1540,6 +1607,31 @@ class ScheduleService:
             else []
         )
         beam_picks = own_beam_picks + new_beam_picks
+        # 混型轴需要按每根真实米数计时；历史均值估计的根数可能不足，
+        # 此时继续按原顺序挑选可用轴，而不是把未覆盖的米数分配给已有轴。
+        while beam_picks:
+            picked_beams = (await session.scalars(select(BeamModel).where(
+                BeamModel.tenant_id == tenant_id,
+                BeamModel.id.in_([beam_id for beam_id, _ in beam_picks])))).all()
+            by_id = {int(beam.id): beam for beam in picked_beams}
+            ordered = [by_id[int(beam_id)] for beam_id, _ in beam_picks if int(beam_id) in by_id]
+            types = {str(beam.beam_type or "").strip() for beam in ordered}
+            if len(types) <= 1:
+                break
+            if len(ordered) != len(beam_picks) or any(
+                not beam.beam_type or beam.capacity is None or Decimal(str(beam.capacity)) <= 0
+                or str(beam.capacity_unit or "").strip().upper() not in ("", "M", "METER", "METERS", "米")
+                for beam in ordered
+            ):
+                raise CustomException(msg=f"任务 {task.task_no} 的混型织轴缺少有效米数", status_code=400)
+            if sum((Decimal(str(beam.capacity)) for beam in ordered), Decimal(0)) >= Decimal(str(row["batch_quantity"] or 0)):
+                break
+            blocked = blocked | {code for _, code in beam_picks}
+            more = await choose_resources("BEAM", row["preferred_beam_code"], 1)
+            if not more:
+                raise CustomException(msg=f"任务 {task.task_no} 的可用织轴米数不足", status_code=400)
+            new_beam_picks.extend(more)
+            beam_picks.extend(more)
         # 钢筘同理：本任务已持有的筘不在空闲池里，确认/重复调整必须原号复用，
         # 否则会在不解锁的情况下把筘换成别的编号。
         specification = cls._normalize_spec(row["reed_specification"])
@@ -2556,7 +2648,10 @@ class ScheduleService:
                         owner_product_id=batch["product_id"],
                     )
                     and (production_rates is None or production_rates.allows(
-                        operation.operation_id, batch["product_id"], machine.machine_code
+                        operation.operation_id, batch["product_id"], machine.machine_code,
+                        batch_id=int(batch["id"]),
+                        workshop_name=(production_rates.workshop_names.get(getattr(machine, "workshop_id", None))
+                            if production_rates else None),
                     ))
                 ]
                 if not eligible:
@@ -2594,6 +2689,7 @@ class ScheduleService:
                         operation, machine, quantity, operation_mappings, capacity_basis,
                         owner_product_id=batch["product_id"],
                         production_rates=production_rates,
+                        owner_batch_id=batch.get("id"),
                     )
                     for machine in eligible
                 }
@@ -5842,6 +5938,7 @@ class ScheduleService:
             session, tenant_id,
             {op_id: (op.operation_code, op.operation_name) for op_id, op in operation_definitions.items()},
             [batch["product_id"] for batch in batch_rows],
+            batch_rows=batch_rows,
         )
         # 设备能力按面料类别维护：订单产品自身没有历史映射时，同类产品的映射就是
         # 它的候选设备来源，因此这里按类别展开产品范围再读映射。
@@ -5889,11 +5986,14 @@ class ScheduleService:
             batch_rows, start_floor, anchor=placement_anchor, allow_past=False,
         )
 
-        def _has_real_capacity_and_calendar(machine, operation, operation_mappings, owner_product_id) -> bool:
+        def _has_real_capacity_and_calendar(machine, operation, operation_mappings, owner_product_id,
+                                            owner_batch_id=None) -> bool:
             """正式候选须有对应工序的产能依据和工作日历。"""
             if production_rates is not None and operation.operation_id in production_rates.operation_labels:
                 has_capacity = production_rates.allows(
                     operation.operation_id, owner_product_id, machine.machine_code,
+                    batch_id=owner_batch_id,
+                    workshop_name=production_rates.workshop_names.get(getattr(machine, "workshop_id", None)),
                 )
             else:
                 has_capacity = cls._minimum_continuous_capacity(
@@ -5939,7 +6039,7 @@ class ScheduleService:
                     )
                     and _matches_selected_dye_workshop(machine, operation)
                     and _has_real_capacity_and_calendar(
-                        machine, operation, operation_mappings, batch["product_id"]
+                        machine, operation, operation_mappings, batch["product_id"], batch["id"]
                     )
                 ]
                 if (
@@ -6078,7 +6178,7 @@ class ScheduleService:
                 )
                 and _matches_selected_dye_workshop(machine, operation)
                 and _has_real_capacity_and_calendar(
-                    machine, operation, operation_mappings, batch["product_id"]
+                    machine, operation, operation_mappings, batch["product_id"], batch["id"]
                 )
             ]
 
@@ -6092,6 +6192,7 @@ class ScheduleService:
                     operation, machine, total, operation_mappings, capacity_basis,
                     owner_product_id=batch["product_id"],
                     production_rates=production_rates,
+                    owner_batch_id=batch.get("id"),
                 )
                 for machine in eligible
             }
@@ -6805,19 +6906,35 @@ class ScheduleService:
                     if result["strategy"] == "BACKWARD"] + forwards
 
         placement_results = _place_with_risk()
+        joint_replanned = False
 
         def _replan_joint():
-            return _place_with_risk()
+            nonlocal joint_replanned
+            joint_replanned = True
+            placement_warnings.clear()
+            try:
+                return _place_with_risk()
+            except CustomException as exc:
+                if exc.status_code != 400:
+                    raise
+                return [{"strategy": "FAILED", "reason": str(exc)}]
 
         joint_selection = await cls._select_joint_weaving_resources(
             session, tenant_id, generated_tasks, task_batch_links,
             {row["id"]: row for row in batch_rows}, operation_by_id, machine_by_id,
             _eligible_machines, _durations_for, _operation_mappings, _replan_joint,
+            production_rates=production_rates,
         )
+        # Coordinate search may have evaluated and restored several machine
+        # trials; rebuild the persisted placement summary from its final state.
+        if joint_replanned:
+            placement_warnings.clear()
+            placement_results = _place_with_risk()
+        warnings.extend(joint_selection.get("warnings", []))
         if joint_selection["changes"]:
-            placement_results = _replan_joint()
-            warnings.append(f"织机与织轴联合选取调整 {len(joint_selection['changes'])} 个织造任务，"
-                            f"织轴缺口 {joint_selection['missing_before']} → {joint_selection['missing_after']} 根")
+            warnings.append(f"已为 {len(joint_selection['changes'])} 个织造任务调整机台以匹配可用织轴。")
+        if joint_selection["missing_after"]:
+            warnings.append("部分织造任务仍使用预估工时，请核对织轴需求、可用米数及车速。")
         warnings.extend(placement_warnings)
         warnings.extend(risk for result in placement_results for risk in result.get("risks", []))
         await session.flush()
@@ -6919,7 +7036,7 @@ class ScheduleService:
     @classmethod
     async def _select_joint_weaving_resources(
         cls, session, tenant_id, tasks, links, batches, operations, machines,
-        eligible, durations, mappings, replan,
+        eligible, durations, mappings, replan, production_rates=None,
     ):
         """Joint choice uses the same lifecycle/compatibility/HELD rules as confirmation."""
         import asyncio
@@ -6937,9 +7054,12 @@ class ScheduleService:
         weaves = [t for t in tasks if role(t) == 'WEAVE']
         context = await ReadinessService._load_resource_context(session, tenant_id) if weaves else None
         params = await ReadinessService._load_param_map(session, tenant_id, list(batches)) if weaves else {}
+        beam_by_code = {beam['beam_code']: beam for beam in context['beams']} if context else {}
         members = {}
-        for task, bid, _ in links:
+        task_quantities = {}
+        for task, bid, linked_quantity in links:
             members.setdefault(id(task), set()).add(bid)
+            task_quantities[id(task)] = task_quantities.get(id(task), Decimal(0)) + Decimal(str(linked_quantity))
         needs, options = {}, {}
         for task in weaves:
             bid = task.batch_id
@@ -6967,29 +7087,115 @@ class ScheduleService:
                 for m in candidates]
 
         def evaluate():
-            local = {**context, 'selected': []} if context else {}
-            missing, blocked, checks = 0, 0, {}
-            for task in sorted(weaves, key=lambda t: (t.start_at, t.task_no)):
-                if id(task) not in needs:
-                    continue
-                need, param = needs[id(task)]
-                machine = machines[task.machine_id]
-                dye_starts = [t.start_at for t in tasks if role(t) == 'DYE'
-                              and members.get(id(t), set()) & members.get(id(task), set())]
-                start = min([task.start_at] + dye_starts)
-                value = dict(task_id=task.id or -id(task), start_at=start, end_at=task.end_at,
-                    machine_code=machine.machine_code, machine_model=machine.machine_model,
-                    machine_workshop_id=machine.workshop_id)
-                picks = ReadinessService._choose_resources(local, value, 'BEAM',
-                    param.get('preferred_beam_code') or param.get('beam_code'), need,
-                    required_beam_type=param.get('beam_type'),
-                    preferred_machine_model=param.get('preferred_machine_model'))
-                shortage = max(0, need - len(picks))
-                missing += shortage
-                blocked += int(shortage > 0)
-                checks[id(task)] = dict(shortage=shortage)
-                local['selected'].extend(('BEAM', code, start, task.end_at) for _, code in picks)
-            return missing, blocked, checks
+            # The trial's first placement uses a conservative plant-level estimate.
+            # Once temporary beam picks are known, split meters by actual beam
+            # capacities when speeds differ, then place the whole route again.
+            original = [(task, task.start_at, task.end_at,
+                         list(getattr(task, "_calendar_segments", None) or [])) for task in tasks]
+            for _attempt in range(4):
+                local = {**context, 'selected': []} if context else {}
+                missing, blocked, checks, changed_tasks = 0, 0, {}, []
+                for task in sorted(weaves, key=lambda t: (t.start_at, t.task_no)):
+                    if id(task) not in needs:
+                        blocked += 1
+                        missing += 1
+                        checks[id(task)] = dict(shortage=1, reason=(
+                            f"织造任务 {task.task_no} 缺少织轴需求依据，当前使用预估工时。"
+                        ))
+                        continue
+                    need, param = needs[id(task)]
+                    machine = machines[task.machine_id]
+                    quantity = task_quantities.get(id(task), Decimal(str(batches[task.batch_id]['quantity'])))
+                    dye_starts = [t.start_at for t in tasks if role(t) == 'DYE'
+                                  and members.get(id(t), set()) & members.get(id(task), set())]
+                    start = min([task.start_at] + dye_starts)
+                    value = dict(task_id=task.id or -id(task), start_at=start, end_at=task.end_at,
+                        machine_code=machine.machine_code, machine_model=machine.machine_model,
+                        machine_workshop_id=machine.workshop_id)
+                    picks = ReadinessService._choose_resources(local, value, 'BEAM',
+                        param.get('preferred_beam_code') or param.get('beam_code'), need,
+                        required_beam_type=param.get('beam_type'),
+                        preferred_machine_model=param.get('preferred_machine_model'))
+                    local['selected'].extend(('BEAM', code, start, task.end_at) for _, code in picks)
+                    # Match confirmation: add beams in selection order until mixed types cover the task.
+                    while True:
+                        allocation_rows = [
+                            (row.get('beam_type'), row.get('capacity'), row.get('capacity_unit'))
+                            for _, code in picks if (row := beam_by_code.get(code)) is not None
+                        ]
+                        shortage = max(0, need - len(picks), len(picks) - len(allocation_rows))
+                        kinds = {normalize_beam_type(row[0]) for row in allocation_rows}
+                        if shortage or len(kinds) <= 1:
+                            break
+                        capacities = []
+                        for _, capacity, unit in allocation_rows:
+                            try:
+                                meters = Decimal(str(capacity))
+                            except (InvalidOperation, TypeError, ValueError):
+                                break
+                            if not meters.is_finite() or meters <= 0 or str(unit or '').strip().upper() not in (
+                                '', 'M', 'METER', 'METERS', '米'
+                            ):
+                                break
+                            capacities.append(meters)
+                        if len(capacities) != len(allocation_rows):
+                            shortage = 1
+                            break
+                        if sum(capacities) >= quantity:
+                            break
+                        extra = ReadinessService._choose_resources(local, value, 'BEAM',
+                            param.get('preferred_beam_code') or param.get('beam_code'), 1,
+                            required_beam_type=param.get('beam_type'),
+                            preferred_machine_model=param.get('preferred_machine_model'))
+                        if not extra:
+                            shortage = 1
+                            break
+                        picks.extend(extra)
+                        local['selected'].extend(('BEAM', code, start, task.end_at) for _, code in extra)
+                    missing += shortage
+                    blocked += int(shortage > 0)
+                    checks[id(task)] = dict(shortage=shortage, allocations=allocation_rows or [])
+                    if shortage:
+                        checks[id(task)]['reason'] = (
+                            f"织造任务 {task.task_no} 的实选织轴根数或米容量不足，"
+                            "无法按实轴类型和容量完成时长复算。"
+                        )
+                    if shortage or not allocation_rows:
+                        continue  # Keep the conservative estimate; the trial reports shortage.
+                    try:
+                        required_minutes = cls._machine_minutes(
+                            operations[task.process_operation_id], machine, quantity,
+                            mappings(batches[task.batch_id], operations[task.process_operation_id]),
+                            'actual', owner_product_id=batches[task.batch_id]['product_id'],
+                            owner_batch_id=task.batch_id, production_rates=production_rates,
+                            beam_allocations=allocation_rows,
+                        )
+                    except (CustomException, ValueError) as exc:
+                        checks[id(task)]['shortage'] = max(1, shortage)
+                        checks[id(task)]['reason'] = str(exc)
+                        missing += int(shortage == 0)
+                        blocked += int(shortage == 0)
+                        continue
+                    current_minutes = sum(
+                        max(0, int((end - begin).total_seconds() // 60))
+                        for begin, end in (getattr(task, "_calendar_segments", None) or [(task.start_at, task.end_at)])
+                    )
+                    if current_minutes != required_minutes:
+                        task.end_at = task.start_at + timedelta(minutes=required_minutes)
+                        task._calendar_segments = [(task.start_at, task.end_at)]
+                        changed_tasks.append(task)
+                if not changed_tasks:
+                    return missing, blocked, checks
+                placement = replan()
+                failure = next((row for row in placement if row['strategy'] == 'FAILED'), None)
+                if failure:
+                    break
+            reason = (failure.get('reason') if failure else None) or '可用织轴与生产时窗未能稳定匹配'
+            for task in changed_tasks:
+                checks[id(task)].update(shortage=1, reason=f"任务 {task.task_no} 使用预估工时：{reason}")
+            for task, start, end, segments in original:
+                task.start_at, task.end_at, task._calendar_segments = start, end, segments
+            return missing + len(changed_tasks), blocked + len(changed_tasks), checks
 
         return await asyncio.to_thread(select_joint_machines, tasks, options, replan, evaluate)
 
@@ -7198,7 +7404,110 @@ class ScheduleService:
         return {task_id: tuple(batch_ids) for task_id, batch_ids in grouped.items()}
 
     @classmethod
-    async def _refresh_formal_candidate(cls, session, tenant_id, plan, tasks, *, window_rules=None):
+    async def _selected_beam_allocations(cls, session, tenant_id, task):
+        ids = list(task.beam_ids or ([task.beam_id] if task.beam_id else []))
+        if not ids:
+            raise CustomException(msg=f"任务 {task.task_no} 没有可用于计时的织轴", status_code=400)
+        beams = (await session.scalars(select(BeamModel).where(
+            BeamModel.tenant_id == tenant_id, BeamModel.id.in_(ids)))).all()
+        by_id = {int(beam.id): beam for beam in beams}
+        if any(int(beam_id) not in by_id for beam_id in ids):
+            raise CustomException(msg=f"任务 {task.task_no} 的织轴不存在", status_code=400)
+        return [(str(by_id[int(beam_id)].beam_type or "").strip(),
+                 by_id[int(beam_id)].capacity, by_id[int(beam_id)].capacity_unit) for beam_id in ids]
+
+    @classmethod
+    async def _validate_selected_beam_duration(cls, session, tenant_id, task, machine, segments=None):
+        machine_text = " ".join(str(v or "") for v in
+            (machine.machine_code, machine.machine_type, machine.machine_name)).upper()
+        if not any(marker in machine_text for marker in ("WEAVE", "织", "LOOM")):
+            return
+        row = (await session.execute(text("""
+            SELECT b.id, b.route_id, b.quantity, sol.product_id, o.operation_code, o.operation_name
+            FROM public.xinlan_production_batch b
+            JOIN public.xinlan_production_order po ON po.id=b.production_order_id AND po.tenant_id=b.tenant_id
+            JOIN public.xinlan_sales_order_line sol ON sol.id=po.sales_order_line_id AND sol.tenant_id=po.tenant_id
+            JOIN public.xinlan_process_operation p ON p.id=:operation AND p.tenant_id=b.tenant_id
+            JOIN public.xinlan_operation o ON o.id=p.operation_id AND o.tenant_id=p.tenant_id
+            WHERE b.id=:batch AND b.tenant_id=:tenant
+        """), {"operation": task.process_operation_id, "batch": task.batch_id, "tenant": tenant_id})).mappings().one_or_none()
+        operation = await session.scalar(select(ProcessOperationModel).where(
+            ProcessOperationModel.tenant_id == tenant_id, ProcessOperationModel.id == task.process_operation_id))
+        if row is None or operation is None:
+            raise CustomException(msg=f"任务 {task.task_no} 缺少织造工时数据", status_code=400)
+        batch = dict(row)
+        quantity = await session.scalar(select(func.sum(ScheduleTaskBatchModel.quantity)).where(
+            ScheduleTaskBatchModel.tenant_id == tenant_id, ScheduleTaskBatchModel.task_id == task.id))
+        quantity = Decimal(str(quantity or batch["quantity"]))
+        rates = await cls._load_production_rates(session, tenant_id,
+            {operation.operation_id: (batch["operation_code"], batch["operation_name"])},
+            [batch["product_id"]], batch_rows=[batch])
+        required = cls._machine_minutes(operation, machine, quantity, [], "actual",
+            owner_product_id=batch["product_id"],
+            owner_batch_id=batch["id"], production_rates=rates,
+            beam_allocations=await cls._selected_beam_allocations(session, tenant_id, task))
+        calendars = (await session.scalars(select(ResourceCalendarModel).where(
+            ResourceCalendarModel.tenant_id == tenant_id,
+            ResourceCalendarModel.resource_type == "MACHINE"))).all()
+        templates = (await session.scalars(select(ShiftTemplateModel).where(
+            ShiftTemplateModel.tenant_id == tenant_id, ShiftTemplateModel.active.is_(True)))).all()
+        horizon = max(1, ceil((task.end_at - task.start_at).total_seconds() / 60))
+        spans = cls._calendar_availability([machine], calendars,
+            {t.id: {"shifts": t.shifts or []} for t in templates}, task.start_at, horizon).get(machine.id, [])
+        windows = [(segment.start_at, segment.end_at) for segment in segments] if segments else [
+            (task.start_at, task.end_at)]
+        available = sum((max(0, (min(end, window_end) - max(start, window_start)).total_seconds())
+                         for start, end in spans for window_start, window_end in windows), 0) / 60
+        if available < required:
+            raise CustomException(msg=f"任务 {task.task_no} 的班次内可加工时长不足，所选织轴需要 {required} 分钟，请重新排产", status_code=400)
+
+    @classmethod
+    async def _preview_weaving_allocations(cls, session, tenant_id, tasks):
+        machine_ids = {task.machine_id for task in tasks if task.machine_id is not None}
+        machines = {m.id: m for m in (await session.scalars(select(MachineModel).where(
+            MachineModel.tenant_id == tenant_id, MachineModel.id.in_(machine_ids)))).all()}
+        blocked, pending, allocations, selected_ids = set(), [], {}, {}
+        for task in tasks:
+            machine = machines.get(task.machine_id)
+            if not machine:
+                continue
+            machine_text = " ".join(str(value or "") for value in
+                (machine.machine_code, machine.machine_type, machine.machine_name)).upper()
+            if not any(marker in machine_text for marker in ("WEAVE", "织", "LOOM")):
+                continue
+            original = (task.beam_id, list(task.beam_ids or []), task.beam_demand_qty,
+                        task.reed_specification, task.reed_required_qty)
+            try:
+                resources = await cls._task_support_resources(session, tenant_id, task, machine,
+                    blocked_resource_codes=blocked, soft=True, extra_reservations=pending)
+                ids = tuple(task.beam_ids or [])
+                if not any(kind == "BEAM" for kind, _ in resources) or not ids or len(ids) < (task.beam_demand_qty or 0):
+                    raise CustomException(msg=f"任务 {task.task_no} 的可用织轴不足，不能确定织造时长", status_code=400)
+                allocations[task.id] = await cls._selected_beam_allocations(session, tenant_id, task)
+                selected_ids[task.id] = ids
+                blocked.update(code for kind, code in resources if kind in {"BEAM", "COMB"})
+                pending.extend(SimpleNamespace(task_id=task.id, resource_type=kind, resource_code=code,
+                    resource_specification=code if kind == "COMB" else None,
+                    reserved_qty=task.reed_required_qty if kind == "COMB" else None,
+                    reserved_from=(getattr(task, "_beam_reserved_from", task.start_at) if kind == "BEAM"
+                                   else getattr(task, "_reed_reserved_from", task.start_at)),
+                    reserved_to=(getattr(task, "_reed_reserved_to", task.end_at) if kind == "COMB"
+                                 else task.end_at)) for kind, code in resources)
+            finally:
+                (task.beam_id, task.beam_ids, task.beam_demand_qty,
+                 task.reed_specification, task.reed_required_qty) = original
+        return allocations, selected_ids
+
+    @staticmethod
+    def _beam_duration_signature(allocations):
+        types = {str(item[0] or "").strip() for item in allocations}
+        if len(types) == 1:
+            return (next(iter(types)),)
+        return tuple((item[0], item[1], item[2]) for item in allocations)
+
+    @classmethod
+    async def _refresh_formal_candidate(cls, session, tenant_id, plan, tasks, *, window_rules=None,
+                                        beam_allocations_by_task=None):
         """正式确认重读交期、日历、占用并倒排；不移动人工版本或正式任务。"""
         if not tasks or any(t.lock_state == "LOCKED" or t.status != "PLANNED"
                             or (t.version or 1) > 1 for t in tasks):
@@ -7331,6 +7640,7 @@ class ScheduleService:
             {row["operation_id"]: (row["operation_code"], row.get("operation_name"))
              for row in logical_route_rows if row["operation_id"] in task_operation_ids},
             [batch["product_id"] for batch in batches.values()],
+            batch_rows=list(batches.values()),
         )
         # 试排后维护的产能与批次数量也必须参与正式倒排，不能继续沿用旧时长。
         for task in tasks:
@@ -7338,6 +7648,7 @@ class ScheduleService:
             total = sum((Decimal(str(l.quantity)) for l in links if l.task_id == task.id), Decimal(0))
             if not total:
                 total = Decimal(str(batch["quantity"]))  # explicit legacy mode validated above
+            allocations = (beam_allocations_by_task or {}).get(task.id)
             minutes = cls._machine_minutes(
                 op, machine_by_id[task.machine_id], total,
                 cls._scoped_mappings(
@@ -7345,6 +7656,8 @@ class ScheduleService:
                     formal_scope.get(batch["product_id"]),
                 ),
                 basis, owner_product_id=batch["product_id"], production_rates=production_rates,
+                owner_batch_id=batch.get("id"),
+                beam_allocations=allocations,
             )
             task._calendar_segments = [(task.start_at, task.start_at + timedelta(minutes=minutes))]
 
@@ -7602,7 +7915,34 @@ class ScheduleService:
         operational_rules = await get_json_param(
             "xinlan_operational_rules", session, tenant_id=tenant_id)
         window_rules = preparation_rules(operational_rules, require_explicit=True)
-        await cls._refresh_formal_candidate(session, tenant_id, plan, tasks, window_rules=window_rules)
+        automatic_formal_refresh = all(
+            t.lock_state != "LOCKED" and t.status == "PLANNED" and (t.version or 1) <= 1
+            for t in tasks
+        )
+        # 先刷新旧试排窗口；参数轴型缺失时由后续实选轴型提供计时依据。
+        initial_speed_error = None
+        try:
+            await cls._refresh_formal_candidate(session, tenant_id, plan, tasks, window_rules=window_rules)
+        except MissingWeavingRate as exc:
+            initial_speed_error = exc
+        # 织轴可用性依赖时间窗，时间窗又依赖所选轴型车速；迭代到选轴不再变化。
+        preview_allocations, preview_ids = await cls._preview_weaving_allocations(session, tenant_id, tasks)
+        if initial_speed_error is not None and not preview_allocations:
+            raise initial_speed_error
+        for _ in range(5):
+            if not preview_allocations:
+                break
+            await cls._refresh_formal_candidate(session, tenant_id, plan, tasks,
+                window_rules=window_rules, beam_allocations_by_task=preview_allocations)
+            next_allocations, next_ids = await cls._preview_weaving_allocations(session, tenant_id, tasks)
+            if {key: cls._beam_duration_signature(value) for key, value in next_allocations.items()} == {
+                key: cls._beam_duration_signature(value) for key, value in preview_allocations.items()
+            }:
+                preview_allocations, preview_ids = next_allocations, next_ids
+                break
+            preview_allocations, preview_ids = next_allocations, next_ids
+        else:
+            raise CustomException(msg="织轴与排产时窗未能稳定，请重新排产", status_code=400)
         affected_batches = {int(t.batch_id) for t in tasks if t.batch_id is not None}
         for task in tasks:
             affected_batches.update(task_batch_ids.get(int(task.id), ()))
@@ -7825,6 +8165,13 @@ class ScheduleService:
                 blocked_resource_codes=planned_support_codes,
                 extra_reservations=pending_reservations,
             )
+            if task.id in preview_allocations and cls._beam_duration_signature(
+                await cls._selected_beam_allocations(session, tenant_id, task)
+            ) != cls._beam_duration_signature(preview_allocations[task.id]):
+                raise CustomException(msg=f"任务 {task.task_no} 的实选织轴类型或米数发生变化，请重新排产", status_code=400)
+            if not automatic_formal_refresh:
+                await cls._validate_selected_beam_duration(
+                    session, tenant_id, task, machine, segments_by_task.get(int(task.id)))
             task_specs[task.id] = cls._reservation_specs(machine, support_resources)
             planned_support_codes.update(
                 code for resource_type, code in support_resources if resource_type in {"BEAM", "COMB"}
@@ -8065,6 +8412,7 @@ class ScheduleService:
                 raise CustomException(msg="任务设备不可用，不能锁定", status_code=400)
             machines = [machine]
             support_resources = await cls._task_support_resources(session, tenant_id, task, machine)
+            await cls._validate_selected_beam_duration(session, tenant_id, task, machine)
             reservation_specs = cls._reservation_specs(machine, support_resources)
             await cls._lock_reservation_resources(session, tenant_id, reservation_specs)
             await cls._assert_dye_changeover(session, tenant_id, [task], {machine.id: machine})
@@ -8639,6 +8987,7 @@ class ScheduleService:
         if machine is None or machine.status != "AVAILABLE":
             raise CustomException(msg="目标设备不可用，不能调整", status_code=400)
         support_resources = await cls._task_support_resources(session, tenant_id, task, machine)
+        await cls._validate_selected_beam_duration(session, tenant_id, task, machine)
         reservation_specs = cls._reservation_specs(machine, support_resources)
         await cls._lock_reservation_resources(session, tenant_id, reservation_specs)
         if not _manual_locked:
@@ -9529,6 +9878,7 @@ class ScheduleService:
         due_at: datetime,
         quantity: Decimal,
         product_id: int,
+        batch_id: int | None = None,
         capacity_basis: str,
         scope_product_ids: set[int] | None = None,
         high_capacity: bool = True,
@@ -9562,7 +9912,10 @@ class ScheduleService:
                     owner_product_id=product_id,
                 )
                 and (production_rates is None or production_rates.allows(
-                    operation.operation_id, product_id, machine.machine_code
+                    operation.operation_id, product_id, machine.machine_code,
+                    batch_id=batch_id,
+                    workshop_name=(production_rates.workshop_names.get(getattr(machine, "workshop_id", None))
+                        if production_rates else None),
                 ))
             ]
             if not eligible_machines:
@@ -9608,6 +9961,7 @@ class ScheduleService:
                     operation, machine, quantity, operation_mappings, capacity_basis,
                     owner_product_id=product_id,
                     production_rates=production_rates,
+                    owner_batch_id=batch_id,
                 )
                 for machine in eligible_machines
             }
@@ -9927,8 +10281,9 @@ class ScheduleService:
             "scope_product_ids": mapping_scope.get(batch["product_id"]),
             "high_capacity": insert_params["high_capacity"],
             "production_rates": await cls._load_production_rates(
-                session, tenant_id, operation_names, [batch["product_id"]],
+                session, tenant_id, operation_names, [batch["product_id"]], batch_rows=[batch],
             ),
+            "batch_id": batch["id"],
         }
         simulation = cls._simulate_insert_steps(**insert_kwargs)
         steps = simulation["steps"]

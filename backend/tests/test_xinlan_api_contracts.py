@@ -446,14 +446,22 @@ def test_xinlan_schedule_routes_require_expected_permissions() -> None:
     assert actual == expected
 
 
-def test_production_batch_routes_require_schedule_permissions() -> None:
-    """生产批次确认沿用排产查询和确认权限，避免出现无保护写接口。"""
+def test_production_batch_routes_require_business_permissions() -> None:
+    """生产批次和产能配置接口分别检查排产权限和资源配置权限。"""
 
     expected = {
         ("GET", "/production-batches"): "module_xinlan:schedule:query",
         ("GET", "/production-batches/{batch_id}"): "module_xinlan:schedule:query",
         ("GET", "/production-batches/by-order/{production_order_no}/context"): "module_xinlan:schedule:query",
         ("GET", "/production-batches/order-summaries"): "module_xinlan:schedule:query",
+        ("GET", "/production-batches/capacity/workshop-efficiency"): "module_xinlan:resource_mapping:query",
+        ("PUT", "/production-batches/capacity/workshop-efficiency"): "module_xinlan:resource_mapping:update",
+        ("GET", "/production-batches/dye-capacity"): "module_xinlan:resource_mapping:query",
+        ("PUT", "/production-batches/dye-capacity/efficiency"): "module_xinlan:resource_mapping:update",
+        ("GET", "/production-batches/weaving-cards"): "module_xinlan:resource_mapping:query",
+        ("GET", "/production-batches/weaving-speeds"): "module_xinlan:resource_mapping:query",
+        ("PUT", "/production-batches/weaving-speeds"): "module_xinlan:resource_mapping:update",
+        ("PUT", "/production-batches/weaving-cards/{source_id}/efficiency"): "module_xinlan:resource_mapping:update",
             ("POST", "/production-batches/by-order/{production_order_no}/confirm"): "module_xinlan:schedule:confirm",
             ("POST", "/production-batches/sync"): "module_xinlan:schedule:query",
             ("POST", "/production-batches/by-order/{production_order_no}/confirm-split-merge"): "module_xinlan:schedule:confirm",

@@ -5,7 +5,7 @@
 <meta charset="utf-8"/>
 <meta content="width=device-width,initial-scale=1" name="viewport"/>
 <title>鑫兰辅助排程系统 - 染织联动计划排产</title>
-<link href="assets/css/plan-schedule.css?v=20261105-merged-conclusion-v14" rel="stylesheet"/>
+<link href="assets/css/plan-schedule.css?v=20261202-workshop-select" rel="stylesheet"/>
 <link href="assets/css/p0-interaction-safety.css" rel="stylesheet"/>
 <link href="assets/css/mes-dispatch-overview.css?v=20261105-dispatch-readable" rel="stylesheet"/>
 <link href="assets/css/aps-closed-loop-fixes.css?v=20261201-overview-rows" rel="stylesheet"/>
@@ -1067,8 +1067,9 @@
 
 <div class="setting-panel p0-panel" data-search="染色 织造 产能配置 车速 效率" id="panel-capacity">
 <div class="panel-heading"><div class="panel-icon">▥</div><div><div class="panel-title">产能配置</div><div class="panel-sub">查看染色和织造产能相关数据。</div></div></div>
-<div class="section-card"><div class="section-head"><div class="section-title">染色产能</div><div class="section-tip">按实际上机时间取最近记录；缺时间时展示原始记录。日产能按 24 小时折算，效率默认 100%</div></div><div class="table-wrap"><table class="p0-data-table"><thead><tr><th>染色类型</th><th>产品 / 工艺</th><th>机台</th><th>车速</th><th>车速时间</th><th>理论产能</th><th>效率</th><th>有效产能</th><th>来源</th></tr></thead><tbody id="p0DyeCapacityBody"><tr><td colspan="9" class="empty-cell">正在加载染色产能…</td></tr></tbody></table></div><div class="p0-inline-note" id="p0DyeCapacityStatus" role="status" aria-live="polite"></div><div class="p0-head-actions" style="justify-content:flex-end;padding:8px 12px"><button class="btn small" id="p0DyeCapacityPrev" type="button">上一页</button><span id="p0DyeCapacityPage" class="p0-inline-note">第 1 页</span><button class="btn small" id="p0DyeCapacityNext" type="button">下一页</button></div></div>
-<div class="section-card"><div class="section-head"><div class="section-title">织造产能配置</div><div class="section-tip">织轴工艺卡车速来自 ERP，效率默认 100%</div></div><div class="table-wrap"><table class="p0-data-table"><thead><tr><th>织轴号</th><th>织机号</th><th>产品号</th><th>车速</th><th>效率</th><th>操作</th></tr></thead><tbody id="p0WeavingCapacityBody"><tr><td colspan="6" class="empty-cell">正在加载织造配置…</td></tr></tbody></table></div><div class="p0-inline-note" id="p0WeavingCapacityStatus" role="status" aria-live="polite"></div><div class="p0-head-actions" style="justify-content:flex-end;padding:8px 12px"><button class="btn small" id="p0WeavingCapacityPrev" type="button">上一页</button><span id="p0WeavingCapacityPage" class="p0-inline-note">第 1 页</span><button class="btn small" id="p0WeavingCapacityNext" type="button">下一页</button></div></div>
+<div class="section-card"><div class="section-head"><div class="section-title">染色产能</div><div class="section-tip">每台机按实际上机时间取最近车速，日产能按 24 小时折算</div></div><div class="table-wrap"><table class="p0-data-table"><thead><tr><th>染色类型</th><th>机台</th><th>车速</th><th>车速时间</th><th>理论产能</th><th>有效产能</th><th>来源</th></tr></thead><tbody id="p0DyeCapacityBody"><tr><td colspan="7" class="empty-cell">正在加载染色产能…</td></tr></tbody></table></div><div class="p0-inline-note" id="p0DyeCapacityStatus" role="status" aria-live="polite"></div><div class="p0-head-actions" style="justify-content:flex-end;padding:8px 12px"><button class="btn small" id="p0DyeCapacityPrev" type="button">上一页</button><span id="p0DyeCapacityPage" class="p0-inline-note">第 1 页</span><button class="btn small" id="p0DyeCapacityNext" type="button">下一页</button></div></div>
+<div class="section-card"><div class="section-head"><div class="section-title">车间效率矩阵</div><div class="section-tip">染色、织造车间效率；未维护时按 100% 计算</div></div><div class="table-wrap"><table class="p0-data-table compact"><thead><tr><th>车间类型</th><th>车间</th><th>效率</th><th>操作</th></tr></thead><tbody id="p0WorkshopEfficiencyBody"><tr><td colspan="4" class="empty-cell">正在加载车间效率…</td></tr></tbody></table></div><div class="p0-inline-note" id="p0WorkshopEfficiencyStatus" role="status" aria-live="polite"></div></div>
+<div class="section-card"><div class="section-head"><div class="section-title">织造车速配置</div><div class="section-tip">按分厂和织轴类型维护车速，车速须大于 0</div></div><div class="table-wrap"><table class="p0-data-table"><thead><tr><th>分厂</th><th>织轴类型</th><th>车速</th><th>操作</th></tr></thead><tbody id="p0WeavingCapacityBody"><tr><td colspan="4" class="empty-cell">正在加载织造配置…</td></tr></tbody></table></div><div class="p0-inline-note" id="p0WeavingCapacityStatus" role="status" aria-live="polite"></div><div class="p0-head-actions" style="justify-content:flex-end;padding:8px 12px"><button class="btn small" id="p0WeavingCapacityPrev" type="button">上一页</button><span id="p0WeavingCapacityPage" class="p0-inline-note">第 1 页</span><button class="btn small" id="p0WeavingCapacityNext" type="button">下一页</button></div></div>
 </div>
 <div class="setting-panel p0-panel" data-search="统一资源日历 班次 工厂 车间 产线 设备 日历继承 工作时间" id="panel-shiftcalendar">
 <div class="panel-heading"><div class="panel-icon">◴</div><div><div class="panel-title">统一资源日历与班次</div><div class="panel-sub">按工厂→车间→工作中心→设备分层继承班次，并叠加节假日、保养和故障例外；排产仅在有效生产日搜索时窗。</div></div><div class="p0-head-actions"><button class="btn" id="p0SyncCalendar">同步至车间日历</button><button class="btn primary" id="p0AddCalendar">＋ 新增资源日历</button></div></div>
@@ -1535,7 +1536,7 @@
 <script src="assets/js/warp-beam.js?v=20261105-joint-beam-v1"></script>
 <script src="assets/js/workshop-calendar.js?v=20261202-workshop-options"></script>
 <script src="assets/js/system-settings.js?v=20261130-dye-changeover"></script>
-<script src="assets/js/p0-foundation.js?v=20261202-dye-rates"></script>
+<script src="assets/js/p0-foundation.js?v=20261202-weaving-speeds"></script>
 <script src="assets/js/p0-governance.js?v=20261113-rule-publish"></script>
 <script src="assets/js/yarn-inventory.js"></script>
 <script src="assets/js/purchase-plan.js"></script>

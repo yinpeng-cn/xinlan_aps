@@ -23,118 +23,88 @@ def _raise_if_migration_missing(exc: DBAPIError) -> None:
         ) from exc
 
 
-_DYE_SOURCE = """
+_LATEST_DYE_SPEEDS = """
 WITH dye_source AS (
     SELECT '片染'::text AS dye_type,
-           p.itemno::text AS product,
-           p.jitai::text AS machine,
-           p.chesu::text AS speed,
+           upper(trim(p.jitai)) AS machine,
+           trim(p.chesu) AS speed,
            NULL::timestamp AS speed_at,
            p.planid::text AS source_id,
-           'stg_raw_x_craft_pianranplan'::text AS source,
            p.etl_ts AS source_order_at,
            false AS has_actual_time_source
     FROM stg.stg_raw_x_craft_pianranplan p
-    WHERE NULLIF(trim(p.itemno), '') IS NOT NULL
-      AND NULLIF(trim(p.jitai), '') IS NOT NULL
-      AND NULLIF(trim(p.chesu), '') IS NOT NULL
-      AND NULLIF(trim(p.planid), '') IS NOT NULL
     UNION ALL
-    SELECT '束染'::text AS dye_type,
-           p.itemno::text AS product,
-           p.jitai::text AS machine,
-           p.srchesu::text AS speed,
-           p.shuranshijian AS speed_at,
-           p.planid::text AS source_id,
-           'stg_raw_x_craft_shuranplan'::text AS source,
-           p.etl_ts AS source_order_at,
-           true AS has_actual_time_source
+    SELECT '束染'::text, upper(trim(p.jitai)), trim(p.srchesu),
+           p.shuranshijian AS speed_at, p.planid::text, p.etl_ts, true
     FROM stg.stg_raw_x_craft_shuranplan p
-    WHERE NULLIF(trim(p.itemno), '') IS NOT NULL
-      AND NULLIF(trim(p.jitai), '') IS NOT NULL
-      AND NULLIF(trim(p.srchesu), '') IS NOT NULL
-      AND NULLIF(trim(p.planid), '') IS NOT NULL
-), valid_speeds AS (
-    SELECT s.*, CASE WHEN trim(speed) ~ '^[0-9]+([.][0-9]+)?$'
-                     THEN trim(speed)::numeric END AS speed_m_per_min
+), parsed AS (
+    SELECT s.*, CASE WHEN speed ~ '^[0-9]+([.][0-9]+)?$'
+                     THEN speed::numeric END AS speed_m_per_min
     FROM dye_source s
+    WHERE NULLIF(machine, '') IS NOT NULL
+), dye_ranked AS (
+    SELECT s.*,
+           row_number() OVER (machine_history ORDER BY speed_at DESC NULLS LAST,
+               source_order_at DESC NULLS LAST, source_id DESC NULLS LAST) AS scope_rank,
+           count(speed_at) OVER machine_history AS timed_count,
+           min(speed_m_per_min) OVER machine_history AS min_speed,
+           max(speed_m_per_min) OVER machine_history AS max_speed
+    FROM parsed s
+    WHERE speed_m_per_min > 0
+    WINDOW machine_history AS (PARTITION BY dye_type, machine)
+), latest_speeds AS (
+    SELECT dye_type, machine, speed_at, source_id, has_actual_time_source,
+           CASE WHEN timed_count > 0 OR min_speed = max_speed
+                THEN speed_m_per_min END AS current_speed
+    FROM dye_ranked
+    WHERE scope_rank = 1
 )
 """
 
-_LIST_SQL = text(
-    _DYE_SOURCE + """
-, dye_ranked AS (
-    SELECT s.*,
-           row_number() OVER (
-               PARTITION BY s.dye_type, s.product, s.machine
-               ORDER BY s.speed_at DESC NULLS LAST,
-                        s.source_order_at DESC NULLS LAST,
-                        s.source_id DESC NULLS LAST
-           ) AS scope_rank,
-           count(s.speed_at) OVER (
-               PARTITION BY s.dye_type, s.product, s.machine
-           ) AS timed_count
-    FROM valid_speeds s
-    WHERE s.speed_m_per_min > 0
-), eligible AS MATERIALIZED (
-    SELECT * FROM dye_ranked WHERE timed_count = 0 OR scope_rank = 1
-), selected AS MATERIALIZED (
-    SELECT * FROM eligible
-    ORDER BY dye_type, product, machine, speed_at DESC NULLS LAST,
-             source_order_at DESC NULLS LAST, source_id DESC NULLS LAST
-    LIMIT :page_size OFFSET :offset
-)
-SELECT (SELECT COUNT(*) FROM eligible) AS total,
+_LIST_SQL = text(_LATEST_DYE_SPEEDS + """
+SELECT (SELECT COUNT(*) FROM latest_speeds) AS total,
        COALESCE(jsonb_agg(jsonb_build_object(
            'dye_type', s.dye_type,
-           'product', s.product,
            'machine', s.machine,
-           'speed', s.speed,
+           'speed', s.current_speed,
            'speed_at', s.speed_at,
            'speed_time_status', CASE
-               WHEN s.has_actual_time_source AND s.speed_at IS NOT NULL THEN 'available'
+               WHEN s.current_speed IS NULL THEN 'ambiguous'
+               WHEN s.speed_at IS NOT NULL THEN 'available'
                WHEN s.has_actual_time_source THEN 'missing'
                ELSE 'column_unavailable'
            END,
-           'theoretical_capacity', s.speed_m_per_min * 1440,
-           'effective_capacity', s.speed_m_per_min * 1440 * COALESCE(o.efficiency_percent, 100) / 100,
-           'capacity_status', 'available',
+           'theoretical_capacity', s.current_speed * 1440,
+           'effective_capacity', s.current_speed * 1440 * COALESCE(w.efficiency_percent, 100) / 100,
+           'capacity_status', CASE WHEN s.current_speed IS NULL THEN 'missing_time' ELSE 'available' END,
            'capacity_unit', '米/日',
            'speed_unit', '米/分钟',
-           'efficiency_percent', COALESCE(o.efficiency_percent, 100),
            'source_id', s.source_id,
            'source', CASE
+               WHEN s.current_speed IS NULL THEN '车速有多条且不同，待补齐实际上机时间'
                WHEN s.dye_type = '束染' THEN '束染计划（stg_raw_x_craft_shuranplan）'
                WHEN s.has_actual_time_source THEN '片染计划（stg_raw_x_craft_pianranplan）'
                ELSE '片染计划（实际上机时间列未同步）'
            END
-       ) ORDER BY s.dye_type, s.product, s.machine, s.speed_at DESC NULLS LAST,
-                  s.source_order_at DESC NULLS LAST, s.source_id DESC NULLS LAST),
-       '[]'::jsonb) AS items
-FROM selected s
-LEFT JOIN public.xinlan_dye_capacity_efficiency o
-  ON o.tenant_id = :tenant_id
- AND o.dye_type = s.dye_type
- AND o.product_code = s.product
- AND o.machine_code = s.machine
-"""
-)
+       ) ORDER BY s.dye_type, s.machine), '[]'::jsonb) AS items
+FROM (
+    SELECT * FROM latest_speeds ORDER BY dye_type, machine
+    LIMIT :page_size OFFSET :offset
+) s
+LEFT JOIN LATERAL (
+    SELECT m.workshop_id
+    FROM public.xinlan_machine m
+    WHERE m.tenant_id = :tenant_id AND upper(trim(m.machine_code)) = s.machine
+    ORDER BY (m.machine_code = s.machine) DESC, m.id
+    LIMIT 1
+) m ON true
+LEFT JOIN public.xinlan_workshop w ON w.tenant_id = :tenant_id AND w.id = m.workshop_id
+""")
 
-_RATE_SQL = text(
-    _DYE_SOURCE + """
-SELECT p.id AS product_id, s.dye_type, upper(trim(s.machine)) AS machine_code,
-       s.speed_at, s.speed_m_per_min, COALESCE(o.efficiency_percent, 100) AS efficiency_percent
-FROM valid_speeds s
-JOIN public.xinlan_product p
-  ON p.tenant_id = :tenant_id AND upper(trim(p.product_code)) = upper(trim(s.product))
-LEFT JOIN public.xinlan_dye_capacity_efficiency o
-  ON o.tenant_id = p.tenant_id AND o.dye_type = s.dye_type
- AND o.product_code = s.product AND o.machine_code = s.machine
-WHERE p.id = ANY(:product_ids) AND s.dye_type = ANY(:dye_types)
-  AND s.speed_m_per_min > 0
-ORDER BY s.speed_at DESC NULLS LAST, s.source_order_at DESC NULLS LAST, s.source_id DESC
-"""
-)
+_RATE_SQL = text(_LATEST_DYE_SPEEDS + """
+SELECT dye_type, machine, current_speed
+FROM latest_speeds WHERE dye_type = ANY(:dye_types) AND current_speed > 0
+""")
 
 
 def _with_piece_time(query):
@@ -172,18 +142,16 @@ RETURNING dye_type, product_code, machine_code, efficiency_percent
 )
 
 
-async def list_dye_capacity(session: AsyncSession, tenant_id: str, page: int, page_size: int) -> dict:
+async def list_dye_capacity(
+    session: AsyncSession, tenant_id: str, page: int, page_size: int,
+) -> dict:
     if page < 1 or not 1 <= page_size <= 200:
         raise ValueError("page must be positive and page_size must be between 1 and 200")
-    try:
-        has_piece_time = bool((await session.execute(_PIECE_TIME_COLUMN_SQL)).scalar_one())
-        result = await session.execute(
-            _LIST_SQL_WITH_PIECE_TIME if has_piece_time else _LIST_SQL,
-            {"tenant_id": tenant_id, "page_size": page_size, "offset": (page - 1) * page_size},
-        )
-    except DBAPIError as exc:
-        _raise_if_migration_missing(exc)
-        raise
+    has_piece_time = bool((await session.execute(_PIECE_TIME_COLUMN_SQL)).scalar_one())
+    result = await session.execute(
+        _LIST_SQL_WITH_PIECE_TIME if has_piece_time else _LIST_SQL,
+        {"tenant_id": tenant_id, "page_size": page_size, "offset": (page - 1) * page_size},
+    )
     row = result.mappings().one()
     total = row["total"]
     return {
@@ -196,37 +164,21 @@ async def list_dye_capacity(session: AsyncSession, tenant_id: str, page: int, pa
 
 
 async def load_dye_rates(
-    session: AsyncSession, tenant_id: str, product_ids: set[int], dye_types: set[str]
-) -> dict[str, dict[tuple[int, str], Decimal]]:
-    """Choose an effective m/min speed per dye type, ERP product and machine."""
-    if not product_ids or not dye_types:
+    session: AsyncSession, dye_types: set[str]
+) -> dict[str, dict[str, Decimal]]:
+    """Read the same machine-level ERP speeds displayed on the capacity page."""
+    if not dye_types:
         return {}
-    try:
-        has_piece_time = "片染" in dye_types and bool(
-            (await session.execute(_PIECE_TIME_COLUMN_SQL)).scalar_one()
-        )
-        result = await session.execute(
-            _RATE_SQL_WITH_PIECE_TIME if has_piece_time else _RATE_SQL,
-            {"tenant_id": tenant_id, "product_ids": sorted(product_ids), "dye_types": sorted(dye_types)},
-        )
-    except DBAPIError as exc:
-        _raise_if_migration_missing(exc)
-        raise
-
-    rates: dict[str, dict[tuple[int, str], Decimal]] = {}
-    untimed: dict[tuple[str, int, str], set[Decimal]] = {}
+    has_piece_time = "片染" in dye_types and bool(
+        (await session.execute(_PIECE_TIME_COLUMN_SQL)).scalar_one()
+    )
+    result = await session.execute(
+        _RATE_SQL_WITH_PIECE_TIME if has_piece_time else _RATE_SQL,
+        {"dye_types": sorted(dye_types)},
+    )
+    rates: dict[str, dict[str, Decimal]] = {}
     for row in result.mappings().all():
-        dye_type = row["dye_type"]
-        key = (row["product_id"], row["machine_code"])
-        rate = row["speed_m_per_min"] * row["efficiency_percent"] / 100
-        if row["speed_at"] is not None:
-            rates.setdefault(dye_type, {}).setdefault(key, rate)
-        else:
-            untimed.setdefault((dye_type, *key), set()).add(rate)
-    # A missing timestamp does not affect the calculation if all usable speeds agree.
-    for (dye_type, product_id, machine), candidates in untimed.items():
-        if len(candidates) == 1:
-            rates.setdefault(dye_type, {}).setdefault((product_id, machine), next(iter(candidates)))
+        rates.setdefault(row["dye_type"], {})[row["machine"]] = row["current_speed"]
     return rates
 
 
