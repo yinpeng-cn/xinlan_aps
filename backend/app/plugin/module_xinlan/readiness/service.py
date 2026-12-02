@@ -480,6 +480,7 @@ class ReadinessService:
                         f"纱线 {code} 尚无库存同步记录，无法确认供给状态，请同步后重新检查。",
                     )
                 if yarn.get("has_shortage") or yarn.get("has_spot_shortage"):
+                    has_supply_risk = True
                     arrival_risk = yarn.get("purchase_arrival_risk")
                     arrival_note = ""
                     if arrival_risk == "BUFFER_RISK":
@@ -519,14 +520,13 @@ class ReadinessService:
                     f"{cls._fmt(yarn.get('reserved_qty'))} = {cls._fmt(yarn.get('net_available_qty'))}{unit}，无缺口"
                 )
 
-        has_supply_risk = has_supply_risk or any("最晚备齐风险" in item for item in parts)
         return cls._check(
             "yarn",
             "原纱供给",
             "soft" if has_supply_risk else "hard",
             "warn" if has_supply_risk else "ok",
             f"{len(dye_tasks)}个染色任务原纱供给已同步"
-            + ("，存在最晚备齐风险" if has_shortage_risk else "且无缺口"),
+            + ("，存在最晚备齐风险" if has_supply_risk else "且无缺口"),
             "；".join(parts) + "。",
         )
 
