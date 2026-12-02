@@ -8211,8 +8211,8 @@
       machineCount: allMachines.size,
     };
   }
-  function xinlanWeaveExecutionConclusion(items, toolClass, toolStatus, checksByChain) {
-    if (!items.length) return { className: "warn", text: "设备与资源待核验", detail: "织造任务待生成" };
+  function xinlanWeaveExecutionConclusion(items, toolClass, toolStatus, checksByChain, resourceGroups, beamTimeRisk) {
+    if (!items.length) return { className: "warn", text: "等待生成织造任务", detail: "织造任务待生成" };
     const checks = items.flatMap(({ chain, plan }) => {
       const taskNo = String(plan.backendTaskNo || "").trim();
       return (checksByChain.get(chain) || []).filter((check) => !check.cascade && !check.advisory && (
@@ -8222,17 +8222,32 @@
       ));
     });
     const issues = checks.filter((check) => check.state !== "ok");
-    const detail = [...new Set(issues.map((check) => check.status || check.label).filter(Boolean))].join("；") || toolStatus;
-    if (toolClass === "bad" || issues.some((check) => check.state === "bad")) {
-      return { className: "warn", text: "按资源到位测算", detail: detail || "资源到位后按候选设备与时窗测算" };
-    }
-    if (toolClass !== "ok" || issues.length ||
-      items.some(({ plan }) => !plan.machine || !plan.start)) {
-      return { className: "warn", text: "按资源到位测算", detail: issues.length || toolClass !== "ok" ? detail : "织机或生产时窗待确认" };
+    const waits = [];
+    const unassignedBeam = items.some(({ plan }) =>
+      !xinlanIsOutsourceWeave(plan) &&
+      !plan.backendBeamId && !plan.backendBeamIds?.some(Boolean) &&
+      !plan.beamCodes?.some(Boolean) && !plan.beamReservationWindows?.some((window) => window.beam_code),
+    );
+    const beamShortage = resourceGroups.some((group) => group.beamShortage > 0) ||
+      issues.some((check) => check.key === "beam" && /时窗不足/.test(check.status));
+    if (beamShortage || unassignedBeam) waits.push("空轴");
+    else if (beamTimeRisk || resourceGroups.some((group) => group.late)) waits.push("织轴交接");
+    else if (issues.some((check) => check.key === "beam")) waits.push("织轴校验");
+    if (resourceGroups.some((group) => group.reedShortage > 0) ||
+      issues.some((check) => check.key === "reed" && /不足|库存为0|全部.*上机/.test(check.status))) waits.push("钢筘");
+    else if (issues.some((check) => check.key === "reed")) waits.push("钢筘校验");
+    if (items.some(({ plan }) => !plan.machine) ||
+      issues.some((check) => check.key === "weave_machine")) waits.push("织机");
+    if (items.some(({ plan }) => !plan.start) ||
+      issues.some((check) => check.key === "machine_window")) waits.push("织造时窗");
+    if (waits.length || toolClass !== "ok" || issues.length) {
+      const text = waits.length ? `等待${waits.join("、")}` : "织造资源待核对";
+      const detail = [...new Set(issues.map((check) => check.status || check.label).filter(Boolean))].join("；");
+      return { className: "warn", text, detail: detail || toolStatus };
     }
     return { className: "ok", text: "设备与资源可支持执行", detail: "织机与织轴、钢筘满足当前织造任务" };
   }
-  function xinlanOverviewWeaveCard(scheme, rows, toolClass, toolStatus, allPlanned, checksByChain) {
+  function xinlanOverviewWeaveCard(scheme, rows, toolClass, toolStatus, allPlanned, checksByChain, resourceGroups, beamTimeRisk) {
     const items = (Array.isArray(rows) ? rows : []).filter((row) => row?.plan),
       plans = items.map((row) => row.plan),
       beamLabels = new Set(),
@@ -8290,7 +8305,7 @@
         : hasFixed
           ? "固定工艺指定织机，并校验交期与时窗"
           : "机型、幅宽、交期与设备负荷综合推荐",
-      execution = xinlanWeaveExecutionConclusion(items, toolClass, toolStatus, checksByChain),
+      execution = xinlanWeaveExecutionConclusion(items, toolClass, toolStatus, checksByChain, resourceGroups, beamTimeRisk),
       // 前置条件按实际工艺路线方向描述：织造→片染这类路线织造在前，织轴/钢筘在整经后
       // 交接即可，不能一律写成"染色完成后"；只有全部链路都能判定为织造在前时才换口径。
       weaveFirstKnown = items.length > 0 && items.every(({ chain }) => xinlanChainWarpingWindow(chain).weaveFirst),
@@ -14882,9 +14897,9 @@
     if (!rows.length) return '<div class="weaving-resource-empty">织造任务待生成，工艺资源待匹配</div>';
     if (rows.length === 1 && !rows[0].isMergedOrder) {
       const group = rows[0];
-      return `<div class="single-resource-card ${group.className}" title="${F(`${group.batchText}｜织轴 ${group.beamCodeText} ${group.allocatedSpec || group.beamPrimary?.spec || group.beamType}｜钢筘 ${group.reedSpecText || group.reedSpec} 需求${group.reedQty}把 / 时窗可用${group.reedWindowAvailable}把｜${group.handoverText}｜${group.statusText}`)}">${xinlanSingleResourceSectionHtml("beam", group, true)}${xinlanSingleResourceSectionHtml("reed", group, true)}<div class="single-resource-handover ${group.className}"><span>${F(group.handoverText)}</span><b>${F(group.statusText)}</b></div></div>`;
+      return `<div class="single-resource-card ${group.className}" title="${F(`${group.batchText}｜织轴 ${group.beamCodeText} ${group.allocatedSpec || group.beamPrimary?.spec || group.beamType}｜钢筘 ${group.reedSpecText || group.reedSpec} 需求${group.reedQty}把 / 时窗可用${group.reedWindowAvailable}把｜${group.handoverText}｜${group.statusText}`)}">${xinlanSingleResourceSectionHtml("beam", group, true)}${xinlanSingleResourceSectionHtml("reed", group, true)}<div class="single-resource-handover ${group.className}"><span>${F(group.handoverText)}</span></div></div>`;
     }
-    const compactRow = (group) => `<div class="weaving-resource-compact-row ${group.className}" title="${F(`${group.batchText}｜织轴 ${group.beamCodeText} ${group.beamType} ×${group.batches.length}｜${displaySource(group.beamSourceText)}｜钢筘 ${group.reedSpecText || group.reedSpec} · ${group.batches.length}项任务｜${displaySource(group.reedSourceText)}｜${group.handoverText}｜${group.statusText}`)}"><div class="weaving-resource-item"><b>织轴</b><span class="resource-code-text">${F(group.beamCodeText)}</span><span class="resource-spec-text">${F(group.beamType)}</span><em>×${group.batches.length}</em><i class="resource-source-tag ${group.beamSourceText === "固定工艺" ? "fixed" : "recommended"}">${F(displaySource(group.beamSourceText))}</i></div><div class="weaving-resource-item"><b>钢筘</b><span class="resource-spec-text">${F(group.reedSpecText || group.reedSpec)}</span><em>需求${Number(group.reedQty || group.batches.length)}把 · 可用${Number(group.reedWindowAvailable || 0)}把${Number(group.reedShortage || 0) ? ` · 缺${Number(group.reedShortage)}把` : ""}</em><i class="resource-source-tag ${group.reedSourceText === "固定工艺" ? "fixed" : "recommended"}">${F(displaySource(group.reedSourceText))}</i></div><small class="${group.className}">${F(group.handoverText)} · ${F(group.statusText)}</small></div>`;
+    const compactRow = (group) => `<div class="weaving-resource-compact-row ${group.className}" title="${F(`${group.batchText}｜织轴 ${group.beamCodeText} ${group.beamType} ×${group.batches.length}｜${displaySource(group.beamSourceText)}｜钢筘 ${group.reedSpecText || group.reedSpec} · ${group.batches.length}项任务｜${displaySource(group.reedSourceText)}｜${group.handoverText}｜${group.statusText}`)}"><div class="weaving-resource-item"><b>织轴</b><span class="resource-code-text">${F(group.beamCodeText)}</span><span class="resource-spec-text">${F(group.beamType)}</span><em>×${group.batches.length}</em><i class="resource-source-tag ${group.beamSourceText === "固定工艺" ? "fixed" : "recommended"}">${F(displaySource(group.beamSourceText))}</i></div><div class="weaving-resource-item"><b>钢筘</b><span class="resource-spec-text">${F(group.reedSpecText || group.reedSpec)}</span><em>需求${Number(group.reedQty || group.batches.length)}把 · 可用${Number(group.reedWindowAvailable || 0)}把${Number(group.reedShortage || 0) ? ` · 缺${Number(group.reedShortage)}把` : ""}</em><i class="resource-source-tag ${group.reedSourceText === "固定工艺" ? "fixed" : "recommended"}">${F(displaySource(group.reedSourceText))}</i></div><small class="${group.className}">${F(group.handoverText)}</small></div>`;
     return `<div class="weaving-resource-compact-list">${rows.map(compactRow).join("")}</div>`;
   }
   function xinlanConclusionResourceGroupsHtml(groups) {
@@ -15552,7 +15567,7 @@
               ),
               // 「织造工装已齐套」的口径是目标时窗内**可用**的织轴/钢筘，不是已持有或
               // 已配置的编号数：编号挂着 ≠ 该时窗可用（§10.5 周转、§10.6 缺一根即阻断）。
-              // 后端就绪性给到每个批次的 beam/reed 检查结论时以它为准，未同步到时才退回本地测算。
+              // 后端就绪性和当前资源明细中已发现的缺口都要反映在工装徽标上。
               backendToolStates = (() => {
                 if (!e.chains.length) return null;
                 // 正式排产闸门失败会把阻断项写进链路（成功后删除）。它比桥接缓存更新，
@@ -15594,10 +15609,6 @@
               beamReady = (backendToolStates
                 ? backendToolStates.beam.every((state) => state === "ok")
                 : beamDemandReady && beamCodes.length >= beamRequiredCount) && !beamTimeRisk,
-              // 后端就绪性以数据库当前任务、规格库存和 HELD 预占为准。
-              // 已正式排产的任务可能已经有 COMB=HELD + task=SCHEDULED，
-              // 但前端钢筘台账快照尚未刷新；此时不能再用旧快照把数据库已确认
-              // 的钢筘预占显示成“资源暂不可用”。后端明确 bad 时仍然阻断。
               backendReedReady = backendToolStates
                 ? backendToolStates.reed.every((state) => state === "ok")
                 : false,
@@ -15610,15 +15621,18 @@
               reedBlocked = backendToolStates
                 ? backendToolStates.reed.some((state) => state === "bad")
                 : reedRows.some((row) => row.className === "bad"),
+              resourceGroups = xinlanWeavingResourceGroups(e, e),
+              resourceShortage = resourceGroups.some((group) =>
+                group.beamShortage > 0 || group.reedShortage > 0 || group.hasMissingResource,
+              ),
               // 没有织造任务时织轴/钢筘无从校验，工装列应显示“待生成任务”，
               // 不能把“无任务可校验”的 bad 当成资源不足去报阻断。
-              toolPending = !mergedWeaveRows.length || Boolean(
-                backendToolStates &&
-                (backendToolStates.beam.includes("pending") || backendToolStates.reed.includes("pending")),
-              ),
-              toolBlocked = !toolPending && (reedBlocked || beamBlocked),
+              toolPending = !mergedWeaveRows.length || (!resourceShortage && (
+                backendToolStates?.beam.includes("pending") || backendToolStates?.reed.includes("pending")
+              )),
+              toolBlocked = !toolPending && (resourceShortage || reedBlocked || beamBlocked),
               toolStatus = toolBlocked
-                ? "织造工装阻断"
+                ? "织造工装未齐套"
                 : toolPending
                   ? "织造任务待生成"
                   : beamReady && reedReady
@@ -15638,7 +15652,7 @@
                     ? "ok"
                     : "warn",
               weaveReadiness = new Map(e.chains.map((chain) => [chain, xinlanChainFormalReadinessCheck(chain).checks || []])),
-              weaveOverviewCard = xinlanOverviewWeaveCard(e, mergedWeaveRows, toolClass, toolStatus, n.all, weaveReadiness),
+              weaveOverviewCard = xinlanOverviewWeaveCard(e, mergedWeaveRows, toolClass, toolStatus, n.all, weaveReadiness, resourceGroups, beamTimeRisk),
               o = "pending" === t,
               dyeCard = xinlanOverviewDyeCard(e, a),
               l = e.chains[0],
@@ -15650,7 +15664,6 @@
               p = e.chains
                 .map((e) => e.handover)
                 .filter((e) => e && !e.startsWith("待")),
-              resourceGroups = xinlanWeavingResourceGroups(e, e),
               resourceGroupHtml = xinlanOverviewResourceGroupsHtml(resourceGroups),
               batchPreview = e.chains.slice(0, 2)
                 .map((chain) => F(xinlanChainBatchNo(chain)))
