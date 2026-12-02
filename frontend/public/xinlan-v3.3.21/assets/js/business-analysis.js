@@ -24,7 +24,7 @@
   const processGroup=p=>String(p?.process||"").includes("织")?"weave":"dye";
   let orders=[],workshops=[],shortages=[],devices=[],yarnSummary=null,loadStats={avg:0,high:0,stopped:0,available:0,occupied:0},loadWindowLabel="未来14天",loadWindowDescription="正在读取未来14天排程数据";
   let allWorkshopNames=[];
-  let progressLoaded=false,progressLoading=false,progressRequest=null,progressError="";
+  let progressHasSnapshot=false,progressLoading=false,progressRequest=null,progressError="";
   let syncLoading=false;
   const syncRunKey="xinlan_operating_sync_run";
   const accessToken=()=>{
@@ -103,12 +103,13 @@
         // 顶部生产订单 KPI 单独按 production_order_count 统计。
         const view="sales";
         const rows=await progressApi(`/xinlan/order-progress?view=${view}`);
-        orders=(Array.isArray(rows)?rows:[]).map(mapProgressRow);
-        progressLoaded=true;progressError="";return true;
+        if(!Array.isArray(rows))throw new Error("订单状态接口未返回数组");
+        orders=rows.map(mapProgressRow);
+        progressHasSnapshot=true;progressError="";return true;
       })().catch(error=>{
         // 失败时保留上一次成功取到的订单集合：清零会让 KPI 从真实数字变成 0，
         // 页面看起来像"没有订单"，而不是"这一次没取到"。
-        progressLoaded=false;progressError=error.message;return false;
+        progressError=error.message;return false;
       });
       progressRequest=request;
     }
@@ -230,13 +231,13 @@
     state.mode=mode;host.dataset.currentMode=mode;
     const [title,sub]=meta[mode]||meta.monitor;q("#bizTitle").textContent=title;q("#bizSubtitle").textContent=sub;
     if(mode==="progress"){
-      if(!progressLoaded)orders=[];
+      if(!progressHasSnapshot)orders=[];
       renderProgress();
       loadProgress();
       return;
     }
     if(mode==="monitor"){
-      if(!progressLoaded)orders=[];
+      if(!progressHasSnapshot)orders=[];
       devices=[];workshops=[];shortages=[];
       renderMonitor();
       loadProgress();
@@ -249,6 +250,11 @@
       window.setTimeout(backendMachineLoad,0);
       return;
     }
+    if(mode==="rush"){
+      renderRush();
+      loadRushBatches();
+      return;
+    }
     refreshData();
     // 设备类页面等待后端返回真实主数据，避免先闪现原型中的虚构车间。
     if(mode==="monitor"||mode==="load"){
@@ -256,11 +262,15 @@
       workshops=[];
     }
     ({monitor:renderMonitor,rush:renderRush,load:renderLoad}[mode]||renderMonitor)();
-    if(mode==="rush")loadRushBatches();
   }
   function renderMonitor(){
     setActions(`<button class="btn" id="bizSync">同步运营数据</button><button class="btn" id="bizProgress">订单进度跟踪</button><button class="btn primary" id="bizOpenPlan">进入联动排产</button>`);
-    const ontime=orders.filter(o=>o.risk==="good").length, risk=orders.filter(o=>o.risk!=="good").length;
+    const riskOrders=orders.filter(o=>o.risk==="warn"||o.risk==="danger");
+    const risk=orders.filter(o=>o.risk!=="good").length;
+    const riskTodoCount=progressHasSnapshot?riskOrders.length:"—";
+    const snapshotNote=progressError
+      ? progressHasSnapshot?`上次成功数据；本次读取失败：${progressError}`:`读取失败：${progressError}`
+      : progressHasSnapshot?"按销售订单统计":progressLoading?"正在读取销售订单":"尚未读取销售订单";
     // 当前生产订单只按生产订单表计数。接口新版本返回 production_order_count；
     // 兼容后端热重载期间的旧响应，按合并行中的生产订单号回算，绝不回退到销售订单数量。
     const productionOrderCount=orders.reduce((sum,o)=>{
@@ -268,18 +278,19 @@
       if(Number.isFinite(explicit)&&explicit>=0)return sum+explicit;
       return sum+String(o.mo||"").split("、").map(v=>v.trim()).filter(Boolean).length;
     },0);
+    const cardValue=(value,unit)=>progressHasSnapshot?`${value}${unit}`:"—";
     const poolPlans=master().state?.plans||debug().plans||[];
     q("#bizContent").innerHTML=`
       <div class="metric-grid">${metric("当前生产订单",productionOrderCount||progressError?productionOrderCount||"—":0,progressError?`订单状态获取失败：${progressError}`:"来自统一生产订单池")}${metric("计划按期率",orders.length?Math.round(orders.filter(o=>o.risk!=="danger").length/orders.length*100)+"%":"—","按当前计划完工与物料齐套测算",orders.some(o=>o.risk==="danger")?"warn":"good")}${metric("当前风险订单",risk,`${orders.filter(o=>o.risk==="danger").length}条阻断，${orders.filter(o=>o.risk==="warn").length}条关注`,risk?"danger":"good")}${metric("资源硬锁定批次",new Set(poolPlans.filter(p=>p.status==="locked").map(p=>p.order)).size,debug().execution?.current?.()?.state==="PUBLISHED"?"当前版本已生成MES下发包":"按具体资源锁定回执统计","good")}</div>
       <div class="alert"><span>!</span><div><b>今日排产关注：</b>${orders.find(o=>o.risk==="danger")?`${orders.find(o=>o.risk==="danger").mo||"待排产"}：${orders.find(o=>o.risk==="danger").riskText}`:"当前没有硬阻断订单"}；${workshops[0]?`${workshops[0].name}未来14天加权负荷${workshops[0].load}%`:"暂无车间负荷"}；${devices.find(d=>d.state==="停机")?`${devices.find(d=>d.state==="停机").code}处于停机状态`:"设备状态正常"}。</div></div>
       <div class="split"><section class="panel"><div class="panel-head"><div><div class="panel-title">车间未来14天负荷</div></div><span class="spacer"></span><span class="count">更新于 ${new Date().toLocaleTimeString("zh-CN",{hour:"2-digit",minute:"2-digit",hour12:false})}</span></div><div class="workshop-list">${workshops.map(w=>`<div class="workshop-row"><div class="workshop-name"><strong>${w.name}</strong><span>${w.sub} · ${w.cap}</span></div><div class="progress ${pctClass(w.load)}"><i style="width:${Math.min(w.load,100)}%"></i></div><div class="load-num">${w.load}%</div><div class="mini-bars">${renderDailyBars(w)}</div></div>`).join("")}</div></section>
-      <section class="panel"><div class="panel-head"><div class="panel-title">关键状态</div></div><div class="stage-flow">${["待排产","领纱中","排程中","已排产","生产中","待出货"].map(label=>`<div class="stage-step ${label==="生产中"?"good":label==="领纱中"?"warn":""}"><b>${label}</b><span>${orders.filter(o=>o.status===label).length}单</span></div>`).join("")}<div class="stage-step ${orders.filter(o=>o.risk!=="good").length?"danger":"good"}"><b>风险待办</b><span>${orders.filter(o=>o.risk!=="good").length}项</span></div></div><div class="panel-head"><div class="panel-title">今日关键提醒</div></div><div style="padding:10px 16px 15px"><ul class="detail-list"><li>${orders.filter(o=>o.risk==="warn").length}条订单进入交期关注窗口</li><li>${devices.filter(d=>d.load>=90).length}台/线未来14天负荷达到90%以上</li><li>${yarnSummary?`${Number(yarnSummary.shortage_count||0)}项纱线需求存在净缺口（净缺口 ${Number(yarnSummary.total_net_gap||0).toLocaleString()}kg）`:'纱线净缺口待同步'}</li><li>${devices.filter(d=>d.state==="停机").length}台设备停机，不计入可用产能</li></ul></div></section></div>
+      <section class="panel"><div class="panel-head"><div class="panel-title">关键状态</div><span class="count">${escapeText(snapshotNote)}</span></div><div class="stage-flow">${["待排产","已建批次","领纱中","排程中","已排产","生产中","待出货"].map(label=>`<div class="stage-step ${label==="生产中"?"good":label==="领纱中"?"warn":""}"><b>${label}</b><span>${cardValue(orders.filter(o=>o.status===label).length,"单")}</span></div>`).join("")}<div class="stage-step ${riskTodoCount!=="—"&&riskTodoCount>0?"danger":"good"}"><b>风险待办</b><span>${cardValue(riskTodoCount,"项")}</span></div></div><div class="panel-head"><div class="panel-title">今日关键提醒</div></div><div style="padding:10px 16px 15px"><ul class="detail-list"><li>${cardValue(orders.filter(o=>o.risk==="warn").length,"条订单")}进入交期关注窗口</li><li>${devices.filter(d=>d.load>=90).length}台/线未来14天负荷达到90%以上</li><li>${yarnSummary?`${Number(yarnSummary.shortage_count||0)}项纱线需求存在净缺口（净缺口 ${Number(yarnSummary.total_net_gap||0).toLocaleString()}kg）`:'纱线净缺口待同步'}</li><li>${devices.filter(d=>d.state==="停机").length}台设备停机，不计入可用产能</li></ul></div></section></div>
       <section class="panel"><div class="panel-head"><div><div class="panel-title">订单交付风险</div><div class="panel-sub">按销售订单一行展示，销售订单下方显示对应生产订单；进度分母为生产订单量</div></div><span class="spacer"></span><span class="count">${orders.length}个销售订单</span></div><div class="table-wrap"><table class="data-table"><thead><tr><th style="width:12%">销售订单</th><th style="width:17%">客户 / 产品</th><th style="width:9%">生产订单量</th><th style="width:9%">客户要求量</th><th style="width:10%">交期</th><th style="width:10%">当前环节</th><th style="width:14%">进度</th><th style="width:11%">齐套情况</th><th style="width:8%">操作</th></tr></thead><tbody id="monitorRows"></tbody></table></div><div class="pagination-bar" id="monitorPagination"></div></section>`;
     const orderIndex=new Map(orders.map((o,i)=>[o,i]));
     let monitorPager=null;
     const drawMonitorRows=()=>{
       const rows=monitorPager?monitorPager.slice(orders):orders;
-      q("#monitorRows").innerHTML=rows.map(o=>`<tr><td><strong>${o.order}</strong>${o.mo?`<span class="sub">${escapeText(o.mo)}</span>`:""}</td><td><strong>${o.customer}</strong><span class="sub">${o.product}</span></td><td>${o.qty.toLocaleString()}米</td><td>${o.customerQty?`${o.customerQty.toLocaleString()}米`:'—'}</td><td>${o.due}<span class="sub ${o.risk==='danger'?'risk-chip':''}">${o.riskText}</span></td><td><span class="status ${o.risk}">${o.stage}</span><span class="sub">${o.status}</span></td><td><div class="progress ${o.risk}"><i style="width:${o.progress}%"></i></div><span class="sub">${o.progressText}</span></td><td>${o.material}</td><td><button class="btn small" data-order-detail="${orderIndex.get(o)}">详情</button></td></tr>`).join("")||`<tr><td colspan="9"><div class="empty">暂无订单</div></td></tr>`;
+      q("#monitorRows").innerHTML=rows.map(o=>`<tr><td><strong>${o.order}</strong>${o.mo?`<span class="sub">${escapeText(o.mo)}</span>`:""}</td><td><strong>${o.customer}</strong><span class="sub">${o.product}</span></td><td>${o.qty.toLocaleString()}米</td><td>${o.customerQty?`${o.customerQty.toLocaleString()}米`:'—'}</td><td>${o.due}<span class="sub ${o.risk==='danger'?'risk-chip':''}">${o.riskText}</span></td><td><span class="status ${o.risk}">${o.stage}</span><span class="sub">${o.status}</span></td><td><div class="progress ${o.risk}"><i style="width:${o.progress}%"></i></div><span class="sub">${o.progressText}</span></td><td>${o.material}</td><td><button class="btn small" data-order-detail="${orderIndex.get(o)}">详情</button></td></tr>`).join("")||`<tr><td colspan="9"><div class="empty">${progressError&&!progressHasSnapshot?`订单读取失败：${escapeText(progressError)}`:"暂无订单"}</div></td></tr>`;
     };
     monitorPager=window.XinlanPager?.create({bar:q("#monitorPagination"),unit:"单",pageSize:20,onChange:drawMonitorRows})||null;
     q("#monitorRows").onclick=event=>{const btn=event.target.closest?.("[data-order-detail]");if(btn)showOrder(orders[+btn.dataset.orderDetail])};

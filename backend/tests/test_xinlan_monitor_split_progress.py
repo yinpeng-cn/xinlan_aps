@@ -70,7 +70,9 @@ def timed_row(shortage=False):
                             dye_task_ids=[batch_id*10+1], tasks=tasks))
         resources[batch_id*10+1] = dict(totals=dict(requirement_known=True,
             has_shortage=shortage and batch_id==2, shortage_qty=10 if shortage and batch_id==2 else 0))
-    data = row(line_qty=5280, batch_qty=4000, actual_report_count=0,
+    data = row(line_qty=5280, production_order_qty=5280, batch_qty=4000,
+        dye_qty=0, weave_qty=0, completed_qty=0, actual_weave_qty=0,
+        actual_report_count=0, scheduled_task_count=4,
         all_batches=[dict(batch_id=b['batch_id'],batch_no=b['batch_no'],quantity=b['quantity']) for b in batches], batches=batches)
     _attach_yarn_state(data, resources, {}, now=NOW)
     head, group = _merge_by_order([data])[0]
@@ -84,6 +86,7 @@ def test_elapsed_formal_tasks_estimate_without_reports_and_keep_unbatched_quanti
     assert result['progress_state'] == 'ESTIMATED'
     assert result['progress_text'] == '75.76%'
     assert result['stage'] == '织造完成'
+    assert result['status'] == '已排产'
 
 
 def test_short_yarn_batch_contributes_zero_for_both_stages():

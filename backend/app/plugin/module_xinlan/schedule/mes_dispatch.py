@@ -242,7 +242,7 @@ async def _yarn_pick_status(session,tenant_id,batch_nos):
 _DISPATCHED_STATUSES=('WAITING_RECEIPT','SENT','PARTIAL','RECEIVED','RUNNING','COMPLETED')
 
 
-async def preparation_status(session,tenant_id,batch_nos):
+async def preparation_status(session,tenant_id,batch_nos,*,include_undispatched_yarn=False):
     if not batch_nos:
         return {}
     # 整经维持原约定：无回执按完成展示，但同样必须等 MES 下发后才成立。
@@ -264,11 +264,30 @@ async def preparation_status(session,tenant_id,batch_nos):
     for row in rows:
         feedback=dict(row['payload'],defaulted=False,receipt_no=row['receipt_no'])
         result[row['batch_no']][feedback['stage']]=feedback
-    pending=[no for no in batch_nos if no in dispatched and 'YARN' not in result[no]]
+    pending=[no for no in batch_nos if (include_undispatched_yarn or no in dispatched)
+             and 'YARN' not in result[no]]
     if pending:
         for no,state in (await _yarn_pick_status(session,tenant_id,pending)).items():
             result[no]['YARN']=state
     return result
+
+
+async def load_yarn_picking_in_progress(session, tenant_id, batch_nos):
+    """Read active picking from MES receipts and WMS outbound records."""
+    if not batch_nos:
+        return set()
+    has_mes_receipts = await session.scalar(text("""
+        SELECT to_regclass('public.xinlan_mes_csv_dispatch') IS NOT NULL
+           AND to_regclass('public.xinlan_mes_preparation_event') IS NOT NULL
+    """))
+    if has_mes_receipts:
+        states = await preparation_status(
+            session, tenant_id, batch_nos, include_undispatched_yarn=True,
+        )
+        return {no for no, stages in states.items()
+                if stages.get('YARN', {}).get('status') == 'IN_PROGRESS'}
+    states = await _yarn_pick_status(session, tenant_id, batch_nos)
+    return {no for no, state in states.items() if state.get('status') == 'IN_PROGRESS'}
 
 
 async def retry(session,tenant_id,dispatch_no,operator_id):

@@ -45,12 +45,38 @@ WITH source_values AS (
 )
 """
 
-_LIST_SQL = text(WEAVING_SPEED_CTE + """
-, selected AS (
+_LIST_SQL = text(WEAVING_SPEED_CTE + r"""
+, weaving_workshops AS (
+    SELECT DISTINCT upper(regexp_replace(
+        regexp_replace(w.workshop_name, '\s+', '', 'g'), '^织造', ''
+    )) AS workshop
+    FROM public.xinlan_workshop w
+    WHERE w.tenant_id = :tenant_id
+      AND (upper(trim(w.workshop_type)) IN ('WEAVE', 'WEAVING')
+           OR upper(w.workshop_code) LIKE 'WS-WV%')
+), beam_types AS (
+    SELECT upper(regexp_replace(b.beam_type, '\s+', '', 'g')) AS beam_type
+    FROM public.xinlan_beam b WHERE b.tenant_id = :tenant_id
+    UNION
+    SELECT upper(regexp_replace(beam_type, '\s+', '', 'g')) FROM weaving_speeds
+), display_speeds AS (
     SELECT workshop, beam_type, speed FROM weaving_speeds
+    UNION ALL
+    SELECT w.workshop, b.beam_type, NULL::numeric AS speed
+    FROM weaving_workshops w CROSS JOIN beam_types b
+    WHERE w.workshop <> '' AND b.beam_type <> ''
+      AND NOT EXISTS (
+          SELECT 1 FROM weaving_speeds s
+          WHERE upper(regexp_replace(
+              regexp_replace(s.workshop, '\s+', '', 'g'), '^织造', ''
+          )) = w.workshop
+            AND upper(regexp_replace(s.beam_type, '\s+', '', 'g')) = b.beam_type
+      )
+), selected AS (
+    SELECT workshop, beam_type, speed FROM display_speeds
     ORDER BY workshop, beam_type LIMIT :page_size OFFSET :offset
 )
-SELECT (SELECT count(*) FROM weaving_speeds) AS total,
+SELECT (SELECT count(*) FROM display_speeds) AS total,
        COALESCE(jsonb_agg(jsonb_build_object('workshop', workshop, 'beam_type', beam_type,
                                             'speed', speed)
                           ORDER BY workshop, beam_type), '[]'::jsonb) AS items

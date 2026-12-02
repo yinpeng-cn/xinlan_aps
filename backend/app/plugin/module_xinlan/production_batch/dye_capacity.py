@@ -1,4 +1,4 @@
-"""Read ERP dyeing capacity source rows and tenant-scoped efficiency settings."""
+"""Read ERP dye speeds and tenant-scoped dye capacity settings."""
 
 from decimal import Decimal
 
@@ -8,6 +8,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 
 class DyeEfficiencyMigrationRequired(RuntimeError):
+    pass
+
+
+class DyeSpeedMigrationRequired(RuntimeError):
     pass
 
 
@@ -61,14 +65,53 @@ WITH dye_source AS (
 )
 """
 
-_LIST_SQL = text(_LATEST_DYE_SPEEDS + """
-SELECT (SELECT COUNT(*) FROM latest_speeds) AS total,
+_EFFECTIVE_DYE_SPEEDS = _LATEST_DYE_SPEEDS + """
+, dye_machines AS (
+    SELECT CASE
+               WHEN w.workshop_code IN ('WS-DY-01', 'WS-DY-02')
+                    OR w.workshop_name LIKE '%片染%' THEN '片染'
+               WHEN w.workshop_code = 'WS-DY-03'
+                    OR w.workshop_name LIKE '%束染%' THEN '束染'
+           END AS dye_type,
+           upper(trim(m.machine_code)) AS machine
+    FROM public.xinlan_machine m
+    JOIN public.xinlan_workshop w ON w.tenant_id = m.tenant_id AND w.id = m.workshop_id
+    WHERE m.tenant_id = :tenant_id
+      AND upper(trim(m.machine_type)) = 'DYEING'
+      AND nullif(trim(m.machine_code), '') IS NOT NULL
+), overrides AS (
+    SELECT dye_type, machine_code AS machine, speed, updated_at
+    FROM public.xinlan_dye_speed_override WHERE tenant_id = :tenant_id
+), dye_keys AS (
+    SELECT dye_type, machine FROM dye_machines WHERE dye_type IS NOT NULL
+    UNION
+    SELECT dye_type, machine FROM latest_speeds
+    UNION
+    SELECT dye_type, machine FROM overrides
+), effective_speeds AS (
+    SELECT k.dye_type, k.machine,
+           s.has_actual_time_source,
+           s.machine IS NOT NULL AS has_erp_speed,
+           COALESCE(o.speed, s.current_speed) AS current_speed,
+           COALESCE(date_trunc('second', o.updated_at AT TIME ZONE 'Asia/Shanghai'), s.speed_at)
+               AS speed_at,
+           CASE WHEN o.speed IS NULL THEN s.source_id END AS source_id,
+           o.speed IS NOT NULL AS manual
+    FROM dye_keys k
+    LEFT JOIN latest_speeds s USING (dye_type, machine)
+    LEFT JOIN overrides o USING (dye_type, machine)
+)
+"""
+
+_LIST_SQL = text(_EFFECTIVE_DYE_SPEEDS + """
+SELECT (SELECT COUNT(*) FROM effective_speeds) AS total,
        COALESCE(jsonb_agg(jsonb_build_object(
            'dye_type', s.dye_type,
            'machine', s.machine,
            'speed', s.current_speed,
            'speed_at', s.speed_at,
            'speed_time_status', CASE
+               WHEN s.current_speed IS NULL AND NOT s.has_erp_speed THEN 'not_set'
                WHEN s.current_speed IS NULL THEN 'ambiguous'
                WHEN s.speed_at IS NOT NULL THEN 'available'
                WHEN s.has_actual_time_source THEN 'missing'
@@ -76,11 +119,17 @@ SELECT (SELECT COUNT(*) FROM latest_speeds) AS total,
            END,
            'theoretical_capacity', s.current_speed * 1440,
            'effective_capacity', s.current_speed * 1440 * COALESCE(w.efficiency_percent, 100) / 100,
-           'capacity_status', CASE WHEN s.current_speed IS NULL THEN 'missing_time' ELSE 'available' END,
+           'capacity_status', CASE
+               WHEN s.current_speed IS NOT NULL THEN 'available'
+               WHEN s.has_erp_speed THEN 'missing_time'
+               ELSE 'not_set'
+           END,
            'capacity_unit', '米/日',
            'speed_unit', '米/分钟',
            'source_id', s.source_id,
            'source', CASE
+               WHEN s.manual THEN '人工维护'
+               WHEN NOT s.has_erp_speed THEN '设备台账'
                WHEN s.current_speed IS NULL THEN '车速有多条且不同，待补齐实际上机时间'
                WHEN s.dye_type = '束染' THEN '束染计划（stg_raw_x_craft_shuranplan）'
                WHEN s.has_actual_time_source THEN '片染计划（stg_raw_x_craft_pianranplan）'
@@ -88,7 +137,7 @@ SELECT (SELECT COUNT(*) FROM latest_speeds) AS total,
            END
        ) ORDER BY s.dye_type, s.machine), '[]'::jsonb) AS items
 FROM (
-    SELECT * FROM latest_speeds ORDER BY dye_type, machine
+    SELECT * FROM effective_speeds ORDER BY dye_type, machine
     LIMIT :page_size OFFSET :offset
 ) s
 LEFT JOIN LATERAL (
@@ -101,9 +150,19 @@ LEFT JOIN LATERAL (
 LEFT JOIN public.xinlan_workshop w ON w.tenant_id = :tenant_id AND w.id = m.workshop_id
 """)
 
-_RATE_SQL = text(_LATEST_DYE_SPEEDS + """
+_RATE_SQL = text(_EFFECTIVE_DYE_SPEEDS + """
 SELECT dye_type, machine, current_speed
-FROM latest_speeds WHERE dye_type = ANY(:dye_types) AND current_speed > 0
+FROM effective_speeds WHERE dye_type = ANY(:dye_types) AND current_speed > 0
+""")
+
+_UPSERT_SPEED_SQL = text(_EFFECTIVE_DYE_SPEEDS + """
+INSERT INTO public.xinlan_dye_speed_override (tenant_id, dye_type, machine_code, speed)
+SELECT :tenant_id, dye_type, machine, :speed
+FROM effective_speeds
+WHERE dye_type = :dye_type AND machine = :machine
+ON CONFLICT (tenant_id, dye_type, machine_code) DO UPDATE
+SET speed = EXCLUDED.speed, updated_at = now()
+RETURNING dye_type, machine_code AS machine, speed
 """)
 
 
@@ -142,13 +201,27 @@ RETURNING dye_type, product_code, machine_code, efficiency_percent
 )
 
 
+async def _execute_speed_query(session: AsyncSession, statement, params):
+    try:
+        return await session.execute(statement, params)
+    except DBAPIError as exc:
+        original = exc.orig
+        sqlstate = getattr(original, "sqlstate", None) or getattr(original, "pgcode", None)
+        if sqlstate == "42P01" and "xinlan_dye_speed_override" in str(original):
+            raise DyeSpeedMigrationRequired(
+                "染色车速表尚未创建，请先执行 008_xinlan_dye_speed.sql"
+            ) from exc
+        raise
+
+
 async def list_dye_capacity(
     session: AsyncSession, tenant_id: str, page: int, page_size: int,
 ) -> dict:
     if page < 1 or not 1 <= page_size <= 200:
         raise ValueError("page must be positive and page_size must be between 1 and 200")
     has_piece_time = bool((await session.execute(_PIECE_TIME_COLUMN_SQL)).scalar_one())
-    result = await session.execute(
+    result = await _execute_speed_query(
+        session,
         _LIST_SQL_WITH_PIECE_TIME if has_piece_time else _LIST_SQL,
         {"tenant_id": tenant_id, "page_size": page_size, "offset": (page - 1) * page_size},
     )
@@ -164,22 +237,36 @@ async def list_dye_capacity(
 
 
 async def load_dye_rates(
-    session: AsyncSession, dye_types: set[str]
+    session: AsyncSession, tenant_id: str, dye_types: set[str],
 ) -> dict[str, dict[str, Decimal]]:
-    """Read the same machine-level ERP speeds displayed on the capacity page."""
+    """Read the same effective machine speeds displayed on the capacity page."""
     if not dye_types:
         return {}
     has_piece_time = "片染" in dye_types and bool(
         (await session.execute(_PIECE_TIME_COLUMN_SQL)).scalar_one()
     )
-    result = await session.execute(
+    result = await _execute_speed_query(
+        session,
         _RATE_SQL_WITH_PIECE_TIME if has_piece_time else _RATE_SQL,
-        {"dye_types": sorted(dye_types)},
+        {"tenant_id": tenant_id, "dye_types": sorted(dye_types)},
     )
     rates: dict[str, dict[str, Decimal]] = {}
     for row in result.mappings().all():
         rates.setdefault(row["dye_type"], {})[row["machine"]] = row["current_speed"]
     return rates
+
+
+async def save_dye_speed(
+    session: AsyncSession, tenant_id: str, dye_type: str, machine: str, speed: Decimal,
+) -> dict | None:
+    result = await _execute_speed_query(session, _UPSERT_SPEED_SQL, {
+        "tenant_id": tenant_id, "dye_type": dye_type, "machine": machine.strip().upper(), "speed": speed,
+    })
+    row = result.mappings().one_or_none()
+    if row is None:
+        return None
+    await session.commit()
+    return dict(row)
 
 
 async def save_dye_efficiency(

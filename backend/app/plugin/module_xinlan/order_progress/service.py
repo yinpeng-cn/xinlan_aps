@@ -1,5 +1,6 @@
 from datetime import date, datetime, timezone
 from decimal import Decimal
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import text
 
@@ -31,8 +32,6 @@ _PROGRESS_SQL = text(
             COALESCE(SUM(material.shortage_qty), 0) AS material_shortage_qty,
             COALESCE(SUM(material.received_qty), 0) AS material_received_qty,
             COALESCE(SUM(material.requirement_count), 0) AS material_requirement_count,
-            COUNT(*) FILTER (WHERE upper(COALESCE(b.status, '')) IN ('MATERIAL_WAIT', 'MATERIAL_WAITING'))
-                AS material_wait_batch_count,
             COUNT(DISTINCT b.id) AS batch_count,
             jsonb_agg(jsonb_build_object('batch_id', b.id, 'batch_no', b.batch_no,
                 'quantity', b.quantity, 'dye_process', rd.dye_process) ORDER BY b.batch_no) AS all_batches
@@ -89,7 +88,10 @@ _PROGRESS_SQL = text(
         WHERE b.tenant_id = :tenant_id
           AND upper(COALESCE(t.status, '')) NOT IN ('CANCELLED', 'CANCELED')
           AND upper(COALESCE(b.status, '')) NOT IN ('CANCELLED', 'CANCELED')
+          AND upper(COALESCE(sp.status, '')) NOT IN ('CANCELLED', 'CANCELED')
         ORDER BY b.id, t.process_operation_id,
+                 (lr.task_id IS NOT NULL OR upper(COALESCE(t.status, '')) IN
+                  ('RUNNING', 'IN_PROGRESS', 'STARTED', 'COMPLETED', 'DONE')) DESC,
                  (COALESCE(sp.status, '') = 'CONFIRMED') DESC, t.plan_id DESC, t.id DESC
     ), batch_progress AS (
         SELECT tenant_id, production_order_id, batch_id, batch_no, quantity,
@@ -122,7 +124,8 @@ _PROGRESS_SQL = text(
             SELECT MAX(updated_at) AS updated_at, COUNT(*) AS task_count,
                 COUNT(*) FILTER (WHERE upper(status) IN ('COMPLETED','DONE')) AS completed_task_count,
                 COUNT(*) FILTER (WHERE upper(status) IN ('RUNNING','IN_PROGRESS','STARTED')) AS running_task_count,
-                COUNT(*) FILTER (WHERE upper(status) = 'SCHEDULED') AS scheduled_task_count,
+                COUNT(*) FILTER (WHERE plan_status = 'CONFIRMED' OR upper(status) = 'SCHEDULED')
+                    AS scheduled_task_count,
                 COUNT(*) FILTER (WHERE upper(status) = 'PLANNED') AS planned_task_count,
                 COUNT(report_task_id) AS actual_report_count
             FROM task_facts WHERE batch_id = bp.batch_id
@@ -150,7 +153,6 @@ _PROGRESS_SQL = text(
         COALESCE(br.material_shortage_qty, 0) AS material_shortage_qty,
         COALESCE(br.material_received_qty, 0) AS material_received_qty,
         COALESCE(br.material_requirement_count, 0) AS material_requirement_count,
-        COALESCE(br.material_wait_batch_count, 0) AS material_wait_batch_count,
         COALESCE(br.all_batches, '[]'::jsonb) AS all_batches,
         COALESCE(tr.batches, '[]'::jsonb) AS batches,
         COALESCE(tr.dye_qty, 0) AS dye_qty,
@@ -170,13 +172,14 @@ _PROGRESS_SQL = text(
     JOIN public.xinlan_sales_order_line sol
       ON sol.tenant_id = so.tenant_id
      AND sol.sales_order_id = so.id
-     AND sol.status <> 'CANCELLED'
+     AND upper(COALESCE(sol.status, '')) NOT IN ('CANCELLED', 'CANCELED')
     LEFT JOIN public.xinlan_customer c
       ON c.tenant_id = so.tenant_id AND c.id = so.customer_id
     LEFT JOIN public.xinlan_product p
       ON p.tenant_id = sol.tenant_id AND p.id = sol.product_id
     LEFT JOIN public.xinlan_production_order po
       ON po.tenant_id = sol.tenant_id AND po.sales_order_line_id = sol.id
+     AND upper(COALESCE(po.status, '')) NOT IN ('CANCELLED', 'CANCELED')
     LEFT JOIN batch_rollup br
       ON br.tenant_id = po.tenant_id AND br.production_order_id = po.id
     LEFT JOIN task_rollup tr
@@ -194,6 +197,7 @@ _PROGRESS_SQL = text(
         LIMIT 1
     ) current_task ON TRUE
     WHERE so.tenant_id = :tenant_id
+      AND upper(COALESCE(so.status, '')) NOT IN ('CANCELLED', 'CANCELED')
       -- 生产监控通过 production_only 参数只展示已拆分下发的生产订单；
       -- 普通订单进度仍可查看尚未拆单的销售订单。
       AND (:production_only = FALSE OR po.id IS NOT NULL)
@@ -236,6 +240,7 @@ def _line_metrics(row: dict) -> dict:
         "completed": min(_decimal(row["completed_qty"]), planned),
         "dye_qty": _decimal(row["dye_qty"]),
         "weave_qty": _decimal(row["weave_qty"]),
+        "actual_weave_qty": _decimal(row.get("actual_weave_qty", row["weave_qty"])),
         "shortage": _decimal(row["material_shortage_qty"]),
         "received": _decimal(row["material_received_qty"]),
     }
@@ -328,6 +333,7 @@ def _merge_by_order(rows: list[dict]) -> list[tuple[dict, list[dict]]]:
         head["all_batches"] = [batch for row in group for batch in row.get("all_batches", [])]
         head["has_time_estimate"] = any(row.get("has_time_estimate") for row in group)
         head["has_monitor_progress"] = any(row.get("has_monitor_progress") for row in group)
+        head["yarn_picking_in_progress"] = any(row.get("yarn_picking_in_progress") for row in group)
         states = [row.get("yarn_material_state") for row in group]
         if any(states):
             head["yarn_material_state"] = (
@@ -347,7 +353,6 @@ def _merge_by_order(rows: list[dict]) -> list[tuple[dict, list[dict]]]:
             "planned_task_count",
             "actual_report_count",
             "material_requirement_count",
-            "material_wait_batch_count",
         ):
             head[field] = sum((_decimal(row.get(field)) for row in group), Decimal("0"))
         updated = [row["updated_at"] for row in group if row["updated_at"]]
@@ -374,11 +379,11 @@ def _merge_by_production_order(rows: list[dict]) -> list[tuple[dict, list[dict]]
         head["all_batches"] = [batch for row in group for batch in row.get("all_batches", [])]
         head["has_time_estimate"] = any(row.get("has_time_estimate") for row in group)
         head["has_monitor_progress"] = any(row.get("has_monitor_progress") for row in group)
+        head["yarn_picking_in_progress"] = any(row.get("yarn_picking_in_progress") for row in group)
         for field in (
             "line_qty", "batch_qty", "batch_count", "task_count",
             "completed_task_count", "running_task_count", "scheduled_task_count",
             "planned_task_count", "actual_report_count", "material_requirement_count",
-            "material_wait_batch_count",
         ):
             head[field] = sum((_decimal(row.get(field)) for row in group), Decimal("0"))
         updated = [row["updated_at"] for row in group if row["updated_at"]]
@@ -402,36 +407,34 @@ def _material_state(row: dict, shortage: Decimal) -> tuple[str, str]:
     return "已齐套", "物料需求已同步且当前无缺口"
 
 
-def _status(row: dict, progress: Decimal, shortage: Decimal) -> tuple[str, str]:
-    """状态沿用页面「关键状态」标签词表，环节只写工序名。
-
-    排产事实优先于物料等待：订单里只要有一个批次已排产，就说明排产已经发生，
-    不能被另一个尚未齐套的批次盖成“领纱中”；缺口仍由齐套情况列和风险文案表达。
-    """
+def _status(row: dict, actual_completion: bool) -> tuple[str, str]:
+    """按订单、排程与实际执行记录确定关键状态。"""
 
     if not row["production_order_id"] or row["batch_count"] == 0:
         return "待排产", "待排产"
-    if progress >= 100:
+    if actual_completion:
         return "待出货", "成品待出货"
     operation = row.get("current_operation_name")
-    if row.get("running_task_count") or row.get("completed_task_count") or row.get("completed_qty"):
+    if any(row.get(field) for field in (
+        "running_task_count", "completed_task_count", "actual_report_count", "actual_weave_qty",
+    )):
         return "生产中", operation or "生产中"
+    if row.get("yarn_picking_in_progress"):
+        return "领纱中", "领纱"
     if row.get("scheduled_task_count"):
         return "已排产", operation or "已排产"
     if row.get("planned_task_count") or row.get("task_count"):
         return "排程中", operation or "排程中"
-    if row.get("material_wait_batch_count") or shortage > 0:
-        return "领纱中", "领纱"
     return "已建批次", "待排程"
 
 
-def _risk(due: date, progress: Decimal, shortage: Decimal) -> tuple[str, str]:
-    today = date.today()
-    if progress < 100 and due < today:
+def _risk(due: date, actual_completion: bool, shortage: Decimal) -> tuple[str, str]:
+    today = datetime.now(ZoneInfo("Asia/Shanghai")).date()
+    if not actual_completion and due < today:
         return "danger", "已超过承诺交期"
     if shortage > 0:
         return "warn", "物料缺口可能影响交期"
-    if progress < 100 and (due - today).days <= 3:
+    if not actual_completion and (due - today).days <= 3:
         return "warn", "距离承诺交期不足 3 天"
     return "good", "当前暂无明显交期风险"
 
@@ -449,7 +452,6 @@ def _stage(name: str, completed: Decimal, planned: Decimal, status: str) -> dict
 def _to_output(row: dict, metrics: dict | None = None) -> dict:
     totals = metrics or _line_metrics(row)
     planned = totals["planned"]
-    completed = totals["weave_qty"]
     dye = _percent(totals["dye_qty"], planned)
     weave = _percent(totals["weave_qty"], planned)
     progress = (
@@ -458,7 +460,9 @@ def _to_output(row: dict, metrics: dict | None = None) -> dict:
     )
     shortage = totals["shortage"]
     received = totals["received"]
-    status, stage_text = _status({**row, "completed_qty": completed}, progress, shortage)
+    actual_weave_qty = totals["actual_weave_qty"]
+    actual_completion = planned > 0 and actual_weave_qty >= planned
+    status, stage_text = _status({**row, "actual_weave_qty": actual_weave_qty}, actual_completion)
     if not row["production_order_id"] or not row["batch_count"]:
         stage_text = "待排产"
     elif row.get("has_monitor_progress"):
@@ -478,14 +482,10 @@ def _to_output(row: dict, metrics: dict | None = None) -> dict:
     elif totals["dye_qty"] > 0:
         stage_text = "织造" if "织" in str(row.get("current_operation_name") or "") else "印染"
     material, material_text = _material_state(row, shortage)
-    has_actual_report = _decimal(row.get("actual_report_count")) > 0 or totals["dye_qty"] > 0 or completed > 0
-    if row["production_order_id"] and row["batch_count"] and progress > 0 and progress < 100:
-        status = "生产中"
+    has_actual_report = _decimal(row.get("actual_report_count")) > 0 or actual_weave_qty > 0
     estimated = bool(row.get("has_time_estimate"))
     progress_text = f"{progress}%"
     progress_state = "ESTIMATED" if estimated else "COMPLETED" if progress >= 100 else "REPORTED" if has_actual_report else "UNREPORTED"
-    if estimated and progress >= 100:
-        status = "预计织造完成"
     if material == "已齐套":
         purchase_stage = "完成"
     elif not row["production_order_id"] or row["batch_count"] == 0:
@@ -496,7 +496,7 @@ def _to_output(row: dict, metrics: dict | None = None) -> dict:
         purchase_stage = "待核验"
     else:
         purchase_stage = "完成"
-    risk, risk_text = _risk(row["due_date"], progress, shortage)
+    risk, risk_text = _risk(row["due_date"], actual_completion, shortage)
     dye_names = [batch.get("dye_process", "") for batch in row.get("batches", [])]
     dye_name = _join_unique([name for name in dye_names if name != "印染"]) or _dye_name(row.get("current_operation_name"))
     return {
@@ -563,8 +563,11 @@ class OrderProgressService:
             )
             rows = [dict(row) for row in result.mappings().all()]
             # 与联动排产总览共用批量纱线资源读取，不逐订单重复查询，不修改预占。
+            from app.plugin.module_xinlan.schedule.mes_dispatch import load_yarn_picking_in_progress
             from app.plugin.module_xinlan.schedule.service import ScheduleService
 
+            batch_nos = {batch["batch_no"] for row in rows for batch in row["all_batches"]}
+            picking_batches = await load_yarn_picking_in_progress(session, tenant_id, sorted(batch_nos))
             task_ids = {int(task_id) for row in rows for batch in row.get("batches", [])
                         for task_id in batch.get("dye_task_ids", [])}
             resources, errors = await ScheduleService.get_dye_resources_batch(
@@ -572,6 +575,9 @@ class OrderProgressService:
             )
             now = datetime.now(timezone.utc)
             for row in rows:
+                row["yarn_picking_in_progress"] = any(
+                    batch["batch_no"] in picking_batches for batch in row["all_batches"]
+                )
                 _attach_yarn_state(row, resources, errors, now=now)
             merger = _merge_by_production_order if production_only else _merge_by_order
             return [_to_output(head, _sum_metrics(group)) for head, group in merger(rows)]
@@ -612,6 +618,7 @@ def _task_progress(task: dict, quantity: Decimal, now: datetime, allow_estimate:
 def _attach_yarn_state(row: dict, resources: dict, errors: dict, *, now: datetime | None = None) -> None:
     """逐批次显示链路事实，再按全部批次汇总齐套；未知不能当作已齐套。"""
     now = now or datetime.now(timezone.utc)
+    row.setdefault("actual_weave_qty", row.get("weave_qty", 0))
     progress_by_id = {batch["batch_id"]: batch for batch in row.get("batches", [])}
     batches = []
     for base in row.get("all_batches", []):

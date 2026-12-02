@@ -34,7 +34,7 @@ from app.plugin.module_xinlan.process_route.model import (
     ProcessOperationPrecedenceModel,
     ProductResourceMappingModel,
 )
-from app.plugin.module_xinlan.production_batch.dye_capacity import load_dye_rates
+from app.plugin.module_xinlan.production_batch.dye_capacity import DyeSpeedMigrationRequired, load_dye_rates
 from app.plugin.module_xinlan.production_batch.order_card import ORDER_CARD_SELECT
 from app.plugin.module_xinlan.production_batch.workshop_efficiency import load_workshop_efficiencies
 from app.plugin.module_xinlan.resource.beam_history import (
@@ -560,7 +560,10 @@ class ScheduleService:
         if not operation_labels:
             return None
         labels = set(operation_labels.values())
-        dye_rates = await load_dye_rates(session, labels - {"织造"})
+        try:
+            dye_rates = await load_dye_rates(session, tenant_id, labels - {"织造"})
+        except DyeSpeedMigrationRequired as exc:
+            raise CustomException(msg=str(exc), status_code=503) from exc
         weaving_speeds, weaving_densities, weaving_beam_types = ({}, {}, {})
         workshop_names = {}
         if "织造" in labels:

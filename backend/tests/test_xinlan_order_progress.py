@@ -83,6 +83,57 @@ def test_progress_sql_uses_latest_valid_report_snapshot() -> None:
     assert "module_xinlan" not in sql
 
 
+def test_progress_sql_excludes_cancelled_sales_orders_production_orders_batches_and_tasks() -> None:
+    sql = str(_PROGRESS_SQL)
+
+    assert "upper(COALESCE(so.status, '')) NOT IN ('CANCELLED', 'CANCELED')" in sql
+    assert "upper(COALESCE(po.status, '')) NOT IN ('CANCELLED', 'CANCELED')" in sql
+    assert "upper(COALESCE(b.status, '')) NOT IN ('CANCELLED', 'CANCELED')" in sql
+    assert "upper(COALESCE(t.status, '')) NOT IN ('CANCELLED', 'CANCELED')" in sql
+    assert "upper(COALESCE(sp.status, '')) NOT IN ('CANCELLED', 'CANCELED')" in sql
+
+
+def test_material_wait_and_shortage_are_not_actual_yarn_picking():
+    no_pick = _to_output(_row(
+        material_shortage_qty=Decimal("30"), material_received_qty=Decimal("70"),
+        material_wait_batch_count=1, task_count=0, completed_task_count=0,
+        running_task_count=0, scheduled_task_count=0, planned_task_count=0,
+        dye_qty=0, weave_qty=0, completed_qty=0, actual_weave_qty=0,
+        actual_report_count=0, yarn_picking_in_progress=False,
+    ))
+    partial_wms_pick = _to_output(_row(
+        material_shortage_qty=Decimal("30"), material_received_qty=Decimal("70"),
+        material_wait_batch_count=1, task_count=0, completed_task_count=0,
+        running_task_count=0, scheduled_task_count=0, planned_task_count=0,
+        dye_qty=0, weave_qty=0, completed_qty=0, actual_weave_qty=0,
+        actual_report_count=0, yarn_picking_in_progress=True,
+    ))
+
+    assert no_pick["status"] == "已建批次"
+    assert no_pick["material"] == "缺料"
+    assert partial_wms_pick["status"] == "领纱中"
+
+
+def test_only_reported_weaving_quantity_at_plan_threshold_is_waiting_for_shipment() -> None:
+    estimated_completion = _to_output(_row(
+        dye_qty=1000, weave_qty=1000, actual_weave_qty=0,
+        actual_report_count=0, has_time_estimate=True,
+    ))
+    actual_completion = _to_output(_row(
+        dye_qty=1000, weave_qty=1000, actual_weave_qty=1000,
+        actual_report_count=1,
+    ))
+    partial_actual = _to_output(_row(
+        dye_qty=1000, weave_qty=999, actual_weave_qty=999,
+        actual_report_count=1,
+    ))
+
+    assert estimated_completion["weave"] == Decimal("100.0")
+    assert estimated_completion["status"] != "待出货"
+    assert partial_actual["status"] == "生产中"
+    assert actual_completion["status"] == "待出货"
+
+
 def test_merge_by_order_collapses_duplicate_lines() -> None:
     rows = [
         _line(9, "1219.8"),

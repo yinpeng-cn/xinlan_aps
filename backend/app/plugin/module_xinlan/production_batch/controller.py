@@ -1,5 +1,5 @@
 from decimal import Decimal
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
@@ -12,8 +12,10 @@ from app.core.router_class import OperationLogRoute
 
 from .dye_capacity import (
     DyeEfficiencyMigrationRequired,
+    DyeSpeedMigrationRequired,
     list_dye_capacity,
     save_dye_efficiency,
+    save_dye_speed,
 )
 from .schema import (
     ProductionBatchConfirmSchema,
@@ -52,6 +54,12 @@ class DyeEfficiencySchema(BaseModel):
     product: str = Field(min_length=1, max_length=128)
     machine: str = Field(min_length=1, max_length=128)
     efficiency_percent: Decimal = Field(ge=1, le=120, max_digits=5, decimal_places=2)
+
+
+class DyeSpeedSchema(BaseModel):
+    dye_type: Literal["片染", "束染"]
+    machine: str = Field(min_length=1, max_length=128)
+    speed: Decimal = Field(gt=0, max_digits=12, decimal_places=3)
 
 
 class WorkshopEfficiencySchema(BaseModel):
@@ -154,8 +162,26 @@ async def list_dye_capacity_controller(
     page: Annotated[int, Query(ge=1)] = 1,
     page_size: Annotated[int, Query(ge=1, le=200)] = 50,
 ) -> ResponseSchema[dict]:
-    data = await list_dye_capacity(db, auth.tenant_id, page, page_size)
+    try:
+        data = await list_dye_capacity(db, auth.tenant_id, page, page_size)
+    except DyeSpeedMigrationRequired as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     return ResponseSchema(data=data, msg="染色产能查询成功")
+
+
+@ProductionBatchRouter.put("/dye-capacity/speed", summary="维护染色机台车速")
+async def save_dye_speed_controller(
+    data: DyeSpeedSchema,
+    db: Annotated[AsyncSession, Depends(db_getter)],
+    auth: Annotated[AuthSchema, Depends(AuthPermission(["module_xinlan:resource_mapping:update"]))],
+) -> ResponseSchema[dict]:
+    try:
+        result = await save_dye_speed(db, auth.tenant_id, data.dye_type, data.machine, data.speed)
+    except DyeSpeedMigrationRequired as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    if result is None:
+        raise HTTPException(status_code=404, detail="染色机台车速记录不存在")
+    return ResponseSchema(data=result, msg="染色车速保存成功")
 
 
 @ProductionBatchRouter.put("/dye-capacity/efficiency", summary="维护染色效率")

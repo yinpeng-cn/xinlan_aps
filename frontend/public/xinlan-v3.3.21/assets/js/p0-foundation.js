@@ -39,7 +39,7 @@
     return capacityPager;
   }
   let backendCapacityReady=false,capacityRefreshAt=0,backendCapacityRequested=false;
-  const dyeCapacity={page:1,pageSize:50,total:0,hasMore:false,request:0};
+  const dyeCapacity={page:1,pageSize:50,total:0,hasMore:false,rows:[],request:0};
   const dyeDisplay=value=>value==null||value===""?"—":escapeHtml(value);
   function dyeMetric(value,unit){
     if(value==null||value==="")return "—";
@@ -53,24 +53,45 @@
     if(!body)return;
     const request=++dyeCapacity.request;
     dyeCapacity.page=page;
-    body.innerHTML='<tr><td colspan="7" class="empty-cell">正在加载染色产能…</td></tr>';
+    body.innerHTML='<tr><td colspan="8" class="empty-cell">正在加载染色产能…</td></tr>';
     status.textContent="";status.style.color="";
     try{
-      const result=await api(`/api/v1/xinlan/production-batches/dye-capacity?page=${page}&page_size=${dyeCapacity.pageSize}`);
+      const result=await api(`/api/v1/xinlan/production-batches/dye-capacity?page=${page}&page_size=${dyeCapacity.pageSize}`,{cache:"no-store"});
       if(request!==dyeCapacity.request)return;
       const rows=Array.isArray(result)?result:(result.items||[]);
+      dyeCapacity.rows=rows;
       dyeCapacity.page=Number(result.page||page);dyeCapacity.total=Number(result.total||0);dyeCapacity.hasMore=result.has_more===true;
-      body.innerHTML=rows.length?rows.map(row=>{
-        const speedTime=row.speed_at==null||row.speed_at===""?"待补齐":dyeDisplay(String(row.speed_at).replace("T","-"));
-        return `<tr><td>${dyeDisplay(row.dye_type)}</td><td>${dyeDisplay(row.machine)}</td><td>${dyeMetric(row.speed,row.speed_unit||"米/分钟")}</td><td>${speedTime}</td><td>${dyeMetric(row.theoretical_capacity,row.capacity_unit||"米/日")}</td><td>${dyeMetric(row.effective_capacity,row.capacity_unit||"米/日")}</td><td>${dyeDisplay(row.source)}</td></tr>`;
-      }).join(""):'<tr><td colspan="7" class="empty-cell">暂无染色产能记录</td></tr>';
+      body.innerHTML=rows.length?rows.map((row,index)=>{
+        const speedTime=row.speed_time_status==="not_set"?"—":row.speed_at==null||row.speed_at===""?"待补齐":dyeDisplay(String(row.speed_at).replace("T","-"));
+        return `<tr data-dye-speed-row="${index}"><td>${dyeDisplay(row.dye_type)}</td><td>${dyeDisplay(row.machine)}</td><td><label><input type="number" required min="0.001" max="999999999.999" step="0.001" value="${escapeHtml(row.speed??"")}" placeholder="未设置" data-dye-speed aria-label="${dyeDisplay(row.dye_type)} ${dyeDisplay(row.machine)}车速" style="width:100px;max-width:100%"> 米/分钟</label></td><td>${speedTime}</td><td>${dyeMetric(row.theoretical_capacity,row.capacity_unit||"米/日")}</td><td>${dyeMetric(row.effective_capacity,row.capacity_unit||"米/日")}</td><td>${dyeDisplay(row.source)}</td><td><button class="btn small primary" type="button" data-dye-speed-save>保存</button></td></tr>`;
+      }).join(""):'<tr><td colspan="8" class="empty-cell">暂无染色产能记录</td></tr>';
       $("#p0DyeCapacityPage").textContent=`第 ${dyeCapacity.page} 页 · 共 ${dyeCapacity.total} 条`;
       $("#p0DyeCapacityPrev").disabled=dyeCapacity.page<=1;
       $("#p0DyeCapacityNext").disabled=!dyeCapacity.hasMore;
     }catch(error){
       if(request!==dyeCapacity.request)return;
-      body.innerHTML='<tr><td colspan="7" class="empty-cell">染色产能加载失败</td></tr>';
+      body.innerHTML='<tr><td colspan="8" class="empty-cell">染色产能加载失败</td></tr>';
       status.textContent=`加载失败：${error.message||"请检查登录或服务状态"}`;status.style.color="#b64545";
+    }
+  }
+  async function saveDyeSpeed(button){
+    const tr=button.closest("tr"),index=Number(tr?.dataset.dyeSpeedRow),item=dyeCapacity.rows[index];
+    const input=$("[data-dye-speed]",tr);
+    if(!item?.dye_type||!item?.machine){toast("缺少染色类型或机台，无法保存车速","error");return;}
+    if(!input?.validity.valid){
+      toast("车速须为正数，整数最多九位、小数最多三位","error");input?.focus();return;
+    }
+    button.disabled=true;
+    try{
+      await api("/api/v1/xinlan/production-batches/dye-capacity/speed",{
+        method:"PUT",body:JSON.stringify({dye_type:item.dye_type,machine:item.machine,speed:input.value}),
+      });
+      toast("染色车速已保存");
+      await loadDyeCapacity(dyeCapacity.page);
+    }catch(error){
+      const status=$("#p0DyeCapacityStatus");
+      status.textContent=`保存失败：${error.message||"请检查服务状态后重试"}`;status.style.color="#b64545";
+      toast(`车速保存失败：${error.message||"请检查服务状态"}`,"error");button.disabled=false;
     }
   }
   const weavingCapacity={page:1,pageSize:50,total:0,hasMore:false,request:0};
@@ -130,7 +151,7 @@
       weavingCapacity.total=Number(result.total||0);
       weavingCapacity.hasMore=result.has_more===true;
       body.innerHTML=rows.length?rows.map((row,index)=>{
-        return `<tr data-weaving-speed-row="${index}"><td>${escapeHtml(row.workshop)}</td><td>${escapeHtml(row.beam_type)}</td><td><input type="number" min="0" step="any" value="${escapeHtml(row.speed??"")}" data-weaving-speed aria-label="${escapeHtml(row.workshop)} ${escapeHtml(row.beam_type)}车速" style="width:100px;max-width:100%"></td><td><button class="btn small primary" type="button" data-weaving-speed-save>保存</button></td></tr>`;
+        return `<tr data-weaving-speed-row="${index}"><td>${escapeHtml(row.workshop)}</td><td>${escapeHtml(row.beam_type)}</td><td><input type="number" min="0" step="any" value="${escapeHtml(row.speed??"")}" placeholder="未设置" data-weaving-speed aria-label="${escapeHtml(row.workshop)} ${escapeHtml(row.beam_type)}车速" style="width:100px;max-width:100%"></td><td><button class="btn small primary" type="button" data-weaving-speed-save>保存</button></td></tr>`;
       }).join(""):'<tr><td colspan="4" class="empty-cell">暂无织造配置</td></tr>';
       $("#p0WeavingCapacityPage").textContent=`第 ${weavingCapacity.page} 页 · 共 ${weavingCapacity.total} 条`;
       $("#p0WeavingCapacityPrev").disabled=weavingCapacity.page<=1;
@@ -561,6 +582,10 @@
     const addCapacity=$("#p0AddCapacity"),addShift=$("#p0AddShift"),addCalendar=$("#p0AddCalendar"),syncCalendar=$("#p0SyncCalendar"),capacityCheck=$("#p0CapacityCheck");
     if($("#p0DyeCapacityPrev"))$("#p0DyeCapacityPrev").onclick=()=>{if(dyeCapacity.page>1)loadDyeCapacity(dyeCapacity.page-1);};
     if($("#p0DyeCapacityNext"))$("#p0DyeCapacityNext").onclick=()=>{if(dyeCapacity.hasMore)loadDyeCapacity(dyeCapacity.page+1);};
+    if($("#p0DyeCapacityBody"))$("#p0DyeCapacityBody").onclick=event=>{
+      const button=event.target.closest("[data-dye-speed-save]");
+      if(button)saveDyeSpeed(button);
+    };
     if($("#p0WeavingCapacityPrev"))$("#p0WeavingCapacityPrev").onclick=()=>{if(weavingCapacity.page>1)loadWeavingCapacity(weavingCapacity.page-1);};
     if($("#p0WeavingCapacityNext"))$("#p0WeavingCapacityNext").onclick=()=>{if(weavingCapacity.hasMore)loadWeavingCapacity(weavingCapacity.page+1);};
     if($("#p0WeavingCapacityBody"))$("#p0WeavingCapacityBody").onclick=event=>{

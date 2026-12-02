@@ -457,6 +457,7 @@ def test_production_batch_routes_require_business_permissions() -> None:
         ("GET", "/production-batches/capacity/workshop-efficiency"): "module_xinlan:resource_mapping:query",
         ("PUT", "/production-batches/capacity/workshop-efficiency"): "module_xinlan:resource_mapping:update",
         ("GET", "/production-batches/dye-capacity"): "module_xinlan:resource_mapping:query",
+        ("PUT", "/production-batches/dye-capacity/speed"): "module_xinlan:resource_mapping:update",
         ("PUT", "/production-batches/dye-capacity/efficiency"): "module_xinlan:resource_mapping:update",
         ("GET", "/production-batches/weaving-cards"): "module_xinlan:resource_mapping:query",
         ("GET", "/production-batches/weaving-speeds"): "module_xinlan:resource_mapping:query",
