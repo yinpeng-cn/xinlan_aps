@@ -11,12 +11,12 @@ vm.createContext(ctx);
 vm.runInContext(source.slice(source.indexOf('  function xinlanBeamLedgerType'),source.indexOf('  function xinlanReedCandidateRows')),ctx);
 const beam=(code,workshop='281',type='必佳乐新',extra={})=>({code,workshop,type,status:'空轴',...extra});
 ledger=[beam('own'),beam('cross','286'),beam('universal','286','必佳乐新',{universal:true}),beam('unknown',''),beam('wrong-type','281','宽必佳乐'),beam('wrong-machine','281','必佳乐新',{compatibleMachines:['3009']}),beam('model','281','必佳乐新',{compatibleMachines:['opti']})];
-assert.deepEqual(Array.from(ctx.xinlanBeamCandidateRows('必佳乐新',[],50,'5401','281'),x=>x.code).sort(),['model','own','universal']);
+assert.deepEqual(Array.from(ctx.xinlanBeamCandidateRows('必佳乐新',[],50,'281'),x=>x.code).sort(),['cross','model','own','universal','unknown','wrong-machine']);
 ledger=Array.from({length:74},(_,i)=>beam(`B${i}`));
-const capped=ctx.xinlanBeamCandidateRows('必佳乐新',[],50,'5401','281');
+const capped=ctx.xinlanBeamCandidateRows('必佳乐新',[],50,'281');
 assert.equal(capped.length,50);assert.equal(capped.totalCount,74,'display limit is not availability');
 ledger=[];
-assert.equal(ctx.xinlanBeamCandidateRows('必佳乐新',['old-held-code'],50,'5401','281').length,0,'never invent a ledger row from stale codes');
+assert.equal(ctx.xinlanBeamCandidateRows('必佳乐新',['old-held-code'],50,'281').length,0,'never invent a ledger row from stale codes');
 
 // A single matching occupied beam must remain visible as a reference, not an allocation.
 ctx.F=String;
@@ -30,14 +30,19 @@ assert(!single.includes('编号待预占'),'occupied reference must not create a
 assert(!single.includes('无其他台账参考'));
 assert(ctx.xinlanSingleResourceSectionHtml('beam',{...group,beamCandidates:[]}).includes('无匹配台账参考'));
 
-// Run the actual availability function: cross-workshop empty beams cannot be usable.
+// An empty beam can be used from any workshop in the tenant pool.
 Object.assign(ctx,{master:()=>({getMachine:()=>machine}),parseDateTime:Date.parse,formatDateTime:String});
 vm.runInContext(closed.slice(closed.indexOf('  const beamTypeFromText'),closed.indexOf('  function resolveBeamType'))+
   closed.slice(closed.indexOf('  function beamAvailability'),closed.indexOf('  function reedAvailability')),ctx);
-assert.equal(ctx.beamAvailability(beam('cross','286'),'2026-11-27','MW262000','5401','281').availableByNeed,false);
+assert.equal(ctx.beamAvailability(beam('cross','286'),'2026-11-27','MW262000','5401','281').availableByNeed,true);
 assert.equal(ctx.beamAvailability(beam('own'),'2026-11-27','MW262000','5401','281').availableByNeed,true);
 assert.equal(ctx.beamAvailability(beam('any','286','必佳乐新',{universal:true}),'2026-11-27','MW262000','5401','281').availableByNeed,true);
-assert.equal(ctx.beamAvailability(beam('unknown',''),'2026-11-27','MW262000','5401','281').availableByNeed,false);
+assert.equal(ctx.beamAvailability(beam('unknown',''),'2026-11-27','MW262000','5401','281').availableByNeed,true);
+const reservedAcrossWorkshops=beam('reserved','286','必佳乐新',{
+  nextPlan:'MW262001',nextStart:'2026-11-27T08:00:00',nextRelease:'2026-11-27T16:00:00',
+});
+assert.equal(ctx.beamAvailability(reservedAcrossWorkshops,'2026-11-27T09:00:00','MW262000',
+  '5401','281','PB-MW262000-P02','2026-11-27T12:00:00').availableByNeed,false);
 assert.equal(vm.runInContext("beamTypesCompatible('必佳乐新','宽必佳乐')",ctx),false);
 
 // Exercise the body portal without a browser or desktop interaction.
@@ -67,14 +72,14 @@ assert(parseFloat(panel.style.left)>=8 && parseFloat(panel.style.left)+r.width<=
 assert(parseFloat(panel.style.top)>=8 && parseFloat(panel.style.top)+r.height<=592);
 events.scroll({target:panel});assert.equal(panel.isConnected,true,'scrolling the list does not close it');
 events.keydown({key:'Escape'});assert.equal(panel.isConnected,false);
-console.log('PASS: workshop/type/machine/universal filters, 50/74 display cap, no phantom rows, availability alignment, viewport portal and list scrolling');
+console.log('PASS: global pool, beam type filter, 50/74 display cap, no phantom rows, availability alignment, viewport portal and list scrolling');
 
-// Disabling strict compatibility retains workshop and lifecycle restrictions.
+// The legacy compatibility switch relaxes the reference filter; lifecycle restrictions still apply.
 ctx.window.XinlanBeamStrictCheck=()=>false;
 ledger=[beam('relaxed','281','宽必佳乐',{compatibleMachines:['3009']}),beam('cross','286')];
-assert.deepEqual(Array.from(ctx.xinlanBeamCandidateRows('必佳乐新',[],50,'5401','281'),x=>x.code),['relaxed']);
+assert.deepEqual(Array.from(ctx.xinlanBeamCandidateRows('必佳乐新',[],50,'281'),x=>x.code).sort(),['cross','relaxed']);
 assert.equal(ctx.beamAvailability(ledger[0],'2026-11-27','MW262000','5401','281').availableByNeed,true);
-assert.equal(ctx.beamAvailability(ledger[1],'2026-11-27','MW262000','5401','281').availableByNeed,false);
+assert.equal(ctx.beamAvailability(ledger[1],'2026-11-27','MW262000','5401','281').availableByNeed,true);
 assert.equal(ctx.beamAvailability(beam('busy','281','宽必佳乐',{status:'使用中'}),'2026-11-27','MW262000','5401','281').availableByNeed,false);
 const settings=readFileSync(new URL('assets/js/system-settings.js',root),'utf8');
 const field={section:'resource',field:'beam_type_strict_check',kind:'switch'};
@@ -99,16 +104,27 @@ assert(!closed.includes("Object.assign(beam,{status:'空轴'"),'elapsed estimate
 console.log('PASS: overdue estimate blocked, valid future estimate retained, no time-driven empty transition');
 
 const allocatedBlock=source.slice(source.indexOf('        lockedBeamIds.forEach((beamId) => {'),source.indexOf('        current.beamDemandReady = current.beamDemandReady'));
-const occupiedGroup={allocatedQty:0,allocatedCodes:new Set(),allocatedSpecs:new Set(),invalidAllocatedCodes:new Set(),hasMissingResource:false};
-Object.assign(ctx,{lockedBeamIds:[1131],beamLedgerById:new Map([[1131,{id:1131,code:'522609132002',type:'必佳乐新'}]]),current:occupiedGroup,beamBranch:{},beamOptions:[]});
-vm.runInContext(allocatedBlock,ctx);
-assert.equal(occupiedGroup.allocatedQty,0,'an old locked ID is not proof of usable supply');
-assert(occupiedGroup.hasMissingResource&&occupiedGroup.invalidAllocatedCodes.has('522609132002'));
-assert(occupiedGroup.allocatedCodes.has('522609132002'),'retain the actual reservation ID for audit');
-console.log('PASS: invalid locked allocation remains visible but cannot count as usable');
+function checkLockedBeam(row){
+  const current={allocatedQty:0,allocatedCodes:new Set(),allocatedSpecs:new Set(),invalidAllocatedCodes:new Set(),hasMissingResource:false};
+  Object.assign(ctx,{lockedBeamIds:[1131],beamLedgerById:new Map([[1131,row]]),current,
+    plan:{order:'MW262000'},beamBranch:{},beamOptions:[]});
+  vm.runInContext(allocatedBlock,ctx);
+  return current;
+}
+const lockedBeam={id:1131,code:'522609132002',type:'必佳乐新',status:'使用中',order:'MW262000'};
+const ownGroup=checkLockedBeam(lockedBeam);
+assert.equal(ownGroup.allocatedQty,1,'an active reservation for this order still counts after the beam leaves the candidate pool');
+assert.equal(ownGroup.hasMissingResource,false);
+for(const row of [{...lockedBeam,order:'MW262001'},{...lockedBeam,status:'维护中'}]){
+  const occupiedGroup=checkLockedBeam(row);
+  assert.equal(occupiedGroup.allocatedQty,0,'another order or a retired beam cannot satisfy this reservation');
+  assert(occupiedGroup.hasMissingResource&&occupiedGroup.invalidAllocatedCodes.has(lockedBeam.code));
+  assert(occupiedGroup.allocatedCodes.has(lockedBeam.code),'retain the actual reservation ID for audit');
+}
+console.log('PASS: own reservations count, while conflicting reservations remain visible for review');
 
 ledger=[beam('occupied','281','必佳乐新',{status:'使用中'}),beam('empty')];
-assert.equal(ctx.xinlanBeamCandidateRows('必佳乐新',['occupied'],50,'5401','281')[0].code,'empty');
+assert.equal(ctx.xinlanBeamCandidateRows('必佳乐新',['occupied'],50,'281')[0].code,'empty');
 const ownedPart=source.slice(source.indexOf('        const ownsBeamReservation ='),source.indexOf('        lockedBeamIds.forEach'));
 ctx.plan={status:'scheduled',backendMachineReservationHeld:false,backendBeamIds:[1131]};
 assert.equal(vm.runInNewContext(ownedPart+'lockedBeamIds.length',{plan:ctx.plan}),0,'released old beam IDs are not current allocations');

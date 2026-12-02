@@ -14541,7 +14541,7 @@
     const text = String(value ?? "").trim();
     return text && !/^(未指定车间|未指定|待维护|未维护|—|-|\/)$/.test(text) ? text : "";
   }
-  function xinlanBeamCandidateRows(requiredType, preferredCodes = [], limit = 50, machineId = "", workshop = "") {
+  function xinlanBeamCandidateRows(requiredType, preferredCodes = [], limit = 50, workshop = "") {
     const type = xinlanBeamLedgerType(requiredType),
       ledger = window.XinlanMasterData?.getBeams?.() || window.XinlanMasterData?.state?.beams || [],
       preferred = new Set((preferredCodes || []).filter(Boolean)),
@@ -14551,12 +14551,10 @@
         const ledgerWorkshop = xinlanKnownWorkshop(row.workshop);
         return Boolean(targetWorkshop && !row.universal && ledgerWorkshop && ledgerWorkshop !== targetWorkshop);
       };
-    // 与后端一致：非通用织轴必须归属目标车间。这里只是台账参考，
-    // 还没有校验完整占用时窗、周转释放与 HELD 预占，不能当作正式可用数。
+    // 台账参考来自租户的全局织轴池。车间差异仅用于排序和展示；
+    // 实际可用量仍由占用时窗、周转释放与 HELD 预占决定。
     const matched = ledger
       .filter((row) => window.XinlanBeamStrictCheck?.()===false || xinlanBeamTypeCompatible(row.type, type))
-      .filter((row) => !targetWorkshop || row.universal || xinlanKnownWorkshop(row.workshop) === targetWorkshop)
-      .filter((row) => window.XinlanBeamStrictCheck?.()===false || !machineId || !Array.isArray(row.compatibleMachines) || !row.compatibleMachines.length || row.compatibleMachines.some(value=>[String(machineId),String(me(machineId)?.model||'')].includes(String(value))))
       .sort((left, right) => (statusRank[left.status] ?? 8) - (statusRank[right.status] ?? 8) || Number(!preferred.has(left.code)) - Number(!preferred.has(right.code)) || Number(crossWorkshop(left)) - Number(crossWorkshop(right)) || String(left.code).localeCompare(String(right.code), "zh-CN"));
     const rows = matched
       .slice(0, Math.max(1, limit))
@@ -14702,7 +14700,7 @@
         }
         if (beamBranch) {
           current.beamAvailabilityKnown = true;
-          // beamOptions 已按状态、轴型、织机兼容和时窗筛选；先显示首个
+          // beamOptions 已按状态、轴型和时窗筛选；先显示首个
           // 可预占编号，正式锁定时仍由后端重新校验并写入预占记录。
           // 候选列表展示全部当前可预占织轴；需求数量只决定主选数量，
           // 不能用 slice(0, beamQty) 把其他可用候选隐藏掉。
@@ -14719,7 +14717,6 @@
             }
           });
           current.beamWindowAvailable += Math.min(beamQty, beamOptions.length);
-          // 仅符合车间归属或通用规则的织轴计入可用量。
           current.beamCrossWorkshop += Math.min(beamQty, beamOptions.filter((row) => row.availability?.crossWorkshop).length);
           current.beamImmediateEmpty += Math.min(beamQty, beamOptions.filter((row) => row.beam?.status === "空轴" && row.availability?.immediate).length);
           current.beamFutureRelease += Math.min(beamQty, beamOptions.filter((row) => !row.availability?.immediate).length);
@@ -14810,13 +14807,6 @@
                   ? "可按时交接"
                   : "候选已齐，待预占"
                 : "待正式排产计算交接",
-          handoverText = group.allPlanned
-            ? handovers.length
-              ? `${handovers.length > 1 ? "最早" : "交接"} ${xinlanCompactResourceDate(handovers[0])}${handovers.length > 1 ? ` · ${handovers.length}个时窗` : ""}`
-              : needs.length
-                ? `最晚到位 ${xinlanCompactResourceDate(needs[0])}`
-                : "交接时窗待计算"
-            : "交接时窗待正式排产",
           batchText = batches.length <= 2 ? batches.join("、") : `${batches.slice(0, 2).join("、")}等${batches.length}批`,
           rawBeamCodes = [...new Set([
             ...(group.previewBeamCodes || []),
@@ -14826,7 +14816,7 @@
           // 让链路在初始阶段就能选出推荐编号，时窗算出后再切回按时窗筛过的候选。
           beamCandidates = group.beamAvailabilityKnown && !beamWindowPending
             ? [...new Map((group.previewBeamCandidates || []).map((row) => [row.code, row])).values()]
-            : xinlanBeamCandidateRows(group.beamType, rawBeamCodes, 50, group.machineId, me(group.machineId)?.workshop || ""),
+            : xinlanBeamCandidateRows(group.beamType, rawBeamCodes, 50, me(group.machineId)?.workshop || ""),
           reedSeed = group.reedChecks.find((row) => row?.assignedCode || row?.recommendedCode || row?.candidates?.length) || group.reedChecks[0] || null,
           reedCandidates = xinlanReedCandidateRows(reedSeed, group.reedSpec, group.machineId, 3),
           beamSummary = xinlanResourceCandidateSummary(beamCandidates, rawBeamCodes[0], group.beamType),
@@ -14843,7 +14833,7 @@
           reedWindowAvailable = reedAvailableValues.length ? Math.min(...reedAvailableValues) : 0,
           reedShortage = group.reedChecks.reduce((max, row) => Math.max(max, Number(row?.shortage || 0)), 0),
           reedWindow = group.reedChecks.find((row) => row?.usageWindow?.known)?.usageWindow || null;
-        return { ...group, batches, batchText, handoverText, statusText, className, late, lateHours: late ? Math.abs(minBuffer) : 0, minBuffer, beamCodeText, rawBeamCodes, allocatedCodes, allocatedQty, beamWindowAvailable, beamQuantityBasis, allocatedSpec: [...group.allocatedSpecs][0] || "", beamShortage, reedCodeText, reedWindowAvailable, reedShortage, reedWindow, beamCandidates, reedCandidates, beamPrimary: beamSummary.primary, beamBackups: beamSummary.backups, beamCandidateCount: beamSummary.count, reedPrimary: reedSummary.primary, reedBackups: reedSummary.backups, reedCandidateCount: reedSummary.count };
+        return { ...group, batches, batchText, statusText, className, late, lateHours: late ? Math.abs(minBuffer) : 0, minBuffer, beamCodeText, rawBeamCodes, allocatedCodes, allocatedQty, beamWindowAvailable, beamQuantityBasis, allocatedSpec: [...group.allocatedSpecs][0] || "", beamShortage, reedCodeText, reedWindowAvailable, reedShortage, reedWindow, beamCandidates, reedCandidates, beamPrimary: beamSummary.primary, beamBackups: beamSummary.backups, beamCandidateCount: beamSummary.count, reedPrimary: reedSummary.primary, reedBackups: reedSummary.backups, reedCandidateCount: reedSummary.count };
       })
       .sort((left, right) => String(left.machineName).localeCompare(String(right.machineName), "zh-CN") || String(left.beamType).localeCompare(String(right.beamType), "zh-CN"));
   }
@@ -14893,13 +14883,21 @@
 
   function xinlanOverviewResourceGroupsHtml(groups) {
     const rows = Array.isArray(groups) ? groups : [],
+      deadlineText = (group) => {
+        const deadline = (group.needs || []).map(xinlanPlannedMomentText)
+          .filter((value) => Number.isFinite(Date.parse(value))).sort()[0];
+        return deadline ? `最晚到位 ${xinlanCompactResourceDate(deadline)}` : "";
+      },
       displaySource = (value) => value === "系统推荐" ? "推荐" : value;
     if (!rows.length) return '<div class="weaving-resource-empty">织造任务待生成，工艺资源待匹配</div>';
     if (rows.length === 1 && !rows[0].isMergedOrder) {
-      const group = rows[0];
-      return `<div class="single-resource-card ${group.className}" title="${F(`${group.batchText}｜织轴 ${group.beamCodeText} ${group.allocatedSpec || group.beamPrimary?.spec || group.beamType}｜钢筘 ${group.reedSpecText || group.reedSpec} 需求${group.reedQty}把 / 时窗可用${group.reedWindowAvailable}把｜${group.handoverText}｜${group.statusText}`)}">${xinlanSingleResourceSectionHtml("beam", group, true)}${xinlanSingleResourceSectionHtml("reed", group, true)}<div class="single-resource-handover ${group.className}"><span>${F(group.handoverText)}</span></div></div>`;
+      const group = rows[0], deadline = deadlineText(group);
+      return `<div class="single-resource-card ${group.className}" title="${F(`${group.batchText}｜织轴 ${group.beamCodeText} ${group.allocatedSpec || group.beamPrimary?.spec || group.beamType}｜钢筘 ${group.reedSpecText || group.reedSpec} 需求${group.reedQty}把 / 时窗可用${group.reedWindowAvailable}把｜${group.statusText}`)}">${xinlanSingleResourceSectionHtml("beam", group, true)}${xinlanSingleResourceSectionHtml("reed", group, true)}${deadline ? `<div class="single-resource-handover ${group.className}"><span>${F(deadline)}</span></div>` : ""}</div>`;
     }
-    const compactRow = (group) => `<div class="weaving-resource-compact-row ${group.className}" title="${F(`${group.batchText}｜织轴 ${group.beamCodeText} ${group.beamType} ×${group.batches.length}｜${displaySource(group.beamSourceText)}｜钢筘 ${group.reedSpecText || group.reedSpec} · ${group.batches.length}项任务｜${displaySource(group.reedSourceText)}｜${group.handoverText}｜${group.statusText}`)}"><div class="weaving-resource-item"><b>织轴</b><span class="resource-code-text">${F(group.beamCodeText)}</span><span class="resource-spec-text">${F(group.beamType)}</span><em>×${group.batches.length}</em><i class="resource-source-tag ${group.beamSourceText === "固定工艺" ? "fixed" : "recommended"}">${F(displaySource(group.beamSourceText))}</i></div><div class="weaving-resource-item"><b>钢筘</b><span class="resource-spec-text">${F(group.reedSpecText || group.reedSpec)}</span><em>需求${Number(group.reedQty || group.batches.length)}把 · 可用${Number(group.reedWindowAvailable || 0)}把${Number(group.reedShortage || 0) ? ` · 缺${Number(group.reedShortage)}把` : ""}</em><i class="resource-source-tag ${group.reedSourceText === "固定工艺" ? "fixed" : "recommended"}">${F(displaySource(group.reedSourceText))}</i></div><small class="${group.className}">${F(group.handoverText)}</small></div>`;
+    const compactRow = (group) => {
+      const deadline = deadlineText(group);
+      return `<div class="weaving-resource-compact-row ${group.className}" title="${F(`${group.batchText}｜织轴 ${group.beamCodeText} ${group.beamType} ×${group.batches.length}｜${displaySource(group.beamSourceText)}｜钢筘 ${group.reedSpecText || group.reedSpec} · ${group.batches.length}项任务｜${displaySource(group.reedSourceText)}｜${group.statusText}`)}"><div class="weaving-resource-item"><b>织轴</b><span class="resource-code-text">${F(group.beamCodeText)}</span><span class="resource-spec-text">${F(group.beamType)}</span><em>×${group.batches.length}</em><i class="resource-source-tag ${group.beamSourceText === "固定工艺" ? "fixed" : "recommended"}">${F(displaySource(group.beamSourceText))}</i></div><div class="weaving-resource-item"><b>钢筘</b><span class="resource-spec-text">${F(group.reedSpecText || group.reedSpec)}</span><em>需求${Number(group.reedQty || group.batches.length)}把 · 可用${Number(group.reedWindowAvailable || 0)}把${Number(group.reedShortage || 0) ? ` · 缺${Number(group.reedShortage)}把` : ""}</em><i class="resource-source-tag ${group.reedSourceText === "固定工艺" ? "fixed" : "recommended"}">${F(displaySource(group.reedSourceText))}</i></div>${deadline ? `<small class="${group.className}">${F(deadline)}</small>` : ""}</div>`;
+    };
     return `<div class="weaving-resource-compact-list">${rows.map(compactRow).join("")}</div>`;
   }
   function xinlanConclusionResourceGroupsHtml(groups) {

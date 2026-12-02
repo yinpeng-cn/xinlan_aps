@@ -95,3 +95,69 @@ For more detail, please visit: https://element-plus.org/en-US/component/link.htm
 [ 6746299ms] [LOG] 🔍 [LeftLayout] isRouteGenerated: true @ http://localhost:5182/src/layouts/views/LeftLayout.vue:19
 [ 6746299ms] [LOG] 🔍 [LeftLayout] routes count: 11 @ http://localhost:5182/src/layouts/views/LeftLayout.vue:20
 [ 6746299ms] [LOG] 🔍 [LeftLayout] routes paths: [/redirect, /login, /sso, /oauth/authorize, /sso-callback, /401, /404, /500, /:pathMatch(.*)*, /, /system] @ http://localhost:5182/src/layouts/views/LeftLayout.vue:21
+[ 7138748ms] [LOG] 🔍 [guard] isRouteGenerated=false, calling generateRoutes... @ http://localhost:5182/src/plugins/permission.ts:69
+[ 7138972ms] [LOG] 🔍 [generateRoutes] menu data count: 1 @ http://localhost:5182/src/store/modules/permission.store.ts:43
+[ 7138972ms] [LOG] 🔍 [generateRoutes] menu data titles: [系统管理] @ http://localhost:5182/src/store/modules/permission.store.ts:44
+[ 7138973ms] [LOG] 🔍 [generateRoutes] dynamic routes count: 1 @ http://localhost:5182/src/store/modules/permission.store.ts:46
+[ 7138973ms] [LOG] 🔍 [generateRoutes] dynamic routes paths: [/system] @ http://localhost:5182/src/store/modules/permission.store.ts:47
+[ 7138973ms] [LOG] 🔍 [generateRoutes] total routes count: 11 @ http://localhost:5182/src/store/modules/permission.store.ts:49
+[ 7138973ms] [LOG] 🔍 [generateRoutes] total routes paths: [/redirect, /login, /sso, /oauth/authorize, /sso-callback, /401, /404, /500, /:pathMatch(.*)*, /, /system] @ http://localhost:5182/src/store/modules/permission.store.ts:50
+[ 7138973ms] [LOG] 🔍 [guard] generateRoutes returned, count: 1 @ http://localhost:5182/src/plugins/permission.ts:71
+[ 7138973ms] [LOG] 🔍 [guard] isRouteGenerated after: true @ http://localhost:5182/src/plugins/permission.ts:72
+[ 7138973ms] [LOG] 🔍 [guard] permissionStore.routes count: 11 @ http://localhost:5182/src/plugins/permission.ts:73
+[ 7138974ms] [LOG] 🔍 [guard] isRouteGenerated=true, proceeding directly @ http://localhost:5182/src/plugins/permission.ts:81
+[ 7139125ms] [LOG] 🔍 [LeftLayout] isRouteGenerated: true @ http://localhost:5182/src/layouts/views/LeftLayout.vue:19
+[ 7139125ms] [LOG] 🔍 [LeftLayout] routes count: 11 @ http://localhost:5182/src/layouts/views/LeftLayout.vue:20
+[ 7139126ms] [LOG] 🔍 [LeftLayout] routes paths: [/redirect, /login, /sso, /oauth/authorize, /sso-callback, /401, /404, /500, /:pathMatch(.*)*, /, /system] @ http://localhost:5182/src/layouts/views/LeftLayout.vue:21
+[ 7144737ms] [WARNING] 总览重绘失败 TypeError: (group.needs || []).map is not a function
+    at deadlineText (http://localhost:5182/xinlan-v3.3.21/assets/js/plan-schedule.js?v=20261202-weave-deadline:14890:46)
+    at xinlanOverviewResourceGroupsHtml (http://localhost:5182/xinlan-v3.3.21/assets/js/plan-schedule.js?v=20261202-weave-deadline:14897:41)
+    at http://localhost:5182/xinlan-v3.3.21/assets/js/plan-schedule.js?v=20261202-weave-deadline:15668:35
+    at Array.map (<anonymous>)
+    at ce (http://localhost:5182/xinlan-v3.3.21/assets/js/plan-schedule.js?v=20261202-weave-deadline:15523:12)
+    at Pt (http://localhost:5182/xinlan-v3.3.21/assets/js/plan-schedule.js?v=20261202-weave-deadline:10364:7)
+    at xinlanFinishOverviewSyncIfReady (http://localhost:5182/xinlan-v3.3.21/assets/js/plan-schedule.js?v=20261202-weave-deadline:12910:7)
+    at http://localhost:5182/xinlan-v3.3.21/assets/js/plan-schedule.js?v=20261202-weave-deadline:12930:5
+    at xinlanNotifyReadinessIfIdle (http://localhost:5182/xinlan-v3.3.21/assets/js/plan-schedule.js?v=20261202-weave-deadline:12952:12)
+    at http://localhost:5182/xinlan-v3.3.21/assets/js/plan-schedule.js?v=20261202-weave-deadline:13052:27 @ http://localhost:5182/xinlan-v3.3.21/assets/js/plan-schedule.js?v=20261202-weave-deadline:12915
+[ 7152768ms] [WARNING] 织轴单轴米数基准加载后重绘失败 TypeError: (group.needs || []).map is not a function
+    at deadlineText (http://localhost:5182/xinlan-v3.3.21/assets/js/plan-schedule.js?v=20261202-weave-deadline:14890:46)
+    at xinlanOverviewResourceGroupsHtml (http://localhost:5182/xinlan-v3.3.21/assets/js/plan-schedule.js?v=20261202-weave-deadline:14897:41)
+    at http://localhost:5182/xinlan-v3.3.21/assets/js/plan-schedule.js?v=20261202-weave-deadline:15668:35
+    at Array.map (<anonymous>)
+    at ce (http://localhost:5182/xinlan-v3.3.21/assets/js/plan-schedule.js?v=20261202-weave-deadline:15523:12)
+    at Pt (http://localhost:5182/xinlan-v3.3.21/assets/js/plan-schedule.js?v=20261202-weave-deadline:10364:7)
+    at http://localhost:5182/xinlan-v3.3.21/assets/js/plan-schedule.js?v=20261202-weave-deadline:1231:87 @ http://localhost:5182/xinlan-v3.3.21/assets/js/plan-schedule.js?v=20261202-weave-deadline:1233
+[ 7152833ms] TypeError: (group.needs || []).map is not a function
+    at deadlineText (http://localhost:5182/xinlan-v3.3.21/assets/js/plan-schedule.js?v=20261202-weave-deadline:14890:46)
+    at xinlanOverviewResourceGroupsHtml (http://localhost:5182/xinlan-v3.3.21/assets/js/plan-schedule.js?v=20261202-weave-deadline:14897:41)
+    at http://localhost:5182/xinlan-v3.3.21/assets/js/plan-schedule.js?v=20261202-weave-deadline:15668:35
+    at Array.map (<anonymous>)
+    at ce (http://localhost:5182/xinlan-v3.3.21/assets/js/plan-schedule.js?v=20261202-weave-deadline:15523:12)
+    at Pt (http://localhost:5182/xinlan-v3.3.21/assets/js/plan-schedule.js?v=20261202-weave-deadline:10364:7)
+    at http://localhost:5182/xinlan-v3.3.21/assets/js/plan-schedule.js?v=20261202-weave-deadline:472:164
+[ 7176829ms] [LOG] 🔍 [guard] isRouteGenerated=false, calling generateRoutes... @ http://localhost:5182/src/plugins/permission.ts:69
+[ 7177048ms] [LOG] 🔍 [generateRoutes] menu data count: 1 @ http://localhost:5182/src/store/modules/permission.store.ts:43
+[ 7177048ms] [LOG] 🔍 [generateRoutes] menu data titles: [系统管理] @ http://localhost:5182/src/store/modules/permission.store.ts:44
+[ 7177048ms] [LOG] 🔍 [generateRoutes] dynamic routes count: 1 @ http://localhost:5182/src/store/modules/permission.store.ts:46
+[ 7177048ms] [LOG] 🔍 [generateRoutes] dynamic routes paths: [/system] @ http://localhost:5182/src/store/modules/permission.store.ts:47
+[ 7177048ms] [LOG] 🔍 [generateRoutes] total routes count: 11 @ http://localhost:5182/src/store/modules/permission.store.ts:49
+[ 7177048ms] [LOG] 🔍 [generateRoutes] total routes paths: [/redirect, /login, /sso, /oauth/authorize, /sso-callback, /401, /404, /500, /:pathMatch(.*)*, /, /system] @ http://localhost:5182/src/store/modules/permission.store.ts:50
+[ 7177049ms] [LOG] 🔍 [guard] generateRoutes returned, count: 1 @ http://localhost:5182/src/plugins/permission.ts:71
+[ 7177049ms] [LOG] 🔍 [guard] isRouteGenerated after: true @ http://localhost:5182/src/plugins/permission.ts:72
+[ 7177049ms] [LOG] 🔍 [guard] permissionStore.routes count: 11 @ http://localhost:5182/src/plugins/permission.ts:73
+[ 7177049ms] [LOG] 🔍 [guard] isRouteGenerated=true, proceeding directly @ http://localhost:5182/src/plugins/permission.ts:81
+[ 7177217ms] [LOG] 🔍 [LeftLayout] isRouteGenerated: true @ http://localhost:5182/src/layouts/views/LeftLayout.vue:19
+[ 7177217ms] [LOG] 🔍 [LeftLayout] routes count: 11 @ http://localhost:5182/src/layouts/views/LeftLayout.vue:20
+[ 7177217ms] [LOG] 🔍 [LeftLayout] routes paths: [/redirect, /login, /sso, /oauth/authorize, /sso-callback, /401, /404, /500, /:pathMatch(.*)*, /, /system] @ http://localhost:5182/src/layouts/views/LeftLayout.vue:21
+[ 7184850ms] [WARNING] 总览重绘失败 TypeError: (group.needs || []).map is not a function
+    at deadlineText (http://localhost:5182/xinlan-v3.3.21/assets/js/plan-schedule.js?v=20261202-weave-deadline:14890:46)
+    at xinlanOverviewResourceGroupsHtml (http://localhost:5182/xinlan-v3.3.21/assets/js/plan-schedule.js?v=20261202-weave-deadline:14897:41)
+    at http://localhost:5182/xinlan-v3.3.21/assets/js/plan-schedule.js?v=20261202-weave-deadline:15668:35
+    at Array.map (<anonymous>)
+    at ce (http://localhost:5182/xinlan-v3.3.21/assets/js/plan-schedule.js?v=20261202-weave-deadline:15523:12)
+    at Pt (http://localhost:5182/xinlan-v3.3.21/assets/js/plan-schedule.js?v=20261202-weave-deadline:10364:7)
+    at xinlanFinishOverviewSyncIfReady (http://localhost:5182/xinlan-v3.3.21/assets/js/plan-schedule.js?v=20261202-weave-deadline:12910:7)
+    at http://localhost:5182/xinlan-v3.3.21/assets/js/plan-schedule.js?v=20261202-weave-deadline:12930:5
+    at xinlanNotifyReadinessIfIdle (http://localhost:5182/xinlan-v3.3.21/assets/js/plan-schedule.js?v=20261202-weave-deadline:12952:12)
+    at http://localhost:5182/xinlan-v3.3.21/assets/js/plan-schedule.js?v=20261202-weave-deadline:13052:27 @ http://localhost:5182/xinlan-v3.3.21/assets/js/plan-schedule.js?v=20261202-weave-deadline:12915
