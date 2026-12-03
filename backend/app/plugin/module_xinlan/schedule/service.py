@@ -6378,33 +6378,48 @@ class ScheduleService:
         # Later diagnostics must see mapped machines that lack a rate/calendar too.
         diagnostic_machines = tuple(machines)
         work_calendar_machine_codes = _work_calendar_machine_codes(calendars, epoch, horizon)
+        # 同一次试排内，批次与路线工序的设备资格固定；占用和时窗在每次分配时另算。
+        candidates_by_batch_step: dict[tuple[int, int], list[MachineModel]] = {}
+
+        def _operation_mappings(batch: dict, operation: ProcessOperationModel) -> list:
+            return cls._scoped_mappings(
+                mappings,
+                batch["product_id"],
+                operation.operation_id,
+                mapping_scope.get(batch["product_id"]),
+            )
+
+        def _eligible_machines(batch: dict, operation: ProcessOperationModel) -> list:
+            key = (batch["id"], operation.id)
+            if key in candidates_by_batch_step:
+                return candidates_by_batch_step[key]
+            operation_mappings = _operation_mappings(batch, operation)
+            candidates = [
+                machine
+                for machine in machines
+                if cls._machine_matches_operation(
+                    machine, operation, operation_mappings,
+                    owner_product_id=batch["product_id"],
+                )
+                and _matches_selected_dye_workshop(machine, operation, batch)
+                and _has_real_capacity_and_calendar(
+                    machine, operation, operation_mappings, batch["product_id"], batch["id"]
+                )
+            ]
+            candidates_by_batch_step[key] = candidates
+            return candidates
+
         selected_machine_ids: set[int] = set()
         for batch in batch_rows:
             batch_workshop = _batch_dye_workshop(batch)
             for operation in operations_by_route.get(batch["route_id"], []):
-                operation_mappings = cls._scoped_mappings(
-                    mappings,
-                    batch["product_id"],
-                    operation.operation_id,
-                    mapping_scope.get(batch["product_id"]),
-                )
-                operation_candidates = [
-                    machine
-                    for machine in machines
-                    if cls._machine_matches_operation(
-                        machine, operation, operation_mappings,
-                        owner_product_id=batch["product_id"],
-                    )
-                    and _matches_selected_dye_workshop(machine, operation, batch)
-                    and _has_real_capacity_and_calendar(
-                        machine, operation, operation_mappings, batch["product_id"], batch["id"]
-                    )
-                ]
+                operation_candidates = _eligible_machines(batch, operation)
                 if (
                     batch_workshop is not None
                     and int(operation.operation_id) in dye_operation_ids
                     and not operation_candidates
                 ):
+                    operation_mappings = _operation_mappings(batch, operation)
                     mapped = [
                         machine for machine in diagnostic_machines
                         if cls._machine_matches_operation(
@@ -6561,29 +6576,6 @@ class ScheduleService:
         # 无设备能力工序的返回值标记：与 None（排产失败）区分，表示该工序按
         # 「不占用设备」跳过，链路上继续排下一道工序。
         skip_marker = object()
-
-        def _operation_mappings(batch: dict, operation: ProcessOperationModel) -> list:
-            return cls._scoped_mappings(
-                mappings,
-                batch["product_id"],
-                operation.operation_id,
-                mapping_scope.get(batch["product_id"]),
-            )
-
-        def _eligible_machines(batch: dict, operation: ProcessOperationModel) -> list:
-            operation_mappings = _operation_mappings(batch, operation)
-            return [
-                machine
-                for machine in machines
-                if cls._machine_matches_operation(
-                    machine, operation, operation_mappings,
-                    owner_product_id=batch["product_id"],
-                )
-                and _matches_selected_dye_workshop(machine, operation, batch)
-                and _has_real_capacity_and_calendar(
-                    machine, operation, operation_mappings, batch["product_id"], batch["id"]
-                )
-            ]
 
         def _durations_for(batch: dict, operation: ProcessOperationModel, eligible: list,
                            quantity: Decimal | None = None) -> dict[int, int]:

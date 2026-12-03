@@ -142,11 +142,11 @@ export const XinlanProductionBatchAPI = {
     });
   },
 
-  withdrawChain(productionOrderNo: string, planId: number, reason: string, batchIds: number[]) {
+  withdrawChain(productionOrderNo: string, reason: string) {
     return request<ApiResponse<ProductionBatchContext>>({
       url: `${API_PATH}/by-order/${encodeURIComponent(productionOrderNo)}/withdraw-chain`,
       method: "post",
-      data: { plan_id: planId, reason, batch_ids: batchIds },
+      data: { reason },
     });
   },
 

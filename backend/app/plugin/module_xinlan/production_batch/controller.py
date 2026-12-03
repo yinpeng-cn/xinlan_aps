@@ -374,7 +374,7 @@ async def recalculate_split_merge_controller(
 
 @ProductionBatchRouter.post(
     "/by-order/{production_order_no}/withdraw-chain",
-    summary="撤回指定排产链路并恢复生产批次确认",
+    summary="按生产订单撤回排产链路",
 )
 async def withdraw_schedule_chain_controller(
     production_order_no: str,
@@ -396,7 +396,7 @@ async def withdraw_schedule_chain_controller(
             data,
             auth.user.id if auth.user else None,
         ),
-        msg="排产链路已撤回，生产批次已恢复确认状态",
+        msg="订单排产已撤回，请重新确认未排数量",
     )
 
 

@@ -45,9 +45,9 @@ class ProductionBatchConfirmSchema(BaseModel):
 
 
 class ProductionBatchWithdrawSchema(BaseModel):
-    """撤回指定计划中的订单确认轮次；batch_ids 用于消歧同计划多轮。"""
+    """撤回指定生产订单；plan_id 和 batch_ids 兼容旧客户端。"""
 
-    plan_id: int = Field(..., gt=0)
+    plan_id: int | None = Field(default=None, gt=0)
     batch_ids: list[int] | None = Field(default=None, min_length=1, max_length=256)
     reason: str = Field(..., min_length=1, max_length=512)
 

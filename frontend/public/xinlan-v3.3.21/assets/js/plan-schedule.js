@@ -686,10 +686,25 @@
       const generatedChainQty = backendSchemeHistory
         .filter((snapshot) => snapshot && snapshot.status !== "已撤销")
         .reduce((sum, snapshot) => sum + numberValue(snapshot.lockedQty), 0);
-      const logicalLockedQty = Math.max(confirmedQty, generatedChainQty);
-      const logicalUnplannedQty = hasPersistedScheme
-        ? Math.max(0, numberValue(latestScheme.unplannedAfter))
-        : Math.max(0, productionQty - confirmedQty);
+      const hasWithdrawal = context.production_stage_facts?.has_withdrawal;
+      const liveChainBatchNos = new Set(backendSchemeHistory
+        .filter((snapshot) => snapshot && snapshot.status !== "已撤销")
+        .flatMap((snapshot) => (snapshot.batches || [])
+          .filter((batch) => batch.chainId && ["已生成链路", "已合缸"].includes(batch.status))
+          .map((batch) => batch.no)));
+      const logicalLockedQty = hasWithdrawal
+        ? batches.filter((batch) => ["SCHEDULED", "COMPLETED"].includes(batch.status)
+            || (batch.status !== "CANCELLED" && liveChainBatchNos.has(batch.batch_no)))
+          .reduce((sum, row) => sum + numberValue(row.quantity), 0)
+        : Math.max(confirmedQty, generatedChainQty);
+      const waitingPoolQty = backendTailBatches
+        .filter((row) => ["waiting", "reserved"].includes(row.status))
+        .reduce((sum, row) => sum + numberValue(row.qty), 0);
+      const logicalUnplannedQty = hasWithdrawal
+        ? Math.max(0, productionQty - logicalLockedQty - waitingPoolQty)
+        : hasPersistedScheme
+          ? Math.max(0, numberValue(latestScheme.unplannedAfter))
+          : Math.max(0, productionQty - confirmedQty);
       const pendingBatchQty = batches
         .filter((row) => String(row.status || "").toUpperCase() === "MATERIAL_WAIT")
         .reduce((sum, row) => sum + numberValue(row.quantity), 0);
@@ -15589,12 +15604,10 @@
           .map((e, h) => {
             const t = Xt(e),
               a = zt(e),
-              productionStatus = xinlanSchemeProductionStatus(e),
               showWithdraw = e.source !== "backend" || O.some((order) => order.order === e.order),
-              withdrawMesState = xinlanOverviewMesState(e),
+              withdrawMesState = xinlanOverviewWithdrawMesState(e),
               withdrawBlockReason = withdrawMesState === "dispatched" ? "订单已下发 MES，不能撤回链路"
                 : withdrawMesState === "sending" ? "订单正在下发 MES，不能撤回链路"
-                : ["running", "completed"].includes(productionStatus) ? "执行中或已完成的链路不可撤回"
                 : overviewOrderSaving ? "正在保存链路顺序" : "",
               canAdjustLink =
                 xinlanOverviewCanDirectAdjust(e) &&
@@ -15853,7 +15866,7 @@
       <div class="linkage-stage resource-summary-stage" data-stage-expand="${e.id}" aria-expanded="false" title="点击展开完整织造资源需求与交接"><div class="linkage-stage-head"><span class="linkage-stage-title">织造资源需求与交接</span><span class="linkage-status ${toolClass}">${toolStatus}</span></div>${resourceGroupHtml}</div>
       <div class="linkage-stage weave-overview-stage" data-weave-overview-expand="${e.id}" aria-expanded="false" title="点击向下并向右展开完整织造任务信息"><div class="linkage-stage-head"><span class="linkage-stage-title">织造任务</span><span class="linkage-status ${n.all ? "locked" : weaveOverviewCard.trialLabel ? "warn" : "generated"}">${F(n.all ? xinlanChainLifecycleText(e.chains[0]).title : weaveOverviewCard.trialLabel || "时窗待同步")}</span></div><div class="linkage-stage-main weave-overview-main">${weaveOverviewCard.html}</div><div class="overview-weave-inline-detail">${weaveOverviewCard.detailHtml}</div></div>
       <div class="linkage-due clickable" data-scheme-node="conclusion" data-scheme-id="${e.id}"><div class="linkage-step-badge" title="当前链路节点"><span>STEP ${step.no}</span><b>${F(step.label)}</b></div><div class="readiness-conclusion ${d.className}">${F(d.text)}</div><div class="linkage-due-sub ${d.className === "bad" ? "bad" : d.className === "warn" ? "warn" : ""}">${F(d.sub)}</div>${d.nextLabel ? `<div class="conclusion-next-step ${d.className}"><span>下一步</span><b>${F(d.nextLabel)}</b></div>` : ""}${e.chains.some((chain) => chain.ganttAdjustedAt) ? `<div class="linkage-due-sub gantt-writeback-note">已从甘特图回写 · ${F(e.chains.map((chain) => chain.ganttAdjustedAt).filter(Boolean).sort().slice(-1)[0])}</div>` : ""}<div class="linkage-due-sub conclusion-due-footer">客户交期 ${e.customerDue ? e.customerDue.replaceAll("-", "/") : "未设置"} · 承诺交期 ${e.commitmentDue ? e.commitmentDue.replaceAll("-", "/") : "未设置"} · 排产交期 ${e.due.replaceAll("-", "/")}</div></div>
-       <div class="linkage-actions">${showWithdraw ? `<button class="linkage-action chain-withdraw-action" data-scheme-withdraw="${e.id}" ${withdrawBlockReason ? `disabled aria-disabled="true" title="${F(withdrawBlockReason)}"` : 'title="撤回本轮排产，返回生产批次确认"'}>撤回链路</button>` : ""}<button class="linkage-action chain-adjust-action" data-scheme-adjust="${e.id}" ${canAdjustLink ? 'title="调整染色线、车间、织机和开始时间"' : 'disabled aria-disabled="true" title="生产中或已完成的链路不可调整"'}>调整链路</button><button class="linkage-action" data-scheme-go="weaving" data-scheme-id="${e.id}" ${!xinlanSchemeGanttPlans(e, "weaving").length ? 'disabled aria-disabled="true" title="尚无可定位的织造时窗"' : 'title="定位本方案织造甘特图"'}>织造</button><button class="linkage-action" data-scheme-go="dye" data-scheme-id="${e.id}" ${!xinlanSchemeGanttPlans(e, "dye").length ? 'disabled aria-disabled="true" title="尚无可定位的染色时窗"' : 'title="定位本方案染色甘特图"'}>染色</button></div>
+       <div class="linkage-actions">${showWithdraw ? `<button class="linkage-action chain-withdraw-action" data-scheme-withdraw="${e.id}" ${withdrawBlockReason ? `disabled aria-disabled="true" title="${F(withdrawBlockReason)}"` : 'title="撤回本生产订单的排产"'}>撤回链路</button>` : ""}<button class="linkage-action chain-adjust-action" data-scheme-adjust="${e.id}" ${canAdjustLink ? 'title="调整染色线、车间、织机和开始时间"' : 'disabled aria-disabled="true" title="生产中或已完成的链路不可调整"'}>调整链路</button><button class="linkage-action" data-scheme-go="weaving" data-scheme-id="${e.id}" ${!xinlanSchemeGanttPlans(e, "weaving").length ? 'disabled aria-disabled="true" title="尚无可定位的织造时窗"' : 'title="定位本方案织造甘特图"'}>织造</button><button class="linkage-action" data-scheme-go="dye" data-scheme-id="${e.id}" ${!xinlanSchemeGanttPlans(e, "dye").length ? 'disabled aria-disabled="true" title="尚无可定位的染色时窗"' : 'title="定位本方案染色甘特图"'}>染色</button></div>
     </article>`;
           })
           .join("")
@@ -15966,8 +15979,17 @@
     return relatedOrders.some((order) => order.mesWithdrawBlocked) || statuses.includes("SENDING")
       ? "sending" : "";
   }
+  function xinlanOverviewWithdrawMesState(scheme) {
+    const orderNo = scheme?.order;
+    if (!orderNo) return "";
+    const order = O.find((row) => row.order === orderNo);
+    // The API checks the actual shared tasks. A peer order might only have
+    // dispatched one of its own independent batches.
+    if (xinlanMesWrittenOrders.has(orderNo) || order?.mesDispatched) return "dispatched";
+    return order?.mesWithdrawBlocked ? "sending" : "";
+  }
   function xinlanOverviewMesBlocksWithdraw(scheme) {
-    return Boolean(xinlanOverviewMesState(scheme));
+    return Boolean(xinlanOverviewWithdrawMesState(scheme));
   }
   window.addEventListener("xinlan:mes-erp-written", (event) => {
     const batches = new Set(event.detail?.batchNos || []);
@@ -15987,22 +16009,7 @@
     if (xinlanOverviewMesBlocksWithdraw(scheme)) {
       return void he("订单已下发或正在下发，请在 MES 下发与回执中查看状态", "danger");
     }
-    const tasks = (scheme.chains || []).flatMap((chain) => Ct(chain)).filter(Boolean);
-    const planIds = [...new Set(tasks.map((plan) => Number(plan.backendPlanId)).filter((id) => Number.isInteger(id) && id > 0))];
-    if (!tasks.length || tasks.some((plan) => !Number.isInteger(Number(plan.backendPlanId)) || Number(plan.backendPlanId) <= 0) || planIds.length !== 1) {
-      return void he("当前链路的后端方案未同步完整或涉及多个方案，请刷新后核对", "danger");
-    }
-    const batchIds = new Set();
-    for (const chain of scheme.chains) {
-      const own = (row) => row.order === scheme.order && row.batchNo === chain.batchNo;
-      const ids = new Set([chain.batchId,
-        ...tasks.filter(own).map((task) => task.backendBatchId),
-        ...tasks.flatMap((task) => task.mergeMembers || []).filter(own).map((member) => member.batchId),
-      ].map(Number).filter((id) => Number.isSafeInteger(id) && id > 0));
-      if (ids.size !== 1) return void he("无法确定当前链路的生产批次，请刷新后重试", "danger");
-      batchIds.add([...ids][0]);
-    }
-    Je(`撤回链路 · ${F(scheme.order)}`, `<div class="modal-tip">撤回此批次所属的整轮确认后，可重新确认生产批次。共享合缸的成员批次和关联工序会一起撤回，撤回记录保存在订单链路历史中。已下发或已执行的任务需先处理后才能撤回。</div><label>撤回原因 <input id="overviewWithdrawReason" maxlength="512" placeholder="请填写撤回原因"/></label>`, async () => {
+    Je(`撤回链路 · ${F(scheme.order)}`, `<div class="modal-tip">撤回本生产订单的排产。涉及的共享缸会整缸撤回，各成员的数量退回各自订单的未排；其他订单的独立缸保留原排产。</div><label>撤回原因 <input id="overviewWithdrawReason" maxlength="512" placeholder="请填写撤回原因"/></label>`, async () => {
       if (xinlanOverviewMesBlocksWithdraw(Vt(schemeId) || scheme)) {
         he("订单已下发或正在下发，请在 MES 下发与回执中查看状态", "danger");
         return false;
@@ -16011,7 +16018,7 @@
       if (!reason) { he("请填写撤回原因", "danger"); return false; }
       try {
         if (!window.XinlanBackend?.productionBatches?.withdrawChain) throw new Error("撤回接口尚未就绪，请刷新后重试");
-        await window.XinlanBackend.productionBatches.withdrawChain(scheme.order, planIds[0], reason, [...batchIds]);
+        await window.XinlanBackend.productionBatches.withdrawChain(scheme.order, reason);
         try {
           await xinlanReloadProductionOrdersKeepSelection(scheme.order);
         } catch (error) {
