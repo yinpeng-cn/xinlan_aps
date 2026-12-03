@@ -378,9 +378,9 @@ class SalesOrderService:
 class OriginalOrderService:
     """ERP 原始订单查询服务（供 node-red 定时调用）。
 
-    表由同步侧（node-red）维护，本服务只依赖三个约定：
+    表由同步侧（Node-RED）维护：
     - 表名：public.xinlan_original_order
-    - sync_status：1=待推送（接口只返回这部分）
+    - sync_status：1=待推送；只有 ERP 生产状态为已下达的明细可推送
     - id：递增主键，返回顺序按 id
     原始订单字段按表结构原样返回，并尝试通过 order_no 关联本地销售订单和客户；
     客户关联不存在时 customer_id/customer_name 返回 null。本服务为只读，不修改任何数据。
@@ -397,7 +397,18 @@ class OriginalOrderService:
         tenant_id: str,
         limit: int,
     ) -> list[dict]:
-        """查询最多 limit 条待推送的原始订单，只读不改状态。"""
+        """查询满足 ERP 准入条件的待推送明细。"""
+        has_erp_status = await session.scalar(text("""
+            SELECT EXISTS (
+                SELECT 1 FROM pg_attribute
+                WHERE attrelid = to_regclass('stg.stg_raw_x_customorderdetail')
+                  AND attname = 'status' AND attnum > 0 AND NOT attisdropped
+            )
+        """))
+        if not has_erp_status:
+            # ERP 镜像尚未就绪时，无法核对生产状态的明细继续待推送。
+            return []
+
         stmt = text(
             f"""
             SELECT
@@ -411,6 +422,13 @@ class OriginalOrderService:
                 ON c.id = so.customer_id AND c.tenant_id = so.tenant_id
             WHERE o.sync_status = :pending
               AND o.tenant_id = :tenant
+              AND EXISTS (
+                  SELECT 1 FROM stg.stg_raw_x_customorderdetail d
+                  WHERE trim(d.idkey) = NULLIF(trim(o.source_detail_key), '')
+                    AND upper(trim(d.orderid)) = upper(trim(o.order_no))
+                    AND d.src_factory = 'ERPUSER'
+                    AND trim(d.status) = '已下达'
+              )
             ORDER BY o.id
             LIMIT :limit
             """

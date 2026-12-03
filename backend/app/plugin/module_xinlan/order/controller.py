@@ -245,14 +245,14 @@ async def get_pending_original_orders_controller(
 ) -> ResponseSchema[list[dict[str, Any]]]:
     """供 node-red 定时（如每 2 小时）调用。
 
-    - 返回当前租户待推送的原始订单（sync_status=1，按 id 顺序，最多 limit 条）；
+    - 返回当前租户待推送、ERP 生产状态为已下达的明细，按 id 顺序最多返回 limit 条；
     - 只读接口：查询多少次都返回同样内容，不修改任何数据；
       状态变更由后续环节（node-red 处理完确认后）负责；
     - 鉴权：JWT 或 X-Internal-Key 共享密钥，见 dependencies.py；表结构见
       backend/sql/manual/028_xinlan_original_order.sql。
     """
     cache = RedisCURD(redis) if redis else None
-    cache_key = f"xinlan:orders:original:pending:{auth.tenant_id}:{limit}"
+    cache_key = f"xinlan:orders:original:pending:erp-eligibility:{auth.tenant_id}:{limit}"
     rows = None
     if cache:
         cached = await cache.get(cache_key)

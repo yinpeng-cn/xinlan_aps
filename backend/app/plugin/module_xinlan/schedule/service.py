@@ -6380,14 +6380,16 @@ class ScheduleService:
         work_calendar_machine_codes = _work_calendar_machine_codes(calendars, epoch, horizon)
         # 同一次试排内，批次与路线工序的设备资格固定；占用和时窗在每次分配时另算。
         candidates_by_batch_step: dict[tuple[int, int], list[MachineModel]] = {}
+        mappings_by_product_operation: dict[tuple[int, int], list[ProductResourceMappingModel]] = {}
 
         def _operation_mappings(batch: dict, operation: ProcessOperationModel) -> list:
-            return cls._scoped_mappings(
-                mappings,
-                batch["product_id"],
-                operation.operation_id,
-                mapping_scope.get(batch["product_id"]),
-            )
+            product_id = batch["product_id"]
+            key = (product_id, operation.operation_id)
+            if key not in mappings_by_product_operation:
+                mappings_by_product_operation[key] = cls._scoped_mappings(
+                    mappings, product_id, operation.operation_id, mapping_scope.get(product_id),
+                )
+            return mappings_by_product_operation[key]
 
         def _eligible_machines(batch: dict, operation: ProcessOperationModel) -> list:
             key = (batch["id"], operation.id)
