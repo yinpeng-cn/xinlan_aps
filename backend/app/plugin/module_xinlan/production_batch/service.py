@@ -27,7 +27,7 @@ from .quantity_budget import assert_order_budget
 from .order_card import ORDER_CARD_SELECT
 from .history_projection import project_contexts
 from .batch_capacity import apply_batch_capacities
-from .production_stage import load_production_stage_facts
+from .production_stage import load_mes_order_facts, load_production_stage_facts
 
 
 _BATCH_SELECT = text(
@@ -1914,15 +1914,10 @@ class ProductionBatchService:
             raise CustomException(msg="本轮批次或合缸成员已执行，不能撤回", status_code=409)
         batch_nos = [row["batch_no"] for row in scope_batches]
         mes_params = {"tenant_id": tenant_id, "batch_nos": batch_nos}
-        has_dispatch, has_erp = (await session.execute(text("""
-            SELECT to_regclass('public.xinlan_mes_csv_dispatch') IS NOT NULL,
-                   to_regclass('public.xinlan_mes_erp_sequence') IS NOT NULL
-        """))).one()
-        if has_erp and await session.scalar(text("""
-            SELECT EXISTS (SELECT 1 FROM public.xinlan_mes_erp_sequence
-                           WHERE tenant_id=:tenant_id AND batch_no=ANY(:batch_nos))
-        """), mes_params):
-            raise CustomException(msg="本轮批次或合缸成员已下发 MES，不能撤回", status_code=409)
+        affected_order_ids = {order_id, *(int(row["production_order_id"]) for row in scope_batches)}
+        mes_facts = await load_mes_order_facts(session, tenant_id, sorted(affected_order_ids))
+        if any(facts["mes_withdraw_blocked"] for facts in mes_facts.values()):
+            raise CustomException(msg="订单或合缸关联订单已下发或正在下发 MES，不能撤回", status_code=409)
 
         active_plan_ids = {
             int(row[0])
@@ -1970,7 +1965,7 @@ class ProductionBatchService:
                 )
                 or 0
             )
-        if has_dispatch:
+        if await session.scalar(text("SELECT to_regclass('public.xinlan_mes_csv_dispatch') IS NOT NULL")):
             dispatch_count = int(
                 await session.scalar(
                     text(
@@ -3866,6 +3861,7 @@ class ProductionBatchService:
                     allow_material_wait_batch_ids=material_wait_ids,
                     assume_machine_recovery=assume_recovery,
                     require_complete_resource_steps=True,
+                    include_overview_chains=True,
                 )
                 if not result.get("deferred_only"):
                     await cls._assert_plan_covers_batches(
@@ -3899,6 +3895,7 @@ class ProductionBatchService:
         plan = await ScheduleService.confirm_plan(
             session, tenant_id, plan_id,
             ScheduleConfirmSchema(reason=data.reason, batch_ids=batch_ids), user_id,
+            fresh_generation=not result.get("reused", False),
         )
         confirmation_finished = perf_counter()
         final_context = await cls.get_order_context(session, tenant_id, production_order_no)
@@ -3958,6 +3955,7 @@ class ProductionBatchService:
         allow_material_wait_batch_ids: set[int] | None = None,
         assume_machine_recovery: bool = False,
         require_complete_resource_steps: bool = False,
+        include_overview_chains: bool = False,
     ) -> dict:
         """复用现有排产服务生成可追溯试排方案，并返回该订单最新上下文。"""
         # 同一订单的重复点击/并发请求必须共享一把事务级锁，避免两个事务
@@ -4002,6 +4000,15 @@ class ProductionBatchService:
         deferred_batch_ids = tail_hold_ids if option in ("pool", "unplanned") else set()
         resolved_batch_ids = pending_ready_ids - deferred_batch_ids
         deferred_only = not resolved_batch_ids and option in ("pool", "unplanned")
+        overview_workshops = {}
+        frozen_batch_ids = set()
+        if include_overview_chains and not deferred_only:
+            from ..schedule.automatic_scope import load_automatic_replan_scope
+
+            overview_workshops, frozen_batch_ids = await load_automatic_replan_scope(session, tenant_id)
+            if resolved_batch_ids & frozen_batch_ids:
+                raise CustomException(msg="本轮批次已有下发或执行记录，不能自动重排", status_code=409)
+        schedule_batch_ids = resolved_batch_ids | (overview_workshops.keys() - tail_hold_ids)
         if deferred_only:
             for history in (context.get("scheme_history") or [])[-1:]:
                 if history.get("selection") != str(data.tail_option).strip().lower():
@@ -4029,7 +4036,7 @@ class ProductionBatchService:
         # 进入未排数/候选池的尾量不能继续沿用旧 TRIAL 方案中的任务；否则
         # 旧染色、织轴和织造任务会在确认页与总览中“复活”。清理后再做方案复用。
         await cls._remove_excluded_trial_tasks(session, tenant_id, deferred_batch_ids)
-        plan = None if deferred_only or assume_machine_recovery else await cls._latest_plan_for_current_batches(
+        plan = None if deferred_only or assume_machine_recovery or include_overview_chains else await cls._latest_plan_for_current_batches(
             session,
             tenant_id,
             context,
@@ -4072,7 +4079,7 @@ class ProductionBatchService:
                     plan_name=data.plan_name,
                     production_order_no=production_order_no,
                     dye_workshop_code=data.dye_workshop_code,
-                    batch_ids=sorted(resolved_batch_ids),
+                    batch_ids=sorted(schedule_batch_ids),
                 ),
                 user_id,
                 pending_unconfirmed_tail_ids=tail_hold_ids,
@@ -4080,6 +4087,13 @@ class ProductionBatchService:
                 allow_material_wait_batch_ids=allow_material_wait_batch_ids,
                 assume_machine_recovery=assume_machine_recovery,
                 schedule_from_due=True,
+                **({
+                    "automatic_replan_workshops": {
+                        batch_id: workshop for batch_id, workshop in overview_workshops.items()
+                        if batch_id in schedule_batch_ids and batch_id not in resolved_batch_ids
+                    },
+                    "automatic_replan_frozen_ids": frozen_batch_ids,
+                } if include_overview_chains else {}),
             )
         # 排产引擎可能复用旧试排，或因历史已接受提案/工艺不符而采用其他分组。
         # 在写确认快照前核对实际生成的分组；不改写历史提案，失配则回滚本轮。
@@ -4097,8 +4111,11 @@ class ProductionBatchService:
         if option == "merge":
             if not _plan_has_selected_merge(groups, selected_rows):
                 raise CustomException(msg="选中的合缸方案未能生成共享染色任务，请检查历史方案及成员工艺后重新计算", status_code=409)
-        elif any(any(member.get("production_order_no") == production_order_no
-                         for member in group.get("members", [])) for group in groups):
+        elif any(
+            member.get("production_order_no") == production_order_no
+            and (not include_overview_chains or member.get("batch_id") in resolved_batch_ids)
+            for group in groups for member in group.get("members", [])
+        ):
             raise CustomException(msg="当前方案与历史合缸任务冲突，请重新计算后再确认", status_code=409)
         after_context = await cls.get_order_context(session, tenant_id, production_order_no)
         snapshot = await cls._record_chain_generation(
@@ -4141,12 +4158,20 @@ class ProductionBatchService:
         await cls.refresh_merge_proposals_for_pending_orders(
             session, tenant_id, user_id, exclude_order_no=production_order_no
         )
+        generated_batch_ids = resolved_batch_ids
+        if include_overview_chains and not deferred_only:
+            generated_batch_ids = schedule_batch_ids | {
+                int(batch_id)
+                for task in plan.get("tasks", [])
+                for batch_id in (task.get("batch_ids") or [task.get("batch_id")])
+                if batch_id is not None
+            }
         return {
             "production_order_no": production_order_no,
             "plan": plan,
             "reused": reused,
             "deferred_only": deferred_only,
-            "generated_batch_ids": sorted(resolved_batch_ids),
+            "generated_batch_ids": sorted(generated_batch_ids),
             "scheme_history": snapshot,
             "context": final_context,
         }

@@ -3,6 +3,7 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.module_system.auth.schema import AuthSchema
@@ -339,9 +340,16 @@ async def confirm_and_generate_schedule_chain_controller(
         )),
     ],
 ) -> ResponseSchema[dict]:
-    result = await ProductionBatchService.confirm_and_generate_schedule_chain(
-        db, auth.tenant_id, production_order_no, data, auth.user.id if auth.user else None
-    )
+    try:
+        result = await ProductionBatchService.confirm_and_generate_schedule_chain(
+            db, auth.tenant_id, production_order_no, data, auth.user.id if auth.user else None
+        )
+    except DBAPIError as exc:
+        if getattr(exc.orig, "sqlstate", None) != "40P01":
+            raise
+        raise HTTPException(
+            status_code=409, detail="排产期间数据库发生并发冲突，本轮已取消，请稍后重试",
+        ) from exc
     messages = {
         "confirmed": "方案已确认并完成自动排产",
         "deferred": "方案已确认，尾量已暂缓生产",

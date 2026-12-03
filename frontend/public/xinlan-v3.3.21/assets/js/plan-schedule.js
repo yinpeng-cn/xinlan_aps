@@ -408,8 +408,8 @@
   let A = [];
   const E = [];
   const xinlanMesWrittenOrders = new Set();
-  const xinlanMesWithdrawBlockedStates = new Set([
-    "SENDING", "SENT", "WAITING_RECEIPT", "PARTIAL", "RECEIVED", "RUNNING", "COMPLETED",
+  const xinlanMesDispatchedStates = new Set([
+    "SENT", "WAITING_RECEIPT", "PARTIAL", "RECEIVED", "RUNNING", "COMPLETED",
   ]);
   const O = [];
   let P = "";
@@ -806,6 +806,7 @@
         id: `DB-${order.id || context.production_order_id || index + 1}`,
         backendDetailLoaded: context.detail_loaded !== false,
         productionStage: xinlanProductionStage(context),
+        mesDispatched: context.production_stage_facts?.mes_dispatched === true,
         mesWithdrawBlocked: context.production_stage_facts?.mes_withdraw_blocked === true,
         order: productionOrderNo,
         sales: String(sales.sales_order_no || ""),
@@ -7112,7 +7113,11 @@
               xinlanSetFormalProgressLocked(false);
               const notice = [splitNotice, refreshNotice].filter(Boolean).map((text) => `<p>${F(text)}</p>`).join("");
               let title = "排产完成";
-              let detail = "方案已确认，自动排产已完成。";
+              const joint = confirmationResult.plan?.summary;
+              let detail = joint?.joint_batch_count
+                ? `方案已确认，已联合排产 ${Number(joint.joint_order_count)} 张订单、${Number(joint.joint_batch_count)} 个批次。`
+                : "方案已确认，自动排产已完成。";
+              if (joint?.algorithm_fallback) detail += "本轮使用顺序排产求得可行方案。";
               if (outcome === "blocked") {
                 title = "排产计算完成，存在风险";
                 const risks = (confirmationResult.risks || []).map((risk) => `<li><b>${F(risk.label || "排产风险")}</b> ${F(risk.detail || "")}</li>`).join("");
@@ -7130,6 +7135,12 @@
             Ze(n);
           } catch (error) {
             const message = error instanceof Error ? error.message : "生产批次确认失败";
+            if (error?.name === "ScheduleResponseTimeout") {
+              xinlanSetFormalProgressLocked(false);
+              Je("排产结果待确认", `<div class="modal-tip"><b>${F(selectedOrderNo)}</b><p>${F(message)}</p></div>`, () => true, "返回");
+              e("modalCancel").style.display = "none";
+              return;
+            }
             if (n.batchDecision?.databaseBacked) {
               const failedTailOption = n.batchDecision?.selectionSource === "manual" ? n.batchDecision.selectedOption : null;
               try {
@@ -13769,6 +13780,35 @@
           dueOnly ? "存在交期风险，确认后可正式排产" : warnings.length ? "有风险可排产，需确认风险" : "正式排产条件全部通过",
     };
   }
+  function xinlanScheduleRiskNextLabel(scheme, precheck, riskTypes = []) {
+    const checks = precheck.rows?.flatMap(({ result }) => [...result.blockers, ...result.warnings]) || [];
+    const item = [
+      ...(precheck.blockers || []).map((row) => row.item || row),
+      ...scheme.chains.flatMap((chain) => chain.automaticScheduleRisks || []),
+      ...(precheck.warnings || []).map((row) => row.item || row),
+      ...checks,
+    ].find((row) => row && !row.advisory && !row.cascade);
+    const key = item?.key;
+    const label = String(item?.label || "").trim();
+    const detail = [label, item?.status, item?.detail].filter(Boolean).join(" ");
+
+    if (/设备恢复/.test(label) || /设备.+开工前恢复/.test(detail)) return "等待设备恢复";
+    if (key === "beam" || /织轴|交轴/.test(label)) return "处理织轴到位风险";
+    if (key === "reed" || /钢筘/.test(label)) return "处理钢筘到位风险";
+    if (key === "yarn" || key === "material_weave" || /原纱|纱线|物料|采购/.test(label)) {
+      if (/未同步|物料挂接|缺少.*(?:BOM|定额)/.test(detail)) return "核对原纱与库存数据";
+      if (/供应待落实/.test(detail)) return "落实原纱采购";
+      return /物料/.test(label) && !/原纱|纱线/.test(label) ? "等待物料到货" : "等待原纱到货";
+    }
+    if (key === "due" || /交期|逾期/.test(detail)) return "复核交期风险";
+    if (/机台|设备|时窗|冲突/.test(detail)) return "处理设备或时窗风险";
+    if (label) return label.endsWith("风险") ? `处理${label}` : `处理${label}风险`;
+    if (riskTypes.includes("material")) return "核对物料供应";
+    if (riskTypes.includes("tooling")) return "核对织轴与钢筘到位";
+    if (riskTypes.includes("due")) return "复核交期风险";
+    if (riskTypes.includes("dye") || riskTypes.includes("weave")) return "处理设备或时窗风险";
+    return "核对排产风险";
+  }
   function xinlanSchemeFormalConclusion(scheme, precheck = xinlanSchemeFormalReadinessCheck(scheme)) {
     const chains = Array.isArray(scheme?.chains) ? scheme.chains : [],
       progress = ta(scheme),
@@ -13977,8 +14017,8 @@
         precheck,
         stepNo: 4,
         stepLabel: "已排产",
-        nextLabel: "待下发MES",
-        nextAction: "mes",
+        nextLabel: precheck.warnings.length ? xinlanScheduleRiskNextLabel(scheme, precheck) : "待下发MES",
+        nextAction: precheck.warnings.length ? undefined : "mes",
       };
     if (progress.partial)
       return {
@@ -15138,13 +15178,16 @@
       return { ...conclusion, stateCode: "CALCULATED", className: risk ? "warn" : "ok",
         text: risk ? "已排产（有风险）" : "已排产", sub: risk ? (riskItem?.detail || riskItem?.status || "请按计划时窗跟踪风险") : "任务时窗已生成",
         linkedQty: scheme.chains.reduce((sum, chain) => sum + xinlanOrderContributionQty(chain), 0), pendingQty: 0,
-        stepNo: 4, stepLabel: "已排产", nextLabel: "", nextAction: undefined };
+        stepNo: 4, stepLabel: "已排产", nextLabel: risk ? xinlanScheduleRiskNextLabel(scheme, precheck) : "", nextAction: undefined };
     }
-    if (["FORMAL", "FORMAL_EXCEPTION"].includes(conclusion.stateCode) && scheme.chains.every(xinlanChainPlanned) && xinlanSchemeRiskProfile(scheme).hasRisk) {
+    const riskProfile = ["FORMAL", "FORMAL_EXCEPTION"].includes(conclusion.stateCode) && scheme.chains.every(xinlanChainPlanned)
+      ? xinlanSchemeRiskProfile(scheme) : null;
+    if (riskProfile?.hasRisk) {
       const automaticRisk = scheme.chains.flatMap((chain) => chain.automaticScheduleRisks || [])[0];
       const reason = automaticRisk?.detail || conclusion.sub;
       return { ...conclusion, stateCode: "FORMAL", className: "warn", text: "已排产（有风险）", sub: reason,
-        stepNo: 4, stepLabel: "已排产", nextLabel: "待下发MES", nextAction: "mes" };
+        stepNo: 4, stepLabel: "已排产", nextLabel: xinlanScheduleRiskNextLabel(scheme, precheck, riskProfile.types),
+        nextAction: undefined };
     }
     return conclusion;
   }
@@ -15241,12 +15284,15 @@
       tags.style.display = activeCount > 0 ? "flex" : "none";
     }
   }
-  function xinlanOverviewRelatedOrders(scheme) {
-    const orderNos = new Set([
+  function xinlanOverviewOrderNos(scheme) {
+    return new Set([
       scheme?.order,
       ...(scheme?.chains || []).map((chain) => chain.order),
       ...(scheme?.chains || []).flatMap((chain) => (Array.isArray(chain.mergeMembers) ? chain.mergeMembers : []).map((row) => row.order)),
     ].filter(Boolean));
+  }
+  function xinlanOverviewRelatedOrders(scheme) {
+    const orderNos = xinlanOverviewOrderNos(scheme);
     return O.filter((row) => orderNos.has(row.order));
   }
   function xinlanOverviewContractNo(order) {
@@ -15356,7 +15402,8 @@
     const start = new Date(plan.ganttStartAt), end = new Date(plan.ganttEndAt);
     return end > start ? { start, end } : null;
   }
-  function xinlanOverviewScheduleGroup(scheme, riskProfile) {
+  function xinlanOverviewScheduleGroup(scheme, riskProfile, relatedOrders) {
+    if (xinlanOverviewMesState(scheme, relatedOrders) === "dispatched") return "dispatched";
     const chains = Array.isArray(scheme?.chains) ? scheme.chains : [];
     const safe = chains.length > 0 && !riskProfile.hasRisk && chains.every((chain) => {
       if (!xinlanHasProductionQuantity(chain.qty) || chain.linkedScheduleException || chain.formalScheduleException) return false;
@@ -15388,11 +15435,7 @@
         contracts = relatedOrders.map(xinlanOverviewContractNo).filter(Boolean),
         productCodes = relatedOrders.map((row) => ut(row)).filter(Boolean),
         salespersons = relatedOrders.map((row) => row.salesperson || row.orderDetail?.salesperson || "").filter(Boolean),
-        orderNos = [...new Set([
-          scheme.order,
-          ...(scheme.chains || []).map((chain) => chain.order),
-          ...(scheme.chains || []).flatMap((chain) => (Array.isArray(chain.mergeMembers) ? chain.mergeMembers : []).map((row) => row.order)),
-        ].filter(Boolean))],
+        orderNos = [...xinlanOverviewOrderNos(scheme)],
         generalText = [
           ...orderNos,
           ...contracts,
@@ -15419,7 +15462,7 @@
         workshopMatched = !selectedWorkshops.length || plans.some((plan) => selectedWorkshops.includes(String(plan.workshop || ""))),
         machineMatched = !selectedMachines.length || (scheme.chains || []).flatMap((chain) => xinlanChainWeaves(chain)).some((plan) => selectedMachines.includes(String(plan.machine || ""))),
         riskProfile = xinlanSchemeRiskProfile(scheme),
-        group = xinlanOverviewScheduleGroup(scheme, riskProfile),
+        group = xinlanOverviewScheduleGroup(scheme, riskProfile, relatedOrders),
         typeMatched = !selectedRiskTypes.length || selectedRiskTypes.some((type) => riskProfile.types.includes(type)),
         levelMatched = !selectedRiskLevels.length || selectedRiskLevels.some((level) => riskProfile.levels.includes(level)),
         riskMatched = typeMatched && levelMatched && (!selectedRiskTypes.length && !selectedRiskLevels.length || riskProfile.hasRisk);
@@ -15447,7 +15490,7 @@
     e("linkageDispatchReadyCount") && (e("linkageDispatchReadyCount").textContent = String(dispatchReadyCount));
 
     // 状态数量跟随当前搜索、组合筛选和风险筛选，但不受当前状态按钮本身影响。
-    const statusCounts = { all: statusScope.length, safe: 0, risk: 0 };
+    const statusCounts = { all: statusScope.length, safe: 0, risk: 0, dispatched: 0 };
     for (const scheme of statusScope) statusCounts[groups.get(scheme.id)]++;
     Object.entries(statusCounts).forEach(([key, value]) => {
       const node = document.querySelector(`[data-chain-filter-count="${key}"]`);
@@ -15547,8 +15590,12 @@
             const t = Xt(e),
               a = zt(e),
               productionStatus = xinlanSchemeProductionStatus(e),
-              showWithdraw = (e.source !== "backend" || O.some((order) => order.order === e.order))
-                && !xinlanOverviewMesBlocksWithdraw(e),
+              showWithdraw = e.source !== "backend" || O.some((order) => order.order === e.order),
+              withdrawMesState = xinlanOverviewMesState(e),
+              withdrawBlockReason = withdrawMesState === "dispatched" ? "订单已下发 MES，不能撤回链路"
+                : withdrawMesState === "sending" ? "订单正在下发 MES，不能撤回链路"
+                : ["running", "completed"].includes(productionStatus) ? "执行中或已完成的链路不可撤回"
+                : overviewOrderSaving ? "正在保存链路顺序" : "",
               canAdjustLink =
                 xinlanOverviewCanDirectAdjust(e) &&
                 e.chains.every((chain) => xinlanHasProductionQuantity(chain.qty)) &&
@@ -15806,7 +15853,7 @@
       <div class="linkage-stage resource-summary-stage" data-stage-expand="${e.id}" aria-expanded="false" title="点击展开完整织造资源需求与交接"><div class="linkage-stage-head"><span class="linkage-stage-title">织造资源需求与交接</span><span class="linkage-status ${toolClass}">${toolStatus}</span></div>${resourceGroupHtml}</div>
       <div class="linkage-stage weave-overview-stage" data-weave-overview-expand="${e.id}" aria-expanded="false" title="点击向下并向右展开完整织造任务信息"><div class="linkage-stage-head"><span class="linkage-stage-title">织造任务</span><span class="linkage-status ${n.all ? "locked" : weaveOverviewCard.trialLabel ? "warn" : "generated"}">${F(n.all ? xinlanChainLifecycleText(e.chains[0]).title : weaveOverviewCard.trialLabel || "时窗待同步")}</span></div><div class="linkage-stage-main weave-overview-main">${weaveOverviewCard.html}</div><div class="overview-weave-inline-detail">${weaveOverviewCard.detailHtml}</div></div>
       <div class="linkage-due clickable" data-scheme-node="conclusion" data-scheme-id="${e.id}"><div class="linkage-step-badge" title="当前链路节点"><span>STEP ${step.no}</span><b>${F(step.label)}</b></div><div class="readiness-conclusion ${d.className}">${F(d.text)}</div><div class="linkage-due-sub ${d.className === "bad" ? "bad" : d.className === "warn" ? "warn" : ""}">${F(d.sub)}</div>${d.nextLabel ? `<div class="conclusion-next-step ${d.className}"><span>下一步</span><b>${F(d.nextLabel)}</b></div>` : ""}${e.chains.some((chain) => chain.ganttAdjustedAt) ? `<div class="linkage-due-sub gantt-writeback-note">已从甘特图回写 · ${F(e.chains.map((chain) => chain.ganttAdjustedAt).filter(Boolean).sort().slice(-1)[0])}</div>` : ""}<div class="linkage-due-sub conclusion-due-footer">客户交期 ${e.customerDue ? e.customerDue.replaceAll("-", "/") : "未设置"} · 承诺交期 ${e.commitmentDue ? e.commitmentDue.replaceAll("-", "/") : "未设置"} · 排产交期 ${e.due.replaceAll("-", "/")}</div></div>
-       <div class="linkage-actions">${showWithdraw ? `<button class="linkage-action chain-withdraw-action" data-scheme-withdraw="${e.id}" ${["running", "completed"].includes(productionStatus) || overviewOrderSaving ? 'disabled aria-disabled="true" title="执行中或已完成的链路不可撤回"' : 'title="撤回本轮排产，返回生产批次确认"'}>撤回链路</button>` : ""}<button class="linkage-action chain-adjust-action" data-scheme-adjust="${e.id}" ${canAdjustLink ? 'title="调整染色线、车间、织机和开始时间"' : 'disabled aria-disabled="true" title="生产中或已完成的链路不可调整"'}>调整链路</button><button class="linkage-action" data-scheme-go="weaving" data-scheme-id="${e.id}" ${!xinlanSchemeGanttPlans(e, "weaving").length ? 'disabled aria-disabled="true" title="尚无可定位的织造时窗"' : 'title="定位本方案织造甘特图"'}>织造</button><button class="linkage-action" data-scheme-go="dye" data-scheme-id="${e.id}" ${!xinlanSchemeGanttPlans(e, "dye").length ? 'disabled aria-disabled="true" title="尚无可定位的染色时窗"' : 'title="定位本方案染色甘特图"'}>染色</button></div>
+       <div class="linkage-actions">${showWithdraw ? `<button class="linkage-action chain-withdraw-action" data-scheme-withdraw="${e.id}" ${withdrawBlockReason ? `disabled aria-disabled="true" title="${F(withdrawBlockReason)}"` : 'title="撤回本轮排产，返回生产批次确认"'}>撤回链路</button>` : ""}<button class="linkage-action chain-adjust-action" data-scheme-adjust="${e.id}" ${canAdjustLink ? 'title="调整染色线、车间、织机和开始时间"' : 'disabled aria-disabled="true" title="生产中或已完成的链路不可调整"'}>调整链路</button><button class="linkage-action" data-scheme-go="weaving" data-scheme-id="${e.id}" ${!xinlanSchemeGanttPlans(e, "weaving").length ? 'disabled aria-disabled="true" title="尚无可定位的织造时窗"' : 'title="定位本方案织造甘特图"'}>织造</button><button class="linkage-action" data-scheme-go="dye" data-scheme-id="${e.id}" ${!xinlanSchemeGanttPlans(e, "dye").length ? 'disabled aria-disabled="true" title="尚无可定位的染色时窗"' : 'title="定位本方案染色甘特图"'}>染色</button></div>
     </article>`;
           })
           .join("")
@@ -15907,14 +15954,20 @@
         }, 3e3),
       se(r));
   }
-  function xinlanOverviewMesBlocksWithdraw(scheme) {
+  function xinlanOverviewMesState(scheme, relatedOrders = xinlanOverviewRelatedOrders(scheme)) {
     const chains = scheme?.chains || [];
-    const orderNos = new Set([scheme?.order, ...chains.map((chain) => chain.order)]);
-    return [...orderNos].some((orderNo) => xinlanMesWrittenOrders.has(orderNo))
-      || O.some((order) => orderNos.has(order.order) && order.mesWithdrawBlocked)
-      || chains.some((chain) => chain.mesDispatched
-        || xinlanMesWithdrawBlockedStates.has(chain.dispatchStatus)
-        || xinlanMesWithdrawBlockedStates.has(window.XinlanP1Execution?.dispatchStatusFor?.(chain.batchNo)));
+    const statuses = chains.flatMap((chain) => [
+      chain.dispatchStatus, window.XinlanP1Execution?.dispatchStatusFor?.(chain.batchNo),
+    ]);
+    if ([...xinlanOverviewOrderNos(scheme)].some((orderNo) => xinlanMesWrittenOrders.has(orderNo))
+      || relatedOrders.some((order) => order.mesDispatched)
+      || chains.some((chain) => chain.mesDispatched)
+      || statuses.some((status) => xinlanMesDispatchedStates.has(status))) return "dispatched";
+    return relatedOrders.some((order) => order.mesWithdrawBlocked) || statuses.includes("SENDING")
+      ? "sending" : "";
+  }
+  function xinlanOverviewMesBlocksWithdraw(scheme) {
+    return Boolean(xinlanOverviewMesState(scheme));
   }
   window.addEventListener("xinlan:mes-erp-written", (event) => {
     const batches = new Set(event.detail?.batchNos || []);
@@ -18416,7 +18469,7 @@
         // 直接 slice(0,10) 会把北京时间 08:00 前的任务算进前一天，整单完工与交期缓冲少算一天。
         const start = startDate ? H(startDate) : "";
         const end = endDate ? H(endDate) : "";
-        const exactHours = startDate && endDate ? Math.max(0.5, (endDate - startDate) / 36e5) : 24;
+        const exactHours = startDate && endDate && endDate > startDate ? (endDate - startDate) / 36e5 : 24;
         const duration = start && end ? Math.max(1, Z(end, start) + 1) : 1;
         const quantity = Number(task.batch_quantity ?? 0);
         // 物料齐套率是批次级口径：后端对织造与染色任务都回 material_coverage_rate，
@@ -18734,11 +18787,7 @@
           if (!weaves.length) return;
           Object.assign(chain, xinlanCalculateChainBeamHandover(chain, weaves, dyes));
           if (chain.linkedScheduled) chain.yarnLatestAt = xinlanChainWarpingWindow(chain).preparationStart || "";
-          if (chain.buffer !== null) {
-            chain.buffer = Math.round((needDate.getTime() - beamOutput.getTime()) / 36e5);
-            if (chain.buffer < 0) chain.status = "risk";
-            else if (chain.status !== "risk") chain.status = "normal";
-          }
+          if (chain.buffer !== null && chain.buffer < 0) chain.status = "risk";
         });
         E.splice(0, E.length, ...groups.values());
         // 染色是织造的前置工序。同一生产批次只有在染色任务已经进入执行
@@ -18897,6 +18946,7 @@
       get plans() { return A; },
       get chains() { return E; },
       get orders() { return O; },
+      plansOverlapInTime: xinlanPlansOverlapInTime,
       schemes: () => Gt(),
       precheckChain: (chainId) => xinlanChainPreScheduleCheck(E.find((chain) => chain.id === chainId)),
       precheckScheme: (schemeId) => xinlanSchemePreScheduleCheck(Vt(schemeId)),

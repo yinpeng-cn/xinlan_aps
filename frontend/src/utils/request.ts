@@ -139,6 +139,16 @@ httpRequest.interceptors.response.use(
     return response;
   },
   async (error: AxiosError<ApiResponse>) => {
+    if (
+      error.config?.url?.endsWith("/confirm-and-generate-schedule-chain") &&
+      (error.response?.status === 504 || (!error.response && (
+        error.code === "ECONNABORTED" || error.code === "ETIMEDOUT" || error.message?.includes("timeout")
+      )))
+    ) {
+      const pendingResult = new Error("后端仍可能在排产，请先刷新总览核对结果。");
+      pendingResult.name = "ScheduleResponseTimeout";
+      return Promise.reject(pendingResult);
+    }
     // 处理网络错误（连接拒绝、超时等）
     if (!error.response) {
       let errorMessage = "网络连接异常";

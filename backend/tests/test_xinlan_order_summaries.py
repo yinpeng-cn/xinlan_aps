@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 
 from app.core.dependencies import db_getter
 from app.plugin.module_xinlan.production_batch.controller import ProductionBatchRouter
+from app.plugin.module_xinlan.production_batch.production_stage import load_mes_order_facts
 from app.plugin.module_xinlan.production_batch.summary import list_order_summaries
 
 
@@ -63,3 +64,21 @@ def test_summary_http_validates_pages_and_uses_authenticated_tenant(monkeypatch)
     assert response.status_code == 200
     assert response.json()["data"]["has_more"] is True
     assert session.execute.call_args_list[0].args[1]["tenant_id"] == "tenant-authenticated"
+
+
+def test_mes_order_facts_distinguish_dispatch_from_sending():
+    tables = Mock()
+    tables.one.return_value = (True, True)
+    session = SimpleNamespace(execute=AsyncMock(side_effect=[
+        tables, [(1, True, False), (2, False, True), (3, False, False)],
+    ]))
+    facts = asyncio.run(load_mes_order_facts(session, "tenant-test", [3, 1, 2, 1]))
+    assert facts == {
+        1: {"mes_dispatched": True, "mes_withdraw_blocked": True},
+        2: {"mes_dispatched": False, "mes_withdraw_blocked": True},
+        3: {"mes_dispatched": False, "mes_withdraw_blocked": False},
+    }
+    query, params = session.execute.call_args.args
+    assert "public.xinlan_mes_erp_sequence" in str(query)
+    assert "d.status='SENDING'" in str(query)
+    assert params == {"tenant_id": "tenant-test", "order_ids": [1, 2, 3]}

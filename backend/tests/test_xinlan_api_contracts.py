@@ -5,12 +5,12 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from fastapi import APIRouter, FastAPI, Request
+from fastapi import APIRouter, FastAPI, HTTPException, Request
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 from sqlalchemy import create_engine, text
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from app.core import router_class as operation_log
@@ -22,7 +22,9 @@ from app.plugin.module_xinlan.integration.service import IntegrationService
 from app.plugin.module_xinlan.integration.controller import IntegrationRouter
 from app.plugin.module_xinlan.process_route.controller import ProcessRouteRouter
 from app.plugin.module_xinlan.process_route.schema import ProcessPrecedenceCreateSchema
-from app.plugin.module_xinlan.production_batch.controller import ProductionBatchRouter
+from app.plugin.module_xinlan.production_batch.controller import (
+    ProductionBatchRouter, confirm_and_generate_schedule_chain_controller,
+)
 from app.plugin.module_xinlan.production_batch.schema import ProductionBatchPlanSchema
 from app.plugin.module_xinlan.production_batch.service import ProductionBatchService
 from app.plugin.module_xinlan.resource.controller import ResourceRouter
@@ -65,12 +67,26 @@ def test_batch_auto_schedule_confirms_after_assuming_machine_recovery(monkeypatc
     assert rolled_back == [missing_batch]
     assert [call.kwargs["assume_machine_recovery"] for call in generate.await_args_list] == [False, True]
     assert generate.await_args.kwargs["allow_material_wait_batch_ids"] == {8}
+    assert generate.await_args.kwargs["include_overview_chains"] is True
     confirm_plan.assert_awaited_once()
     assert confirm_plan.await_args.args[2] == 21
     assert confirm_plan.await_args.args[3].batch_ids == [7, 8]
+    assert confirm_plan.await_args.kwargs["fresh_generation"] is True
     assert result["formal_schedule_status"] == "confirmed"
     assert result["plan"] == confirmed
     assert result["risks"] == [risk]
+
+
+def test_batch_auto_schedule_reports_database_deadlock_as_retryable(monkeypatch):
+    driver_error = RuntimeError("database lock conflict")
+    driver_error.sqlstate = "40P01"
+    monkeypatch.setattr(ProductionBatchService, "confirm_and_generate_schedule_chain",
+                        AsyncMock(side_effect=DBAPIError(None, None, driver_error)))
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(confirm_and_generate_schedule_chain_controller(
+            "PO1", ProductionBatchPlanSchema(), SimpleNamespace(), SimpleNamespace(tenant_id="1", user=None),
+        ))
+    assert error.value.status_code == 409
 
 
 def test_piece_dye_workshop_choice_is_required_and_tenant_scoped() -> None:
@@ -290,6 +306,42 @@ def test_schedule_generation_rejects_invalid_batch_before_reservations(monkeypat
         asyncio.run(ScheduleService.generate_plan(session, "1", ScheduleGenerateSchema(), None))
     assert blocked.value.status_code == 400
     yarns.assert_not_awaited()
+
+
+def test_automatic_schedule_can_assign_workshop_to_database_batch_rows(monkeypatch):
+    engine = create_engine("sqlite://")
+    with engine.connect() as connection:
+        rows = connection.execute(text(
+            "SELECT 21 AS id, 'B-021' AS batch_no, 'PO1' AS production_order_no, 5000 AS quantity"
+        )).mappings().all()
+    engine.dispose()
+    resolved = []
+
+    async def resolve(_session, _tenant_id, batches, **_kwargs):
+        resolved.extend(batches)
+        return batches, [], {}
+
+    stop = CustomException(msg="workshop checked", status_code=409)
+    monkeypatch.setattr(ScheduleService, "_release_expired_machine_plan_reservations", AsyncMock())
+    monkeypatch.setattr(ScheduleService, "_resolve_merge_groups", resolve)
+    monkeypatch.setattr(ScheduleService, "_unconfirmed_tail_batch_ids", AsyncMock(return_value=set()))
+    monkeypatch.setattr("app.plugin.module_xinlan.schedule.service.get_json_param", AsyncMock(return_value={}))
+    monkeypatch.setattr("app.plugin.module_xinlan.schedule.automatic_scope.lock_automatic_replan_scope",
+                        AsyncMock(side_effect=stop))
+    workshop = SimpleNamespace(id=5, workshop_code="WS-DY-01")
+    session = SimpleNamespace(
+        scalar=AsyncMock(return_value=workshop),
+        scalars=AsyncMock(return_value=SimpleNamespace(all=lambda: [workshop])),
+        execute=AsyncMock(return_value=SimpleNamespace(mappings=lambda: SimpleNamespace(all=lambda: rows))),
+    )
+    with pytest.raises(CustomException, match="workshop checked"):
+        asyncio.run(ScheduleService.generate_plan(
+            session, "1", ScheduleGenerateSchema(production_order_no="PO1", batch_ids=[21],
+                                                 dye_workshop_code="WS-DY-01"), None,
+            automatic_replan_workshops={},
+        ))
+    assert resolved[0]["dye_workshop_id_for_schedule"] == 5
+    assert "dye_workshop_id_for_schedule" not in rows[0]
 
 
 def test_xinlan_routes_require_business_permissions() -> None:

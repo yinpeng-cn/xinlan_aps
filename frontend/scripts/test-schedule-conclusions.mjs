@@ -15,7 +15,7 @@ const ctx=vm.createContext({window,E:chains,A:[],F:v=>String(v??''),St:()=>({}),
 vm.runInContext(cut('  const xinlanBackendReadiness = new Map();','  // 交期行只报两种事实'),ctx);
 vm.runInContext(cut('  function xinlanChainPreScheduleCheck(chain)','  function xinlanSchemePreScheduleCheck(scheme)'),ctx);
 vm.runInContext(cut('  function xinlanFormalBlockDigest(rawText)','  function xinlanChainFormalReadinessCheck(chain)'),ctx);
-vm.runInContext(cut('  function xinlanSchemeFormalConclusion(scheme,','  function xinlanChainFormalSelectable(chain)'),ctx);
+vm.runInContext(cut('  function xinlanScheduleRiskNextLabel(scheme,','  function xinlanChainFormalSelectable(chain)'),ctx);
 vm.runInContext(cut('  function xinlanAuthoritativeYarn(chain)','  function St(chain)'),ctx);
 const run=s=>vm.runInContext(s,ctx);
 const bridge=window.XinlanReadinessBridge;
@@ -33,6 +33,7 @@ const yarns=[{material_code:'Y1',requirement_known:true,inventory_data_synced:tr
 bridge.register([{...row([item('yarn','warn','soft'),item('material_weave','warn','soft')]),plan_status:'CONFIRMED',formally_scheduled:true,yarns}]);
 assert.equal(chains[0].linkedScheduled,true,'committed formal fact updates row state');assert.equal(chains[0].planConfirmed,true);
 c=conclusion();assert.equal(c.stateCode,'FORMAL');assert.equal(c.text,'已排产（有风险）');assert.equal(c.className,'warn');assert.equal(c.pendingQty,0);
+assert.equal(c.nextLabel,'等待原纱到货');assert.equal(c.nextAction,undefined);
 const supply=run('xinlanAuthoritativeYarn(E[0])');assert.equal(supply.source,'backend');assert.equal(supply.demandKg,1367.616141732);assert.equal(supply.stockAllocatedKg,910.367);assert.equal(supply.className,'warn');assert.equal(supply.shortage,457.249141732);
 assert.equal(supply.materialRows.length,2);
 const plannedLookup=ctx.xinlanChainPlanned;
@@ -63,6 +64,7 @@ chains.push({id:'C2',order:'O1',batchNo:'B2',qty:100,dyeIds:[],linkedScheduled:t
 bridge.register(['B1','B2'].map(batch=>({...row([item('yarn','ok')]),batch_no:batch,plan_status:'CONFIRMED',formally_scheduled:true,yarns:[pool]})));
 const card=run('zt({chains:E})');
 assert.equal(card.demandKg,20);assert.equal(card.stockAllocatedKg,20);assert.equal(card.shortage,0);assert.equal(card.stockReady,true);assert.equal(card.formal,true);
+assert.equal(conclusion().nextLabel,'待下发MES','a formal plan with no risks is ready for dispatch');
 assert.equal(run('xinlanFormalBlockDigest("原纱缺口 457.249141732283KG")'),'原纱缺口 457.249KG');
 const prose=run('xinlanCheckProseClean("纱线 0101995（模拟经纱 0101995）在 xinlan_inventory_lot 中没有同步记录；状态 INACTIVE，不在 ACTIVE / EFFECTIVE")');
 assert(!/模拟|xinlan_|INACTIVE|ACTIVE/.test(prose));assert(prose.includes('0101995'));assert(prose.includes('已停用'));
@@ -73,11 +75,26 @@ vm.runInContext(cut('  function aa(scheme,','  // V3.2.91'),ctx);
 ctx.Ct=c=>c.tasks||[];
 ctx.xinlanOverviewCalculatedWindow=p=>p.backendTaskId&&p.ganttStartAt&&p.ganttEndAt&&new Date(p.ganttEndAt)>new Date(p.ganttStartAt);
 ctx.xinlanSchemeRiskProfile=()=>({hasRisk:true});
+ctx.xinlanSchemeFormalConclusion=()=>({stateCode:'FORMAL',nextLabel:'待下发MES',nextAction:'mes'});
+ctx.formal={chains:[{linkedScheduled:true,automaticScheduleRisks:[]}]};
+for (const [label,nextLabel] of [
+  ['物料预计晚到','等待物料到货'],
+  ['设备恢复假设','等待设备恢复'],
+  ['织轴交接','处理织轴到位风险'],
+  ['钢筘资源','处理钢筘到位风险'],
+  ['交期风险','复核交期风险'],
+]) {
+  ctx.formal.chains[0].automaticScheduleRisks=[{label}];
+  const risk=run('aa(formal,{})');
+  assert.equal(risk.nextLabel,nextLabel);
+  assert.equal(risk.nextAction,undefined);
+}
 ctx.xinlanSchemeFormalConclusion=()=>({stateCode:'BLOCKED',sub:'资源缺口'});
 ctx.xinlanChainPlanned=()=>false;
 ctx.trial={chains:[{tasks:[{backendTaskId:1,ganttStartAt:'2026-12-02T00:00:00Z',ganttEndAt:'2026-12-02T01:00:00Z'}]}]};
 const displayed=run('aa(trial,{})');
 assert.equal(displayed.text,'已排产（有风险）');assert.equal(displayed.stepNo,4);
+assert.equal(displayed.nextLabel,'核对排产风险');
 assert.equal(displayed.nextAction,undefined,'calculated windows do not create a formal lock or MES action');
 ctx.xinlanGanttStartDate=p=>new Date(p.ganttStartAt);
 ctx.xinlanOperationalRules={schedule:{yarn_prep_lead_days:1,warping_lead_days:0.5}};

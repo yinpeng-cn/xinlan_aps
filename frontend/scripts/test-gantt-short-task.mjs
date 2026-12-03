@@ -73,3 +73,29 @@ for (const workshop of ['weaving', 'dye']) {
   assert.equal(vm.runInContext(`xinlanSchemeGanttPlans(scheme, '${workshop}')[0].id`,scope),'TASK-1');
   assert.equal(vm.runInContext(`xinlanSchemeGanttPlans(scheme, '${other}').length`,scope),0);
 }
+const safetySource = fs.readFileSync(new URL('../public/xinlan-v3.3.21/assets/js/p0-interaction-safety.js', import.meta.url), 'utf8');
+const schedule = vm.createContext({
+  Date, H: date => date.toISOString().slice(0, 10), Z: () => 0,
+  backendTaskDate: value => new Date(value), xinlanParseGanttDateTime: value => new Date(value),
+  xinlanWorkshopVisiblePlan: () => true, today: () => '2026-12-03', dateOnly: value => value.slice(0, 10),
+  chains: () => [{id:'batch', dyeIds:[3842]}], chainPlanIds: chain => chain.dyeIds,
+  current: () => ({successChainIds:['batch']}),
+});
+vm.runInContext(pick('  function xinlanGanttStartDate(', '  function xinlanGanttClipSpans('), schedule);
+vm.runInContext(pick('  function xinlanPlansOverlapInTime(', '  window.XinlanTaskOccupiesMachine'), schedule);
+const mapTimes = vm.runInContext('(task) => {' + pick('        const startDate = backendTaskDate(task.start_at);', '        const quantity = Number(task.batch_quantity') +
+  'return {start, duration, ganttStartAt:task.start_at, ganttDurationHours:exactHours};}', schedule);
+const p4Task = (id, from, to) => ({
+  ...mapTimes({start_at:'2026-12-04T'+from+'Z', end_at:'2026-12-04T'+to+'Z'}),
+  id, machine:'P4', status:'scheduled', source:'backend',
+});
+const p4 = [p4Task(3836,'10:45','15:10'), p4Task(3842,'15:10','15:22'), p4Task(3844,'15:22','15:28')];
+schedule.plans = () => p4;
+schedule.dbg = () => ({plansOverlapInTime:schedule.xinlanPlansOverlapInTime});
+vm.runInContext(safetySource.slice(safetySource.indexOf('  function legacyHardCheck('), safetySource.indexOf('  function hardCheck(')), schedule);
+assert.equal(schedule.xinlanGanttEndDate(p4[1]).toISOString(), '2026-12-04T15:22:00.000Z');
+assert.equal(schedule.xinlanGanttEndDate(p4[2]).toISOString(), '2026-12-04T15:28:00.000Z');
+assert.equal(schedule.legacyHardCheck().ok, true);
+p4[2] = p4Task(3844,'15:21','15:28');
+assert.match(schedule.legacyHardCheck().issues[0].title, /3842.*3844/);
+console.log('PASS: short P4 tasks retain exact finish times and MES blocks a one-minute overlap');

@@ -14,6 +14,7 @@ ORDER_NO = "MW261788-05"
 FULL_BATCH_ID = 3136
 OWN_TAIL_ID = 3137
 EXTERNAL_TAIL_ID = 4137
+OWNER_OTHER_BATCH = 4200
 
 
 def _context() -> dict:
@@ -88,6 +89,29 @@ def test_merge_entry_includes_own_tail_in_generation_and_confirmation(monkeypatc
     assert request.kwargs["pending_unconfirmed_tail_ids"] == {OWN_TAIL_ID}
     assert request.kwargs["pending_tail_decision_scope_ids"] == {FULL_BATCH_ID, OWN_TAIL_ID}
     assert result["generated_batch_ids"] == [FULL_BATCH_ID, OWN_TAIL_ID]
+
+
+def test_automatic_schedule_includes_overview_chains_and_merge_members(monkeypatch) -> None:
+    plan = _merged_plan()
+    plan["tasks"] = [{"batch_id": OWN_TAIL_ID, "batch_ids": [OWN_TAIL_ID, EXTERNAL_TAIL_ID]}]
+    session, generate = _configure(monkeypatch, existing_plan=plan, generated_plan=plan)
+    monkeypatch.setattr(
+        "app.plugin.module_xinlan.schedule.automatic_scope.load_automatic_replan_scope",
+        AsyncMock(return_value=({OWNER_OTHER_BATCH: "DYE-WORKSHOP-02"}, {5000})),
+    )
+
+    result = asyncio.run(ProductionBatchService.generate_schedule_chain(
+        session, "1", ORDER_NO,
+        ProductionBatchPlanSchema(tail_option="merge", merge_proposal_id=7, batch_capacity=3136),
+        None, include_overview_chains=True, context=_context(),
+    ))
+
+    request = generate.await_args
+    assert request.args[2].batch_ids == [FULL_BATCH_ID, OWN_TAIL_ID, OWNER_OTHER_BATCH]
+    assert request.kwargs["automatic_replan_workshops"] == {OWNER_OTHER_BATCH: "DYE-WORKSHOP-02"}
+    assert request.kwargs["automatic_replan_frozen_ids"] == {5000}
+    assert result["generated_batch_ids"] == [FULL_BATCH_ID, OWN_TAIL_ID, EXTERNAL_TAIL_ID, OWNER_OTHER_BATCH]
+    assert not result["reused"]
 
 
 @pytest.mark.parametrize(

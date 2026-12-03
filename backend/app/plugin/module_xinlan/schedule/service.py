@@ -1,3 +1,4 @@
+import asyncio
 import json
 from copy import deepcopy
 from datetime import date, datetime, timedelta, timezone
@@ -2761,6 +2762,8 @@ class ScheduleService:
         mapping_scope: dict[int, set[int]] | None = None,
         start_floor: datetime | None = None,
         production_rates: ProductionRates | None = None,
+        dye_operation_ids: set[int] | None = None,
+        time_limit_seconds: float = 60,
     ) -> dict[tuple[int, int], tuple[MachineModel, datetime, datetime, list[tuple[datetime, datetime]] | None]] | None:
         """用 CP-SAT 做全局设备分配；返回 None 时由调用方使用顺序启发式。
 
@@ -2839,7 +2842,32 @@ class ScheduleService:
         print("[CP-SAT] >>> 预占不注入 CP-SAT（机器锁定已由 task_windows 表达）", flush=True)
         # 将班次/工作日历解析成每台设备的可生产区间。CP-SAT 只允许候选工序
         # 落在这些区间内；停机、节假日和维修区间会从可生产区间中扣除。
-        availability = cls._calendar_availability(machines, calendars, shift_templates or {}, epoch, horizon)
+        due_dates = {
+            batch["id"]: due_end(batch.get("schedule_due_at") or batch["due_at"]) + timedelta(
+                days=(customer_delay_days or {}).get(str(batch.get("customer_level") or "").strip().upper(), 0)
+            )
+            for batch in batch_rows if batch.get("due_at")
+        }
+        # In due-date mode the final operation has a hard deadline. Every earlier
+        # operation on a sequential route with nonnegative transfer must finish
+        # by the same date, so later work shifts cannot contribute to a solution.
+        batch_end_limits = {}
+        if placement_anchor == "due":
+            batch_end_limits = {
+                batch["id"]: min(horizon, minute(due_dates[batch["id"]]))
+                for batch in batch_rows if batch["id"] in due_dates and all(
+                    int(operation.min_transfer_minutes or 0) >= 0
+                    for operation in operations_by_route.get(batch["route_id"], [])
+                )
+            }
+        calendar_horizon = max(
+            (batch_end_limits.get(batch["id"], horizon) for batch in batch_rows), default=horizon,
+        )
+        if calendar_horizon <= earliest_minute:
+            return None
+        availability = cls._calendar_availability(
+            machines, calendars, shift_templates or {}, epoch, calendar_horizon,
+        )
         print(f"[CP-SAT] >>> 注入班次日历约束: machines={len(availability)}", flush=True)
         # 「最早可完成时间」和「设备负荷均衡」都要一个设备侧的基准量：已锁定任务到
         # 什么时候结束、已经占了多少分钟。班次日历把最早可开工时间再往后压。
@@ -2866,6 +2894,7 @@ class ScheduleService:
 
         for batch in batch_rows:
             operations = operations_by_route.get(batch["route_id"], [])
+            batch_end_limit = batch_end_limits.get(batch["id"], horizon)
             previous_end = None
             operation_vars[batch["id"]] = {}
             for operation in operations:
@@ -2878,6 +2907,11 @@ class ScheduleService:
                     if cls._machine_matches_operation(
                         machine, operation, operation_mappings,
                         owner_product_id=batch["product_id"],
+                    )
+                    and (
+                        operation.operation_id not in (dye_operation_ids or ())
+                        or not batch.get("dye_workshop_id_for_schedule")
+                        or machine.workshop_id == batch["dye_workshop_id_for_schedule"]
                     )
                     and (production_rates is None or production_rates.allows(
                         operation.operation_id, batch["product_id"], machine.machine_code,
@@ -2926,8 +2960,10 @@ class ScheduleService:
                     for machine in eligible
                 }
                 costs = device_cost_penalties(eligible, durations, policy)
-                start = model.NewIntVar(earliest_minute, horizon, f"start_{batch['id']}_{operation.id}")
-                end = model.NewIntVar(0, horizon, f"end_{batch['id']}_{operation.id}")
+                if batch_end_limit <= earliest_minute:
+                    return None
+                start = model.NewIntVar(earliest_minute, batch_end_limit, f"start_{batch['id']}_{operation.id}")
+                end = model.NewIntVar(0, batch_end_limit, f"end_{batch['id']}_{operation.id}")
                 choices = []
                 segment_vars: dict[int, list] = {}
                 for machine in eligible:
@@ -2942,7 +2978,7 @@ class ScheduleService:
                         allowed_segments
                         and len(allowed_segments) == 1
                         and allowed_segments[0][0] <= epoch
-                        and allowed_segments[0][1] >= epoch + timedelta(minutes=horizon)
+                        and allowed_segments[0][1] >= epoch + timedelta(minutes=batch_end_limit)
                     )
                     if allowed_segments is None or full_window:
                         interval = model.NewOptionalIntervalVar(
@@ -2956,8 +2992,8 @@ class ScheduleService:
                         segment_flags = []
                         local_starts, local_ends, sizes = [], [], []
                         for segment_index, (segment_start, segment_end) in enumerate(allowed_segments):
-                            seg_start = minute(segment_start)
-                            seg_end = minute(segment_end)
+                            seg_start = max(earliest_minute, minute(segment_start))
+                            seg_end = min(batch_end_limit, minute(segment_end))
                             if seg_end - seg_start <= 0:
                                 continue
                             flag = model.NewBoolVar(
@@ -2984,8 +3020,6 @@ class ScheduleService:
                             # 从而把所有片段逼成"必选"，与"未选中设备的 total 必须为 0"冲突，
                             # 整模型恒 INFEASIBLE（多设备候选时必现）。
                             model.Add(chunk_end == chunk_start + chunk_size).OnlyEnforceIf(flag)
-                            model.Add(chunk_start >= seg_start).OnlyEnforceIf(flag)
-                            model.Add(chunk_end <= seg_end).OnlyEnforceIf(flag)
                             model.Add(chunk_size >= 1).OnlyEnforceIf(flag)
                             model.Add(chunk_start == horizon).OnlyEnforceIf(flag.Not())
                             model.Add(chunk_end == 0).OnlyEnforceIf(flag.Not())
@@ -3114,19 +3148,10 @@ class ScheduleService:
                 else:
                     model.Add(successor["start"] >= predecessor["end"] + lag)
 
-            if batch.get("due_at"):
+            if batch["id"] in due_dates:
                 # 有效交期 = 承诺交期 + 该客户等级的允许延期天数（等级未维护则不修正）。
                 # 只改目标函数里的交期口径，不动页面展示与预检用的原始交期。
-                schedule_due = batch.get("schedule_due_at") or batch["due_at"]
-                hard_due = due_end(schedule_due)
-                objective_due = due_end(schedule_due)
-                delay_days = (customer_delay_days or {}).get(
-                    str(batch.get("customer_level") or "").strip().upper(), 0,
-                )
-                if delay_days:
-                    hard_due += timedelta(days=delay_days)
-                    objective_due += timedelta(days=delay_days)
-                hard_due_minute = minute(hard_due)
+                objective_due = due_dates[batch["id"]]
                 objective_due_minute = minute(objective_due)
                 batch_ends = [
                     operation_vars[batch["id"]][operation.operation_id]["end"]
@@ -3138,7 +3163,7 @@ class ScheduleService:
                     # 「完工 <= 交期」保证不违约；「开工尽量靠后」是经典 ALAP 口径。
                     # 不能按「完工尽量靠后」写：那样慢机台反而更贴交期，求解器会
                     # 故意派最慢的设备（实测同一批货派到日产能 1/8 的织机）。
-                    model.Add(batch_ends[-1] <= hard_due_minute)
+                    model.Add(batch_ends[-1] <= objective_due_minute)
                     due_alap_terms.extend(
                         -operation_vars[batch["id"]][operation.operation_id]["start"]
                         for operation in operations
@@ -3228,7 +3253,7 @@ class ScheduleService:
             configured_limit = float((policy or {}).get("cp_sat_time_limit_seconds", 60))
         except (TypeError, ValueError):
             configured_limit = 60.0
-        solver.parameters.max_time_in_seconds = min(60.0, max(5.0, configured_limit))
+        solver.parameters.max_time_in_seconds = min(time_limit_seconds, max(5.0, configured_limit))
         solver.parameters.num_search_workers = 8
         print(
             f"[CP-SAT] 目标系数: 交期={due_weight}(分段={due_segments}) 客户等级={customer_weight}(系数={grade_factors}) "
@@ -5342,6 +5367,8 @@ class ScheduleService:
         session: AsyncSession,
         tenant_id: str,
         batch_rows: list[dict],
+        *,
+        frozen_batch_ids: set[int] | None = None,
     ) -> tuple[list[dict], list[dict], dict[int, dict]]:
         """读取已确认合缸提案，解析成员尾量批次，返回(扩展后批次行, 合缸组, 批次->组映射)。
 
@@ -5399,7 +5426,7 @@ class ScheduleService:
         # 最终只把被合缸组选中的尾量批次加入 expanded_rows。
         known_order_ids = set(rows_by_order.keys())
         member_order_ids = {int(row["production_order_id"]) for row in proposal_rows}
-        missing_order_ids = member_order_ids - known_order_ids
+        missing_order_ids = member_order_ids if frozen_batch_ids is not None else member_order_ids - known_order_ids
         extra_rows: list[dict] = []
         if missing_order_ids:
             member_batch_rows = (
@@ -5409,8 +5436,10 @@ class ScheduleService:
                         SELECT b.id, b.tenant_id, b.tenant_name, b.batch_no, b.route_id,
                                b.quantity, b.material_ready_at, b.status,
                                b.production_order_id,
-                               sol.product_id,
+                               sol.product_id, sol.color_code,
                                po.production_order_no,
+                               po.planning_due_date::timestamp AT TIME ZONE 'Asia/Shanghai' AS due_at,
+                               c.customer_level, COALESCE(so.priority_level, 0) AS priority_level,
                                COALESCE((
                                    SELECT SUM(GREATEST(req.shortage_qty - req.received_qty, 0))
                                    FROM public.xinlan_purchase_requirement AS req
@@ -5422,6 +5451,10 @@ class ScheduleService:
                           ON po.id = b.production_order_id AND po.tenant_id = b.tenant_id
                         JOIN public.xinlan_sales_order_line sol
                           ON sol.tenant_id = po.tenant_id AND sol.id = po.sales_order_line_id
+                        JOIN public.xinlan_sales_order so
+                          ON so.tenant_id = sol.tenant_id AND so.id = sol.sales_order_id
+                        LEFT JOIN public.xinlan_customer c
+                          ON c.tenant_id = so.tenant_id AND c.id = so.customer_id
                         WHERE b.tenant_id = :tenant_id
                           AND b.production_order_id = ANY(:order_ids)
                           AND b.status = 'READY'
@@ -5431,7 +5464,11 @@ class ScheduleService:
                     {"tenant_id": tenant_id, "order_ids": list(missing_order_ids)},
                 )
             ).mappings().all()
+            known_batch_ids = {row["id"] for row in batch_rows} | (frozen_batch_ids or set())
             for row in member_batch_rows:
+                if row["id"] in known_batch_ids:
+                    continue
+                row = dict(row)
                 rows_by_order.setdefault(int(row["production_order_id"]), []).append(row)
                 extra_rows.append(row)
 
@@ -5653,6 +5690,8 @@ class ScheduleService:
         allow_material_wait_batch_ids: set[int] | None = None,
         assume_machine_recovery: bool = False,
         schedule_from_due: bool = False,
+        automatic_replan_workshops: dict[int, str | None] | None = None,
+        automatic_replan_frozen_ids: set[int] | None = None,
     ) -> dict:
         """按批次顺序生成最小可用试排；生成即按台账口径预占设备、织轴与钢筘。
 
@@ -5660,6 +5699,7 @@ class ScheduleService:
         本轮被确认订单的批次只认本轮尾量决策（协议 §4.1 未确认部分计入未锁数、不得生成链路），
         按住名单里的批次即使状态仍是 READY 也不建链，除非已被本轮合缸组认领。
         """
+        automatic_replan = automatic_replan_workshops is not None
         requested_date = data.schedule_start_date
         selected_dye_workshop = None
         if data.dye_workshop_code:
@@ -5683,12 +5723,15 @@ class ScheduleService:
         if not scope_order_nos and data.production_order_no:
             scope_order_nos = [data.production_order_no]
         scope_batch_ids = [int(batch_id) for batch_id in (data.batch_ids or []) if int(batch_id) > 0]
-        material_wait_ids = sorted(set(scope_batch_ids) & (allow_material_wait_batch_ids or set()))
+        material_wait_ids = sorted(set(scope_batch_ids) & (
+            (allow_material_wait_batch_ids or set()) | set(automatic_replan_workshops or {})
+        ))
         # 历史解锁只把任务改成 UNLOCKED，没有回收方案/批次状态（自动回收是 2026-10-27
         # 才补进 unlock_tasks 的）。这类方案仍是 CONFIRMED、批次停在 SCHEDULED，
         # 重新正式排产连 READY 批次都选不到，页面也会一直显示“已排产”。这里在选批次
         # 之前按解锁口径回收一次；已经没有任何锁定或执行任务，不影响真正在执行的方案。
-        await cls._release_unlocked_formal_state(session, tenant_id, scope_batch_ids, scope_order_nos)
+        if not automatic_replan:
+            await cls._release_unlocked_formal_state(session, tenant_id, scope_batch_ids, scope_order_nos)
         batch_rows = (
             await session.execute(
                 text(
@@ -5719,6 +5762,7 @@ class ScheduleService:
                       ON c.tenant_id = so.tenant_id AND c.id = so.customer_id
                     WHERE b.tenant_id = :tenant_id
                       AND (b.status = 'READY' OR
+                           (b.status = 'SCHEDULED' AND b.id = ANY(CAST(:replan_ids AS BIGINT[]))) OR
                            (b.status = 'MATERIAL_WAIT' AND b.id = ANY(CAST(:material_wait_ids AS BIGINT[]))))
                        AND (
                             (cardinality(CAST(:batch_ids AS BIGINT[])) > 0
@@ -5732,17 +5776,61 @@ class ScheduleService:
                     """
                 ),
                 {"tenant_id": tenant_id, "order_nos": scope_order_nos, "batch_ids": scope_batch_ids,
-                 "material_wait_ids": material_wait_ids},
+                 "material_wait_ids": material_wait_ids, "replan_ids": sorted(automatic_replan_workshops or {})},
             )
         ).mappings().all()
         if not batch_rows:
             raise CustomException(msg="没有可生成链路的生产批次", status_code=400)
+        # SQLAlchemy mapping rows are read-only. The scheduler adds workshop and
+        # effective due-date fields to the same batch objects used by merge groups.
+        batch_rows = [dict(row) for row in batch_rows]
 
         # 已确认合缸方案要求把多个订单的尾量批次排进同一条染色任务。
         # 这里把合缸成员订单的批次一并纳入本次排产范围，并构建合缸分组。
         batch_rows, merge_groups, merge_group_by_batch = await cls._resolve_merge_groups(
             session, tenant_id, batch_rows,
+            **({"frozen_batch_ids": automatic_replan_frozen_ids or set()} if automatic_replan else {}),
         )
+        workshop_codes_by_batch = {}
+        workshops_by_code = {}
+        if automatic_replan:
+            from ..production_batch.production_stage import load_mes_order_facts
+
+            added_order_ids = [
+                int(row["production_order_id"]) for row in batch_rows if int(row["id"]) not in scope_batch_ids
+            ]
+            mes_facts = await load_mes_order_facts(session, tenant_id, added_order_ids)
+            if any(facts["mes_withdraw_blocked"] for facts in mes_facts.values()):
+                raise CustomException(msg="合缸关联订单已下发或正在下发 MES，不能自动重排", status_code=409)
+            # A workshop selected in the confirmation form applies to that order.
+            # Keep the saved choice for the other orders in the same solver run.
+            old_choices = automatic_replan_workshops or {}
+            for batch in batch_rows:
+                choice = old_choices.get(batch["id"])
+                if batch["id"] not in old_choices and batch["production_order_no"] == data.production_order_no:
+                    choice = data.dye_workshop_code
+                if choice:
+                    workshop_codes_by_batch[batch["id"]] = choice
+            for group in merge_groups:
+                ids = [member["batch"]["id"] for member in group["members"]]
+                choices = {workshop_codes_by_batch[batch_id] for batch_id in ids if batch_id in workshop_codes_by_batch}
+                if len(choices) > 1:
+                    raise CustomException(msg=f"合缸方案 {group['proposal_no']} 的成员指定了不同染色车间", status_code=409)
+                if choices:
+                    workshop_codes_by_batch.update(dict.fromkeys(ids, next(iter(choices))))
+            codes = set(workshop_codes_by_batch.values())
+            if codes:
+                workshops = (await session.scalars(select(WorkshopModel).where(
+                    WorkshopModel.tenant_id == tenant_id,
+                    WorkshopModel.workshop_code.in_(codes),
+                ))).all()
+                workshops_by_code = {row.workshop_code: row for row in workshops}
+                if codes - workshops_by_code.keys():
+                    raise CustomException(msg="联合排产包含已经失效的染色车间选择", status_code=409)
+            for batch in batch_rows:
+                workshop = workshops_by_code.get(workshop_codes_by_batch.get(batch["id"]))
+                if workshop:
+                    batch["dye_workshop_id_for_schedule"] = workshop.id
         operational_rules = await get_json_param(
             "xinlan_operational_rules", session, tenant_id=tenant_id,
         )
@@ -5800,6 +5888,17 @@ class ScheduleService:
                 msg=f"批次数量必须为正数，请核对生产批次：{'、'.join(invalid_batch_nos)}", status_code=400,
             )
         resolved_batch_ids = {int(row["id"]) for row in batch_rows}
+        if automatic_replan:
+            from .automatic_scope import lock_automatic_replan_scope
+
+            if resolved_batch_ids & (automatic_replan_frozen_ids or set()):
+                raise CustomException(msg="联合排产范围包含已下发或执行的批次", status_code=409)
+            await lock_automatic_replan_scope(
+                session, tenant_id, resolved_batch_ids, {
+                    frozenset(int(member["batch"]["id"]) for member in group["members"])
+                    for group in merge_groups
+                },
+            )
         await cls._fix_batch_yarns(session, tenant_id, resolved_batch_ids, datetime.now(timezone.utc), operator_id)
         # 重排会作废旧方案；这些旧方案身上的"已确认建链"审计必须转到新方案，
         # 否则总览（只认该审计）会突然丢掉这条链路，页面表现为"链路又没了"。
@@ -5819,22 +5918,27 @@ class ScheduleService:
                     FROM public.xinlan_schedule_plan AS p
                     JOIN public.xinlan_schedule_task AS t
                       ON t.tenant_id = p.tenant_id AND t.plan_id = p.id
-                    JOIN public.xinlan_schedule_task_batch AS tb
-                      ON tb.task_id = t.id
                     WHERE p.tenant_id = :tenant_id
                       AND p.status = 'TRIAL'
-                      AND tb.batch_id = ANY(:resolved_batch_ids)
+                      AND t.status NOT IN ('CANCELLED', 'CANCELED')
+                      AND (t.batch_id = ANY(:resolved_batch_ids) OR EXISTS (
+                          SELECT 1 FROM public.xinlan_schedule_task_batch tb
+                          WHERE tb.tenant_id = t.tenant_id AND tb.task_id = t.id
+                            AND tb.batch_id = ANY(:resolved_batch_ids)
+                      ))
                       /* 只有方案全部属于本轮范围时才能整案清扫。
                        * 混有 P02/P03 等未选批次时，必须保留这些批次的链路。 */
                       AND NOT EXISTS (
                           SELECT 1
                           FROM public.xinlan_schedule_task AS keep_t
-                          JOIN public.xinlan_schedule_task_batch AS keep_tb
-                            ON keep_tb.task_id = keep_t.id
                           WHERE keep_t.tenant_id = p.tenant_id
                             AND keep_t.plan_id = p.id
-                            AND keep_t.status <> 'CANCELLED'
-                            AND NOT (keep_tb.batch_id = ANY(:resolved_batch_ids))
+                            AND keep_t.status NOT IN ('CANCELLED', 'CANCELED')
+                            AND (NOT (keep_t.batch_id = ANY(:resolved_batch_ids)) OR EXISTS (
+                                SELECT 1 FROM public.xinlan_schedule_task_batch keep_tb
+                                WHERE keep_tb.tenant_id = keep_t.tenant_id AND keep_tb.task_id = keep_t.id
+                                  AND NOT (keep_tb.batch_id = ANY(:resolved_batch_ids))
+                            ))
                       )
                     """
                 ),
@@ -5898,7 +6002,7 @@ class ScheduleService:
 
         # 清扫后再检查复用——此时游离 TRIAL 已清除，只有真正覆盖且有价值的
         # CONFIRMED 方案才可能命中复用。
-        reusable_plan = await cls._find_reusable_plan(session, tenant_id, resolved_batch_ids)
+        reusable_plan = None if automatic_replan else await cls._find_reusable_plan(session, tenant_id, resolved_batch_ids)
         if reusable_plan is not None and requested_date is not None:
             reused_summary = reusable_plan.get("summary") or {}
             if (reused_summary.get("schedule_start_date") != requested_date.isoformat()
@@ -5918,11 +6022,15 @@ class ScheduleService:
                         """
                         SELECT DISTINCT p.id
                         FROM public.xinlan_schedule_plan AS p
-                        JOIN public.xinlan_schedule_task AS t ON t.plan_id = p.id
-                        JOIN public.xinlan_schedule_task_batch AS tb ON tb.task_id = t.id
+                        JOIN public.xinlan_schedule_task AS t ON t.tenant_id = p.tenant_id AND t.plan_id = p.id
                         WHERE p.tenant_id = :tenant_id
-                          AND tb.batch_id = ANY(:resolved_batch_ids)
                           AND p.status IN ('TRIAL', 'CONFIRMED')
+                          AND t.status NOT IN ('CANCELLED', 'CANCELED')
+                          AND (t.batch_id = ANY(:resolved_batch_ids) OR EXISTS (
+                              SELECT 1 FROM public.xinlan_schedule_task_batch tb
+                              WHERE tb.tenant_id = t.tenant_id AND tb.task_id = t.id
+                                AND tb.batch_id = ANY(:resolved_batch_ids)
+                          ))
                         """
                     ),
                     {"tenant_id": tenant_id, "resolved_batch_ids": sorted(resolved_batch_ids)},
@@ -5939,10 +6047,15 @@ class ScheduleService:
                             """
                             SELECT t.plan_id, ARRAY_AGG(DISTINCT tb.batch_id) AS batch_ids
                             FROM public.xinlan_schedule_task AS t
-                            JOIN public.xinlan_schedule_task_batch AS tb ON tb.task_id = t.id
+                            JOIN LATERAL (
+                                SELECT t.batch_id WHERE t.batch_id IS NOT NULL
+                                UNION
+                                SELECT link.batch_id FROM public.xinlan_schedule_task_batch link
+                                WHERE link.tenant_id = t.tenant_id AND link.task_id = t.id
+                            ) tb ON true
                             WHERE t.tenant_id = :tenant_id
                               AND t.plan_id = ANY(:plan_ids)
-                              AND t.status <> 'CANCELLED'
+                              AND t.status NOT IN ('CANCELLED', 'CANCELED')
                             GROUP BY t.plan_id
                             """
                         ),
@@ -5966,14 +6079,17 @@ class ScheduleService:
                                 FROM public.xinlan_schedule_task AS t
                                 WHERE t.tenant_id = :tenant_id
                                   AND t.plan_id = :plan_id
-                                  AND t.status <> 'CANCELLED'
-                                  AND EXISTS (
+                                  AND t.status NOT IN ('CANCELLED', 'CANCELED')
+                                  AND (t.batch_id = ANY(:resolved) OR EXISTS (
                                       SELECT 1 FROM public.xinlan_schedule_task_batch tb
-                                      WHERE tb.task_id = t.id AND tb.batch_id = ANY(:resolved)
-                                  )
+                                      WHERE tb.tenant_id = t.tenant_id AND tb.task_id = t.id
+                                        AND tb.batch_id = ANY(:resolved)
+                                  ))
+                                  AND (t.batch_id IS NULL OR t.batch_id = ANY(:resolved))
                                   AND NOT EXISTS (
                                       SELECT 1 FROM public.xinlan_schedule_task_batch tb
-                                      WHERE tb.task_id = t.id AND NOT (tb.batch_id = ANY(:resolved))
+                                      WHERE tb.tenant_id = t.tenant_id AND tb.task_id = t.id
+                                        AND NOT (tb.batch_id = ANY(:resolved))
                                   )
                                 """
                             ),
@@ -6242,10 +6358,16 @@ class ScheduleService:
                 return False
             return machine.machine_code in work_calendar_machine_codes
 
-        def _matches_selected_dye_workshop(machine, operation: ProcessOperationModel) -> bool:
-            if selected_dye_workshop is None or int(operation.operation_id) not in dye_operation_ids:
+        def _batch_dye_workshop(batch):
+            if automatic_replan:
+                return workshops_by_code.get(workshop_codes_by_batch.get(batch["id"]))
+            return selected_dye_workshop
+
+        def _matches_selected_dye_workshop(machine, operation: ProcessOperationModel, batch) -> bool:
+            workshop = _batch_dye_workshop(batch)
+            if workshop is None or int(operation.operation_id) not in dye_operation_ids:
                 return True
-            return int(machine.workshop_id or 0) == int(selected_dye_workshop.id)
+            return int(machine.workshop_id or 0) == int(workshop.id)
 
         # 当前请求只把所选批次涉及的兼容设备送入求解器。此前这里把租户下
         # 所有 AVAILABLE 设备、全部锁定任务和全部设备日历交给 CP-SAT，
@@ -6258,6 +6380,7 @@ class ScheduleService:
         work_calendar_machine_codes = _work_calendar_machine_codes(calendars, epoch, horizon)
         selected_machine_ids: set[int] = set()
         for batch in batch_rows:
+            batch_workshop = _batch_dye_workshop(batch)
             for operation in operations_by_route.get(batch["route_id"], []):
                 operation_mappings = cls._scoped_mappings(
                     mappings,
@@ -6272,13 +6395,13 @@ class ScheduleService:
                         machine, operation, operation_mappings,
                         owner_product_id=batch["product_id"],
                     )
-                    and _matches_selected_dye_workshop(machine, operation)
+                    and _matches_selected_dye_workshop(machine, operation, batch)
                     and _has_real_capacity_and_calendar(
                         machine, operation, operation_mappings, batch["product_id"], batch["id"]
                     )
                 ]
                 if (
-                    selected_dye_workshop is not None
+                    batch_workshop is not None
                     and int(operation.operation_id) in dye_operation_ids
                     and not operation_candidates
                 ):
@@ -6302,7 +6425,7 @@ class ScheduleService:
                     )
                     selected_mapped = [
                         machine for machine in mapped
-                        if int(machine.workshop_id or 0) == int(selected_dye_workshop.id)
+                        if int(machine.workshop_id or 0) == int(batch_workshop.id)
                     ]
                     missing_rate_machines = [
                         machine for machine in selected_mapped
@@ -6333,8 +6456,8 @@ class ScheduleService:
                     if usable_workshops:
                         diagnostics = [{
                             "code": "DYE_WORKSHOP_NO_ELIGIBLE_MACHINE",
-                            "detail": f"{selected_dye_workshop.workshop_name}没有符合条件的染色设备",
-                            "entity": {"type": "dye_workshop", "selected_workshop_code": selected_dye_workshop.workshop_code},
+                            "detail": f"{batch_workshop.workshop_name}没有符合条件的染色设备",
+                            "entity": {"type": "dye_workshop", "selected_workshop_code": batch_workshop.workshop_code},
                             "action": "SWITCH_DYE_WORKSHOP",
                             "available_workshops": usable_workshops,
                         }]
@@ -6456,7 +6579,7 @@ class ScheduleService:
                     machine, operation, operation_mappings,
                     owner_product_id=batch["product_id"],
                 )
-                and _matches_selected_dye_workshop(machine, operation)
+                and _matches_selected_dye_workshop(machine, operation, batch)
                 and _has_real_capacity_and_calendar(
                     machine, operation, operation_mappings, batch["product_id"], batch["id"]
                 )
@@ -6716,7 +6839,7 @@ class ScheduleService:
                         if cls._machine_matches_operation(
                             machine, operation, operation_mappings,
                             owner_product_id=batch["product_id"],
-                        ) and _matches_selected_dye_workshop(machine, operation)
+                        ) and _matches_selected_dye_workshop(machine, operation, batch)
                     ]
                     missing_rate = [
                         machine for machine in mapped_machines
@@ -7013,7 +7136,8 @@ class ScheduleService:
             and task.machine_id in machine_by_id_hint
         }
 
-        cp_solution = cls._solve_cp_sat(
+        cp_solution = await asyncio.to_thread(
+            cls._solve_cp_sat,
             [dict(batch, material_ready_at=None) for batch in batch_rows],
             operations_by_route,
             machines,
@@ -7033,6 +7157,8 @@ class ScheduleService:
             start_floor=start_floor,
             mapping_scope=mapping_scope,
             production_rates=production_rates,
+            dye_operation_ids=dye_operation_ids,
+            time_limit_seconds=30 if automatic_replan else 60,
         )
         plan.solver_status = "CP_SAT" if cp_solution else "SEQUENTIAL_HEURISTIC"
 
@@ -7045,6 +7171,8 @@ class ScheduleService:
             resource_diagnostics.clear()
             merge_meta.clear()
             _schedule_batches()
+        if automatic_replan and len(merge_meta) != len(merge_groups):
+            raise CustomException(msg="联合排产无法保持原合缸任务，请核对染色资源和时窗", status_code=409)
         session.add_all(generated_tasks)
         if not generated_tasks:
             reason = "；".join(dict.fromkeys(unscheduled_resource_steps + warnings))
@@ -7334,6 +7462,9 @@ class ScheduleService:
                 if machine_by_id[task.machine_id].status != "AVAILABLE"
             ],
             "dye_workshop_code": data.dye_workshop_code,
+            **({"dye_workshops_by_batch": workshop_codes_by_batch} if automatic_replan else {}),
+            **({"joint_order_count": len({row["production_order_id"] for row in batch_rows}),
+                "joint_batch_count": len(batch_rows)} if automatic_replan else {}),
             "dye_workshop_name": (
                 selected_dye_workshop.workshop_name if selected_dye_workshop else None
             ),
@@ -7381,7 +7512,10 @@ class ScheduleService:
             SchedulePlanMetricModel(tenant_id=tenant_id, plan_id=plan.id, metric_code="TOTAL_MINUTES", metric_name="计划工时", metric_value=Decimal(str(total_minutes)), metric_unit="分钟", created_time=now),
         ])
         await session.flush()
-        await cls._carry_chain_audit(session, tenant_id, superseded_plan_ids, plan)
+        await cls._carry_chain_audit(
+            session, tenant_id, superseded_plan_ids, plan,
+            batch_ids=resolved_batch_ids if automatic_replan else None,
+        )
         return (await cls._plans_out(session, [plan]))[0]
 
     @classmethod
@@ -7552,7 +7686,8 @@ class ScheduleService:
 
     @classmethod
     async def _carry_chain_audit(
-        cls, session: AsyncSession, tenant_id: str, source_plan_ids: list[int], plan: SchedulePlanModel
+        cls, session: AsyncSession, tenant_id: str, source_plan_ids: list[int], plan: SchedulePlanModel,
+        *, batch_ids: set[int] | None = None,
     ) -> None:
         """把本次重排作废的旧方案上的"已确认建链"审计转记到新方案。
 
@@ -7566,14 +7701,21 @@ class ScheduleService:
             await session.execute(
                 text(
                     """
-                    SELECT DISTINCT ON (a.plan_id)
+                    SELECT DISTINCT ON (a.plan_id, a.after_json->>'productionOrderNo', a.after_json->>'round')
                            a.plan_id AS source_plan_id, a.tenant_name,
                            a.before_json, a.after_json, a.reason_text, a.operated_by
                     FROM public.xinlan_schedule_change_audit AS a
                     WHERE a.tenant_id = :tenant_id
                       AND a.change_type = 'BATCH_SCHEME_CONFIRMED'
                       AND a.plan_id = ANY(:source_plan_ids)
-                    ORDER BY a.plan_id, a.id DESC
+                      AND NOT EXISTS (
+                          SELECT 1 FROM public.xinlan_schedule_change_audit later
+                          WHERE later.tenant_id=a.tenant_id AND later.id>a.id
+                            AND later.change_type IN ('BATCH_SCHEME_CONFIRMED','BATCH_SCHEME_ROLLED_BACK')
+                            AND later.after_json->>'productionOrderNo'=a.after_json->>'productionOrderNo'
+                            AND later.after_json->>'round'=a.after_json->>'round'
+                      )
+                    ORDER BY a.plan_id, a.after_json->>'productionOrderNo', a.after_json->>'round', a.id DESC
                     """
                 ),
                 {"tenant_id": tenant_id, "source_plan_ids": unique_source_ids},
@@ -7584,6 +7726,11 @@ class ScheduleService:
             after = row["after_json"]
             if isinstance(after, str):
                 after = json.loads(after)
+            after = after or {}
+            if batch_ids is not None and not any(
+                item.get("id") in batch_ids for item in after.get("batches", [])
+            ):
+                continue
             await session.execute(
                 text(
                     """
@@ -7603,7 +7750,8 @@ class ScheduleService:
                     "plan_id": plan.id,
                     "before_json": json.dumps(row["before_json"] or {}, ensure_ascii=False, default=str),
                     "after_json": json.dumps(
-                        {**(after or {}), "no": plan.plan_no, "supersededPlanId": row["source_plan_id"]},
+                        {**after, "planId": plan.id, "planNo": plan.plan_no,
+                         "no": plan.plan_no, "supersededPlanId": row["source_plan_id"]},
                         ensure_ascii=False,
                         default=str,
                     ),
@@ -7885,9 +8033,13 @@ class ScheduleService:
         machines = (await session.scalars(select(MachineModel).where(
             MachineModel.tenant_id == tenant_id))).all()
         machine_by_id = {m.id: m for m in machines}
+        task_machine_ids = {task.machine_id for task in tasks}
+        assigned_machines = [machine for machine in machines if machine.id in task_machine_ids]
         calendars = (await session.scalars(select(ResourceCalendarModel).where(
             ResourceCalendarModel.tenant_id == tenant_id,
-            ResourceCalendarModel.resource_type == "MACHINE"))).all()
+            ResourceCalendarModel.resource_type == "MACHINE",
+            ResourceCalendarModel.resource_code.in_([m.machine_code for m in assigned_machines]),
+        ))).all()
         templates = (await session.scalars(select(ShiftTemplateModel).where(
             ShiftTemplateModel.tenant_id == tenant_id, ShiftTemplateModel.active.is_(True)))).all()
         now = datetime.now(timezone.utc)
@@ -7906,11 +8058,11 @@ class ScheduleService:
         calendar_epoch, calendar_horizon = planning_calendar_range(
             batches.values(), start_floor, anchor=placement_anchor, allow_past=False,
         )
-        available = cls._calendar_availability(machines, calendars,
+        available = cls._calendar_availability(assigned_machines, calendars,
             {t.id: {"shifts": t.shifts or []} for t in templates},
             calendar_epoch, calendar_horizon)
         planning_now = (cls._schedule_calendar_start(
-            [m for m in machines if m.id in {t.machine_id for t in tasks}], available, start_floor)
+            assigned_machines, available, start_floor)
             if requested_date is not None else now)
         exceptions = [c for c in calendars if str(c.calendar_type or "").upper() in {"MAINTENANCE", "STOP", "HOLIDAY"}]
         fixed = (await session.scalars(select(ScheduleTaskModel).where(
@@ -8155,13 +8307,16 @@ class ScheduleService:
     async def confirm_plan(
         cls, session: AsyncSession, tenant_id: str, plan_id: int,
         data: ScheduleConfirmSchema, operator_id: int | None,
+        *, fresh_generation: bool = False,
     ) -> dict:
         # 保存点保证服务直接调用时也不会遗留半次确认或被删除的旧预占。
         async with session.begin_nested():
             await session.execute(text("SELECT pg_advisory_xact_lock(hashtext(:key))"),
                                   {"key": f"formal-schedule:{tenant_id}"})
             await cls._release_expired_machine_plan_reservations(session, tenant_id)
-            return await cls._confirm_plan_transaction(session, tenant_id, plan_id, data, operator_id)
+            return await cls._confirm_plan_transaction(
+                session, tenant_id, plan_id, data, operator_id, fresh_generation=fresh_generation,
+            )
 
     @classmethod
     async def _confirm_plan_transaction(
@@ -8171,6 +8326,7 @@ class ScheduleService:
         plan_id: int,
         data: ScheduleConfirmSchema,
         operator_id: int | None,
+        *, fresh_generation: bool = False,
     ) -> dict:
         plan = await session.scalar(
             select(SchedulePlanModel)
@@ -8268,16 +8424,21 @@ class ScheduleService:
             t.lock_state != "LOCKED" and t.status == "PLANNED" and (t.version or 1) <= 1
             for t in tasks
         )
-        # 先刷新旧试排窗口；参数轴型缺失时由后续实选轴型提供计时依据。
-        initial_speed_error = None
-        try:
-            await cls._refresh_formal_candidate(session, tenant_id, plan, tasks, window_rules=window_rules)
-        except MissingWeavingRate as exc:
-            initial_speed_error = exc
+        preview_allocations, preview_ids = {}, {}
+        # 刚在同一事务内生成的试排可直接预选实际织轴，省掉用预估轴型重复倒排。
+        # 如果没有可用预选结果，仍按原流程刷新窗口并重新选轴。
+        if fresh_generation and automatic_formal_refresh:
+            preview_allocations, preview_ids = await cls._preview_weaving_allocations(session, tenant_id, tasks)
+        if not preview_allocations:
+            initial_speed_error = None
+            try:
+                await cls._refresh_formal_candidate(session, tenant_id, plan, tasks, window_rules=window_rules)
+            except MissingWeavingRate as exc:
+                initial_speed_error = exc
+            preview_allocations, preview_ids = await cls._preview_weaving_allocations(session, tenant_id, tasks)
+            if initial_speed_error is not None and not preview_allocations:
+                raise initial_speed_error
         # 织轴可用性依赖时间窗，时间窗又依赖所选轴型车速；迭代到选轴不再变化。
-        preview_allocations, preview_ids = await cls._preview_weaving_allocations(session, tenant_id, tasks)
-        if initial_speed_error is not None and not preview_allocations:
-            raise initial_speed_error
         for _ in range(5):
             if not preview_allocations:
                 break

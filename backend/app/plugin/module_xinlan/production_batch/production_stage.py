@@ -88,36 +88,51 @@ def production_stage_from_facts(facts: dict) -> str:
     return "待排产" if facts.get("has_withdrawal") else "待确认"
 
 
-async def _orders_protected_by_mes(session, params: dict) -> set[int]:
+async def load_mes_order_facts(session, tenant_id: str, order_ids: list[int]) -> dict[int, dict]:
+    if not order_ids:
+        return {}
     # The MES tables are installed separately from the base production schema.
     has_dispatch, has_erp_rows = (await session.execute(text("""
         SELECT to_regclass('public.xinlan_mes_csv_dispatch') IS NOT NULL,
                to_regclass('public.xinlan_mes_erp_sequence') IS NOT NULL
     """))).one()
-    checks = []
+    sent_checks = ["FALSE"]
+    sending_check = "FALSE"
     if has_dispatch:
-        checks.append("""
+        sent_checks.append("""
             EXISTS (
                 SELECT 1 FROM public.xinlan_mes_csv_dispatch d
                 WHERE d.tenant_id=b.tenant_id AND d.batch_no=b.batch_no
-                  AND d.status IN ('SENDING','SENT','WAITING_RECEIPT','PARTIAL','RECEIVED','RUNNING','COMPLETED')
+                  AND d.status IN ('SENT','WAITING_RECEIPT','PARTIAL','RECEIVED','RUNNING','COMPLETED')
             )
         """)
+        sending_check = """
+            EXISTS (
+                SELECT 1 FROM public.xinlan_mes_csv_dispatch d
+                WHERE d.tenant_id=b.tenant_id AND d.batch_no=b.batch_no AND d.status='SENDING'
+            )
+        """
     if has_erp_rows:
-        checks.append("""
+        sent_checks.append("""
             EXISTS (
                 SELECT 1 FROM public.xinlan_mes_erp_sequence e
                 WHERE e.tenant_id=b.tenant_id AND e.batch_no=b.batch_no
             )
         """)
-    if not checks:
-        return set()
-    result = await session.execute(text("""
-        SELECT DISTINCT b.production_order_id
+    if not has_dispatch and not has_erp_rows:
+        return {}
+    result = await session.execute(text(f"""
+        SELECT b.production_order_id,
+               bool_or({" OR ".join(sent_checks)}) AS dispatched,
+               bool_or({sending_check}) AS sending
         FROM public.xinlan_production_batch b
         WHERE b.tenant_id=:tenant_id AND b.production_order_id=ANY(:order_ids)
-          AND (""" + " OR ".join(checks) + ")"), params)
-    return set(result.scalars().all())
+        GROUP BY b.production_order_id
+    """), {"tenant_id": tenant_id, "order_ids": sorted(set(order_ids))})
+    return {
+        order_id: {"mes_dispatched": dispatched, "mes_withdraw_blocked": dispatched or sending}
+        for order_id, dispatched, sending in result
+    }
 
 
 async def load_production_stage_facts(session, tenant_id: str, order_ids: list[int]) -> dict[int, dict]:
@@ -133,7 +148,7 @@ async def load_production_stage_facts(session, tenant_id: str, order_ids: list[i
         facts["production_stage"] = production_stage_from_facts(facts)
         records[int(facts["production_order_id"])] = facts
     if records:
-        protected = await _orders_protected_by_mes(session, params)
+        mes_facts = await load_mes_order_facts(session, tenant_id, order_ids)
         for order_id, facts in records.items():
-            facts["mes_withdraw_blocked"] = order_id in protected
+            facts.update(mes_facts.get(order_id, {"mes_dispatched": False, "mes_withdraw_blocked": False}))
     return records
